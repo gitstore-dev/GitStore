@@ -8,6 +8,7 @@ package resolver
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/generated"
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
@@ -109,6 +110,20 @@ func (r *subscriptionResolver) WatchResources(ctx context.Context, kind string, 
 	}
 }
 
+// Object is the resolver for the object field.
+func (r *watchEventResolver) Object(ctx context.Context, obj *model.WatchEvent) (map[string]interface{}, error) {
+	if obj.RawVariantSpec == nil {
+		return obj.Object, nil
+	}
+	spec, err := variantSpecFromJSON(*obj.RawVariantSpec)
+	if err != nil {
+		return nil, fmt.Errorf("ProductVariant %s/%s: %w", namespaceValue(obj.Namespace), obj.Name, err)
+	}
+	object := maps.Clone(obj.Object)
+	object["spec"] = spec
+	return object, nil
+}
+
 // Mutation returns generated.MutationResolver implementation.
 func (r *Resolver) Mutation() generated.MutationResolver { return &mutationResolver{r} }
 
@@ -118,6 +133,10 @@ func (r *Resolver) Query() generated.QueryResolver { return &queryResolver{r} }
 // Subscription returns generated.SubscriptionResolver implementation.
 func (r *Resolver) Subscription() generated.SubscriptionResolver { return &subscriptionResolver{r} }
 
+// WatchEvent returns generated.WatchEventResolver implementation.
+func (r *Resolver) WatchEvent() generated.WatchEventResolver { return &watchEventResolver{r} }
+
 type mutationResolver struct{ *Resolver }
 type queryResolver struct{ *Resolver }
 type subscriptionResolver struct{ *Resolver }
+type watchEventResolver struct{ *Resolver }

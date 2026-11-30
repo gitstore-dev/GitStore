@@ -64,7 +64,7 @@ func TestShippedPolicyEffectiveGrants(t *testing.T) {
 			internal := &authpkg.Principal{Subject: "system:api", AuthMethod: "internal", Groups: []string{"system:authenticated"}}
 			admin := &authpkg.Principal{Subject: "admin", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
 			controllerActions := strings.Fields("namespace.read namespace.list namespace.watch namespace.status.write namespace.purge namespace.system-repository.provision repository.create repository.read repository.list repository.watch repository.status.write repository.purge categoryTaxonomy.read categoryTaxonomy.list categoryTaxonomy.watch categoryTaxonomy.status.write categoryTaxonomy.purge product.read product.list product.watch product.management.read product.management.list product.status.write product.purge file.read file.list file.watch file.status.write serviceAccount.token.issue")
-			controllerActions = append(controllerActions, strings.Fields("translation.read translation.list translation.watch translation.status.write productVariant.read productVariant.list productVariant.watch collection.read collection.list collection.watch")...)
+			controllerActions = append(controllerActions, strings.Fields("translation.read translation.list translation.watch translation.status.write productVariant.read productVariant.list productVariant.watch productVariant.status.write productVariant.purge collection.read collection.list collection.watch")...)
 			internalActions := strings.Fields("repository.create repository.delete repository.contents.read repository.contents.write")
 			contains := func(actions []string, action string) bool {
 				for _, candidate := range actions {

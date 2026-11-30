@@ -92,14 +92,19 @@
         "fileRef": { "$ref": "#/$defs/FileReference" }
       }
     },
+    "OptionKey": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+    },
     "SelectedOptionDefinition": {
       "type": "object",
-      "description": "A single option choice (name + value) that identifies this variant within the parent product's option matrix. Both fields are required.",
+      "description": "An exact option key and offered choice key within the parent Product.",
       "additionalProperties": false,
-      "required": ["name", "value"],
+      "required": ["optionKey", "valueKey"],
       "properties": {
-        "name": { "type": "string", "minLength": 1, "description": "Required. Must exist on the parent product's spec.options." },
-        "value": { "type": "string", "minLength": 1, "description": "Required. Must be one of the parent option's values." }
+        "optionKey": { "$ref": "#/$defs/OptionKey" },
+        "valueKey": { "$ref": "#/$defs/OptionKey" }
       }
     },
     "QuantityDefinition": {
@@ -107,8 +112,8 @@
       "description": "Inclusive quantity range that must be satisfied for a price template to apply.",
       "additionalProperties": false,
       "properties": {
-        "min": { "type": "integer", "description": "Minimum order quantity (inclusive)." },
-        "max": { "type": ["integer", "null"], "description": "Maximum order quantity (inclusive). Must be >= min when present." }
+        "min": { "type": "integer", "minimum": 0, "description": "Minimum order quantity (inclusive)." },
+        "max": { "type": ["integer", "null"], "minimum": 0, "description": "Maximum order quantity (inclusive). Must be >= min when present." }
       }
     },
     "StrategyDefinition": {
@@ -126,12 +131,12 @@
     },
     "PriceRuleConstraint": {
       "type": "object",
-      "description": "A single eligibility constraint expressed as a CEL expression, validated for syntax at admission.",
+      "description": "A single Boolean CEL expression checked against the supported static pricing profile at admission.",
       "additionalProperties": false,
       "required": ["expression"],
       "properties": {
-        "name": { "type": "string", "description": "Optional human-readable name for documentation." },
-        "expression": { "type": "string", "minLength": 1, "description": "Required. Must be a syntactically valid CEL expression." }
+        "name": { "type": ["string", "null"], "description": "Optional human-readable name for documentation." },
+        "expression": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "Required. Boolean CEL expression accepted by the static pricing profile. Admission also enforces the 4096 UTF-8 byte limit." }
       }
     },
     "EligibilityDefinition": {
@@ -147,6 +152,7 @@
         },
         "constraints": {
           "type": "array",
+          "maxItems": 16,
           "items": { "$ref": "#/$defs/PriceRuleConstraint" }
         }
       }
@@ -155,14 +161,14 @@
       "type": "object",
       "description": "A single price rule within a PriceSet.",
       "additionalProperties": false,
-      "required": ["currencyCode", "amount", "strategy"],
+      "required": ["name", "currencyCode", "amount", "strategy"],
       "properties": {
-        "name": { "type": "string", "description": "Required within the enclosing prices list (identifier for this template)." },
-        "validFromTime": { "type": "string", "format": "date-time", "description": "RFC 3339 timestamp; must be before validUntilTime if both are set." },
-        "validUntilTime": { "type": "string", "format": "date-time", "description": "RFC 3339 timestamp; must be after validFromTime if both are set." },
+        "name": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Required within the enclosing prices list (identifier for this template)." },
+        "validFromTime": { "type": ["string", "null"], "format": "date-time", "description": "RFC 3339 timestamp; must be before validUntilTime if both are set. Null or omission leaves the start unbounded." },
+        "validUntilTime": { "type": ["string", "null"], "format": "date-time", "description": "RFC 3339 timestamp; must be after validFromTime if both are set. Null or omission leaves the end unbounded." },
         "quantity": { "$ref": "#/$defs/QuantityDefinition" },
-        "currencyCode": { "type": "string", "minLength": 1, "description": "Required. ISO 4217 currency code (e.g. USD, EUR)." },
-        "amount": { "type": "string", "minLength": 1, "description": "Required. Decimal amount as a string (e.g. \"9.99\"), to preserve precision." },
+        "currencyCode": { "type": "string", "pattern": "^[A-Z]{3}$", "not": { "enum": ["XXX", "XTS"] }, "description": "Required. Supported currency catalog code (e.g. USD, EUR)." },
+        "amount": { "type": "string", "maxLength": 36, "pattern": "^[+-]?[0-9]+(\\.[0-9]{1,8})?$", "allOf": [{ "pattern": "^[+-]?([0-9][.]?){1,34}$" }], "description": "Required exact decimal text, with at most 34 total and 8 fractional digits." },
         "strategy": { "$ref": "#/$defs/StrategyDefinition" },
         "priority": { "type": "integer", "description": "Evaluation priority. Lower values are evaluated first." },
         "eligibility": { "$ref": "#/$defs/EligibilityDefinition" }
@@ -174,9 +180,10 @@
       "additionalProperties": false,
       "required": ["name"],
       "properties": {
-        "name": { "type": "string", "minLength": 1, "description": "Required. Identifier for this price set, unique within the variant spec." },
+        "name": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Required. Nonblank identifier for this price set, unique within the variant spec." },
         "prices": {
           "type": "array",
+          "maxItems": 64,
           "items": { "$ref": "#/$defs/PriceTemplate" },
           "description": "Ordered list of price templates. Evaluation order is determined by priority."
         }
@@ -212,10 +219,10 @@
       "type": "object",
       "description": "Author-controlled declarative specification for a ProductVariant.",
       "additionalProperties": false,
-      "required": ["title", "sku", "productRef"],
+      "required": ["title", "productRef"],
       "properties": {
         "title": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Required. Human-readable display title. Max 200 characters." },
-        "sku": { "type": "string", "minLength": 1, "description": "Required. Stock-keeping unit; unique per namespace. Duplicate SKU admissions are skipped and leave the existing variant unchanged." },
+        "sku": { "type": ["string", "null"], "pattern": "^$|\\S", "description": "Optional exact namespace-scoped stock-keeping unit. Omitted, null or empty means unassigned. A non-empty assignment is unique and immutable; whitespace-only values are rejected without trimming accepted text." },
         "productRef": {
           "allOf": [{ "$ref": "#/$defs/ObjectReference" }],
           "description": "Required. Reference to the parent Product this variant belongs to (name is required; kind defaults to \"Product\" if omitted)."
@@ -224,8 +231,9 @@
         "pricing": { "$ref": "#/$defs/PricingDefinition" },
         "selectedOptions": {
           "type": "array",
+          "maxItems": 32,
           "items": { "$ref": "#/$defs/SelectedOptionDefinition" },
-          "description": "The combination of option name/value pairs that uniquely identify this variant. Must match a valid combination on the parent Product."
+          "description": "Exact Product-local option and offered choice keys. Selected option keys must be unique."
         },
         "media": {
           "type": "array",
@@ -247,8 +255,8 @@
         "sku": "TSHIRT-RED-M",
         "productRef": { "name": "my-t-shirt" },
         "selectedOptions": [
-          { "name": "colour", "value": "Red" },
-          { "name": "size", "value": "M" }
+          { "optionKey": "colour", "valueKey": "red" },
+          { "optionKey": "size", "valueKey": "m" }
         ],
         "pricing": {
           "priceSet": {

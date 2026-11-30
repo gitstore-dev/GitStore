@@ -20,28 +20,25 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
 	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/gocql/gocql"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
 
 func TestTranslationNativeTargetWriteDiscovery(t *testing.T) {
-	cfg := testScyllaConfig(t)
-	cfg.Keyspace += "_target_discovery"
-	provisionKeyspace(scyllaAddr, cfg.Keyspace)
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
-	first, err := scylla.New(cfg, zap.NewNop(), 0)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = first.Close() })
-	second, err := scylla.New(cfg, zap.NewNop(), 0)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = second.Close() })
 	type maintenance interface {
 		ListTranslationTargetMaintenanceNamespaces(context.Context, string, int) (datastore.TranslationDependentPage, error)
 		RecoverTranslationTargetMaintenance(context.Context, string, string, int) (datastore.TranslationDependentPage, error)
 	}
-	decorated := datastore.NewInstrumentedDatastore(second, "scylla", zap.NewNop())
-	worker, ok := decorated.(datastore.TranslationTargetMaintenanceCapable).TranslationTargetMaintenanceStore().(maintenance)
-	require.True(t, ok, "replacement stores must discover pending target work without a target-name hint")
+	newWorkers := func(t *testing.T) (datastore.Datastore, datastore.Datastore, maintenance, *gocql.Session) {
+		t.Helper()
+		first, second, raw := newIsolatedTestStores(t)
+		decorated := datastore.NewInstrumentedDatastore(second, "scylla", zap.NewNop())
+		worker, ok := decorated.(datastore.TranslationTargetMaintenanceCapable).TranslationTargetMaintenanceStore().(maintenance)
+		require.True(t, ok, "replacement stores must discover pending target work without a target-name hint")
+		return first, second, worker, raw
+	}
+	first, second, worker, raw := newWorkers(t)
 	for _, step := range []string{"reserve-target-head", "publish-target-source", "stabilize-target-source", "retire-target-intent"} {
 		t.Run(step, func(t *testing.T) {
 			namespace := &datastore.Namespace{
@@ -154,6 +151,9 @@ func TestTranslationNativeTargetWriteDiscovery(t *testing.T) {
 		require.Equal(t, settled, after, "a delayed original Begin cannot reset the recovered token")
 	})
 	t.Run("checkpointed-worker-turns", func(t *testing.T) {
+		// Target-only fault cases retain ordinary Product Namespace reservations.
+		// A composed worker must not inherit that unrelated held authority.
+		first, second, worker, _ := newWorkers(t)
 		namespace := &datastore.Namespace{
 			UID: newID(), Name: "worker-turn-" + newID(), Tier: datastore.NamespaceTierOrganization,
 			CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
@@ -176,9 +176,9 @@ func TestTranslationNativeTargetWriteDiscovery(t *testing.T) {
 			// Every turn changes process-local state owner. Discovery and both
 			// cursor levels must come from the database, not an in-memory queue.
 			if turn%2 == 0 {
-				require.NoError(t, driver.RecoverTranslationTargetMaintenanceTurn(t.Context()))
+				require.NoError(t, driver.RecoverTranslationTargetMaintenanceTurn(t.Context()), "target Namespace %s", namespace.UID)
 			} else {
-				require.NoError(t, replacement.RecoverTranslationTargetMaintenanceTurn(t.Context()))
+				require.NoError(t, replacement.RecoverTranslationTargetMaintenanceTurn(t.Context()), "target Namespace %s", namespace.UID)
 			}
 			head, err := second.(datastore.TranslationTargetWriteFenceStore).GetTranslationTargetFence(t.Context(), key)
 			require.NoError(t, err)
@@ -190,6 +190,7 @@ func TestTranslationNativeTargetWriteDiscovery(t *testing.T) {
 		t.Fatal("automatic bounded turns did not settle discoverable work")
 	})
 	t.Run("concurrent-worker-turns", func(t *testing.T) {
+		first, second, worker, _ := newWorkers(t)
 		namespace := &datastore.Namespace{
 			UID: newID(), Name: "peer-turn-" + newID(), Tier: datastore.NamespaceTierOrganization,
 			CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
@@ -273,7 +274,6 @@ func TestTranslationNativeTargetWriteDiscovery(t *testing.T) {
 		drain()
 		stable, err := second.(datastore.TranslationTargetWriteFenceStore).GetTranslationTargetFence(t.Context(), key)
 		require.NoError(t, err)
-		raw := newRawSessionForKeyspace(t, cfg.Keyspace)
 		assertCompacted := func() {
 			var uid gocql.UUID
 			err := raw.Query(
@@ -370,7 +370,6 @@ func TestTranslationNativeTargetWriteDiscovery(t *testing.T) {
 				require.Equal(t, product.Body, live.Body, "invalidating proof must not retire a live resource")
 			}
 			if operation == "delete-after-stable" {
-				raw := newRawSessionForKeyspace(t, cfg.Keyspace)
 				var uid gocql.UUID
 				err := raw.Query(
 					"SELECT uid FROM products_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?",
@@ -607,6 +606,21 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 	}
 	require.NoError(t, store.CreateNamespace(t.Context(), namespace))
 	raw := newRawSessionForKeyspace(t, cfg.Keyspace)
+	repair, err := scylla.OpenProjectionRepairService(cfg)
+	require.NoError(t, err)
+	t.Cleanup(repair.Close)
+	resumeCatalog := func(t *testing.T) {
+		t.Helper()
+		// Faulted legacy writes retain their generic reservation; this fixture is quiescent.
+		plan, err := repair.Audit(t.Context())
+		require.NoError(t, err)
+		require.Len(t, plan.NamespaceRepositoryFences, 1)
+		require.True(t, plan.NamespaceRepositoryFences[0].Catalog)
+		require.Equal(t, namespace.UID, plan.NamespaceRepositoryFences[0].UID)
+		result, err := repair.Apply(t.Context(), plan)
+		require.NoError(t, err)
+		require.Equal(t, 1, result.CompletedRepositoryFences)
+	}
 	tables := map[string]string{
 		"Product": "products_by_key", "ProductVariant": "product_variants_by_namespace",
 		"CategoryTaxonomy": "category_taxonomies_by_namespace", "Collection": "collections_by_namespace",
@@ -765,6 +779,7 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 			require.Equal(t, datastore.TranslationTargetStable, recovered.Phase)
 			require.Equal(t, product.ResourceVersion, recovered.Evidence.ResourceVersion)
 			require.Equal(t, interrupted.Token, recovered.Token)
+			resumeCatalog(t)
 			if kind == "File" {
 				beforeStatus := readIdentity()
 				statusResult, err := store.UpdateFileStatus(t.Context(), product.Namespace, product.Name, datastore.FileStatusPatch{ResourceVersion: product.ResourceVersion})
@@ -795,6 +810,7 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 				).Consistency(gocql.Serial).Scan(&body, &version))
 				require.Equal(t, product.Body, body)
 				require.Equal(t, product.ResourceVersion, version)
+				resumeCatalog(t)
 			}
 			require.NoError(t, raw.Query(
 				"UPDATE "+tables[kind]+" SET translation_source_identity=? WHERE namespace=? AND creation_timestamp=? AND uid=?",
@@ -891,6 +907,17 @@ func TestTranslationNativeCreationPublishesSourceOwnedEvidence(t *testing.T) {
 				require.NoError(t, err)
 				require.NotEqual(t, updated.Token, invalidated.Token, "legacy material writes must still invalidate the previous fence")
 				require.Nil(t, invalidated.Evidence, "non-advancing material cannot retain positive evidence")
+				repair, err := scylla.OpenProjectionRepairService(cfg)
+				require.NoError(t, err)
+				defer repair.Close()
+				plan, err := repair.Audit(t.Context())
+				require.NoError(t, err)
+				require.Len(t, plan.NamespaceRepositoryFences, 1)
+				require.True(t, plan.NamespaceRepositoryFences[0].Catalog)
+				require.Equal(t, namespace.UID, plan.NamespaceRepositoryFences[0].UID)
+				result, err := repair.Apply(t.Context(), plan)
+				require.NoError(t, err, "settle the faulted writer's retained catalog reservation in this quiescent fixture")
+				require.Equal(t, 1, result.CompletedRepositoryFences)
 				product.Body = "another legacy equal-version material"
 				require.NoError(t, writeNativeTranslationTarget(t.Context(), store, product, false, "2"))
 			}
@@ -962,7 +989,18 @@ func TestTranslationNativeLegacyWritersDoNotInferNamespaceOwnership(t *testing.T
 					namespace.Name, product.Name, uid, product.CreationTimestamp,
 				).Exec())
 				product.Generation, product.ResourceVersion, product.Body = 2, "2", "updated legacy material"
-				err := writeNativeTranslationTarget(t.Context(), backend, product, false, "1")
+				var err error
+				if target.kind == "ProductVariant" {
+					variant := &datastore.ProductVariant{
+						UID: product.UID, Namespace: product.Namespace, Name: product.Name,
+						Kind: product.Kind, APIVersion: product.APIVersion,
+						CreationTimestamp: product.CreationTimestamp, Generation: product.Generation,
+						ResourceVersion: product.ResourceVersion, Spec: product.Spec, Body: product.Body,
+					}
+					err = backend.UpdateProductVariant(t.Context(), variant, "1")
+				} else {
+					err = writeNativeTranslationTarget(t.Context(), backend, product, false, "1")
+				}
 				if state == "corrupt" {
 					require.ErrorIs(t, err, datastore.ErrRepairRequired)
 					var version string
@@ -1087,6 +1125,13 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 		canceled, err := fences.GetTranslationTargetFence(t.Context(), key)
 		require.NoError(t, err)
 		require.Nil(t, canceled.Evidence)
+		repair, err := scylla.OpenProjectionRepairService(cfg)
+		require.NoError(t, err)
+		defer repair.Close()
+		plan, err := repair.Audit(t.Context())
+		require.NoError(t, err)
+		result, err := repair.Apply(t.Context(), plan)
+		require.NoError(t, err, "settle the canceled catalog reservation before replacement: %+v", result.Verification.Findings)
 		replacement := *product
 		replacement.UID = newID()
 		require.NoError(t, second.CreateProduct(t.Context(), &replacement))
@@ -1099,12 +1144,9 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 		).Exec())
 		_, err = second.GetProduct(t.Context(), product.UID)
 		require.ErrorIs(t, err, datastore.ErrNotFound, "retained UID retirement, not missing lookup hints, hides the late source")
-		repair, err := scylla.OpenProjectionRepairService(cfg)
+		plan, err = repair.Audit(t.Context())
 		require.NoError(t, err)
-		defer repair.Close()
-		plan, err := repair.Audit(t.Context())
-		require.NoError(t, err)
-		result, err := repair.Apply(t.Context(), plan)
+		result, err = repair.Apply(t.Context(), plan)
 		require.NoError(t, err, "remaining findings: %+v", result.Verification.Findings)
 		afterRepair, err := fences.GetTranslationTargetFence(t.Context(), key)
 		require.NoError(t, err)
@@ -1146,6 +1188,66 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 					ReadTranslationTargetMutationEpoch(t.Context(), namespace.UID)
 				require.ErrorIs(t, err, datastore.ErrConflict, "a live grant is not an idle mutation observation")
 				require.Empty(t, epoch)
+				if target.kind == "ProductVariant" {
+					root := gocql.UUID(uuid.NewSHA1(uuid.NameSpaceOID, []byte("gitstore/translation/target-maintenance")))
+					now := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Second)
+					handoff := map[string]any{
+						"Version": 1, "Keyspace": cfg.Keyspace, "Generation": uuid.NewString(), "Coverage": uuid.NewString(),
+						"Epoch": uuid.NewString(), "Phase": "COPYING", "DrainDigest": strings.Repeat("a", 64),
+						"QuiescedAt": now.Add(-time.Second), "DrainedAt": now,
+					}
+					for _, table := range []string{"product_variants_by_namespace", "product_variants_by_key"} {
+						var id, version gocql.UUID
+						require.NoError(t, raw.Query(`SELECT id FROM system_schema.tables WHERE keyspace_name=? AND table_name=?`,
+							cfg.Keyspace, table).Scan(&id))
+						require.NoError(t, raw.Query(`SELECT version FROM system_schema.scylla_tables WHERE keyspace_name=? AND table_name=?`,
+							cfg.Keyspace, table).Scan(&version))
+						prefix := "Source"
+						if table == "product_variants_by_key" {
+							prefix = "Target"
+						}
+						handoff[prefix+"ID"], handoff[prefix+"Version"] = id.String(), version.String()
+					}
+					writeHandoff := func() {
+						encoded, err := json.Marshal(handoff)
+						require.NoError(t, err)
+						require.NoError(t, raw.Query(`INSERT INTO translation_target_maintenance_cursors_by_namespace
+							(scope,namespace_uid,cursor) VALUES ('ProductVariantRetainedCopy',?,?)`, root, string(encoded)).Exec())
+					}
+					defer func() {
+						require.NoError(t, raw.Query(`DELETE FROM translation_target_maintenance_cursors_by_namespace
+							WHERE scope='ProductVariantRetainedCopy' AND namespace_uid=?`, root).Exec())
+					}()
+					writeHandoff()
+					readClock := func() [3]string {
+						var clock [3]string
+						require.NoError(t, raw.Query(`SELECT translation_epoch,translation_owner,translation_coverage_epoch
+							FROM translation_target_mutations_by_namespace WHERE namespace=?`, namespace.Name).
+							Consistency(gocql.Serial).Scan(&clock[0], &clock[1], &clock[2]))
+						return clock
+					}
+					readSource := func() string {
+						var identity string
+						require.NoError(t, raw.Query(`SELECT translation_source_identity FROM product_variants_by_namespace
+							WHERE namespace=? AND creation_timestamp=? AND uid=?`, namespace.Name,
+							product.CreationTimestamp, mustTranslationUUID(t, product.UID)).
+							Consistency(gocql.Serial).Scan(&identity))
+						return identity
+					}
+					clock, source := readClock(), readSource()
+					recovery := second.(interface {
+						RecoverTranslationTargetMutation(context.Context, string) error
+					})
+					require.ErrorIs(t, recovery.RecoverTranslationTargetMutation(t.Context(), namespace.UID), datastore.ErrProjectionNotReady)
+					require.Equal(t, clock, readClock(), "COPYING cannot revoke or release an admitted mutation")
+					require.Equal(t, source, readSource(), "COPYING cannot rewrite retained source identity")
+					handoff["Phase"] = "ACTIVE"
+					writeHandoff()
+					require.ErrorIs(t, recovery.RecoverTranslationTargetMutation(t.Context(), namespace.UID), datastore.ErrRepairRequired)
+					handoff["Phase"], handoff["QuiescedAt"], handoff["DrainedAt"], handoff["DrainDigest"] =
+						"QUIESCING", time.Time{}, time.Time{}, ""
+					writeHandoff()
+				}
 				require.NoError(t, second.(interface {
 					RecoverTranslationTargetMutation(context.Context, string) error
 				}).RecoverTranslationTargetMutation(t.Context(), namespace.UID))
@@ -1386,6 +1488,13 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 			require.NoError(t, second.(interface {
 				RecoverTranslationTargetMutation(context.Context, string) error
 			}).RecoverTranslationTargetMutation(t.Context(), namespace.UID))
+			repair, err := scylla.OpenProjectionRepairService(cfg)
+			require.NoError(t, err)
+			defer repair.Close()
+			plan, err := repair.Audit(t.Context())
+			require.NoError(t, err)
+			result, err := repair.Apply(t.Context(), plan)
+			require.NoError(t, err, "settle the revoked writer's catalog reservation before intervening writes: %+v", result.Verification.Findings)
 			intervening := *product
 			intervening.Body = "intervening legacy material"
 			require.NoError(t, writeNativeTranslationTarget(t.Context(), second, &intervening, false, "1"))

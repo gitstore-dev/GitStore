@@ -38,7 +38,7 @@ func newTranslationReadFixture(t *testing.T) (*Resolver, context.Context, *datas
 		UID: uuid.NewString(), Generation: 1, ResourceVersion: "1",
 		CreationActor: "alice", CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
 		Revision: "main@sha1:older-observation",
-		Spec:     json.RawMessage(`{"locale":"iw-IL","targetRef":{"apiVersion":"catalog.gitstore.dev/v1beta1","kind":"Product","name":"laptop"},"patches":[{"fieldPath":"spec.options{color}.title","translation":""},{"fieldPath":"spec.title","translation":"Titre"}]}`),
+		Spec:     json.RawMessage(`{"locale":"iw-IL","targetRef":{"apiVersion":"catalog.gitstore.dev/v1beta1","kind":"Product","name":"laptop"},"patches":[{"fieldPath":"spec.options{color}.inline.title","translation":""},{"fieldPath":"spec.title","translation":"Titre"}]}`),
 		Body:     "old body", RawSource: []byte("complete accepted source\r\n"),
 	}
 	translations := store.(datastore.TranslationCapable).TranslationStore()
@@ -151,7 +151,7 @@ func TestTranslationSourceReadsAgreeWithoutCurrentObservation(t *testing.T) {
 	require.Equal(t, source.Body, *named.Body)
 	require.Equal(t, "iw-IL", named.Spec.Locale, "do not replace authored locale with canonical comparison form")
 	require.Nil(t, named.Spec.TargetRef.Namespace, "preserve an omitted namespace instead of rewriting authored spec")
-	require.Equal(t, "spec.options{color}.title", named.Spec.Patches[0].FieldPath)
+	require.Equal(t, "spec.options{color}.inline.title", named.Spec.Patches[0].FieldPath)
 	require.Empty(t, named.Spec.Patches[0].Translation)
 	require.Equal(t, "spec.title", named.Spec.Patches[1].FieldPath)
 	require.NotNil(t, named.Status)
@@ -263,7 +263,7 @@ func TestTranslationTypedAndGenericStatusCASPreserveSource(t *testing.T) {
 			}}
 			resolved := &model.ResolvedTranslationInput{
 				CanonicalLocale: stringPointer("he-IL"), DescriptorDigest: "private-descriptor", SourceDigest: "private-source",
-				ValidatedFieldPaths: []string{"spec.options{color}.title", "spec.title"},
+				ValidatedFieldPaths: []string{"spec.options{color}.inline.title", "spec.title"},
 			}
 			mutation := &mutationResolver{r}
 			sourceID := mustEncodeNodeID(nodeKindTranslation, source.UID)
@@ -283,7 +283,7 @@ func TestTranslationTypedAndGenericStatusCASPreserveSource(t *testing.T) {
 					Kind: "Translation", Namespace: source.Namespace, Name: source.Name, UID: &sourceID, ResourceVersion: source.ResourceVersion,
 					ObservedGeneration: &generation, LastAppliedRevision: &source.Revision, Conditions: conditions,
 					Resolved: map[string]any{"canonicalLocale": "he-IL", "descriptorDigest": "private-descriptor",
-						"sourceDigest": "private-source", "validatedFieldPaths": []any{"spec.options{color}.title", "spec.title"}},
+						"sourceDigest": "private-source", "validatedFieldPaths": []any{"spec.options{color}.inline.title", "spec.title"}},
 				})
 				require.NoError(t, err)
 				status := result.Object["status"].(map[string]any)

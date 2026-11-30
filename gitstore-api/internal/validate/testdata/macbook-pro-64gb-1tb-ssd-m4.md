@@ -14,12 +14,27 @@ spec:
     name: personal-computers
   tags: [laptop, apple]
   options:
-  - name: color
-    values: [silver, space-black]
-  - name: ram
-    values: [64GB, 128GB]
-  - name: storage
-    values: [1TB, 2TB]
+  - key: color
+    inline:
+      title: Color
+      dataType: Choice
+      values:
+      - {key: silver, title: Silver}
+      - {key: space-black, title: Space Black}
+  - key: ram
+    inline:
+      title: RAM
+      dataType: Choice
+      values:
+      - {key: ram-64, title: 64GB}
+      - {key: ram-128, title: 128GB}
+  - key: storage
+    inline:
+      title: Storage
+      dataType: Choice
+      values:
+      - {key: ssd-1tb, title: 1TB}
+      - {key: ssd-2tb, title: 2TB}
   media:
   - fileRef:
       kind: File

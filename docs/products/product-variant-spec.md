@@ -33,7 +33,47 @@ A ProductVariant resource is a Markdown file with YAML frontmatter pushed to a G
 
 ## Lifecycle
 
-GitStore identifies a variant by `apiVersion`, `kind`, resolved namespace, and `metadata.name`; the file path is provenance only. Moving a variant file preserves `metadata.uid`. Changing `spec` or the Markdown body increments `metadata.generation` and `metadata.resourceVersion`. Path-only moves and label/annotation-only edits preserve `generation` and increment `resourceVersion`. Deleting the file removes the variant from GraphQL reads after post-receive admission; adding the same identity again later creates a new UID.
+GitStore identifies a variant by `apiVersion`, `kind`, resolved namespace, and
+`metadata.name`; the file path is provenance only. Moving a variant file
+preserves `metadata.uid`. Changing `spec` or the Markdown body increments
+`metadata.generation` and `metadata.resourceVersion`. Path-only moves and
+label/annotation-only edits preserve `generation` and increment
+`resourceVersion`.
+
+Removing the file requests foreground termination. The variant, its claims and
+finalizers remain until guarded finalization; an accepted Git removal does not
+mean finalization completed. Ordinary writes cannot edit a terminating variant
+or clear its deletion marker. Protected controller status writes remain
+separate from authored updates. Recreating the same identity requires completed
+finalization and receives a new UID.
+
+Protected status responses must match the requested namespace, name and UID,
+preserve authored spec, body, generation, source revision, repository and
+ownership, and either retain the version and status unchanged or advance the
+resource version exactly once. A missing or
+incoherent result returns retryable `PRODUCT_VARIANT_STATUS_UNAVAILABLE`, not
+success. A status write already accepted by storage is not rolled back; read
+the current version before retrying. Matching current pricing evidence is
+reused without recompilation.
+
+The controller distinguishes a missing Product from an unavailable or
+unauthorized lookup. Missing Products produce `ProductResolved=False` and
+leave option checks unknown; lookup failures retain retry work instead of
+publishing absence. Lifecycle proposals include only controller-owned
+conditions and the observed Product ID/version, preserve immutable bindings,
+and do not depend transitively on the Product's own readiness. Pricing is
+checked before lifecycle reads, which do not request monetary amounts.
+Guarded status publication on existing bindings is supported; this controller
+path does not implement first attachment or enable native lifecycle storage.
+
+ScyllaDB Namespace removal, including unversioned deletion, also blocks on
+positively discovered native variants, even without a Repository link.
+Malformed child identity prevents removal; this check does not need to parse
+pricing or Markdown body. It does not by itself certify complete retained-data
+coverage or enable native lifecycle operations.
+Native projection verification retains incomplete or incompatible resource
+envelopes, unknown retirement state and revoked live-source proof for retry,
+even when discovery keys already match. It does not rewrite accepted authority.
 
 ---
 
@@ -44,12 +84,61 @@ All spec fields are individually optional unless noted otherwise. Constraints ap
 | Field                  | Type   | Constraint                                                                                          |
 |------------------------|--------|-----------------------------------------------------------------------------------------------------|
 | `spec.title`           | string | Max 200 characters                                                                                  |
-| `spec.sku`             | string | Unique per namespace; duplicate SKU admissions are skipped and leave the existing variant unchanged |
+| `spec.sku`             | string/null | Omitted, null or empty means unassigned; non-empty values are exact, unique per namespace and immutable |
 | `spec.productRef.name` | string | Required; name of the parent `Product` resource                                                     |
 | `spec.selectedOptions` | list   | Optional; each entry must match a parent product option                                             |
 | `spec.pricing`         | object | Optional; see Pricing Fields                                                                        |
 | `spec.inventory`       | object | Optional; see Inventory Fields                                                                      |
 | `spec.media`           | list   | Optional; file references for catalog presentation                                                  |
+
+Unassigned variants have no SKU lookup entry and expose `spec.sku: null` through
+Admin GraphQL. Whitespace-only values are rejected; accepted SKU text is not
+trimmed or case-normalized. Once assigned, a SKU cannot be changed, cleared or
+omitted in a full replacement. First assignment requires guarded reservation;
+ScyllaDB currently refuses ordinary first-assignment writes until that guarded
+adapter is available.
+
+SKU conflicts are explicit admission failures, not silent skips. A required
+SKU lookup failure prevents admission acknowledgement. If Git has already
+committed the source, that commit is retained; an admission failure does not
+mean the Git write was rolled back.
+
+Pre-receive validation checks changed variants against other manifests in the
+same proposed Git tree for assigned-SKU and complete option-combination
+collisions, including unchanged sibling manifests. Completeness uses the
+proposed parent options when supplied, not an older stored parent. Reordering
+selections does not create a different combination. Absent parents, incomplete
+selections and parents without option axes do not establish combination
+uniqueness through this check.
+
+Changed assigned SKUs also receive an indexed check against stored variants
+outside the proposed manifests. A retained or terminating variant keeps its
+claim; removing its manifest does not free the SKU. Unavailable, missing or
+inconsistent lookup evidence prevents acceptance rather than implying
+availability. These checks do not reserve a claim or replace guarded
+publication. Unchanged manifests and unassigned SKUs do not require SKU lookups.
+
+Policy denials, terminating-parent targets and identity-allocation failures
+also prevent acknowledgement. Rejected updates retain the last admitted
+variant and its source provenance. After an operational failure is resolved,
+admission can retry the retained commit without another Git write.
+Follow-up projection reads must also return a complete identity matching the
+requested namespace/name. Missing or inconsistent results cannot be reported
+as success; a post-receive failure retains the accepted Git commit.
+Committed admission must also acknowledge that exact resource and commit;
+a no-op does not permit acknowledging a different commit.
+If a required retained Git tree cannot be read, delivery remains pending.
+Partial changed-file discovery cannot acknowledge successful projection;
+retry uses the original accepted receive once its objects are available.
+
+Known assigned-SKU changes and updates to an already terminating variant reject
+the committed candidate before related resources are projected. A successful
+identity lookup without a resource, UID or matching namespace/name is
+unavailable evidence, not permission to allocate a replacement identity.
+
+A confirmed missing parent Product remains a deferred dependency. A parent
+lookup outage or a missing successful lookup result is not treated as absence
+and prevents admission acknowledgement.
 
 ### Product Reference
 
@@ -65,8 +154,23 @@ Each selected option entry must contain:
 
 | Field   | Type   | Required | Constraint                               |
 |---------|--------|----------|------------------------------------------|
-| `name`  | string | yes      | Must exist on the parent product options |
-| `value` | string | yes      | One of the parent option values          |
+| `optionKey` | string | yes | Exact stable key of a parent Product option |
+| `valueKey` | string | yes | Exact stable key of an offered choice under that option |
+
+At most 32 selections are allowed, with no repeated option key. Keys are
+lowercase DNS labels of 1–63 ASCII bytes and are never inferred from titles,
+SKU or list order. Local shape checks do not require the parent to exist;
+membership is evaluated against the parent when available. Legacy `name` and
+`value` fields are rejected, including when mixed with keyed fields.
+
+Git and Admin pre-acceptance validation require Product read authority before
+loading parent content. They reject unknown option keys and unoffered choice
+keys with a `spec.selectedOptions` diagnostic. A Product created or edited in
+the same candidate supplies the offered keys, regardless of file order.
+The committed callback repeats the check before projecting resources or
+reserving a SKU; rejection preserves previously admitted state and claims
+without rolling back an accepted Git commit. A parent removed by the candidate
+is a terminating target, not a missing dependency.
 
 ### Media Fields
 
@@ -80,8 +184,8 @@ Each selected option entry must contain:
 
 | Field             | Type   | Required | Constraint                             |
 |-------------------|--------|----------|----------------------------------------|
-| `priceSet.name`   | string | no       | Human-readable name for this price set |
-| `priceSet.prices` | list   | no       | List of `PriceTemplate` entries        |
+| `priceSet.name`   | string | yes      | Nonblank name when a price set is supplied |
+| `priceSet.prices` | list   | no       | At most 64 `PriceTemplate` entries        |
 
 Each `PriceTemplate` supports:
 
@@ -92,12 +196,30 @@ Each `PriceTemplate` supports:
 | `amount`                                | string   | Decimal string (e.g. `"9.99"`)                            |
 | `priority`                              | integer  | Lower = higher priority                                   |
 | `strategy.type`                         | string   | One of: `Fixed`, `FixedUnitPrice`, `Percentage`, `Tiered` |
-| `validFromTime`                         | RFC 3339 | Must be before `validUntilTime` if both set               |
-| `validUntilTime`                        | RFC 3339 | Must be after `validFromTime` if both set                 |
+| `validFromTime`                         | RFC 3339 | Null/omitted means unbounded; before `validUntilTime` if both set |
+| `validUntilTime`                        | RFC 3339 | Null/omitted means unbounded; after `validFromTime` if both set |
 | `quantity.min`                          | integer  | Must be ≤ `quantity.max`                                  |
 | `quantity.max`                          | integer  | Must be ≥ `quantity.min`                                  |
 | `eligibility.operator`                  | string   | `All` or `Any`                                            |
-| `eligibility.constraints[*].expression` | string   | CEL expression — syntax validated at admission            |
+| `eligibility.constraints[*].name`       | string   | Optional documentation label; null is accepted             |
+| `eligibility.constraints[*].expression` | string   | Boolean CEL expression checked against the static pricing profile |
+
+Amounts must be YAML strings, for example `amount: "9.99"`, not numeric
+scalars. Accepted decimal text is preserved without float conversion or
+rounding. Pricing names and expressions must also be strings; Boolean
+expressions must be quoted, such as `expression: "true"`. Quantity bounds and
+priority must be integers, not fractional numbers. Omitted `quantity.min` and
+`priority` retain zero defaults; explicit null is rejected for those fields.
+Omitted or null `quantity.max` remains unbounded.
+Each price permits at most 16 constraints, each with at most 4,096 UTF-8 bytes
+of expression text. The schema provides local character/count bounds; admission
+also checks byte length and the supported static expression rules.
+
+Pricing field names are case-sensitive. Unknown fields in pricing and its
+nested price-set, template, quantity, strategy, eligibility and constraint
+objects are rejected, not silently ignored. Git and Admin validation report
+the offending field before checking expressions; for example, `Constraints`
+is not an alias for `constraints`.
 
 ### Inventory Fields (`spec.inventory`)
 
@@ -125,11 +247,17 @@ The `status` block is written by the admission controller and must not be author
 |---------------------|--------------------------------------------------|-----------------------------------------|
 | `AdmissionAccepted` | Variant stored successfully                      | Storage failure                         |
 | `ProductResolved`   | Parent product found in datastore                | Parent not yet stored (deferred)        |
-| `OptionsAccepted`   | All `selectedOptions` names match parent product | Unknown option name encountered         |
+| `OptionsAccepted`   | Selected keys match offered parent option/choice keys | Unknown option or choice key encountered |
 | `PricingAccepted`   | All CEL expressions are syntactically valid      | At least one expression failed to parse |
 | `MediaAccepted`     | All referenced files passed admission checks     | A media `fileRef` is invalid or missing |
 
 `ProductResolved=False` is expected when a product and its variants are pushed in the same commit. The admission controller stores both; a reconciler loop resolves the product reference asynchronously.
+
+Parent creation and option changes durably schedule affected variants for
+reconciliation, including variants that still await their first parent.
+Dependency discovery and pending work survive controller restarts. These
+notifications do not themselves establish ownership or readiness: current
+parent identity and status-write guards remain authoritative.
 
 ### Resolved Fields
 
@@ -176,10 +304,10 @@ spec:
   productRef:
     name: my-t-shirt
   selectedOptions:
-  - name: colour
-    value: Red
-  - name: size
-    value: M
+  - optionKey: colour
+    valueKey: red
+  - optionKey: size
+    valueKey: m
   pricing:
     priceSet:
       name: default

@@ -1176,6 +1176,25 @@ func TestGraphQLFieldAuthorizerUpdateProductStatusUsesPolicy(t *testing.T) {
 	assert.Equal(t, "product.status.write", authz.Action)
 }
 
+func TestGraphQLFieldAuthorizerUpdateProductVariantStatusUsesScopedCapability(t *testing.T) {
+	provider := testutil.NewAllowAllAuthZ()
+	mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, provider, nil), &testutil.StubStore{}, zap.NewNop())
+	field := &graphql.FieldContext{
+		Object: "Mutation", Field: graphql.CollectedField{Field: &ast.Field{Name: "updateProductVariantStatus"}},
+		Args: map[string]any{"input": model.UpdateProductVariantStatusInput{Name: "blue", Namespace: "shop", ResourceVersion: "7"}},
+	}
+	require.True(t, graphqlFieldRequiresAuthorization(field))
+	ctx := graphql.WithFieldContext(auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "controller"}), field)
+	called := false
+	_, err := mw.GraphQLFieldAuthorizer(ctx, func(context.Context) (any, error) { called = true; return "ok", nil })
+	require.NoError(t, err)
+	require.True(t, called)
+	require.Equal(t, "productVariant.status.write", provider.Action)
+	require.Equal(t, "productVariant", provider.Resource.Kind)
+	require.Equal(t, "blue", provider.Resource.Name)
+	require.Equal(t, "shop", provider.Resource.Attrs["namespace"])
+}
+
 func TestGraphQLFieldAuthorizerDeleteCategoryUsesPersistedScope(t *testing.T) {
 	authz := testutil.NewAllowAllAuthZ()
 	store := &testutil.StubStore{GetCategoryTaxonomyFunc: func(_ context.Context, uid string) (*datastore.CategoryTaxonomy, error) {

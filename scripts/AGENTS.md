@@ -31,7 +31,8 @@ container wiring and configuration.
   synchronized with supported behavior. Do not describe a proposed command
   as implemented.
 - Existing `make build`, `make test`, `make lint` and `make pr-ready` include
-  the pinned `shared/scylla-cdc-go` reader patch alongside the other Go modules.
+  `shared/lifecycle` and the pinned `shared/scylla-cdc-go` reader patch alongside
+  the other Go modules. Shared modules retain standalone `GOWORK=off` CI checks.
 - Default `make test` and `make pr-ready` include local Translation authoring,
   read/watch and evidence-oracle regressions. Native deployment, capacity and
   fault acceptance remain opt-in; those unit checks do not certify them.

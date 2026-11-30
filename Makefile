@@ -9,7 +9,7 @@ CONTROLLER_MANAGER_DIR := $(ROOT)/gitstore-controller-manager
 GIT_SERVICE_DIR := $(ROOT)/gitstore-git-service
 OIDC_BRIDGE_DIR := $(ROOT)/gitstore-oidc-bridge
 SECRET_MATERIAL_DIR := $(ROOT)/shared/secretmaterial
-GO_MODULE_DIRS := $(API_DIR) $(CONTROLLER_MANAGER_DIR) $(OIDC_BRIDGE_DIR) $(SECRET_MATERIAL_DIR) $(ROOT)/shared/observability $(ROOT)/shared/scylla-cdc-go $(ROOT)/shared/translation
+GO_MODULE_DIRS := $(API_DIR) $(CONTROLLER_MANAGER_DIR) $(OIDC_BRIDGE_DIR) $(SECRET_MATERIAL_DIR) $(ROOT)/shared/observability $(ROOT)/shared/scylla-cdc-go $(ROOT)/shared/translation $(ROOT)/shared/lifecycle
 
 API_ENV_FILE ?= $(API_DIR)/.env
 CONFIG_FILE ?= ./config/config.toml
@@ -451,7 +451,7 @@ stop: ## Stop compose services; optionally pass SERVICE=<name>.
 down: ## Stop and remove compose services and networks.
 	@$(LIFECYCLE_COMPOSE) down --remove-orphans
 
-build: ## Build Rust/Go services and the shared secret-material module.
+build: ## Build Rust/Go services and shared Go modules.
 ifneq ($(strip $(CAPACITY_BUILD_RECEIPT)$(CAPACITY_BUILD_OUTPUT)$(CAPACITY_BUILD_KIND)),)
 	@python3 "$(ROOT)/scripts/capacity-build-receipt.py" build "$(TARGET)" "$(CAPACITY_BUILD_OUTPUT)" "$(CAPACITY_BUILD_RECEIPT)" "$(or $(CAPACITY_BUILD_KIND),release)"
 else
@@ -703,7 +703,7 @@ _capacity-repository-overflow:
 		MODE="$(MODE)" REPOSITORY_LIFECYCLE_OVERFLOW_RUN=1 \
 		go test -v -count=1 -timeout 0 -run '^TestRepositoryLifecycle_OverflowOnly$$' .
 
-lint: ## Run Rust and Go lint checks, including shared secret material.
+lint: ## Run Rust and Go lint checks, including shared Go modules.
 	@cd "$(GIT_SERVICE_DIR)" && cargo fmt --all -- --check
 	@cd "$(GIT_SERVICE_DIR)" && cargo clippy --all-targets --all-features -- -D warnings
 	@for dir in $(GO_MODULE_DIRS); do \

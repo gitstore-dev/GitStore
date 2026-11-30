@@ -26,9 +26,11 @@ type ResolverRoot interface {
 	Collection() CollectionResolver
 	Mutation() MutationResolver
 	Product() ProductResolver
+	ProductVariant() ProductVariantResolver
 	Query() QueryResolver
 	ServiceAccount() ServiceAccountResolver
 	Subscription() SubscriptionResolver
+	WatchEvent() WatchEventResolver
 }
 
 type DirectiveRoot struct {
@@ -114,6 +116,11 @@ type ComplexityRoot struct {
 		Namespace       func(childComplexity int) int
 		ResourceVersion func(childComplexity int) int
 		Type            func(childComplexity int) int
+	}
+
+	ChoiceValueDefinition struct {
+		Key   func(childComplexity int) int
+		Title func(childComplexity int) int
 	}
 
 	ClusterRole struct {
@@ -239,6 +246,10 @@ type ComplexityRoot struct {
 		ID func(childComplexity int) int
 	}
 
+	CompleteProductVariantDeletionPayload struct {
+		ID func(childComplexity int) int
+	}
+
 	CompleteRepositoryDeletionPayload struct {
 		ID func(childComplexity int) int
 	}
@@ -283,6 +294,10 @@ type ComplexityRoot struct {
 
 	CreateProductPayload struct {
 		Product func(childComplexity int) int
+	}
+
+	CreateProductVariantPayload struct {
+		ProductVariant func(childComplexity int) int
 	}
 
 	CreateRepositoryPayload struct {
@@ -353,6 +368,11 @@ type ComplexityRoot struct {
 	DeleteProductPayload struct {
 		Outcome func(childComplexity int) int
 		Product func(childComplexity int) int
+	}
+
+	DeleteProductVariantPayload struct {
+		Outcome        func(childComplexity int) int
+		ProductVariant func(childComplexity int) int
 	}
 
 	DeleteRepositoryPayload struct {
@@ -459,6 +479,12 @@ type ComplexityRoot struct {
 		Enabled func(childComplexity int) int
 	}
 
+	InlineChoiceDefinition struct {
+		DataType func(childComplexity int) int
+		Title    func(childComplexity int) int
+		Values   func(childComplexity int) int
+	}
+
 	InventoryDefinition struct {
 		Managed           func(childComplexity int) int
 		Policy            func(childComplexity int) int
@@ -500,6 +526,7 @@ type ComplexityRoot struct {
 		CompleteClusterRoleDeletion        func(childComplexity int, input model.CompleteClusterRoleDeletionInput) int
 		CompleteNamespaceDeletion          func(childComplexity int, input model.CompleteNamespaceDeletionInput) int
 		CompleteProductDeletion            func(childComplexity int, input model.CompleteProductDeletionInput) int
+		CompleteProductVariantDeletion     func(childComplexity int, input model.CompleteProductVariantDeletionInput) int
 		CompleteRepositoryDeletion         func(childComplexity int, input model.CompleteRepositoryDeletionInput) int
 		CompleteRoleBindingDeletion        func(childComplexity int, input model.CompleteRoleBindingDeletionInput) int
 		CompleteRoleDeletion               func(childComplexity int, input model.CompleteRoleDeletionInput) int
@@ -508,6 +535,7 @@ type ComplexityRoot struct {
 		CreateClusterRoleBinding           func(childComplexity int, input model.CreateClusterRoleBindingInput) int
 		CreateNamespace                    func(childComplexity int, input model.CreateNamespaceInput) int
 		CreateProduct                      func(childComplexity int, input model.CreateProductInput) int
+		CreateProductVariant               func(childComplexity int, input model.CreateProductVariantInput) int
 		CreateRepository                   func(childComplexity int, input model.CreateRepositoryInput) int
 		CreateRole                         func(childComplexity int, input model.CreateRoleInput) int
 		CreateRoleBinding                  func(childComplexity int, input model.CreateRoleBindingInput) int
@@ -519,6 +547,7 @@ type ComplexityRoot struct {
 		DeleteClusterRoleBinding           func(childComplexity int, input model.DeleteClusterRoleBindingInput) int
 		DeleteNamespace                    func(childComplexity int, input model.DeleteNamespaceInput) int
 		DeleteProduct                      func(childComplexity int, input model.DeleteProductInput) int
+		DeleteProductVariant               func(childComplexity int, input model.DeleteProductVariantInput) int
 		DeleteRepository                   func(childComplexity int, input model.DeleteRepositoryInput) int
 		DeleteRole                         func(childComplexity int, input model.DeleteRoleInput) int
 		DeleteRoleBinding                  func(childComplexity int, input model.DeleteRoleBindingInput) int
@@ -546,6 +575,8 @@ type ComplexityRoot struct {
 		UpdateNamespaceStatus              func(childComplexity int, input model.UpdateNamespaceStatusInput) int
 		UpdateProduct                      func(childComplexity int, input model.UpdateProductInput) int
 		UpdateProductStatus                func(childComplexity int, input model.UpdateProductStatusInput) int
+		UpdateProductVariant               func(childComplexity int, input model.UpdateProductVariantInput) int
+		UpdateProductVariantStatus         func(childComplexity int, input model.UpdateProductVariantStatusInput) int
 		UpdateRepository                   func(childComplexity int, input model.UpdateRepositoryInput) int
 		UpdateRepositoryStatus             func(childComplexity int, input model.UpdateRepositoryStatusInput) int
 		UpdateResourceStatus               func(childComplexity int, input model.UpdateResourceStatusInput) int
@@ -697,9 +728,8 @@ type ComplexityRoot struct {
 	}
 
 	ProductOptionDefinition struct {
-		Name   func(childComplexity int) int
-		Title  func(childComplexity int) int
-		Values func(childComplexity int) int
+		Inline func(childComplexity int) int
+		Key    func(childComplexity int) int
 	}
 
 	ProductSpec struct {
@@ -1104,8 +1134,8 @@ type ComplexityRoot struct {
 	}
 
 	SelectedOptionDefinition struct {
-		Name  func(childComplexity int) int
-		Value func(childComplexity int) int
+		OptionKey func(childComplexity int) int
+		ValueKey  func(childComplexity int) int
 	}
 
 	ServiceAccount struct {
@@ -1380,6 +1410,14 @@ type ComplexityRoot struct {
 
 	UpdateProductStatusPayload struct {
 		Product func(childComplexity int) int
+	}
+
+	UpdateProductVariantPayload struct {
+		ProductVariant func(childComplexity int) int
+	}
+
+	UpdateProductVariantStatusPayload struct {
+		ProductVariant func(childComplexity int) int
 	}
 
 	UpdateRepositoryPayload struct {
@@ -1738,6 +1776,20 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.CategoryWatchEvent.Type(childComplexity), true
+
+	case "ChoiceValueDefinition.key":
+		if e.ComplexityRoot.ChoiceValueDefinition.Key == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ChoiceValueDefinition.Key(childComplexity), true
+
+	case "ChoiceValueDefinition.title":
+		if e.ComplexityRoot.ChoiceValueDefinition.Title == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ChoiceValueDefinition.Title(childComplexity), true
 
 	case "ClusterRole.apiVersion":
 		if e.ComplexityRoot.ClusterRole.APIVersion == nil {
@@ -2164,6 +2216,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.CompleteProductDeletionPayload.ID(childComplexity), true
 
+	case "CompleteProductVariantDeletionPayload.id":
+		if e.ComplexityRoot.CompleteProductVariantDeletionPayload.ID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CompleteProductVariantDeletionPayload.ID(childComplexity), true
+
 	case "CompleteRepositoryDeletionPayload.id":
 		if e.ComplexityRoot.CompleteRepositoryDeletionPayload.ID == nil {
 			break
@@ -2275,6 +2334,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.CreateProductPayload.Product(childComplexity), true
+
+	case "CreateProductVariantPayload.productVariant":
+		if e.ComplexityRoot.CreateProductVariantPayload.ProductVariant == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CreateProductVariantPayload.ProductVariant(childComplexity), true
 
 	case "CreateRepositoryPayload.repository":
 		if e.ComplexityRoot.CreateRepositoryPayload.Repository == nil {
@@ -2492,6 +2558,20 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.DeleteProductPayload.Product(childComplexity), true
+
+	case "DeleteProductVariantPayload.outcome":
+		if e.ComplexityRoot.DeleteProductVariantPayload.Outcome == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeleteProductVariantPayload.Outcome(childComplexity), true
+
+	case "DeleteProductVariantPayload.productVariant":
+		if e.ComplexityRoot.DeleteProductVariantPayload.ProductVariant == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeleteProductVariantPayload.ProductVariant(childComplexity), true
 
 	case "DeleteRepositoryPayload.outcome":
 		if e.ComplexityRoot.DeleteRepositoryPayload.Outcome == nil {
@@ -2822,6 +2902,27 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.HookToggle.Enabled(childComplexity), true
 
+	case "InlineChoiceDefinition.dataType":
+		if e.ComplexityRoot.InlineChoiceDefinition.DataType == nil {
+			break
+		}
+
+		return e.ComplexityRoot.InlineChoiceDefinition.DataType(childComplexity), true
+
+	case "InlineChoiceDefinition.title":
+		if e.ComplexityRoot.InlineChoiceDefinition.Title == nil {
+			break
+		}
+
+		return e.ComplexityRoot.InlineChoiceDefinition.Title(childComplexity), true
+
+	case "InlineChoiceDefinition.values":
+		if e.ComplexityRoot.InlineChoiceDefinition.Values == nil {
+			break
+		}
+
+		return e.ComplexityRoot.InlineChoiceDefinition.Values(childComplexity), true
+
 	case "InventoryDefinition.managed":
 		if e.ComplexityRoot.InventoryDefinition.Managed == nil {
 			break
@@ -2990,6 +3091,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.Mutation.CompleteProductDeletion(childComplexity, args["input"].(model.CompleteProductDeletionInput)), true
 
+	case "Mutation.completeProductVariantDeletion":
+		if e.ComplexityRoot.Mutation.CompleteProductVariantDeletion == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_completeProductVariantDeletion_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.CompleteProductVariantDeletion(childComplexity, args["input"].(model.CompleteProductVariantDeletionInput)), true
+
 	case "Mutation.completeRepositoryDeletion":
 		if e.ComplexityRoot.Mutation.CompleteRepositoryDeletion == nil {
 			break
@@ -3085,6 +3198,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.CreateProduct(childComplexity, args["input"].(model.CreateProductInput)), true
+
+	case "Mutation.createProductVariant":
+		if e.ComplexityRoot.Mutation.CreateProductVariant == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_createProductVariant_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.CreateProductVariant(childComplexity, args["input"].(model.CreateProductVariantInput)), true
 
 	case "Mutation.createRepository":
 		if e.ComplexityRoot.Mutation.CreateRepository == nil {
@@ -3217,6 +3342,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.DeleteProduct(childComplexity, args["input"].(model.DeleteProductInput)), true
+
+	case "Mutation.deleteProductVariant":
+		if e.ComplexityRoot.Mutation.DeleteProductVariant == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_deleteProductVariant_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.DeleteProductVariant(childComplexity, args["input"].(model.DeleteProductVariantInput)), true
 
 	case "Mutation.deleteRepository":
 		if e.ComplexityRoot.Mutation.DeleteRepository == nil {
@@ -3536,6 +3673,30 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.UpdateProductStatus(childComplexity, args["input"].(model.UpdateProductStatusInput)), true
+
+	case "Mutation.updateProductVariant":
+		if e.ComplexityRoot.Mutation.UpdateProductVariant == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_updateProductVariant_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.UpdateProductVariant(childComplexity, args["input"].(model.UpdateProductVariantInput)), true
+
+	case "Mutation.updateProductVariantStatus":
+		if e.ComplexityRoot.Mutation.UpdateProductVariantStatus == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_updateProductVariantStatus_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.UpdateProductVariantStatus(childComplexity, args["input"].(model.UpdateProductVariantStatusInput)), true
 
 	case "Mutation.updateRepository":
 		if e.ComplexityRoot.Mutation.UpdateRepository == nil {
@@ -4193,26 +4354,19 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.ProductLifecycleSpec.State(childComplexity), true
 
-	case "ProductOptionDefinition.name":
-		if e.ComplexityRoot.ProductOptionDefinition.Name == nil {
+	case "ProductOptionDefinition.inline":
+		if e.ComplexityRoot.ProductOptionDefinition.Inline == nil {
 			break
 		}
 
-		return e.ComplexityRoot.ProductOptionDefinition.Name(childComplexity), true
+		return e.ComplexityRoot.ProductOptionDefinition.Inline(childComplexity), true
 
-	case "ProductOptionDefinition.title":
-		if e.ComplexityRoot.ProductOptionDefinition.Title == nil {
+	case "ProductOptionDefinition.key":
+		if e.ComplexityRoot.ProductOptionDefinition.Key == nil {
 			break
 		}
 
-		return e.ComplexityRoot.ProductOptionDefinition.Title(childComplexity), true
-
-	case "ProductOptionDefinition.values":
-		if e.ComplexityRoot.ProductOptionDefinition.Values == nil {
-			break
-		}
-
-		return e.ComplexityRoot.ProductOptionDefinition.Values(childComplexity), true
+		return e.ComplexityRoot.ProductOptionDefinition.Key(childComplexity), true
 
 	case "ProductSpec.categoryRef":
 		if e.ComplexityRoot.ProductSpec.CategoryRef == nil {
@@ -5952,19 +6106,19 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.SecretRef.Namespace(childComplexity), true
 
-	case "SelectedOptionDefinition.name":
-		if e.ComplexityRoot.SelectedOptionDefinition.Name == nil {
+	case "SelectedOptionDefinition.optionKey":
+		if e.ComplexityRoot.SelectedOptionDefinition.OptionKey == nil {
 			break
 		}
 
-		return e.ComplexityRoot.SelectedOptionDefinition.Name(childComplexity), true
+		return e.ComplexityRoot.SelectedOptionDefinition.OptionKey(childComplexity), true
 
-	case "SelectedOptionDefinition.value":
-		if e.ComplexityRoot.SelectedOptionDefinition.Value == nil {
+	case "SelectedOptionDefinition.valueKey":
+		if e.ComplexityRoot.SelectedOptionDefinition.ValueKey == nil {
 			break
 		}
 
-		return e.ComplexityRoot.SelectedOptionDefinition.Value(childComplexity), true
+		return e.ComplexityRoot.SelectedOptionDefinition.ValueKey(childComplexity), true
 
 	case "ServiceAccount.apiVersion":
 		if e.ComplexityRoot.ServiceAccount.APIVersion == nil {
@@ -7067,6 +7221,20 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.UpdateProductStatusPayload.Product(childComplexity), true
 
+	case "UpdateProductVariantPayload.productVariant":
+		if e.ComplexityRoot.UpdateProductVariantPayload.ProductVariant == nil {
+			break
+		}
+
+		return e.ComplexityRoot.UpdateProductVariantPayload.ProductVariant(childComplexity), true
+
+	case "UpdateProductVariantStatusPayload.productVariant":
+		if e.ComplexityRoot.UpdateProductVariantStatusPayload.ProductVariant == nil {
+			break
+		}
+
+		return e.ComplexityRoot.UpdateProductVariantStatusPayload.ProductVariant(childComplexity), true
+
 	case "UpdateRepositoryPayload.repository":
 		if e.ComplexityRoot.UpdateRepositoryPayload.Repository == nil {
 			break
@@ -7196,6 +7364,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputCategoryFilterInput,
 		ec.unmarshalInputCategoryNamespacePath,
 		ec.unmarshalInputCategorySpecInput,
+		ec.unmarshalInputChoiceValueDefinitionInput,
 		ec.unmarshalInputClusterRoleBindingBy,
 		ec.unmarshalInputClusterRoleBindingSpecInput,
 		ec.unmarshalInputClusterRoleBy,
@@ -7207,6 +7376,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputCompleteClusterRoleDeletionInput,
 		ec.unmarshalInputCompleteNamespaceDeletionInput,
 		ec.unmarshalInputCompleteProductDeletionInput,
+		ec.unmarshalInputCompleteProductVariantDeletionInput,
 		ec.unmarshalInputCompleteRepositoryDeletionInput,
 		ec.unmarshalInputCompleteRoleBindingDeletionInput,
 		ec.unmarshalInputCompleteRoleDeletionInput,
@@ -7216,6 +7386,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputCreateClusterRoleInput,
 		ec.unmarshalInputCreateNamespaceInput,
 		ec.unmarshalInputCreateProductInput,
+		ec.unmarshalInputCreateProductVariantInput,
 		ec.unmarshalInputCreateRepositoryInput,
 		ec.unmarshalInputCreateRoleBindingInput,
 		ec.unmarshalInputCreateRoleInput,
@@ -7227,14 +7398,18 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputDeleteClusterRoleInput,
 		ec.unmarshalInputDeleteNamespaceInput,
 		ec.unmarshalInputDeleteProductInput,
+		ec.unmarshalInputDeleteProductVariantInput,
 		ec.unmarshalInputDeleteRepositoryInput,
 		ec.unmarshalInputDeleteRoleBindingInput,
 		ec.unmarshalInputDeleteRoleInput,
 		ec.unmarshalInputDeleteServiceAccountInput,
 		ec.unmarshalInputDeleteUserInput,
+		ec.unmarshalInputEligibilityDefinitionInput,
 		ec.unmarshalInputFileBy,
 		ec.unmarshalInputFileNamespacePath,
 		ec.unmarshalInputFileReferenceInput,
+		ec.unmarshalInputInlineChoiceDefinitionInput,
+		ec.unmarshalInputInventoryDefinitionInput,
 		ec.unmarshalInputIssueServiceAccountTokenInput,
 		ec.unmarshalInputLabelSelectorInput,
 		ec.unmarshalInputLabelSelectorRequirementInput,
@@ -7245,6 +7420,10 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputNamespaceRepositoryDefaultsInput,
 		ec.unmarshalInputNamespaceSpecInput,
 		ec.unmarshalInputObjectMetaInput,
+		ec.unmarshalInputPriceRuleConstraintInput,
+		ec.unmarshalInputPriceSetInput,
+		ec.unmarshalInputPriceTemplateInput,
+		ec.unmarshalInputPricingDefinitionInput,
 		ec.unmarshalInputProductBy,
 		ec.unmarshalInputProductLifecycleSpecInput,
 		ec.unmarshalInputProductNamespacePath,
@@ -7252,8 +7431,10 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputProductSpecInput,
 		ec.unmarshalInputProductVariantBy,
 		ec.unmarshalInputProductVariantNamespacePath,
+		ec.unmarshalInputProductVariantSpecInput,
 		ec.unmarshalInputProvisionNamespaceSystemRepositoryInput,
 		ec.unmarshalInputProvisionRepositoryStorageInput,
+		ec.unmarshalInputQuantityDefinitionInput,
 		ec.unmarshalInputRBACAttributeConditionInput,
 		ec.unmarshalInputRBACConditionInput,
 		ec.unmarshalInputRBACNamespacePath,
@@ -7272,15 +7453,19 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputResolvedCategoryRefInput,
 		ec.unmarshalInputResolvedCategoryTaxonomyInput,
 		ec.unmarshalInputResolvedProductStatusInput,
+		ec.unmarshalInputResolvedProductVariantStatusInput,
 		ec.unmarshalInputResolvedTranslationInput,
+		ec.unmarshalInputResolvedVariantProductInput,
 		ec.unmarshalInputResourceOwnerInput,
 		ec.unmarshalInputRoleBindingBy,
 		ec.unmarshalInputRoleBindingSpecInput,
 		ec.unmarshalInputRoleBy,
 		ec.unmarshalInputRoleSpecInput,
 		ec.unmarshalInputRotateServiceAccountKeyInput,
+		ec.unmarshalInputSelectedOptionDefinitionInput,
 		ec.unmarshalInputServiceAccountPublicKeyInput,
 		ec.unmarshalInputSetUserEmailDeliverabilityInput,
+		ec.unmarshalInputStrategyDefinitionInput,
 		ec.unmarshalInputSubjectAccessReviewPrincipalInput,
 		ec.unmarshalInputSubjectAccessReviewResourceRefInput,
 		ec.unmarshalInputSubjectAccessReviewSpecInput,
@@ -7299,6 +7484,8 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputUpdateNamespaceStatusInput,
 		ec.unmarshalInputUpdateProductInput,
 		ec.unmarshalInputUpdateProductStatusInput,
+		ec.unmarshalInputUpdateProductVariantInput,
+		ec.unmarshalInputUpdateProductVariantStatusInput,
 		ec.unmarshalInputUpdateRepositoryInput,
 		ec.unmarshalInputUpdateRepositoryStatusInput,
 		ec.unmarshalInputUpdateResourceStatusInput,
@@ -8811,9 +8998,23 @@ input FileReferenceInput {
 }
 
 input ProductOptionDefinitionInput {
-  name: String!
-  title: String
-  values: [String!]!
+  key: String!
+  inline: InlineChoiceDefinitionInput!
+}
+
+enum ProductOptionDataType {
+  CHOICE
+}
+
+input InlineChoiceDefinitionInput {
+  title: String!
+  dataType: ProductOptionDataType!
+  values: [ChoiceValueDefinitionInput!]!
+}
+
+input ChoiceValueDefinitionInput {
+  key: String!
+  title: String!
 }
 
 input CreateProductInput {
@@ -8959,9 +9160,19 @@ type FileReference {
 }
 
 type ProductOptionDefinition {
-  name: String!
-  title: String
-  values: [String!]!
+  key: String!
+  inline: InlineChoiceDefinition!
+}
+
+type InlineChoiceDefinition {
+  title: String!
+  dataType: ProductOptionDataType!
+  values: [ChoiceValueDefinition!]!
+}
+
+type ChoiceValueDefinition {
+  key: String!
+  title: String!
 }
 
 type ResolvedProductDefinition {
@@ -9017,7 +9228,176 @@ type ProductConnection {
 `, BuiltIn: false},
 	{Name: "../../../../../shared/schemas/admin/product_variant.graphqls", Input: `# ProductVariant Entity GraphQL Types (Kubernetes-style resource envelope)
 # ProductVariant is the purchasable SKU unit; Product is the non-sellable parent.
-# All writes are via git push; query resolvers serve the fully-hydrated datastore view.
+# Authored content is persisted through Git; status is API-managed.
+
+input ProductVariantSpecInput {
+  title: String!
+  """Omission preserves an assigned SKU on update; null requests removal."""
+  sku: String
+  productRef: CatalogObjectReferenceInput!
+  inventory: InventoryDefinitionInput
+  pricing: PricingDefinitionInput
+  selectedOptions: [SelectedOptionDefinitionInput!]
+  media: [MediaDefinitionInput!]
+}
+
+input InventoryDefinitionInput {
+  managed: Boolean! = false
+  policy: InventoryPolicy
+  stockLocationRefs: [CatalogObjectReferenceInput!]
+}
+
+input PricingDefinitionInput {
+  priceSet: PriceSetInput
+}
+
+input PriceSetInput {
+  name: String!
+  prices: [PriceTemplateInput!]
+}
+
+input PriceTemplateInput {
+  name: String!
+  validFromTime: DateTime
+  validUntilTime: DateTime
+  quantity: QuantityDefinitionInput
+  currencyCode: String!
+  """Exact authored decimal text, never a floating-point value."""
+  amount: String!
+  strategy: StrategyDefinitionInput!
+  priority: Int
+  eligibility: EligibilityDefinitionInput
+}
+
+input QuantityDefinitionInput {
+  min: Int! = 0
+  max: Int
+}
+
+input StrategyDefinitionInput {
+  type: String!
+}
+
+input EligibilityDefinitionInput {
+  operator: EligibilityOperator!
+  constraints: [PriceRuleConstraintInput!]
+}
+
+input PriceRuleConstraintInput {
+  name: String
+  expression: String!
+}
+
+input SelectedOptionDefinitionInput {
+  optionKey: String!
+  valueKey: String!
+}
+
+input CreateProductVariantInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "ProductVariant"
+  metadata: ObjectMetaInput!
+  spec: ProductVariantSpecInput!
+  """Null or empty creates an empty Markdown body."""
+  body: String
+}
+
+input UpdateProductVariantInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "ProductVariant"
+  metadata: ObjectMetaInput!
+  spec: ProductVariantSpecInput!
+  """Omission preserves exact Markdown bytes; null or empty clears the body."""
+  body: String
+}
+
+extend type Mutation {
+  """Create a Variant in the namespace's implicit gitstore-system repository."""
+  createProductVariant(input: CreateProductVariantInput!): CreateProductVariantPayload!
+
+  """Update the canonical manifest at the admitted Variant's stored provenance."""
+  updateProductVariant(input: UpdateProductVariantInput!): UpdateProductVariantPayload!
+
+  """Start or observe foreground termination of the exact Variant incarnation."""
+  deleteProductVariant(input: DeleteProductVariantInput!): DeleteProductVariantPayload!
+
+  """
+  Merge controller-owned lifecycle status for an exact Variant incarnation and
+  resource version. Pricing is checked by the API even when no lifecycle fields
+  are supplied. Callers cannot attest pricing acceptance or compilation counts.
+  An unchanged valid result does not advance the resource version.
+  """
+  updateProductVariantStatus(input: UpdateProductVariantStatusInput!): UpdateProductVariantStatusPayload!
+
+  """
+  Complete foreground deletion of an exact terminating Variant incarnation.
+  Requires purge authority and a current resource version. Retained dependents,
+  foreign finalizers or unverified cleanup prevent final removal.
+  """
+  completeProductVariantDeletion(input: CompleteProductVariantDeletionInput!): CompleteProductVariantDeletionPayload!
+}
+
+input DeleteProductVariantInput {
+  """Opaque Admin ProductVariant ID; never a raw UID or source selector."""
+  id: ID!
+}
+
+type CreateProductVariantPayload {
+  productVariant: ProductVariant
+}
+
+type UpdateProductVariantPayload {
+  productVariant: ProductVariant
+}
+
+type DeleteProductVariantPayload {
+  productVariant: ProductVariant
+  outcome: ResourceDeletionOutcome!
+}
+
+input CompleteProductVariantDeletionInput {
+  """Opaque Admin ProductVariant ID identifying the exact incarnation."""
+  id: ID!
+  namespace: String!
+  name: String!
+  resourceVersion: String!
+}
+
+type CompleteProductVariantDeletionPayload {
+  id: ID!
+}
+
+input UpdateProductVariantStatusInput {
+  name: String!
+  namespace: String!
+  """Opaque Admin ProductVariant ID identifying the exact incarnation."""
+  id: ID!
+  resourceVersion: String!
+  observedGeneration: Int
+  lastAppliedRevision: String
+  """Only ProductResolved, OptionsAccepted and Ready are caller-owned."""
+  conditions: [ConditionInput!]
+  """
+  Omitted or null preserves resolution. Within a supplied object, a null product
+  clears lifecycle-owned resolution without removing unrelated summaries.
+  """
+  resolved: ResolvedProductVariantStatusInput
+}
+
+input ResolvedProductVariantStatusInput {
+  product: ResolvedVariantProductInput
+}
+
+input ResolvedVariantProductInput {
+  name: String!
+  """Opaque Admin Product ID, not a raw internal UID."""
+  uid: ID!
+  resourceVersion: String!
+}
+
+type UpdateProductVariantStatusPayload {
+  productVariant: ProductVariant
+}
 
 extend type Query {
   """
@@ -9109,9 +9489,10 @@ type ProductVariantSpec {
   title: String!
 
   """
-  Stock-keeping unit: globally unique identifier for the variant within the namespace.
+  Optional exact namespace-scoped stock-keeping unit. Unassigned values expose
+  null; a non-empty assignment is unique and immutable.
   """
-  sku: String!
+  sku: String
 
   """
   Reference to the parent Product this variant belongs to.
@@ -9194,7 +9575,8 @@ type PriceSet {
   name: String!
 
   """
-  Ordered list of price templates. Evaluation order is determined by priority.
+  Authored list of price templates. Priority is retained as data; runtime pricing
+  evaluation is not provided.
   """
   prices: [PriceTemplate!]!
 }
@@ -9304,8 +9686,8 @@ enum EligibilityOperator {
 }
 
 """
-A single eligibility constraint expressed as a CEL expression.
-Syntax is validated at admission; runtime evaluation is performed by the pricing engine.
+A single Boolean CEL constraint checked against the supported static profile
+at admission. This does not evaluate pricing applicability.
 """
 type PriceRuleConstraint {
   """
@@ -9314,8 +9696,8 @@ type PriceRuleConstraint {
   name: String
 
   """
-  CEL expression evaluated against runtime cart context.
-  Must be syntactically valid CEL; validated at admission.
+  Boolean CEL expression checked statically at admission.
+  Only the supported region.code path is available; cart/customer context is not.
   """
   expression: String!
 }
@@ -9325,14 +9707,14 @@ A resolved name/value pair representing one product option selection.
 """
 type SelectedOptionDefinition {
   """
-  Option name, must match a name declared on the parent Product's options list.
+  Exact stable key of an option declared on the parent Product.
   """
-  name: String!
+  optionKey: String!
 
   """
-  Selected value for the named option.
+  Exact stable key of an offered choice under that option.
   """
-  value: String!
+  valueKey: String!
 }
 
 """
@@ -9370,7 +9752,7 @@ type ResolvedProductVariantDefinition {
   product: ResolvedProductRef
 
   """
-  Stable fingerprint of the selectedOptions combination (sorted name:value pairs).
+  Stable fingerprint of the canonical option-key and value-key pairs.
   """
   selectedOptionsHash: String
 
@@ -11530,6 +11912,16 @@ func (ec *executionContext) childFields_CategoryWatchEvent(ctx context.Context, 
 	return nil, fmt.Errorf("no field named %q was found under type CategoryWatchEvent", field.Name)
 }
 
+func (ec *executionContext) childFields_ChoiceValueDefinition(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "key":
+		return ec.fieldContext_ChoiceValueDefinition_key(ctx, field)
+	case "title":
+		return ec.fieldContext_ChoiceValueDefinition_title(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type ChoiceValueDefinition", field.Name)
+}
+
 func (ec *executionContext) childFields_ClusterRole(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "id":
@@ -11776,6 +12168,14 @@ func (ec *executionContext) childFields_CompleteProductDeletionPayload(ctx conte
 	return nil, fmt.Errorf("no field named %q was found under type CompleteProductDeletionPayload", field.Name)
 }
 
+func (ec *executionContext) childFields_CompleteProductVariantDeletionPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "id":
+		return ec.fieldContext_CompleteProductVariantDeletionPayload_id(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type CompleteProductVariantDeletionPayload", field.Name)
+}
+
 func (ec *executionContext) childFields_CompleteRepositoryDeletionPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "id":
@@ -11866,6 +12266,14 @@ func (ec *executionContext) childFields_CreateProductPayload(ctx context.Context
 		return ec.fieldContext_CreateProductPayload_product(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type CreateProductPayload", field.Name)
+}
+
+func (ec *executionContext) childFields_CreateProductVariantPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "productVariant":
+		return ec.fieldContext_CreateProductVariantPayload_productVariant(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type CreateProductVariantPayload", field.Name)
 }
 
 func (ec *executionContext) childFields_CreateRepositoryPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -11976,6 +12384,16 @@ func (ec *executionContext) childFields_DeleteProductPayload(ctx context.Context
 		return ec.fieldContext_DeleteProductPayload_outcome(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type DeleteProductPayload", field.Name)
+}
+
+func (ec *executionContext) childFields_DeleteProductVariantPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "productVariant":
+		return ec.fieldContext_DeleteProductVariantPayload_productVariant(ctx, field)
+	case "outcome":
+		return ec.fieldContext_DeleteProductVariantPayload_outcome(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type DeleteProductVariantPayload", field.Name)
 }
 
 func (ec *executionContext) childFields_DeleteRepositoryPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -12184,6 +12602,18 @@ func (ec *executionContext) childFields_HookToggle(ctx context.Context, field gr
 		return ec.fieldContext_HookToggle_enabled(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type HookToggle", field.Name)
+}
+
+func (ec *executionContext) childFields_InlineChoiceDefinition(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "title":
+		return ec.fieldContext_InlineChoiceDefinition_title(ctx, field)
+	case "dataType":
+		return ec.fieldContext_InlineChoiceDefinition_dataType(ctx, field)
+	case "values":
+		return ec.fieldContext_InlineChoiceDefinition_values(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type InlineChoiceDefinition", field.Name)
 }
 
 func (ec *executionContext) childFields_InventoryDefinition(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -12536,12 +12966,10 @@ func (ec *executionContext) childFields_ProductLifecycleSpec(ctx context.Context
 
 func (ec *executionContext) childFields_ProductOptionDefinition(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
-	case "name":
-		return ec.fieldContext_ProductOptionDefinition_name(ctx, field)
-	case "title":
-		return ec.fieldContext_ProductOptionDefinition_title(ctx, field)
-	case "values":
-		return ec.fieldContext_ProductOptionDefinition_values(ctx, field)
+	case "key":
+		return ec.fieldContext_ProductOptionDefinition_key(ctx, field)
+	case "inline":
+		return ec.fieldContext_ProductOptionDefinition_inline(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type ProductOptionDefinition", field.Name)
 }
@@ -13276,10 +13704,10 @@ func (ec *executionContext) childFields_SecretRef(ctx context.Context, field gra
 
 func (ec *executionContext) childFields_SelectedOptionDefinition(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
-	case "name":
-		return ec.fieldContext_SelectedOptionDefinition_name(ctx, field)
-	case "value":
-		return ec.fieldContext_SelectedOptionDefinition_value(ctx, field)
+	case "optionKey":
+		return ec.fieldContext_SelectedOptionDefinition_optionKey(ctx, field)
+	case "valueKey":
+		return ec.fieldContext_SelectedOptionDefinition_valueKey(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type SelectedOptionDefinition", field.Name)
 }
@@ -13798,6 +14226,22 @@ func (ec *executionContext) childFields_UpdateProductStatusPayload(ctx context.C
 		return ec.fieldContext_UpdateProductStatusPayload_product(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type UpdateProductStatusPayload", field.Name)
+}
+
+func (ec *executionContext) childFields_UpdateProductVariantPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "productVariant":
+		return ec.fieldContext_UpdateProductVariantPayload_productVariant(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type UpdateProductVariantPayload", field.Name)
+}
+
+func (ec *executionContext) childFields_UpdateProductVariantStatusPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "productVariant":
+		return ec.fieldContext_UpdateProductVariantStatusPayload_productVariant(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type UpdateProductVariantStatusPayload", field.Name)
 }
 
 func (ec *executionContext) childFields_UpdateRepositoryPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {

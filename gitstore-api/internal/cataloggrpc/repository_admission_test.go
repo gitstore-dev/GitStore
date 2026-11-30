@@ -520,6 +520,8 @@ clusterRoles:
       - resources: [product, categoryTaxonomy, collection, productVariant]
         verbs: [update, transfer]
         when: [owner]
+      - resources: [product]
+        verbs: [read]
 clusterRoleBindings:
   - roleRef: {kind: ClusterRole, name: owner}
     subjects: [{kind: User, name: alice}]

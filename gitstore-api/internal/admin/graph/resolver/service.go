@@ -303,20 +303,8 @@ func (s *Service) DeleteProductManifest(ctx context.Context, uid, caller string)
 		productDeletionOutcomes.Add(context.Background(), 1, metric.WithAttributes(attribute.String("outcome", "ALREADY_TERMINATING")))
 		return product, false, nil
 	}
-	owners, ok := s.store.(datastore.OwnerReferenceStore)
-	if !ok {
+	if _, ok := s.store.(datastore.OwnerReferenceStore); !ok {
 		return nil, false, gqlerror.Errorf("Product deletion is unavailable while owner-reference indexing is disabled")
-	}
-	blocked, err := owners.HasBlockingOwnerDependents(ctx, datastore.OwnerReferenceScope{
-		Namespace: product.Namespace, RepositoryID: product.RepositoryID,
-	}, product.UID)
-	if err != nil {
-		return nil, false, gqlerror.Errorf("check Product deletion blockers: %v", err)
-	}
-	if blocked {
-		productDeletionOutcomes.Add(context.Background(), 1, metric.WithAttributes(attribute.String("outcome", "BLOCKED")))
-		s.logger.Info("product deletion blocked", zap.String("namespace", product.Namespace), zap.String("name", product.Name), zap.String("actor", caller))
-		return product, false, gqlerror.Errorf("Product %q still has blocking ProductVariants", product.Name)
 	}
 	if s.gitWriter == nil || s.committedAdmitter == nil {
 		return nil, false, gqlerror.Errorf("Product admission runtime is unavailable")
@@ -394,7 +382,21 @@ func productManifestSpec(spec *model.ProductSpecInput) map[string]any {
 	options := make([]any, 0, len(spec.Options))
 	for _, item := range spec.Options {
 		if item != nil {
-			options = append(options, map[string]any{"name": item.Name, "title": item.Title, "values": item.Values})
+			var inline any
+			if item.Inline != nil {
+				values := make([]any, 0, len(item.Inline.Values))
+				for _, value := range item.Inline.Values {
+					if value != nil {
+						values = append(values, map[string]any{"key": value.Key, "title": value.Title})
+					}
+				}
+				dataType := string(item.Inline.DataType)
+				if item.Inline.DataType == model.ProductOptionDataTypeChoice {
+					dataType = string(catalog.ProductOptionDataTypeChoice)
+				}
+				inline = map[string]any{"title": item.Inline.Title, "dataType": dataType, "values": values}
+			}
+			options = append(options, map[string]any{"key": item.Key, "inline": inline})
 		}
 	}
 	result["options"] = options
@@ -2068,6 +2070,18 @@ func (s *Service) GetProductVariantByName(ctx context.Context, namespace, name s
 // GetProductVariantsByProductRef returns all ProductVariants for a given product name in a namespace.
 func (s *Service) GetProductVariantsByProductRef(ctx context.Context, namespace, productRefName string) ([]*datastore.ProductVariant, error) {
 	return s.store.ListProductVariantsByProductRef(ctx, namespace, productRefName)
+}
+
+func (s *Service) GetProductVariantsByProductUID(ctx context.Context, namespace, productUID string, params datastore.PageParams) (*datastore.ProductVariantPage, error) {
+	params, err := params.BoundedProductVariantPage()
+	if err != nil {
+		return nil, err
+	}
+	store, ok := s.store.(datastore.ProductVariantPageStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: backend does not support ProductVariant pages", datastore.ErrProjectionNotReady)
+	}
+	return store.ListProductVariantsByProductUID(ctx, namespace, productUID, params)
 }
 
 // Helper functions

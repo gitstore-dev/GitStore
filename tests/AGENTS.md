@@ -31,6 +31,11 @@
 - Never target an operator deployment. Create and remove only test-owned
   resources, keys, records and checkpoints; preserve unrelated identities,
   repositories, containers and volumes.
+- Native Scylla tests that require exact global work-shard contents or corrupt
+  pending authority use `newIsolatedTestStores`, not the shared suite keyspace.
+  Other shared shards may contain unrelated retained fixtures. Use the existing
+  server-timestamped raw sessions for fault writes after LWTs, and verify injected
+  authority changes are visible before interpreting publication/recovery results.
 - Report skipped deployed scenarios and fault types explicitly. A simulated
   lost response, local allow-all provider or in-process API does not prove a
   physical network outage, deployed RBAC, process replacement or sustained

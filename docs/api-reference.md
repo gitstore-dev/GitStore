@@ -269,6 +269,7 @@ mutation Logout {
 | `updateCategoryStatus(input: UpdateCategoryStatusInput!)`     | Controller-only partial-merge write to a CategoryTaxonomy's `.status` sub-resource                                                                                                   |
 | `updateNamespaceStatus(input: UpdateNamespaceStatusInput!)`   | Controller-only partial-merge write to a Namespace's `.status` sub-resource                                                                                                          |
 | `updateProductStatus(input: UpdateProductStatusInput!)`       | Controller-only partial-merge write to a Product's `.status` sub-resource, including `resolved.category` (`{name, uid}`) and its declarative `CategoryTaxonomy` owner-reference sync |
+| `updateProductVariantStatus(input: UpdateProductVariantStatusInput!)` | Guarded Variant status and API-owned pricing revalidation; available with the in-memory backend |
 | `updateRepositoryStatus(input: UpdateRepositoryStatusInput!)` | Controller-only partial-merge write to a Repository's `.status` sub-resource                                                                                                         |
 | `updateResourceStatus(input: UpdateResourceStatusInput!)`     | Generic status write for registered supported kinds; not a dynamic custom-resource runtime |
 
@@ -588,6 +589,123 @@ query ListProducts {
 ```
 
 ### productVariant
+
+Authored pricing supports at most 64 templates per price set, each with a unique
+nonblank name. Amounts are exact decimal strings: optional sign, required digits
+and an optional fractional part, with at most 36 ASCII bytes, 34 total digits and
+8 fractional digits. Exponents, whitespace, NaN and infinity are rejected.
+Authored text is preserved; Decimal output may use its canonical exact form.
+
+Currencies must be three uppercase ASCII letters from the bundled currency
+catalog; `XXX` and `XTS` are excluded. Supplied validity endpoints must be valid
+timestamps and strictly increasing. Quantity bounds must be nonnegative, with
+`max >= min` when present. These are structural checks, not price applicability,
+coverage, strategy mathematics or quote evaluation.
+
+Git pre-receive and shared Admin manifest preflight also type-check changed
+Variants' pricing conditions. The supported context is `region.code`, with
+Boolean/string literals, `!`, `&&`, `||` and string equality/inequality; expressions
+must produce Boolean results within bounded static cost. Customer/segment
+symbols and arbitrary functions are rejected. Each candidate allows at most
+64 changed Variants and 1,024 prices in total. Compiler unavailability or
+capacity exhaustion is an operational failure, not an authored-field rejection.
+This preflight does not certify stored readiness or evaluate a price.
+
+Committed admission rechecks authorized changed Variants as one bounded
+candidate, then records API-owned evidence and actual checked-expression counts
+with each stored source. Evidence binds the Variant identity, exact pricing
+content and validation profile; publication does not compile a second time.
+Failed writes remain retryable. Absent pricing needs no compiler and records a
+zero checked-expression count.
+
+Malformed stored prices produce an attributable GraphQL error when `spec` is
+requested; they are never substituted with zero or a default currency/strategy.
+Metadata/status-only node, lookup, list and relationship reads remain available.
+Typed watch events follow the same lazy `spec` behavior. Generic watches validate
+the complete Variant spec when their JSON `object` field is selected; an invalid
+price makes that field null with an error, not the event metadata. Reading a
+stored price does not compile or evaluate its conditions.
+
+Current status reads withhold positive `PricingAccepted`/`Ready` conditions and
+the resolved price summary unless API-owned evidence matches the Variant UID,
+exact pricing content and current validation profile. Missing or stale proof is
+reported as `PricingValidationRequired`, without changing stored status or
+compiling conditions during reads. Recorded watch status remains historical.
+
+Current parent-status reads also require bounded, authorized proof of the current
+Variant, immutable Product binding and parent/options evidence. Missing, stale,
+unavailable or unauthorized proof withholds the resolved Product, selection hash
+and positive lifecycle conditions without changing stored status. A verified
+terminating parent reports `ProductResolved=False` with `ProductTerminating`.
+This does not rewrite historical watch status or weaken blocking ownership.
+
+`updateProductVariantStatus` requires `productVariant.status.write` in the
+requested namespace, the exact opaque Variant `id`, name, namespace and current
+`resourceVersion`. A request without lifecycle changes reuses current valid
+pricing evidence or performs a fresh bounded check. Invalid stored prices
+produce a negative `PricingAccepted` condition without changing authored content,
+admission observations, unrelated conditions or summaries. Select metadata and
+status to receive that diagnosis without decoding malformed monetary fields.
+Unchanged validation results produce no new resource version or watch event.
+Candidates can be listed using only `id` and `metadata`. Pass that root `id`
+unchanged; a metadata-only mutation response acknowledges a completed check
+even when pricing is invalid. After a conflict or lost response, fetch current
+metadata before retrying with the same opaque ID. A missing metadata lookup alone
+does not certify final deletion.
+
+The controller runs one metadata-only ProductVariant list/watch independently
+of Translation activation. A bounded recurring pricing sweep and UID-bound
+checks share its durable work queue and existing worker pool. Startup preserves
+saved retry deadlines instead of restarting delayed checks. Each attempt fetches
+current metadata; operational failures remain retryable, and an absent lookup
+alone cannot complete work as retired.
+
+The in-memory backend supports pricing checks, unresolved lifecycle patches and
+guarded parent-resolution publication for an already attached Variant. Positive
+parent publication also requires `product.read` for the named Product in the
+Variant namespace and current parent resource-version evidence. Status cannot
+attach or rebind a Variant; persistence rechecks the source, parent and ownership
+proof before publishing. ScyllaDB status writes remain unavailable and return
+retryable `PRODUCT_VARIANT_STATUS_UNAVAILABLE`; there is no fallback to an
+unguarded write. Pricing-only checks do not require the Product to exist.
+Callers cannot set `PricingAccepted`, pricing evidence or compilation counts.
+
+Current parent summaries are checked against exact source identity/content,
+the bound Product, keyed assignment and ownership, and current namespace and
+repository evidence. ScyllaDB uses bounded read-only authority checks and
+rechecks for intervening changes before returning a positive proof. Missing,
+stale, retired or unverified evidence withholds positive parent/option summaries;
+it does not change persisted status or enable an unguarded status write.
+
+ScyllaDB Product status updates respect existing native attachment reservations;
+pending attachment work prevents a conflicting status update. Owner-reference
+membership changes and unsupported Product content/deletion transitions fail
+closed for Products using native attachment coordination.
+
+Git removal starts visible foreground Variant termination rather than immediately
+freeing its identity or SKU. Re-authoring a terminating Variant is rejected,
+including an identical manifest. After final removal, recreation gets a new UID.
+An unresolved Product does not certify option compatibility, even for an empty
+selection.
+
+`completeProductVariantDeletion` requires `productVariant.purge`, the exact
+opaque Variant `id`, namespace, name and current `resourceVersion`. The in-memory
+backend removes only an already terminating incarnation after guarded dependent
+and finalizer checks; foreign finalizers remain protected. Stale or mismatched
+identities do not remove another incarnation. Unsupported guarded storage returns
+retryable `PRODUCT_VARIANT_LIFECYCLE_UNAVAILABLE` without an ordinary-write
+fallback. Native lifecycle storage and automatic Variant cleanup orchestration
+remain incomplete. The controller routes a freshly observed terminating UID to
+guarded completion instead of pricing validation. An exact-ID completion
+response completes that work. Conflicts, protected finalizers, missing capability
+and failed requests retain durable retries. Like other resource controllers, a
+fresh lookup returning explicit absence completes observer work without an
+additional retirement query; missing or malformed response fields and lookup
+errors still retry. Observer acknowledgement does not release claims, remove
+foreign finalizers or certify storage cleanup.
+Guarded memdb Variant cleanup can proceed when its retained Repository is
+terminating; ordinary writes remain refused. Missing or mismatched parent
+incarnations and unresolved cleanup still fail closed.
 
 ```graphql
 query GetProductVariant {
@@ -1237,8 +1355,10 @@ mutation CreateProduct {
 
 `deleteProduct(input: { id })` requires the opaque Product node ID and returns
 the current Product plus a termination outcome. Blocking ProductVariant
-references prevent termination; controller-only `completeProductDeletion`
-finishes removal. See the [Product contract](products/product-spec.md#mutation-admission)
+references prevent final removal, not visible termination. Pending guarded
+operations can still delay the transition. Controller-only
+`completeProductDeletion` rechecks blockers before finishing removal.
+See the [Product contract](products/product-spec.md#mutation-admission)
 for admission errors, retry semantics and lifecycle guards, and
 [Category mutations](#createcategory) for the equivalent category write path.
 

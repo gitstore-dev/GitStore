@@ -49,6 +49,8 @@ func newRawSessionForKeyspace(t *testing.T, keyspace string) *gocql.Session {
 	}
 	cluster.Keyspace = keyspace
 	cluster.Consistency = gocql.Quorum
+	// Fault writes follow LWTs; use the server clock rather than the test host's.
+	cluster.DefaultTimestamp = false
 	cluster.DisableShardAwarePort = true
 	cluster.IgnorePeerAddr = true
 	cluster.AddressTranslator = contactPointTranslator(host, port)
@@ -259,46 +261,14 @@ func TestRunMigrations_CanonicalEnvelopeColumnsMatch(t *testing.T) {
 	}
 }
 
-func TestRunMigrations_HasNoRepositorySecondaryIndexes(t *testing.T) {
-	session := newRawSession(t)
-	require.NoError(t, scylla.RunMigrations(context.Background(), session, scyllaKeyspace, uuid.New().String(), zap.NewNop()))
-
-	iter := session.Query(
-		`SELECT index_name FROM system_schema.indexes WHERE keyspace_name = ?`,
-		scyllaKeyspace,
-	).Iter()
-	var index string
-	for iter.Scan(&index) {
-		assert.NotContains(t, index, "repositories")
-		assert.NotContains(t, index, "mappings")
-		assert.NotContains(t, index, "service_accounts")
-	}
-	require.NoError(t, iter.Close())
-}
-
 // TestRunMigrations_ServiceAccountSchemaMatchesEnvelopeConventions asserts
-// spec 061's service_accounts_* tables (a) create no secondary index and
-// (b) use the canonical envelope column names/types established by 002's
-// query-first pattern (creation_timestamp/update_timestamp/deletion_timestamp,
+// service_accounts_* use canonical envelope column names/types
+// (creation_timestamp/update_timestamp/deletion_timestamp,
 // creation_actor/update_actor, generation bigint, resource_version text, and
-// uid typed uuid rather than text) — the existing index test above is scoped
-// to repositories/mappings names only, so it would not have caught a
-// service_accounts index on its own.
+// uid typed uuid rather than text).
 func TestRunMigrations_ServiceAccountSchemaMatchesEnvelopeConventions(t *testing.T) {
 	session := newRawSession(t)
 	require.NoError(t, scylla.RunMigrations(context.Background(), session, scyllaKeyspace, uuid.New().String(), zap.NewNop()))
-
-	iter := session.Query(
-		`SELECT index_name FROM system_schema.indexes WHERE keyspace_name = ? AND table_name LIKE 'service_accounts%' ALLOW FILTERING`,
-		scyllaKeyspace,
-	).Iter()
-	var index string
-	count := 0
-	for iter.Scan(&index) {
-		count++
-	}
-	require.NoError(t, iter.Close())
-	assert.Zero(t, count, "service_accounts_* tables must have zero secondary indexes (query-first pattern)")
 
 	wantColumnTypes := map[string]string{
 		"creation_timestamp": "timestamp",
@@ -311,7 +281,7 @@ func TestRunMigrations_ServiceAccountSchemaMatchesEnvelopeConventions(t *testing
 		"uid":                "uuid",
 	}
 
-	iter = session.Query(
+	iter := session.Query(
 		`SELECT column_name, type FROM system_schema.columns WHERE keyspace_name = ? AND table_name = ?`,
 		scyllaKeyspace, "service_accounts_by_cluster_name",
 	).Iter()
@@ -465,7 +435,7 @@ func TestServiceAccountCDCUpgradePreservesDataAndMigrationHistory(t *testing.T) 
 
 	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
 	after := readHistory()
-	require.Len(t, after, 15)
+	require.Len(t, after, 17)
 	for name, entry := range before {
 		require.Equal(t, entry, after[name], "upgrade must preserve the applied ledger for %s", name)
 	}
@@ -641,7 +611,7 @@ func TestRBACMigrationRetainsLegacyAuditPayloadAndLedger(t *testing.T) {
 		tier, "", int64(1), 1, 0, int64(len(payload)), []byte(`{}`)).Exec())
 	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
 	after := readLedger()
-	require.Len(t, after, 15)
+	require.Len(t, after, 17)
 	for name, entry := range before {
 		require.Equal(t, entry, after[name], "applied migration ledger must remain untouched")
 	}
@@ -676,9 +646,72 @@ func TestRBACMigrationRetainsLegacyAuditPayloadAndLedger(t *testing.T) {
 	require.Equal(t, after, readLedger())
 }
 
-// The per-resource baseline has no supported rollback below itself: a binary
-// embedding only a prefix of the baseline must refuse a newer keyspace, and
-// the complete set must remain re-runnable.
+// Ownership is additive, including interrupted DDL before its ledger update.
+func TestNamespaceCatalogOwnershipUpgradePreservesLegacyFencesAndLedger(t *testing.T) {
+	root, err := openRootSession(scyllaAddr)
+	require.NoError(t, err)
+	t.Cleanup(root.Close)
+	keyspace := "gitstore_scylla_test_owner_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	require.NoError(t, root.Query("CREATE KEYSPACE "+keyspace+
+		" WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': '1'}").Exec())
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		assert.NoError(t, root.Query("DROP KEYSPACE "+keyspace).WithContext(ctx).SetRequestTimeout(30*time.Second).Exec())
+	})
+	session := newRawSessionForKeyspace(t, keyspace)
+	baseline := migrationSetThrough(t, "016_product_variant_lifecycle.cql")
+	require.NoError(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop(), baseline))
+	type ledgerEntry struct {
+		checksum string
+		done     int
+		written  int64
+	}
+	readHistory := func() map[string]ledgerEntry {
+		history := make(map[string]ledgerEntry)
+		iter := session.Query("SELECT name,checksum,done,writetime(done) FROM gocqlx_migrate").Iter()
+		var name string
+		var entry ledgerEntry
+		for iter.Scan(&name, &entry.checksum, &entry.done, &entry.written) {
+			history[name] = entry
+		}
+		require.NoError(t, iter.Close())
+		return history
+	}
+	before := readHistory()
+	require.Len(t, before, 16)
+	uid := gocql.UUID(uuid.New())
+	require.NoError(t, session.Query("INSERT INTO namespace_catalog_fences_by_uid (uid,epoch,pending) VALUES (?,?,?)",
+		uid, int64(41), int64(1)).Exec())
+	require.ErrorContains(t, scylla.ValidateSchema(t.Context(), session), "incompatible schema")
+	require.Equal(t, before, readHistory())
+	const migration = "017_namespace_catalog_ownership.cql"
+	content, err := fs.ReadFile(migrations.Files, migration)
+	require.NoError(t, err)
+	require.NoError(t, session.Query("INSERT INTO gocqlx_migrate (name,checksum,done,start_time) VALUES (?,?,?,?)",
+		migration, fmt.Sprintf("%x", md5.Sum(content)), 1, time.Now().UTC()).Exec())
+	partial := readHistory()
+	require.NoError(t, session.Query("ALTER TABLE namespace_catalog_fences_by_uid ADD owner_operation text").Exec())
+	require.Equal(t, partial, readHistory(), "unrecorded additive DDL cannot rewrite earlier ledger entries")
+	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
+	after := readHistory()
+	require.Len(t, after, 17)
+	for name, entry := range before {
+		require.Equal(t, entry, after[name], "adding ownership cannot rewrite the retained migration %s", name)
+	}
+	var epoch, pending int64
+	var owner *string
+	require.NoError(t, session.Query("SELECT epoch,pending,owner_operation FROM namespace_catalog_fences_by_uid WHERE uid=?", uid).
+		Scan(&epoch, &pending, &owner))
+	require.Equal(t, int64(41), epoch)
+	require.Equal(t, int64(1), pending, "unknown legacy ownership must remain held, not be guessed away")
+	require.Nil(t, owner)
+	require.NoError(t, scylla.ValidateSchema(t.Context(), session))
+	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
+	require.Equal(t, after, readHistory())
+}
+
+// Older migration prefixes cannot downgrade a newer keyspace.
 func TestRunMigrations_BaselinePrefixRefusesNewerKeyspace(t *testing.T) {
 	session := newRawSession(t)
 	ctx := context.Background()

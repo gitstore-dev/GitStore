@@ -85,6 +85,7 @@ pub const PRODUCTVARIANT_DELETE: &str = "productVariant.delete";
 pub const PRODUCTVARIANT_LIST: &str = "productVariant.list";
 pub const PRODUCTVARIANT_MANAGEMENT_LIST: &str = "productVariant.management.list";
 pub const PRODUCTVARIANT_MANAGEMENT_READ: &str = "productVariant.management.read";
+pub const PRODUCTVARIANT_PURGE: &str = "productVariant.purge";
 pub const PRODUCTVARIANT_READ: &str = "productVariant.read";
 pub const PRODUCTVARIANT_STATUS_WRITE: &str = "productVariant.status.write";
 pub const PRODUCTVARIANT_TRANSFER: &str = "productVariant.transfer";
@@ -221,6 +222,7 @@ pub const AUTHORIZATION_ACTIONS: &[ActionDefinition] = &[
     ActionDefinition { action: "productVariant.list", kind: "productVariant", scope: "namespace", resource: "productVariant", verb: "list", reserved: false },
     ActionDefinition { action: "productVariant.management.list", kind: "productVariant", scope: "namespace", resource: "productVariant/management", verb: "list", reserved: false },
     ActionDefinition { action: "productVariant.management.read", kind: "productVariant", scope: "namespace", resource: "productVariant/management", verb: "read", reserved: false },
+    ActionDefinition { action: "productVariant.purge", kind: "productVariant", scope: "namespace", resource: "productVariant", verb: "purge", reserved: false },
     ActionDefinition { action: "productVariant.read", kind: "productVariant", scope: "namespace", resource: "productVariant", verb: "read", reserved: false },
     ActionDefinition { action: "productVariant.status.write", kind: "productVariant", scope: "namespace", resource: "productVariant/status", verb: "write", reserved: false },
     ActionDefinition { action: "productVariant.transfer", kind: "productVariant", scope: "namespace", resource: "productVariant", verb: "transfer", reserved: false },

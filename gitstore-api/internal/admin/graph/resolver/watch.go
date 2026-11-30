@@ -169,7 +169,7 @@ func productVariantJournalEventToGraphQL(event datastore.ResourceWatchEvent) (*m
 	return &model.ProductVariantWatchEvent{
 		Type: model.WatchEventType(event.Type), Namespace: &event.Namespace, Name: event.Name,
 		ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence),
-		ProductVariant:  DatastoreVariantToGraphQL(resource),
+		ProductVariant:  datastoreVariantToGraphQL(resource, true),
 	}, nil
 }
 
@@ -191,6 +191,7 @@ func collectionJournalEventToGraphQL(event datastore.ResourceWatchEvent) (*model
 
 func catalogTargetJournalEventToGeneric(kind string, event datastore.ResourceWatchEvent) (*model.WatchEvent, error) {
 	var object any
+	var variantSpec *json.RawMessage
 	switch kind {
 	case "ProductVariant":
 		resource, err := productVariantJournalEventToGraphQL(event)
@@ -198,6 +199,10 @@ func catalogTargetJournalEventToGeneric(kind string, event datastore.ResourceWat
 			return nil, err
 		}
 		object = resource.ProductVariant
+		if resource.ProductVariant != nil {
+			raw := resource.ProductVariant.RawSpec
+			variantSpec = &raw
+		}
 	case "Collection":
 		resource, err := collectionJournalEventToGraphQL(event)
 		if err != nil {
@@ -208,6 +213,7 @@ func catalogTargetJournalEventToGeneric(kind string, event datastore.ResourceWat
 	out := &model.WatchEvent{
 		Type: model.WatchEventType(event.Type), Kind: kind, Namespace: &event.Namespace,
 		Name: event.Name, ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence),
+		RawVariantSpec: variantSpec,
 	}
 	if event.Type != datastore.ResourceWatchDeleted && event.Type != datastore.ResourceWatchBookmark {
 		raw, err := json.Marshal(object)

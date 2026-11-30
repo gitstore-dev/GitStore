@@ -112,6 +112,9 @@ func (s *Server) admitCommittedManifest(ctx context.Context, req admission.Commi
 		if req.Kind == "Translation" {
 			return s.admitCommittedTranslationDeletion(ctx, req)
 		}
+		if req.Kind == "ProductVariant" {
+			return s.admitCommittedProductVariantDeletion(ctx, req)
+		}
 
 		return s.admitCommittedProductDeletion(ctx, req)
 	}
@@ -475,6 +478,49 @@ func (s *Server) admitCommittedInfrastructureDeletion(ctx context.Context, req a
 		return nil, err
 	}
 	return &admission.CommittedManifestResult{Kind: req.Kind, Namespace: req.Namespace, Name: req.Name, CommitSHA: req.CommitSHA}, nil
+}
+
+func (s *Server) admitCommittedProductVariantDeletion(ctx context.Context, req admission.CommittedManifestRequest) (*admission.CommittedManifestResult, error) {
+	if req.ExpectedUID == "" || req.Namespace == "" || req.Name == "" {
+		return nil, datastore.ErrInvalidArgument
+	}
+	if !datastore.ProductVariantAuthoringSupported(s.store) {
+		return nil, datastore.ErrProjectionNotReady
+	}
+	if !s.isAdmissionCommitCurrent(ctx, req.RepositoryID, req.RefName, req.CommitSHA) {
+		return nil, ErrCommittedManifestSuperseded
+	}
+	source, err := s.store.GetProductVariantByName(ctx, req.Namespace, req.Name)
+	if err != nil {
+		return nil, err
+	}
+	if source == nil {
+		return nil, datastore.ErrRepairRequired
+	}
+	ref := source.GitRef
+	if ref == "" {
+		ref = "refs/heads/main"
+	}
+	if source.UID != req.ExpectedUID || source.Namespace != req.Namespace || source.Name != req.Name ||
+		source.RepositoryID != req.RepositoryID || source.SourcePath != req.Path || ref != req.RefName {
+		return nil, admission.NewError(admission.CodeConflict, "DELETION_IDENTITY_MISMATCH", "ProductVariant removal does not match its lifetime and provenance")
+	}
+	if _, err := s.git.ReadFile(ctx, req.RepositoryID, req.Path, req.CommitSHA); status.Code(err) != codes.NotFound {
+		if err != nil {
+			return nil, err
+		}
+		return nil, admission.NewError(admission.CodeFailedPrecondition, "MANIFEST_PRESENT", "deletion commit still contains the ProductVariant manifest")
+	}
+	lifecycle := s.store.(datastore.ProductVariantLifecycleStore)
+	if _, err := lifecycle.MarkProductVariantTerminating(ctx, source.UID, source.ResourceVersion,
+		datastore.ProductVariantForegroundDeletionFinalizer, s.clock.Now().UTC()); err != nil {
+		return nil, err
+	}
+	if !s.isAdmissionCommitCurrent(ctx, req.RepositoryID, req.RefName, req.CommitSHA) {
+		return nil, ErrCommittedManifestSuperseded
+	}
+	return &admission.CommittedManifestResult{Kind: "ProductVariant", Namespace: source.Namespace,
+		Name: source.Name, CommitSHA: req.CommitSHA, NoOp: source.DeletionTimestamp != nil}, nil
 }
 
 func (s *Server) admitCommittedProductDeletion(ctx context.Context, req admission.CommittedManifestRequest) (*admission.CommittedManifestResult, error) {

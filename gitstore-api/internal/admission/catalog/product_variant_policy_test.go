@@ -5,11 +5,14 @@ package catalog_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
 	admcatalog "github.com/gitstore-dev/gitstore/api/internal/admission/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
+	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/validate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -18,10 +21,10 @@ import (
 // --- ValidateSelectedOptions ---
 
 func TestValidateSelectedOptions_AcceptsKnownNamesAndValues(t *testing.T) {
-	parentSpec := []byte(`{"options":[{"name":"size","values":["S","M"]},{"name":"material","values":[]}]}`)
+	parentSpec := []byte(`{"options":[{"key":"size","inline":{"title":"Size","dataType":"Choice","values":[{"key":"s","title":"Small"},{"key":"m","title":"Medium"}]}},{"key":"material","inline":{"title":"Material","dataType":"Choice","values":[{"key":"cotton","title":"Cotton"}]}}]}`)
 	selected := []catalog.SelectedOptionDefinition{
-		{Name: "size", Value: "M"},
-		{Name: "material", Value: "cotton"},
+		{OptionKey: "size", ValueKey: "m"},
+		{OptionKey: "material", ValueKey: "cotton"},
 	}
 	ok, msg := admcatalog.ValidateSelectedOptions(selected, parentSpec)
 	assert.True(t, ok)
@@ -29,28 +32,28 @@ func TestValidateSelectedOptions_AcceptsKnownNamesAndValues(t *testing.T) {
 }
 
 func TestValidateSelectedOptions_RejectsUnknownOptionName(t *testing.T) {
-	parentSpec := []byte(`{"options":[{"name":"size","values":["S","M"]}]}`)
-	selected := []catalog.SelectedOptionDefinition{{Name: "color", Value: "red"}}
+	parentSpec := []byte(`{"options":[{"key":"size","inline":{"title":"Size","dataType":"Choice","values":[{"key":"m","title":"Medium"}]}}]}`)
+	selected := []catalog.SelectedOptionDefinition{{OptionKey: "color", ValueKey: "red"}}
 	ok, msg := admcatalog.ValidateSelectedOptions(selected, parentSpec)
 	assert.False(t, ok)
-	assert.Contains(t, msg, `name "color"`)
+	assert.Contains(t, msg, `option key "color"`)
 }
 
 func TestValidateSelectedOptions_RejectsUnknownOptionValue(t *testing.T) {
-	parentSpec := []byte(`{"options":[{"name":"size","values":["S","M"]}]}`)
-	selected := []catalog.SelectedOptionDefinition{{Name: "size", Value: "XL"}}
+	parentSpec := []byte(`{"options":[{"key":"size","inline":{"title":"Size","dataType":"Choice","values":[{"key":"m","title":"Medium"}]}}]}`)
+	selected := []catalog.SelectedOptionDefinition{{OptionKey: "size", ValueKey: "xl"}}
 	ok, msg := admcatalog.ValidateSelectedOptions(selected, parentSpec)
 	assert.False(t, ok)
-	assert.Contains(t, msg, `value "XL"`)
-	assert.Contains(t, msg, `option "size"`)
+	assert.Contains(t, msg, `value key "xl"`)
+	assert.Contains(t, msg, `option key "size"`)
 }
 
-func TestValidateSelectedOptions_EmptyValuesListAcceptsAny(t *testing.T) {
-	parentSpec := []byte(`{"options":[{"name":"material","values":[]}]}`)
-	selected := []catalog.SelectedOptionDefinition{{Name: "material", Value: "anything"}}
+func TestValidateSelectedOptions_EmptyChoicesOfferNothing(t *testing.T) {
+	parentSpec := []byte(`{"options":[{"key":"material","inline":{"title":"Material","dataType":"Choice","values":[]}}]}`)
+	selected := []catalog.SelectedOptionDefinition{{OptionKey: "material", ValueKey: "anything"}}
 	ok, msg := admcatalog.ValidateSelectedOptions(selected, parentSpec)
-	assert.True(t, ok)
-	assert.Empty(t, msg)
+	assert.False(t, ok)
+	assert.Contains(t, msg, "not found")
 }
 
 // TestValidateSelectedOptions_UnparseableParentSpec_Rejects is a regression test
@@ -58,7 +61,7 @@ func TestValidateSelectedOptions_EmptyValuesListAcceptsAny(t *testing.T) {
 // allowing variants with incompatible options to be admitted.
 func TestValidateSelectedOptions_UnparseableParentSpec_Rejects(t *testing.T) {
 	parentSpec := []byte(`not valid json`)
-	selected := []catalog.SelectedOptionDefinition{{Name: "size", Value: "M"}}
+	selected := []catalog.SelectedOptionDefinition{{OptionKey: "size", ValueKey: "m"}}
 	ok, msg := admcatalog.ValidateSelectedOptions(selected, parentSpec)
 	assert.False(t, ok, "corrupt parent spec must not silently accept the variant")
 	assert.Contains(t, msg, "unreadable")
@@ -66,85 +69,168 @@ func TestValidateSelectedOptions_UnparseableParentSpec_Rejects(t *testing.T) {
 
 // TestValidateSelectedOptions_NilParentSpec_Rejects verifies nil spec is also rejected.
 func TestValidateSelectedOptions_NilParentSpec_Rejects(t *testing.T) {
-	selected := []catalog.SelectedOptionDefinition{{Name: "size", Value: "M"}}
+	selected := []catalog.SelectedOptionDefinition{{OptionKey: "size", ValueKey: "m"}}
 	ok, msg := admcatalog.ValidateSelectedOptions(selected, nil)
 	assert.False(t, ok)
 	assert.Contains(t, msg, "unreadable")
 }
 
-// --- ValidateCELExpressions ---
-
-func TestValidateCELExpressions_NilEnv_Skips(t *testing.T) {
-	spec := catalog.ProductVariantSpec{
-		Pricing: &catalog.PricingDefinition{
-			PriceSet: &catalog.PriceSet{
-				Prices: []catalog.PriceTemplate{{
-					Eligibility: &catalog.EligibilityDefinition{
-						Constraints: []catalog.PriceRuleConstraint{{Expression: "this is not valid {"}},
-					},
-				}},
-			},
-		},
-	}
-	ok, msg := admcatalog.ValidateCELExpressions(nil, spec)
-	assert.True(t, ok, "nil env must skip CEL validation")
-	assert.Empty(t, msg)
+func pricingPolicyRequest(expression string) admission.AdmissionRequest {
+	return admission.AdmissionRequest{Kind: "ProductVariant", Object: &catalog.ProductVariantResource{
+		Metadata: catalog.ObjectMeta{Name: "priced", Namespace: "shop"},
+		Spec: catalog.ProductVariantSpec{Pricing: &catalog.PricingDefinition{PriceSet: &catalog.PriceSet{
+			Name: "retail", Prices: []catalog.PriceTemplate{{
+				Name: "base", Amount: "1", CurrencyCode: "USD", Strategy: &catalog.StrategyDefinition{Type: "fixedUnitPrice"},
+				Eligibility: &catalog.EligibilityDefinition{Operator: "All", Constraints: []catalog.PriceRuleConstraint{{Expression: expression}}},
+			}},
+		}}},
+	}}
 }
 
-func TestValidateCELExpressions_NilPricing_Skips(t *testing.T) {
-	ok, msg := admcatalog.ValidateCELExpressions(nil, catalog.ProductVariantSpec{})
-	assert.True(t, ok)
-	assert.Empty(t, msg)
+func TestProductVariantValidatingPolicyUsesBoundedTypedPricing(t *testing.T) {
+	validator, err := validate.NewPricingValidator()
+	require.NoError(t, err)
+	policy := admcatalog.NewProductVariantValidatingPolicy(nil, validator, zap.NewNop())
+	for _, expression := range []string{"true", `region.code == "US"`, "region.code", "customer.vip", "this is not valid CEL {"} {
+		decision := policy.Validate(t.Context(), pricingPolicyRequest(expression))
+		allowed, ok := decision.(admission.Allowed)
+		require.True(t, ok)
+		require.Len(t, allowed.Conditions, 1)
+		require.Equal(t, "PricingAccepted", allowed.Conditions[0].Type)
+		require.Equal(t, expression == "true" || expression == `region.code == "US"`, allowed.Conditions[0].Status)
+		if !allowed.Conditions[0].Status {
+			require.Contains(t, allowed.Conditions[0].Message, "spec.pricing")
+			require.Nil(t, allowed.Conditions[0].Evidence)
+		} else {
+			checked, ok := allowed.Conditions[0].Evidence.(*validate.PricingCheck)
+			require.True(t, ok)
+			pricing := pricingPolicyRequest(expression).Object.(*catalog.ProductVariantResource).Spec.Pricing
+			evidence, err := checked.Bind("variant-a", pricing)
+			require.NoError(t, err)
+			require.True(t, validate.PricingEvidenceMatches(evidence, "variant-a", pricing))
+		}
+	}
 }
 
-func TestValidateCELExpressions_ValidExpression(t *testing.T) {
-	env := newCELEnv(t)
-	spec := catalog.ProductVariantSpec{
-		Pricing: &catalog.PricingDefinition{
-			PriceSet: &catalog.PriceSet{
-				Prices: []catalog.PriceTemplate{{
-					Eligibility: &catalog.EligibilityDefinition{
-						Constraints: []catalog.PriceRuleConstraint{{Name: "valid", Expression: "true"}},
-					},
-				}},
-			},
-		},
-	}
-	ok, msg := admcatalog.ValidateCELExpressions(env, spec)
-	assert.True(t, ok)
-	assert.Empty(t, msg)
+func TestProductVariantValidatingPolicyRejectsInvalidMoneyWithoutPositiveProof(t *testing.T) {
+	validator, err := validate.NewPricingValidator()
+	require.NoError(t, err)
+	policy := admcatalog.NewProductVariantValidatingPolicy(nil, validator, zap.NewNop())
+	req := pricingPolicyRequest("true")
+	req.Object.(*catalog.ProductVariantResource).Spec.Pricing.PriceSet.Prices[0].Amount = "1e2"
+	decision := policy.Validate(t.Context(), req)
+	allowed, ok := decision.(admission.Allowed)
+	require.True(t, ok)
+	require.Len(t, allowed.Conditions, 1)
+	require.False(t, allowed.Conditions[0].Status)
+	require.Nil(t, allowed.Conditions[0].Evidence)
+	require.Contains(t, allowed.Conditions[0].Message, "amount")
 }
 
-func TestValidateCELExpressions_InvalidExpression_ReturnsFieldPath(t *testing.T) {
-	env := newCELEnv(t)
-	spec := catalog.ProductVariantSpec{
-		Pricing: &catalog.PricingDefinition{
-			PriceSet: &catalog.PriceSet{
-				Prices: []catalog.PriceTemplate{{
-					Eligibility: &catalog.EligibilityDefinition{
-						Constraints: []catalog.PriceRuleConstraint{{Name: "bad", Expression: "this is not valid CEL {"}},
-					},
-				}},
-			},
-		},
+func TestProductVariantValidatingPolicyConsumesOnlyMatchingCandidateChecks(t *testing.T) {
+	validator, err := validate.NewPricingValidator()
+	require.NoError(t, err)
+	req := pricingPolicyRequest("true")
+	pricing := req.Object.(*catalog.ProductVariantResource).Spec.Pricing
+	checked, err := validate.CheckPricing(t.Context(), validator, pricing)
+	require.NoError(t, err)
+	policy := admcatalog.NewProductVariantValidatingPolicy(nil, nil, zap.NewNop())
+	req.Checks = map[string]any{catalog.ConditionPricingAccepted: checked}
+	allowed, ok := policy.Validate(t.Context(), req).(admission.Allowed)
+	require.True(t, ok, "a completed candidate check needs no second compiler")
+	require.True(t, allowed.Conditions[0].Status)
+	for _, invalid := range []any{nil, &validate.PricingCheck{}, &catalog.ProductVariantPricingEvidence{CheckedExpressions: 1}} {
+		req.Checks[catalog.ConditionPricingAccepted] = invalid
+		_, ok := policy.Validate(t.Context(), req).(admission.Errored)
+		require.True(t, ok, "caller-shaped or incomplete evidence cannot replace a candidate check")
 	}
-	ok, msg := admcatalog.ValidateCELExpressions(env, spec)
-	assert.False(t, ok)
-	assert.Contains(t, msg, "pricing.priceSet.prices[0].eligibility.constraints[0]")
+	req.Checks[catalog.ConditionPricingAccepted] = checked
+	pricing.PriceSet.Prices[0].Amount = "2"
+	_, ok = policy.Validate(t.Context(), req).(admission.Errored)
+	require.True(t, ok, "a mutation after candidate compilation must invalidate its check")
 }
 
-func TestValidateCELExpressions_NilEligibility_Skips(t *testing.T) {
-	env := newCELEnv(t)
-	spec := catalog.ProductVariantSpec{
-		Pricing: &catalog.PricingDefinition{
-			PriceSet: &catalog.PriceSet{
-				Prices: []catalog.PriceTemplate{{Eligibility: nil}},
-			},
-		},
+func TestProductVariantValidatingPolicyMissingCompilerIsOperational(t *testing.T) {
+	policy := admcatalog.NewProductVariantValidatingPolicy(nil, nil, zap.NewNop())
+	decision := policy.Validate(t.Context(), pricingPolicyRequest("true"))
+	failed, ok := decision.(admission.Errored)
+	require.True(t, ok, "missing compiler cannot be a positive or authored-invalid condition")
+	require.ErrorIs(t, failed, validate.ErrPricingValidatorUnavailable)
+	decision = policy.Validate(t.Context(), admission.AdmissionRequest{Kind: "ProductVariant", Object: &catalog.ProductVariantResource{}})
+	allowed, ok := decision.(admission.Allowed)
+	require.True(t, ok)
+	require.True(t, allowed.Conditions[0].Status, "no-expression validation needs no compiler")
+}
+
+type policyPricingFunc func(context.Context, []catalog.ProductVariantSpec) (validate.PricingValidationResult, error)
+
+func (f policyPricingFunc) Validate(ctx context.Context, specs []catalog.ProductVariantSpec) (validate.PricingValidationResult, error) {
+	return f(ctx, specs)
+}
+
+func TestProductVariantValidatingPolicyRetainsOperationalCause(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, validate.ErrPricingBackpressure, errors.New("compiler disconnected")} {
+		policy := admcatalog.NewProductVariantValidatingPolicy(nil, policyPricingFunc(func(context.Context, []catalog.ProductVariantSpec) (validate.PricingValidationResult, error) {
+			return validate.PricingValidationResult{}, cause
+		}), zap.NewNop())
+		failed, ok := policy.Validate(t.Context(), pricingPolicyRequest("true")).(admission.Errored)
+		require.True(t, ok)
+		require.ErrorIs(t, failed, cause)
 	}
-	ok, msg := admcatalog.ValidateCELExpressions(env, spec)
-	assert.True(t, ok)
-	assert.Empty(t, msg)
+}
+
+type unavailableVariantParentStore struct {
+	datastore.Datastore
+	err    error
+	parent *datastore.Product
+}
+
+func (s unavailableVariantParentStore) GetProductByName(context.Context, string, string) (*datastore.Product, error) {
+	return s.parent, s.err
+}
+
+func TestProductVariantValidatingPolicyValidatesParentShapeForEmptySelection(t *testing.T) {
+	for _, spec := range []string{`{"options":[]}`, `{"options":[{"name":"size","values":["M"]}]}`, `malformed`} {
+		t.Run(spec, func(t *testing.T) {
+			policy := admcatalog.NewProductVariantValidatingPolicy(unavailableVariantParentStore{
+				parent: &datastore.Product{Spec: []byte(spec)},
+			}, nil, zap.NewNop())
+			request := admission.AdmissionRequest{Kind: "ProductVariant", Object: &catalog.ProductVariantResource{
+				Spec: catalog.ProductVariantSpec{Title: "Draft", ProductRef: &catalog.ObjectReference{Name: "parent"}},
+			}}
+			allowed, ok := policy.Validate(t.Context(), request).(admission.Allowed)
+			require.True(t, ok)
+			require.True(t, allowed.Conditions[0].Status)
+			require.Equal(t, "OptionsAccepted", allowed.Conditions[1].Type)
+			require.Equal(t, spec == `{"options":[]}`, allowed.Conditions[1].Status,
+				"empty selections must not bypass validation of retained parent shape")
+		})
+	}
+}
+
+func TestProductVariantValidatingPolicyMissingParentDiffersFromLookupOutage(t *testing.T) {
+	outage := errors.New("parent storage disconnected")
+	for _, cause := range []error{datastore.ErrNotFound, outage, context.DeadlineExceeded, nil} {
+		policy := admcatalog.NewProductVariantValidatingPolicy(unavailableVariantParentStore{err: cause}, nil, zap.NewNop())
+		request := admission.AdmissionRequest{Kind: "ProductVariant", Object: &catalog.ProductVariantResource{
+			Spec: catalog.ProductVariantSpec{ProductRef: &catalog.ObjectReference{Name: "parent"}},
+		}}
+		decision := policy.Validate(t.Context(), request)
+		if errors.Is(cause, datastore.ErrNotFound) {
+			allowed, ok := decision.(admission.Allowed)
+			require.True(t, ok)
+			require.Equal(t, "ProductResolved", allowed.Conditions[0].Type)
+			require.False(t, allowed.Conditions[0].Status)
+			require.Equal(t, "OptionsAccepted", allowed.Conditions[1].Type)
+			require.False(t, allowed.Conditions[1].Status, "missing parent cannot certify even an empty selection")
+		} else {
+			failed, ok := decision.(admission.Errored)
+			require.True(t, ok)
+			if cause != nil {
+				require.ErrorIs(t, failed, cause)
+			}
+		}
+	}
 }
 
 // --- ProductVariantValidatingPolicy.Validate ---

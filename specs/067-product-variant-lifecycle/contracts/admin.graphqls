@@ -1,0 +1,161 @@
+# Planning fragment composed with existing shared/common and Admin schemas.
+# Types already defined there are referenced, not duplicated.
+# Initial alpha contract; no prior-release upgrade compatibility is assumed.
+
+extend type Mutation {
+  createProductVariant(input: CreateProductVariantInput!): CreateProductVariantPayload!
+  updateProductVariant(input: UpdateProductVariantInput!): UpdateProductVariantPayload!
+  deleteProductVariant(input: DeleteProductVariantInput!): DeleteProductVariantPayload!
+  updateProductVariantStatus(input: UpdateProductVariantStatusInput!): UpdateProductVariantStatusPayload!
+  completeProductVariantDeletion(input: CompleteProductVariantDeletionInput!): CompleteProductVariantDeletionPayload!
+}
+
+input ProductVariantSpecInput {
+  title: String!
+  # Track omission independently from null. Patch omission preserves the
+  # current SKU; complete replacement omission attempts removal.
+  sku: String
+  productRef: CatalogObjectReferenceInput!
+  inventory: InventoryDefinitionInput
+  pricing: PricingDefinitionInput
+  selectedOptions: [SelectedOptionDefinitionInput!]
+  media: [MediaDefinitionInput!]
+}
+
+input InventoryDefinitionInput {
+  managed: Boolean! = false
+  policy: InventoryPolicy
+  stockLocationRefs: [CatalogObjectReferenceInput!]
+}
+
+input PricingDefinitionInput {
+  priceSet: PriceSetInput
+}
+
+input PriceSetInput {
+  name: String!
+  prices: [PriceTemplateInput!]
+}
+
+input PriceTemplateInput {
+  name: String!
+  validFromTime: DateTime
+  validUntilTime: DateTime
+  quantity: QuantityDefinitionInput
+  currencyCode: String!
+  # String is intentional: preserve authored decimal text and reject floats,
+  # exponent syntax, precision overflow and whitespace before serialization.
+  amount: String!
+  strategy: StrategyDefinitionInput!
+  priority: Int
+  eligibility: EligibilityDefinitionInput
+}
+
+input QuantityDefinitionInput {
+  min: Int! = 0
+  max: Int
+}
+
+input StrategyDefinitionInput {
+  type: String!
+}
+
+input EligibilityDefinitionInput {
+  operator: EligibilityOperator!
+  constraints: [PriceRuleConstraintInput!]
+}
+
+input PriceRuleConstraintInput {
+  name: String
+  expression: String!
+}
+
+input SelectedOptionDefinitionInput {
+  optionKey: String!
+  valueKey: String!
+}
+
+input CreateProductVariantInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "ProductVariant"
+  metadata: ObjectMetaInput!
+  spec: ProductVariantSpecInput!
+  # Track presence: null/empty gives an empty body; omission creates no body.
+  body: String
+}
+
+input UpdateProductVariantInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "ProductVariant"
+  metadata: ObjectMetaInput!
+  spec: ProductVariantSpecInput!
+  # Track presence: patch omission preserves exact current Markdown bytes;
+  # explicit null/empty clears them. Complete replacement omission clears.
+  body: String
+}
+
+input DeleteProductVariantInput {
+  id: ID!
+}
+
+type CreateProductVariantPayload {
+  productVariant: ProductVariant
+}
+
+type UpdateProductVariantPayload {
+  productVariant: ProductVariant
+}
+
+type DeleteProductVariantPayload {
+  productVariant: ProductVariant
+  outcome: ResourceDeletionOutcome!
+}
+
+input UpdateProductVariantStatusInput {
+  name: String!
+  namespace: String!
+  # Required exact-incarnation fence in addition to the common version CAS.
+  id: ID!
+  resourceVersion: String!
+  observedGeneration: Int
+  lastAppliedRevision: String
+  conditions: [ConditionInput!]
+  # A request without lifecycle changes still checks pricing evidence against
+  # current content/profile and revalidates when needed. A true no-op emits no event.
+  # Omitted/null outer object leaves resolved fields unchanged. Within a
+  # supplied object, product=null explicitly clears positive resolution.
+  resolved: ResolvedProductVariantStatusInput
+}
+
+input ResolvedProductVariantStatusInput {
+  product: ResolvedVariantProductInput
+}
+
+input ResolvedVariantProductInput {
+  name: String!
+  # Opaque Admin Product ID, not its raw internal UID.
+  uid: ID!
+  resourceVersion: String!
+  # The API computes the options digest and internal relation-fence token.
+  # Controllers need no access to internal guard records.
+}
+
+type UpdateProductVariantStatusPayload {
+  productVariant: ProductVariant
+}
+
+input CompleteProductVariantDeletionInput {
+  id: ID!
+  namespace: String!
+  name: String!
+  resourceVersion: String!
+}
+
+type CompleteProductVariantDeletionPayload {
+  id: ID!
+}
+
+# Existing ProductVariantSpec.sku changes from String! to String (not expressible
+# with extend type). Existing query/node/watch/connection fields are retained.
+# Pricing evidence remains API-owned status data; status callers cannot supply
+# trusted compiledExpressions, PricingAccepted or foreign finalizer changes.

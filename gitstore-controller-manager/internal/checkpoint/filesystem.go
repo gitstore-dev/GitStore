@@ -214,6 +214,7 @@ type DiskStore struct {
 var diskSync = &opt.WriteOptions{Sync: true}
 var diskScan = &opt.ReadOptions{DontFillCache: true}
 var ErrSnapshotInProgress = errors.New("checkpoint: snapshot recovery is in progress")
+var ErrWorkBackpressure = errors.New("checkpoint: pending work high-water bound reached")
 
 func OpenDiskStore(dir, kind string, options ...DiskOption) (*DiskStore, error) {
 	if kind == "" {
@@ -1076,6 +1077,69 @@ func (s *DiskStore) Apply(ctx context.Context, item DiskItem, deleted, enqueue b
 	return s.write(ctx, batch)
 }
 
+// CompareIndexes updates only derived memberships of the exact observed
+// projection. It never advances watch progress or renews pending work.
+func (s *DiskStore) CompareIndexes(ctx context.Context, generation uint64, expected DiskItem, indexes []string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	next := expected
+	next.Indexes = indexes
+	if _, err := s.diskItem(next); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	staging, err := s.number("staging")
+	if err != nil {
+		return false, err
+	}
+	if staging != 0 {
+		return false, ErrSnapshotInProgress
+	}
+	active, err := s.number("active")
+	if err != nil {
+		return false, err
+	}
+	if active == 0 || active != generation {
+		return false, nil
+	}
+	logical, err := s.logical(expected.Key)
+	if err != nil {
+		return false, err
+	}
+	current, found, err := s.item(active, logical)
+	if err != nil || !found {
+		return false, err
+	}
+	if current.Version != expected.Version || !bytes.Equal(current.Value, expected.Value) {
+		return false, nil
+	}
+	if slices.Equal(current.Indexes, indexes) {
+		return true, nil
+	}
+	next = current
+	next.Indexes = indexes
+	data, err := s.diskItem(next)
+	if err != nil {
+		return false, err
+	}
+	batch := newDiskBatch()
+	for _, index := range current.Indexes {
+		batch.Delete(append(diskIndexPrefix(active, index), logical...))
+		batch.count(active, "ic/"+base64.RawURLEncoding.EncodeToString([]byte(index)), -1)
+	}
+	for _, index := range indexes {
+		batch.Put(append(diskIndexPrefix(active, index), logical...), nil)
+		batch.count(active, "ic/"+base64.RawURLEncoding.EncodeToString([]byte(index)), 1)
+	}
+	batch.Put(append(diskPrefix(active, "d/"), logical...), data)
+	if err := s.write(ctx, batch); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (s *DiskStore) AdvanceCursor(ctx context.Context, cursor string) error {
 	if cursor == "" || len(cursor) > 4096 {
 		return errors.New("checkpoint: invalid watch cursor")
@@ -1332,6 +1396,18 @@ func (s *DiskStore) WorkCounts(ctx context.Context) (pending, poison uint64, err
 }
 
 func (s *DiskStore) Enqueue(ctx context.Context, key types.WorkItemKey) error {
+	return s.enqueue(ctx, key, true)
+}
+
+// EnsureEnqueued adds missing work without renewing an existing retry or quarantine.
+func (s *DiskStore) EnsureEnqueued(ctx context.Context, key types.WorkItemKey) error {
+	return s.enqueue(ctx, key, false)
+}
+
+func (s *DiskStore) enqueue(ctx context.Context, key types.WorkItemKey, renew bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	logical, err := s.logical(key)
@@ -1341,6 +1417,16 @@ func (s *DiskStore) Enqueue(ctx context.Context, key types.WorkItemKey) error {
 	active, err := s.number("active")
 	if err != nil {
 		return err
+	}
+	if !renew {
+		token, err := s.token(diskPrefix(active, "w/"), logical)
+		if err != nil {
+			return err
+		}
+		if token != 0 {
+			_, err := s.schedule(active, logical, token)
+			return err
+		}
 	}
 	token, err := s.number("sequence")
 	if err != nil {
@@ -1587,6 +1673,101 @@ func (s *DiskStore) WriteHint(ctx context.Context, key string, data []byte) erro
 		batch.Put(row, data)
 	}
 	return s.write(ctx, batch)
+}
+
+// CommitWorkPage atomically records bounded work and its opaque traversal hint.
+// Existing obligations retain their tokens, retries and quarantine. A stale
+// expected hint returns false; contention or snapshot recovery yields for retry.
+func (s *DiskStore) CommitWorkPage(ctx context.Context, key string, expected, next []byte, work []types.WorkItemKey, maximumPending uint64) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if key == "" || len(key) > 1024 || len(expected) > 16<<10 ||
+		len(next) == 0 || len(next) > 16<<10 || bytes.Equal(expected, next) ||
+		len(work) > 250 || maximumPending == 0 {
+		return false, errors.New("checkpoint: invalid work page")
+	}
+	logicals := make([]string, 0, len(work))
+	seen := make(map[string]bool, len(work))
+	for _, item := range work {
+		logical, err := s.logical(item)
+		if err != nil {
+			return false, err
+		}
+		if !seen[logical] {
+			seen[logical] = true
+			logicals = append(logicals, logical)
+		}
+	}
+	// Sweep turns must not wait behind a long snapshot merge.
+	if !s.mu.TryLock() {
+		return false, ErrSnapshotInProgress
+	}
+	defer s.mu.Unlock()
+	staging, err := s.number("staging")
+	if err != nil {
+		return false, err
+	}
+	active, err := s.number("active")
+	if err != nil {
+		return false, err
+	}
+	if staging != 0 || active == 0 {
+		return false, ErrSnapshotInProgress
+	}
+	hint := []byte("hint/" + base64.RawURLEncoding.EncodeToString([]byte(key)))
+	current, err := s.db.Get(hint, nil)
+	if errors.Is(err, leveldb.ErrNotFound) {
+		current, err = nil, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if len(current) > 16<<10 {
+		return false, errors.New("checkpoint: oversized persisted hint")
+	}
+	if !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	missing := make([]string, 0, len(logicals))
+	for _, logical := range logicals {
+		token, err := s.token(diskPrefix(active, "w/"), logical)
+		if err != nil {
+			return false, err
+		}
+		if token == 0 {
+			missing = append(missing, logical)
+		} else if _, err := s.schedule(active, logical, token); err != nil {
+			return false, err
+		}
+	}
+	pending, err := s.number(string(diskPrefix(active, "pending-count")))
+	if err != nil {
+		return false, err
+	}
+	if len(missing) > 0 && (pending >= maximumPending || uint64(len(missing)) > maximumPending-pending) {
+		return false, ErrWorkBackpressure
+	}
+	token, err := s.number("sequence")
+	if err != nil {
+		return false, err
+	}
+	batch := newDiskBatch()
+	for _, logical := range missing {
+		token++
+		if token == 0 {
+			return false, errors.New("checkpoint: work token overflow")
+		}
+		if err := s.queueWork(batch, active, logical, s.newSchedule(token, 1)); err != nil {
+			return false, err
+		}
+	}
+	batch.Put([]byte("sequence"), diskNumber(token))
+	batch.Put(hint, next)
+	if err := s.write(ctx, batch); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // RequestCoalescedFanout preserves the current sweep and records another sweep

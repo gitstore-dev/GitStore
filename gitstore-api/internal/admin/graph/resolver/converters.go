@@ -14,7 +14,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
-	"github.com/shopspring/decimal"
+	"github.com/gitstore-dev/gitstore/api/internal/validate"
 	"go.uber.org/zap"
 )
 
@@ -220,6 +220,7 @@ func specFromJSON(raw json.RawMessage) *model.ProductSpec {
 	}
 	var stored struct {
 		model.ProductSpec
+		Options   json.RawMessage `json:"options"`
 		Lifecycle *struct {
 			State string `json:"state"`
 		} `json:"lifecycle"`
@@ -229,6 +230,29 @@ func specFromJSON(raw json.RawMessage) *model.ProductSpec {
 		return empty
 	}
 	s := stored.ProductSpec
+	if _, err := catalog.DecodeProductOptionKeySets(raw); err != nil {
+		converterLogger.Warn("invalid product options", zap.Error(err))
+		return empty
+	}
+	s.Options = []*model.ProductOptionDefinition{}
+	if len(stored.Options) != 0 {
+		var options []catalog.ProductOptionDefinition
+		if err := json.Unmarshal(stored.Options, &options); err != nil {
+			converterLogger.Warn("invalid product options", zap.Error(err))
+			return empty
+		}
+		for _, option := range options {
+			values := make([]*model.ChoiceValueDefinition, 0, len(option.Inline.Values))
+			for _, value := range option.Inline.Values {
+				values = append(values, &model.ChoiceValueDefinition{Key: value.Key, Title: value.Title})
+			}
+			s.Options = append(s.Options, &model.ProductOptionDefinition{
+				Key: option.Key, Inline: &model.InlineChoiceDefinition{
+					Title: option.Inline.Title, DataType: model.ProductOptionDataTypeChoice, Values: values,
+				},
+			})
+		}
+	}
 	if stored.Lifecycle != nil {
 		state := model.ProductLifecycleState(catalog.ProductLifecycleStateFromManifest(stored.Lifecycle.State))
 		if !state.IsValid() {
@@ -874,6 +898,10 @@ func datastoreNamespaceTierToModel(t datastore.NamespaceTier) model.NamespaceTie
 
 // DatastoreVariantToGraphQL converts a datastore ProductVariant to the GraphQL model.
 func DatastoreVariantToGraphQL(v *datastore.ProductVariant) *model.ProductVariant {
+	return datastoreVariantToGraphQL(v, false)
+}
+
+func datastoreVariantToGraphQL(v *datastore.ProductVariant, historical bool) *model.ProductVariant {
 	if v == nil {
 		return nil
 	}
@@ -890,16 +918,19 @@ func DatastoreVariantToGraphQL(v *datastore.ProductVariant) *model.ProductVarian
 		OwnerReferences:   ownerRefsFromJSON(v.OwnerReferences),
 		Owner:             resourceOwnerFromSub(v.EffectiveOwnerSub()),
 		Finalizers:        append([]string{}, v.Finalizers...),
+		DeletionTimestamp: v.DeletionTimestamp,
 	}
 	if v.Revision != "" {
 		r := v.Revision
 		meta.Revision = &r
 	}
 	out := &model.ProductVariant{
-		ID:       mustEncodeNodeID(nodeKindProductVariant, v.UID),
-		Metadata: meta,
-		Spec:     variantSpecFromJSON(v.Spec),
-		Status:   variantStatusFromJSON(v.Status),
+		ID:         mustEncodeNodeID(nodeKindProductVariant, v.UID),
+		Metadata:   meta,
+		RawSpec:    append(json.RawMessage(nil), v.Spec...),
+		RawStatus:  append(json.RawMessage(nil), v.Status...),
+		Historical: historical,
+		Status:     variantStatusFromJSON(v.Status),
 	}
 	out.APIVersion = v.APIVersion
 	out.Kind = v.Kind
@@ -933,13 +964,13 @@ func graphQLEligibilityOperator(operator string) model.EligibilityOperator {
 }
 
 // variantSpecFromJSON deserialises a ProductVariantSpec JSON blob.
-func variantSpecFromJSON(raw json.RawMessage) *model.ProductVariantSpec {
+func variantSpecFromJSON(raw json.RawMessage) (*model.ProductVariantSpec, error) {
 	empty := &model.ProductVariantSpec{
 		SelectedOptions: []*model.SelectedOptionDefinition{},
 		Media:           []*model.MediaDefinition{},
 	}
 	if len(raw) == 0 {
-		return empty
+		return empty, nil
 	}
 	var rs struct {
 		Title      string `json:"title"`
@@ -956,36 +987,10 @@ func variantSpecFromJSON(raw json.RawMessage) *model.ProductVariantSpec {
 				Kind string `json:"kind"`
 			} `json:"stockLocationRefs"`
 		} `json:"inventory"`
-		Pricing *struct {
-			PriceSet *struct {
-				Name   string `json:"name"`
-				Prices []struct {
-					Name           string     `json:"name"`
-					ValidFromTime  *time.Time `json:"validFromTime"`
-					ValidUntilTime *time.Time `json:"validUntilTime"`
-					CurrencyCode   string     `json:"currencyCode"`
-					Amount         string     `json:"amount"`
-					Priority       int32      `json:"priority"`
-					Strategy       *struct {
-						Type string `json:"type"`
-					} `json:"strategy"`
-					Quantity *struct {
-						Min int32  `json:"min"`
-						Max *int32 `json:"max"`
-					} `json:"quantity"`
-					Eligibility *struct {
-						Operator    string `json:"operator"`
-						Constraints []struct {
-							Name       *string `json:"name"`
-							Expression string  `json:"expression"`
-						} `json:"constraints"`
-					} `json:"eligibility"`
-				} `json:"prices"`
-			} `json:"priceSet"`
-		} `json:"pricing"`
+		Pricing         json.RawMessage `json:"pricing"`
 		SelectedOptions []struct {
-			Name  string `json:"name"`
-			Value string `json:"value"`
+			OptionKey string `json:"optionKey"`
+			ValueKey  string `json:"valueKey"`
 		} `json:"selectedOptions"`
 		Media []struct {
 			FileRef *struct {
@@ -996,14 +1001,22 @@ func variantSpecFromJSON(raw json.RawMessage) *model.ProductVariantSpec {
 		} `json:"media"`
 	}
 	if err := json.Unmarshal(raw, &rs); err != nil {
-		converterLogger.Warn("variant blob unmarshal error", zap.String("field", "spec"), zap.Error(err))
-		return empty
+		return nil, fmt.Errorf("stored spec: malformed ProductVariant specification")
+	}
+	if _, err := catalog.DecodeProductVariantOptionKeyPairs(raw); err != nil {
+		return nil, fmt.Errorf("stored spec: invalid ProductVariant selections: %w", err)
+	}
+	pricing, err := validate.DecodeStoredPricing(rs.Pricing)
+	if err != nil {
+		return nil, err
 	}
 	spec := &model.ProductVariantSpec{
 		Title:           rs.Title,
-		Sku:             rs.SKU,
 		SelectedOptions: []*model.SelectedOptionDefinition{},
 		Media:           []*model.MediaDefinition{},
+	}
+	if rs.SKU != "" {
+		spec.Sku = &rs.SKU
 	}
 	if rs.ProductRef != nil {
 		ref := &model.CatalogObjectReference{Name: rs.ProductRef.Name}
@@ -1034,47 +1047,48 @@ func variantSpecFromJSON(raw json.RawMessage) *model.ProductVariantSpec {
 		}
 		spec.Inventory = inv
 	}
-	if rs.Pricing != nil && rs.Pricing.PriceSet != nil {
-		ps := &model.PriceSet{Name: rs.Pricing.PriceSet.Name}
-		for _, p := range rs.Pricing.PriceSet.Prices {
-			pt := &model.PriceTemplate{
-				Name:         p.Name,
-				CurrencyCode: p.CurrencyCode,
-				Priority:     p.Priority,
-			}
-			if p.Strategy != nil {
-				pt.Strategy = &model.StrategyDefinition{Type: p.Strategy.Type}
-			} else {
-				pt.Strategy = &model.StrategyDefinition{}
-			}
-			if p.Amount != "" {
-				if d, err := decimal.NewFromString(p.Amount); err == nil {
-					pt.Amount = d
+	if pricing != nil && pricing.PriceSet != nil {
+		var ruleSource struct {
+			PriceSet struct {
+				Prices []struct {
+					Eligibility struct {
+						Constraints []*model.PriceRuleConstraint
+					}
 				}
 			}
-			pt.ValidFromTime = p.ValidFromTime
-			pt.ValidUntilTime = p.ValidUntilTime
-			if p.Quantity != nil {
-				pt.Quantity = &model.QuantityDefinition{Min: p.Quantity.Min, Max: p.Quantity.Max}
+		}
+		if err := json.Unmarshal(rs.Pricing, &ruleSource); err != nil {
+			return nil, fmt.Errorf("stored spec.pricing: cannot project validated rule fields")
+		}
+		ps := &model.PriceSet{Name: pricing.PriceSet.Name, Prices: []*model.PriceTemplate{}}
+		for i, price := range pricing.PriceSet.Prices {
+			amount, err := validate.ParsePricingAmount(price.Amount)
+			if err != nil {
+				return nil, fmt.Errorf("stored spec.pricing.priceSet.prices[%d].amount: %w", i, err)
 			}
-			if p.Eligibility != nil {
-				el := &model.EligibilityDefinition{
-					Operator:    graphQLEligibilityOperator(p.Eligibility.Operator),
-					Constraints: []*model.PriceRuleConstraint{},
-				}
-				for _, c := range p.Eligibility.Constraints {
-					prc := &model.PriceRuleConstraint{Expression: c.Expression}
-					prc.Name = c.Name
-					el.Constraints = append(el.Constraints, prc)
-				}
-				pt.Eligibility = el
+			projected := &model.PriceTemplate{
+				Name: price.Name, CurrencyCode: price.CurrencyCode, Amount: amount, Priority: price.Priority,
+				ValidFromTime: price.ValidFromTime, ValidUntilTime: price.ValidUntilTime,
+				Strategy: &model.StrategyDefinition{Type: price.Strategy.Type},
 			}
-			ps.Prices = append(ps.Prices, pt)
+			if price.Quantity != nil {
+				projected.Quantity = &model.QuantityDefinition{Min: price.Quantity.Min, Max: price.Quantity.Max}
+			}
+			if price.Eligibility != nil {
+				constraints := ruleSource.PriceSet.Prices[i].Eligibility.Constraints
+				if constraints == nil {
+					constraints = []*model.PriceRuleConstraint{}
+				}
+				projected.Eligibility = &model.EligibilityDefinition{
+					Operator: graphQLEligibilityOperator(price.Eligibility.Operator), Constraints: constraints,
+				}
+			}
+			ps.Prices = append(ps.Prices, projected)
 		}
 		spec.Pricing = &model.PricingDefinition{PriceSet: ps}
 	}
 	for _, o := range rs.SelectedOptions {
-		spec.SelectedOptions = append(spec.SelectedOptions, &model.SelectedOptionDefinition{Name: o.Name, Value: o.Value})
+		spec.SelectedOptions = append(spec.SelectedOptions, &model.SelectedOptionDefinition{OptionKey: o.OptionKey, ValueKey: o.ValueKey})
 	}
 	for _, m := range rs.Media {
 		if m.FileRef == nil {
@@ -1084,7 +1098,7 @@ func variantSpecFromJSON(raw json.RawMessage) *model.ProductVariantSpec {
 			FileRef: &model.FileReference{Name: m.FileRef.Name, Kind: m.FileRef.Kind, Optional: m.FileRef.Optional},
 		})
 	}
-	return spec
+	return spec, nil
 }
 
 // variantStatusFromJSON deserialises a ProductVariant status JSON blob.

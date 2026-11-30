@@ -36,10 +36,12 @@ A Product resource is a Markdown file with YAML frontmatter pushed to a GitStore
 GitStore identifies a product by `apiVersion`, `kind`, resolved namespace, and `metadata.name`; the file path is provenance only. Moving a product file preserves `metadata.uid`. Changing `spec` or the Markdown body increments `metadata.generation` and `metadata.resourceVersion`. Path-only moves and label/annotation-only edits preserve `generation` and increment `resourceVersion`.
 
 Deleting a manifest starts foreground termination rather than immediately
-removing the Product. A Product with a blocking `ProductVariant` owner
-reference cannot begin deletion. Once termination starts, the API exposes
-`metadata.deletionTimestamp` and the foreground finalizer; a controller makes
-a fresh indexed blocker check and emits the final removal only when it is safe.
+removing the Product. Blocking `ProductVariant` owner references prevent final
+removal, not visible termination; pending guarded operations can still delay
+the transition. Once termination starts, the API exposes
+`metadata.deletionTimestamp` and the foreground finalizer. Ownership remains
+retained, and a controller makes a fresh indexed blocker check before final
+removal.
 GraphQL deletion uses the opaque Product node ID: `DeleteProductInput { id }`.
 The same Product can be updated through GraphQL after Git push: its stored
 repository and original source path are retained as provenance and determine
@@ -75,7 +77,7 @@ accepted admission clears that condition.
 | `spec.categoryRef`     | object                    | If present, `categoryRef.name` is required                                                                   |
 | `spec.tags`            | []string                  | No per-tag length constraint                                                                                 |
 | `spec.media`           | []MediaDefinition         | Each entry: `fileRef.name` and `fileRef.kind` required                                                       |
-| `spec.options`         | []ProductOptionDefinition | Each entry: `name` required and unique within the list                                                       |
+| `spec.options`         | []ProductOptionDefinition | At most 32 bindings with unique stable keys and owned inline Choice definitions                            |
 | `spec.lifecycle.state` | `Active` or `Retired`     | Defaults to `Active`; records private desired state. GraphQL uses `ACTIVE`/`RETIRED`. Publication and release eligibility are not implemented. |
 
 ### MediaDefinition
@@ -88,11 +90,20 @@ accepted admission clears that condition.
 
 ### ProductOptionDefinition
 
-| Field    | Type     | Required                                   |
-|----------|----------|--------------------------------------------|
-| `name`   | string   | yes — must be unique within `spec.options` |
-| `title`  | string   | no                                         |
-| `values` | []string | no                                         |
+| Field | Type | Required |
+|-------|------|----------|
+| `key` | string | Yes; unique within this Product |
+| `inline.title` | string | Yes; nonblank, at most 200 Unicode code points |
+| `inline.dataType` | `Choice` | Yes; GraphQL uses `CHOICE` |
+| `inline.values` | list of `{key, title}` | Yes; may be empty, at most 256 choices |
+
+Option and choice keys are exact lowercase DNS labels of 1–63 ASCII bytes.
+Choice keys are unique within their option, and a Product may offer at most
+4,096 choices in total. Choice titles are required nonblank text of at most
+200 Unicode code points. Titles may repeat; edits and reordering do not change
+member identity. Changing a key removes one member and adds another. Flat
+`name`/string-value options, shared-definition references and other data types
+are rejected rather than converted or normalized.
 
 ---
 

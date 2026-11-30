@@ -66,13 +66,21 @@ type beforeMutationTestInjector struct {
 	action   string
 	run      func()
 	once     sync.Once
+	after    bool
 }
 
 func (i *beforeMutationTestInjector) Inject(action string, point failurePoint) error {
-	if action == i.action && point == failureBefore {
+	if action == i.action && (point == failureBefore && !i.after || point == failureAfter && i.after) {
 		i.once.Do(i.run)
 	}
 	return i.previous.Inject(action, point)
+}
+
+func RunMutationAfterForTest(store datastore.Datastore, action string, run func()) func() {
+	native := store.(*scyllaDatastore)
+	previous := native.mutations.injector
+	native.mutations.injector = &beforeMutationTestInjector{previous: previous, action: action, run: run, after: true}
+	return func() { native.mutations.injector = previous }
 }
 
 func RunMutationBeforeForTest(store datastore.Datastore, action string, run func()) func() {

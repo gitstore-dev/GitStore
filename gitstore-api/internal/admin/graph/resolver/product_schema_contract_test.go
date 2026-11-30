@@ -10,7 +10,9 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/vektah/gqlparser/v2"
 	"github.com/vektah/gqlparser/v2/ast"
+	"github.com/vektah/gqlparser/v2/validator/rules"
 )
 
 func productContractSchema(t *testing.T) *ast.Schema {
@@ -52,6 +54,36 @@ func TestProductLifecycleSchemaContract(t *testing.T) {
 	requireGraphQLField(t, schema, "ProductSpec", "lifecycle", "ProductLifecycleSpec!")
 	requireGraphQLField(t, schema, "ProductSpecInput", "lifecycle", "ProductLifecycleSpecInput")
 	requireGraphQLField(t, schema, "ProductLifecycleSpec", "state", "ProductLifecycleState!")
+}
+
+func TestKeyedProductOptionsComposedSchemaContract(t *testing.T) {
+	schema := productContractSchema(t)
+	mutation := `mutation {
+		createProduct(input: {
+			apiVersion: "catalog.gitstore.dev/v1beta1", kind: "Product",
+			metadata: {name: "tee", namespace: "shop"},
+			spec: {title: "Choice", options: [{
+				key: "size", inline: {title: "Size", dataType: CHOICE,
+					values: [{key: "m", title: "Medium"}]}
+			}]}
+		}) { product { spec { title options { key inline { title dataType values { key title } } } } } }
+	}`
+	_, issues := gqlparser.LoadQueryWithRules(schema, mutation, rules.NewDefaultRules())
+	require.Empty(t, issues)
+	_, issues = gqlparser.LoadQueryWithRules(schema, `{productVariant(by: {id: "opaque"}) {
+		spec { title selectedOptions { optionKey valueKey } }
+	}}`, rules.NewDefaultRules())
+	require.Empty(t, issues)
+	for _, query := range []string{
+		`mutation {createProduct(input: {apiVersion: "catalog.gitstore.dev/v1beta1", kind: "Product",
+			metadata: {name: "tee", namespace: "shop"},
+			spec: {title: "Tee", options: [{name: "size", values: ["M"]}]}
+		}) {product {id}}}`,
+		`{productVariant(by: {id: "opaque"}) {spec {selectedOptions {name value}}}}`,
+	} {
+		_, issues := gqlparser.LoadQueryWithRules(schema, query, rules.NewDefaultRules())
+		require.NotEmpty(t, issues, "legacy option fields must not survive alongside the keyed contract")
+	}
 }
 
 func TestProductLifecycleDefaultsActiveForLegacyProducts(t *testing.T) {

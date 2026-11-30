@@ -240,6 +240,26 @@ func BuildVariantConnection(result *datastore.PageResult[datastore.ProductVarian
 	}
 }
 
+// BuildVariantPageConnection preserves the backend's scoped cursors.
+func BuildVariantPageConnection(result *datastore.ProductVariantPage) (*model.ProductVariantConnection, error) {
+	if result == nil {
+		return nil, datastore.ErrProjectionNotReady
+	}
+	connection := BuildVariantConnection(&result.PageResult)
+	for i, variant := range result.Items {
+		cursor := result.ItemCursors[variant.UID]
+		if cursor == "" {
+			return nil, datastore.ErrRepairRequired
+		}
+		connection.Edges[i].Cursor = cursor
+	}
+	if len(connection.Edges) > 0 {
+		connection.PageInfo.StartCursor = &connection.Edges[0].Cursor
+		connection.PageInfo.EndCursor = &connection.Edges[len(connection.Edges)-1].Cursor
+	}
+	return connection, nil
+}
+
 // BuildNamespaceConnection converts a PageResult[Namespace] into a GraphQL NamespaceConnection.
 func BuildNamespaceConnection(result *datastore.PageResult[datastore.Namespace]) *model.NamespaceConnection {
 	edges := make([]*model.NamespaceEdge, len(result.Items))

@@ -21,8 +21,12 @@
   Preserve its Apache-2.0 license and
   provenance in `NOTICE.md`. Native and container API builds use the same
   local replacement.
-- All four Go modules participate in the existing build/test/lint families
+- All shared Go modules participate in the existing build/test/lint families
   and standalone `GOWORK=off` CI checks.
+- `lifecycle` is dependency-free pure transition evaluation. Keep definitions
+  resource-neutral and snapshotted, guard evidence caller-owned and decisions
+  immutable. Dependency lookup, clocks, randomness, effects and persistence
+  belong in the resource adapters, not this module.
 - `translation` owns pure locale, field-path and target-descriptor validation
   for API and controller reuse. Keep authorization, target lookup and storage
   in the callers; retain its standalone `GOWORK=off` and aggregate checks.

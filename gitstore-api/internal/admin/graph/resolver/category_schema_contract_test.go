@@ -16,7 +16,7 @@ import (
 
 func TestCompletionDeletionIdentitySchemaContract(t *testing.T) {
 	schema := productContractSchema(t)
-	kinds := []string{"Namespace", "Repository", "Product", "Category", "Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding"}
+	kinds := []string{"Namespace", "Repository", "Product", "ProductVariant", "Category", "Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding"}
 	var completions []string
 	for _, field := range schema.Mutation.Fields {
 		if strings.HasPrefix(field.Name, "complete") && strings.HasSuffix(field.Name, "Deletion") {

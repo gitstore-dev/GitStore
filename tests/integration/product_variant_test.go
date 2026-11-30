@@ -135,8 +135,8 @@ type variantQueryResult struct {
 			Name string `json:"name"`
 		} `json:"productRef"`
 		SelectedOptions []struct {
-			Name  string `json:"name"`
-			Value string `json:"value"`
+			OptionKey string `json:"optionKey"`
+			ValueKey  string `json:"valueKey"`
 		} `json:"selectedOptions"`
 	} `json:"spec"`
 	Status *struct {
@@ -165,7 +165,7 @@ func queryVariant(t *testing.T, namespace, name string) *variantQueryResult {
 					spec {
 						title sku
 						productRef { name }
-						selectedOptions { name value }
+						selectedOptions { optionKey valueKey }
 					}
 					status {
 						observedGeneration lastAppliedRevision
@@ -360,11 +360,11 @@ func TestProductVariant_CoPushWithProductAccepted(t *testing.T) {
 // ── US3: Parent product link and option compatibility ────────────────────────
 
 // variantWithOptions returns a ProductVariant with selectedOptions.
-// The parentName must be a product that defines options with those names/values.
+// The parentName must be a product that offers those exact option and choice keys.
 func variantWithOptions(name, ns, sku, parentName string, opts []struct{ Name, Value string }) string {
 	var sb string
 	for _, o := range opts {
-		sb += fmt.Sprintf("  - name: %s\n    value: %s\n", o.Name, o.Value)
+		sb += fmt.Sprintf("  - optionKey: %s\n    valueKey: %s\n", o.Name, o.Value)
 	}
 	return fmt.Sprintf(`---
 apiVersion: catalog.gitstore.dev/v1beta1
@@ -391,7 +391,10 @@ func productWithOptions(name, ns string, opts []struct {
 }) string {
 	var optLines string
 	for _, o := range opts {
-		optLines += fmt.Sprintf("  - name: %s\n    values: [%s]\n", o.Name, joinStrings(o.Values))
+		optLines += fmt.Sprintf("  - key: %s\n    inline:\n      title: %s\n      dataType: Choice\n      values:\n", o.Name, o.Name)
+		for _, value := range o.Values {
+			optLines += fmt.Sprintf("      - {key: %s, title: %s}\n", value, value)
+		}
 	}
 	return fmt.Sprintf(`---
 apiVersion: catalog.gitstore.dev/v1beta1
@@ -406,17 +409,6 @@ spec:
 
 Product with options.
 `, name, ns, name, optLines)
-}
-
-func joinStrings(ss []string) string {
-	out := ""
-	for i, s := range ss {
-		if i > 0 {
-			out += ", "
-		}
-		out += s
-	}
-	return out
 }
 
 // TestProductVariant_ProductRefNotFound verifies that pushing a variant whose
@@ -506,7 +498,7 @@ func TestProductVariant_InvalidOptionName(t *testing.T) {
 		Name   string
 		Values []string
 	}{
-		{Name: "size", Values: []string{"S", "M", "L"}},
+		{Name: "size", Values: []string{"s", "m", "l"}},
 		{Name: "color", Values: []string{"red", "blue"}},
 	}))
 	if out, err := h.push(); err != nil {
@@ -1329,7 +1321,7 @@ func TestProductVariant_UpdateWithInvalidOptionLeavesSpecUnchanged(t *testing.T)
 	h.commitProduct(parentName+".md", productWithOptions(parentName, ns, []struct {
 		Name   string
 		Values []string
-	}{{Name: "size", Values: []string{"S", "M", "L"}}}))
+	}{{Name: "size", Values: []string{"s", "m", "l"}}}))
 	if out, err := h.push(); err != nil {
 		t.Fatalf("push parent failed:\n%s", out)
 	}
@@ -1337,7 +1329,7 @@ func TestProductVariant_UpdateWithInvalidOptionLeavesSpecUnchanged(t *testing.T)
 
 	// Push initial valid variant with size=M.
 	h2 := newPushHelper(t)
-	h2.commitVariant(variantName+".md", variantWithOptions(variantName, ns, sku, parentName, []struct{ Name, Value string }{{Name: "size", Value: "M"}}))
+	h2.commitVariant(variantName+".md", variantWithOptions(variantName, ns, sku, parentName, []struct{ Name, Value string }{{Name: "size", Value: "m"}}))
 	if out, err := h2.push(); err != nil {
 		t.Fatalf("initial push failed:\n%s", out)
 	}

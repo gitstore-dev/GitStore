@@ -107,6 +107,10 @@ func deleteOwnerReferenceProjections(txn *gomemdb.Txn, kind, uid string) error {
 func (m *memdbDatastore) HasBlockingOwnerDependents(_ context.Context, scope datastore.OwnerReferenceScope, ownerUID string) (bool, error) {
 	txn := m.db.Txn(false)
 	defer txn.Abort()
+	return hasBlockingOwnerDependents(txn, scope, ownerUID)
+}
+
+func hasBlockingOwnerDependents(txn *gomemdb.Txn, scope datastore.OwnerReferenceScope, ownerUID string) (bool, error) {
 	it, err := txn.Get("owner_reference", "owner_block", scope.Namespace, scope.RepositoryID, ownerUID, "1")
 	if err != nil {
 		return false, fmt.Errorf("memdb: check blocking owner dependents: %w", err)

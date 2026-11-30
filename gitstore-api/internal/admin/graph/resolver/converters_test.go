@@ -58,6 +58,76 @@ func TestCollectionSelectorManifestGraphQLRoundTrip(t *testing.T) {
 	}
 }
 
+func TestProductKeyedOptionsManifestGraphQLRoundTrip(t *testing.T) {
+	input := &model.ProductSpecInput{Title: "Choice", Options: []*model.ProductOptionDefinitionInput{
+		{Key: "size", Inline: &model.InlineChoiceDefinitionInput{Title: "Size", DataType: model.ProductOptionDataTypeChoice,
+			Values: []*model.ChoiceValueDefinitionInput{{Key: "m", Title: "Medium"}}}},
+	}}
+	source := productManifestSpec(input)
+	manifest, err := renderManifest(map[string]any{
+		"apiVersion": "catalog.gitstore.dev/v1beta1", "kind": "Product",
+		"metadata": map[string]any{"name": "tee", "namespace": "shop"}, "spec": source,
+	}, []byte("Exact Choice body\n"))
+	require.NoError(t, err)
+	parsed, body, err := validate.NewParser().ParseResource(strings.NewReader(string(manifest)))
+	require.NoError(t, err)
+	require.Equal(t, "Exact Choice body\n", string(body))
+	require.Equal(t, catalog.ProductOptionDataTypeChoice, parsed.Product.Spec.Options[0].Inline.DataType)
+	raw, err := json.Marshal(parsed.Product.Spec)
+	require.NoError(t, err)
+	facts, err := catalog.DecodeProductOptionKeySets(raw)
+	require.NoError(t, err, "typed Git persistence must expose the same canonical source keys")
+	require.Equal(t, []string{"m"}, facts[0].ValueKeys)
+	projected := specFromJSON(raw)
+	require.Equal(t, "Choice", projected.Title, "ordinary text is not enum-normalized")
+	require.Equal(t, model.ProductOptionDataTypeChoice, projected.Options[0].Inline.DataType)
+	require.Equal(t, "m", projected.Options[0].Inline.Values[0].Key)
+	graph, err := json.Marshal(projected)
+	require.NoError(t, err)
+	require.Contains(t, string(graph), `"dataType":"CHOICE"`)
+	require.Contains(t, string(manifest), "dataType: Choice")
+}
+
+func TestVariantKeyedSelectionsManifestGraphQLRoundTrip(t *testing.T) {
+	manifest := `---
+apiVersion: catalog.gitstore.dev/v1beta1
+kind: ProductVariant
+metadata: {name: choice, namespace: shop}
+spec:
+  title: CHOICE
+  productRef: {name: absent}
+  selectedOptions:
+  - optionKey: choice
+    valueKey: choice
+---
+Exact Choice body
+`
+	parsed, body, err := validate.NewParser().ParseResource(strings.NewReader(manifest))
+	require.NoError(t, err)
+	raw, err := json.Marshal(parsed.ProductVariant.Spec)
+	require.NoError(t, err)
+	projected, err := variantSpecFromJSON(raw)
+	require.NoError(t, err)
+	require.Equal(t, "CHOICE", projected.Title)
+	require.Len(t, projected.SelectedOptions, 1)
+	require.Equal(t, "choice", projected.SelectedOptions[0].OptionKey)
+	require.Equal(t, "choice", projected.SelectedOptions[0].ValueKey)
+	require.Equal(t, "Exact Choice body\n", string(body))
+	encoded, err := json.Marshal(projected)
+	require.NoError(t, err)
+	var document map[string]any
+	require.NoError(t, json.Unmarshal(encoded, &document))
+	require.Equal(t, []any{map[string]any{"optionKey": "choice", "valueKey": "choice"}}, document["selectedOptions"])
+	for _, source := range []string{
+		`{"selectedOptions":[{"name":"choice","value":"choice"}]}`,
+		`{"selectedOptions":[{"optionKey":"choice","valueKey":"choice","name":"choice"}]}`,
+	} {
+		projected, err := variantSpecFromJSON(json.RawMessage(source))
+		require.Error(t, err)
+		require.Nil(t, projected)
+	}
+}
+
 func TestManifestEnumsProjectToGraphQLEnums(t *testing.T) {
 	for _, spelling := range []string{"Private", "PRIVATE", "private"} {
 		repository := &datastore.Repository{Spec: json.RawMessage(fmt.Sprintf(`{"visibility":%q}`, spelling))}
@@ -91,7 +161,8 @@ func TestManifestEnumsProjectToGraphQLEnums(t *testing.T) {
 		{"Backorder", "backorder", model.InventoryPolicyBackorder},
 	} {
 		for _, spelling := range []string{tt.canonical, tt.legacy} {
-			spec := variantSpecFromJSON(json.RawMessage(fmt.Sprintf(`{"inventory":{"policy":%q},"pricing":{"priceSet":{"prices":[{"eligibility":{"operator":"Any"}}]}}}`, spelling)))
+			spec, err := variantSpecFromJSON(json.RawMessage(fmt.Sprintf(`{"inventory":{"policy":%q},"pricing":{"priceSet":{"name":"retail","prices":[{"name":"base","currencyCode":"USD","amount":"1","strategy":{"type":"fixedUnitPrice"},"eligibility":{"operator":"Any"}}]}}}`, spelling)))
+			require.NoError(t, err)
 			require.NotNil(t, spec.Inventory.Policy)
 			assert.Equal(t, tt.want, *spec.Inventory.Policy)
 			assert.Equal(t, model.EligibilityOperatorAny, spec.Pricing.PriceSet.Prices[0].Eligibility.Operator)
@@ -242,32 +313,32 @@ func namespaceModelConditionByType(t *testing.T, conditions []*model.Condition, 
 func repositoryContractFixture() (*datastore.Repository, *datastore.Namespace) {
 	now := time.Date(2026, 8, 16, 12, 0, 0, 0, time.UTC)
 	return &datastore.Repository{
-		APIVersion:        repositoryAPIVersion,
-		Kind:              repositoryKind,
-		UID:               "01960000-0000-7000-8000-000000000045",
-		Namespace:         "acme",
-		Name:              "catalog",
-		RepositoryID:      "01960000-0000-7000-8000-000000000045",
-		Revision:          "main@sha1:def",
-		Labels:            map[string]string{"team": "catalog"},
-		Annotations:       map[string]string{"owner": "platform"},
-		OwnerReferences:   json.RawMessage(`[{"apiVersion":"gitstore.dev/v1beta1","kind":"Namespace","name":"acme","uid":"01960000-0000-7000-8000-000000000046"}]`),
-		Body:              "Repository body.",
-		DefaultBranch:     "main",
-		StorageClass:      "default",
-		Generation:        3,
-		ResourceVersion:   "8",
-		Status:            json.RawMessage(`{"observedGeneration":2,"lastAppliedRevision":"main@sha1:abc","conditions":[]}`),
-		CreationTimestamp: now,
-		CreationActor:     "creator",
-		UpdateTimestamp:   now.Add(time.Hour),
-		UpdateActor:       "updater",
-		MaxPackSizeBytes:  52428800,
-		MaxFileSizeBytes:  10485760,
-	}, &datastore.Namespace{
-		ID:   "01960000-0000-7000-8000-000000000046",
-		Name: "acme",
-	}
+			APIVersion:        repositoryAPIVersion,
+			Kind:              repositoryKind,
+			UID:               "01960000-0000-7000-8000-000000000045",
+			Namespace:         "acme",
+			Name:              "catalog",
+			RepositoryID:      "01960000-0000-7000-8000-000000000045",
+			Revision:          "main@sha1:def",
+			Labels:            map[string]string{"team": "catalog"},
+			Annotations:       map[string]string{"owner": "platform"},
+			OwnerReferences:   json.RawMessage(`[{"apiVersion":"gitstore.dev/v1beta1","kind":"Namespace","name":"acme","uid":"01960000-0000-7000-8000-000000000046"}]`),
+			Body:              "Repository body.",
+			DefaultBranch:     "main",
+			StorageClass:      "default",
+			Generation:        3,
+			ResourceVersion:   "8",
+			Status:            json.RawMessage(`{"observedGeneration":2,"lastAppliedRevision":"main@sha1:abc","conditions":[]}`),
+			CreationTimestamp: now,
+			CreationActor:     "creator",
+			UpdateTimestamp:   now.Add(time.Hour),
+			UpdateActor:       "updater",
+			MaxPackSizeBytes:  52428800,
+			MaxFileSizeBytes:  10485760,
+		}, &datastore.Namespace{
+			ID:   "01960000-0000-7000-8000-000000000046",
+			Name: "acme",
+		}
 }
 
 func TestDatastoreRepositoryToModel_DeclarativeProjection(t *testing.T) {
@@ -385,15 +456,16 @@ func TestSpecFromJSON_ValidBlob_PopulatesFields(t *testing.T) {
 	raw := json.RawMessage(`{
 		"title": "MacBook Pro",
 		"tags": ["apple","laptop"],
-		"options": [{"name":"storage","values":["512GB","1TB"]}]
+		"options": [{"key":"storage","inline":{"title":"Storage","dataType":"Choice","values":[{"key":"ssd-512","title":"512GB"},{"key":"ssd-1tb","title":"1TB"}]}}]
 	}`)
 	s := specFromJSON(raw)
 	require.NotNil(t, s)
 	assert.Equal(t, title, s.Title)
 	assert.Equal(t, []string{"apple", "laptop"}, s.Tags)
 	require.Len(t, s.Options, 1)
-	assert.Equal(t, "storage", s.Options[0].Name)
-	assert.Equal(t, []string{"512GB", "1TB"}, s.Options[0].Values)
+	assert.Equal(t, "storage", s.Options[0].Key)
+	assert.Equal(t, model.ProductOptionDataTypeChoice, s.Options[0].Inline.DataType)
+	assert.Equal(t, []*model.ChoiceValueDefinition{{Key: "ssd-512", Title: "512GB"}, {Key: "ssd-1tb", Title: "1TB"}}, s.Options[0].Inline.Values)
 	assert.Empty(t, s.Media)
 }
 
@@ -507,7 +579,7 @@ func newTestProduct() *datastore.Product {
 
 func TestDatastoreProductToGraphQL_SpecHydration(t *testing.T) {
 	p := newTestProduct()
-	p.Spec = json.RawMessage(`{"title":"Widget Pro","tags":["sale"],"options":[{"name":"size","values":["S","M"]}]}`)
+	p.Spec = json.RawMessage(`{"title":"Widget Pro","tags":["sale"],"options":[{"key":"size","inline":{"title":"Size","dataType":"Choice","values":[{"key":"s","title":"Small"},{"key":"m","title":"Medium"}]}}]}`)
 
 	got := DatastoreProductToGraphQL(p)
 	require.NotNil(t, got)
@@ -515,7 +587,7 @@ func TestDatastoreProductToGraphQL_SpecHydration(t *testing.T) {
 	assert.Equal(t, "Widget Pro", got.Spec.Title)
 	assert.Equal(t, []string{"sale"}, got.Spec.Tags)
 	require.Len(t, got.Spec.Options, 1)
-	assert.Equal(t, "size", got.Spec.Options[0].Name)
+	assert.Equal(t, "size", got.Spec.Options[0].Key)
 }
 
 func TestDatastoreProductToGraphQL_BodyHydration(t *testing.T) {

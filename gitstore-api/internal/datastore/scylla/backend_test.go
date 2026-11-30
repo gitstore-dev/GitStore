@@ -184,6 +184,21 @@ func newTestStores(t *testing.T) (datastore.Datastore, datastore.Datastore) {
 	return newTestStore(t), newTestStore(t)
 }
 
+func newIsolatedTestStores(t *testing.T) (datastore.Datastore, datastore.Datastore, *gocql.Session) {
+	t.Helper()
+	cfg := testScyllaConfig(t)
+	cfg.Keyspace += "_" + uuid.NewString()[:8]
+	provisionKeyspace(scyllaAddr, cfg.Keyspace)
+	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	open := func() datastore.Datastore {
+		store, err := scylla.New(cfg, zap.NewNop(), 0)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, store.Close()) })
+		return store
+	}
+	return open(), open(), newRawSessionForKeyspace(t, cfg.Keyspace)
+}
+
 func TestRBACOriginFactsBatchAcrossReplicas(t *testing.T) {
 	writer, reader := newTestStores(t)
 	read := reader.(datastore.RBACOriginFactsCapable).RBACOriginFactsReader()
@@ -900,7 +915,7 @@ func TestScylla_ListProducts(t *testing.T) {
 	assert.GreaterOrEqual(t, len(result.Items), 3)
 }
 
-func TestScylla_UpdateProductVariant_UpdatesSKUIndex(t *testing.T) {
+func TestScylla_UpdateProductVariant_AssignedSKUIsImmutable(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
 
@@ -916,15 +931,67 @@ func TestScylla_UpdateProductVariant_UpdatesSKUIndex(t *testing.T) {
 	v.SKU = newSKU
 	v.Generation = 2
 	v.ResourceVersion = "2"
-	require.NoError(t, store.UpdateProductVariant(ctx, v, "1"))
+	require.ErrorIs(t, store.UpdateProductVariant(ctx, v, "1"), datastore.ErrConflict)
 
-	_, err := store.GetProductVariantBySKU(ctx, ns, oldSKU)
-	require.ErrorIs(t, err, datastore.ErrNotFound)
-
-	got, err := store.GetProductVariantBySKU(ctx, ns, newSKU)
+	got, err := store.GetProductVariantBySKU(ctx, ns, oldSKU)
 	require.NoError(t, err)
-	assert.Equal(t, name, got.Name)
-	assert.Equal(t, newSKU, got.SKU)
+	assert.Equal(t, oldSKU, got.SKU)
+	assert.Equal(t, "1", got.ResourceVersion)
+
+	_, err = store.GetProductVariantBySKU(ctx, ns, newSKU)
+	require.ErrorIs(t, err, datastore.ErrNotFound)
+	v.SKU = ""
+	require.ErrorIs(t, store.UpdateProductVariant(ctx, v, "1"), datastore.ErrConflict)
+}
+
+func TestScylla_OrdinaryVariantUpdateRejectsRetainedTermination(t *testing.T) {
+	store := newTestStore(t)
+	for _, change := range []string{"edit content", "clear termination"} {
+		t.Run(change, func(t *testing.T) {
+			variant := newProductVariant("retained-"+newID()[:8], "retained", "sku-"+newID(), "product-a")
+			when := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
+			variant.DeletionTimestamp = &when
+			variant.Finalizers = []string{datastore.ProductVariantForegroundDeletionFinalizer}
+			variant.ResourceVersion = "1"
+			require.NoError(t, store.CreateProductVariant(t.Context(), variant))
+			before, err := store.GetProductVariant(t.Context(), variant.UID)
+			require.NoError(t, err)
+			candidate := *before
+			candidate.ResourceVersion = "2"
+			if change == "edit content" {
+				candidate.Body = "late author"
+			} else {
+				candidate.DeletionTimestamp, candidate.Finalizers = nil, nil
+			}
+			require.ErrorIs(t, store.UpdateProductVariant(t.Context(), &candidate, "1"), datastore.ErrConflict)
+			retained, err := store.GetProductVariant(t.Context(), variant.UID)
+			require.NoError(t, err)
+			require.Equal(t, before, retained)
+			claimed, err := store.GetProductVariantBySKU(t.Context(), before.Namespace, before.SKU)
+			require.NoError(t, err)
+			require.Equal(t, before.UID, claimed.UID)
+		})
+	}
+}
+
+func TestScylla_UnassignedVariantsDoNotCreateEmptySKUClaims(t *testing.T) {
+	store := newTestStore(t)
+	ctx := t.Context()
+	ns := "variant-ns-" + newID()[:8]
+	first := newProductVariant(ns, "unassigned-a", "", "product-a")
+	second := newProductVariant(ns, "unassigned-b", "", "product-a")
+	first.ResourceVersion, second.ResourceVersion = "1", "1"
+	require.NoError(t, store.CreateProductVariant(ctx, first))
+	require.NoError(t, store.CreateProductVariant(ctx, second))
+	_, err := store.GetProductVariantBySKU(ctx, ns, "")
+	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
+	first.SKU, first.ResourceVersion, first.Generation = "first-"+newID(), "2", 2
+	require.ErrorIs(t, store.UpdateProductVariant(ctx, first, "1"), datastore.ErrProjectionNotReady,
+		"ordinary publication must not bypass the unfinished reserve-before-publish adapter")
+	got, err := store.GetProductVariant(ctx, first.UID)
+	require.NoError(t, err)
+	require.Empty(t, got.SKU)
+	require.Equal(t, "1", got.ResourceVersion)
 }
 
 func TestScylla_UpdateProduct(t *testing.T) {
@@ -1853,18 +1920,19 @@ func TestScylla_NamespaceRepositoryLifecycleRejectsUninitializedFence(t *testing
 
 func clearNamespaceRepositoryFence(t *testing.T, namespaceUID string) {
 	t.Helper()
-	session, err := openRootSession(scyllaAddr)
-	require.NoError(t, err)
-	t.Cleanup(session.Close)
+	session := newRawSession(t)
 	uid, err := gocql.ParseUUID(namespaceUID)
 	require.NoError(t, err)
 	require.NoError(t, session.Query(
-		fmt.Sprintf(
-			"UPDATE %s.namespaces_by_uid SET repository_creation_epoch=null, pending_repository_creations=null WHERE uid=?",
-			scyllaKeyspace,
-		),
+		"UPDATE namespaces_by_uid SET repository_creation_epoch=null, pending_repository_creations=null WHERE uid=?",
 		uid,
 	).Exec())
+	var epoch, pending *int64
+	require.NoError(t, session.Query(
+		"SELECT repository_creation_epoch,pending_repository_creations FROM namespaces_by_uid WHERE uid=?", uid,
+	).Consistency(gocql.Serial).Scan(&epoch, &pending))
+	require.Nil(t, epoch)
+	require.Nil(t, pending)
 }
 
 func TestScylla_RepositoryDirectUIDPathReversePath_FullEnvelopeAndBodyRoundTrip(t *testing.T) {

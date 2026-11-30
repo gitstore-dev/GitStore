@@ -182,32 +182,25 @@ impl AdmissionControlHandler {
             } else {
                 Some(crate::git::repo::open_repository(&git_dir)?)
             };
-            Ok::<_, anyhow::Error>(
-                path_updates
-                    .into_iter()
-                    .filter_map(|update| {
-                        let paths = if catalog_refs.contains(&update.ref_name) {
-                            repo.as_ref()
-                                .map(|repo| {
-                                    compute_changed_paths_in_repo(
-                                        repo,
-                                        &update.old_oid,
-                                        &update.new_oid,
-                                    )
-                                })
-                                .unwrap_or_default()
-                        } else if repo.as_ref().is_some_and(|repo| {
-                            has_rbac_root(repo, &update.old_oid)
-                                || has_rbac_root(repo, &update.new_oid)
-                        }) {
-                            vec!["rbac".to_owned()]
-                        } else {
-                            return None;
-                        };
-                        Some((update, paths))
-                    })
-                    .collect::<Vec<_>>(),
-            )
+            let mut paths = Vec::new();
+            for update in path_updates {
+                let changed = if catalog_refs.contains(&update.ref_name) {
+                    match repo.as_ref() {
+                        Some(repo) => {
+                            compute_changed_paths_in_repo(repo, &update.old_oid, &update.new_oid)?
+                        }
+                        None => Vec::new(),
+                    }
+                } else if repo.as_ref().is_some_and(|repo| {
+                    has_rbac_root(repo, &update.old_oid) || has_rbac_root(repo, &update.new_oid)
+                }) {
+                    vec!["rbac".to_owned()]
+                } else {
+                    continue;
+                };
+                paths.push((update, changed));
+            }
+            Ok::<_, anyhow::Error>(paths)
         })
         .await??;
 
@@ -346,61 +339,35 @@ fn has_rbac_root(repo: &gix::Repository, commit: &str) -> bool {
 /// - `old_oid` all-zeros → full tree of `new_oid` (new branch).
 /// - `new_oid` all-zeros → full tree of `old_oid` (branch deletion).
 /// - Both non-zero → paths that differ between the two commit trees.
-/// - Any parse/lookup error → returns `vec![]` (Go falls back to a full scan).
+/// - Parse, lookup and recursive traversal errors leave delivery pending.
 fn compute_changed_paths_in_repo(
     repo: &gix::Repository,
     old_oid: &str,
     new_oid: &str,
-) -> Vec<String> {
+) -> anyhow::Result<Vec<String>> {
     let zero = "0".repeat(40);
+    let tree_for_commit = |oid: &str| -> anyhow::Result<gix::ObjectId> {
+        Ok(repo
+            .find_commit(gix::ObjectId::from_hex(oid.as_bytes())?)?
+            .tree_id()?
+            .detach())
+    };
+    let mut paths = Vec::new();
 
     if new_oid == zero {
-        let Ok(old_id) = gix::ObjectId::from_hex(old_oid.as_bytes()) else {
-            return vec![];
-        };
-        let Some(tree_id) = get_tree_id(repo, old_id) else {
-            return vec![];
-        };
-        let mut paths = Vec::new();
-        collect_paths_from_tree(repo, tree_id, "", &mut paths);
-        return paths;
+        collect_paths_from_tree(repo, tree_for_commit(old_oid)?, "", &mut paths)?;
+    } else if old_oid == zero {
+        collect_paths_from_tree(repo, tree_for_commit(new_oid)?, "", &mut paths)?;
+    } else {
+        collect_diff_paths_from_trees(
+            repo,
+            tree_for_commit(old_oid)?,
+            tree_for_commit(new_oid)?,
+            "",
+            &mut paths,
+        )?;
     }
-
-    let Ok(new_id) = gix::ObjectId::from_hex(new_oid.as_bytes()) else {
-        return vec![];
-    };
-
-    if old_oid == zero {
-        let Some(tree_id) = get_tree_id(repo, new_id) else {
-            return vec![];
-        };
-        let mut paths = Vec::new();
-        collect_paths_from_tree(repo, tree_id, "", &mut paths);
-        return paths;
-    }
-
-    let Ok(old_id) = gix::ObjectId::from_hex(old_oid.as_bytes()) else {
-        return vec![];
-    };
-
-    let old_tree = match get_tree_id(repo, old_id) {
-        Some(id) => id,
-        None => {
-            let Some(new_tree) = get_tree_id(repo, new_id) else {
-                return vec![];
-            };
-            let mut paths = Vec::new();
-            collect_paths_from_tree(repo, new_tree, "", &mut paths);
-            return paths;
-        }
-    };
-    let Some(new_tree) = get_tree_id(repo, new_id) else {
-        return vec![];
-    };
-
-    let mut paths = Vec::new();
-    collect_diff_paths_from_trees(repo, old_tree, new_tree, "", &mut paths);
-    paths
+    Ok(paths)
 }
 
 // ---------------------------------------------------------------------------
@@ -438,9 +405,9 @@ mod tests {
             });
             ready.await.unwrap();
             let directory = tempfile::TempDir::new().unwrap();
-            gix::init_bare(directory.path()).unwrap();
+            let (_, commit) = make_repo_with_files(directory.path(), &[("variants/red.md", b"variant")]);
             let handler = AdmissionControlHandler::connect("http://127.0.0.1:1", "refs/heads/main".to_owned()).await.unwrap();
-            let updates = [RefUpdate { ref_name: "refs/heads/main".to_owned(), old_oid: "0".repeat(40), new_oid: "1".repeat(40) }];
+            let updates = [RefUpdate { ref_name: "refs/heads/main".to_owned(), old_oid: "0".repeat(40), new_oid: commit.to_string() }];
             let context = make_hook_context("test-actor");
             let admission = handler.admit("post-receive", &updates, "repo-1", directory.path(), &context);
             tokio::pin!(admission);
@@ -471,7 +438,7 @@ mod tests {
                 return vec![];
             }
         };
-        compute_changed_paths_in_repo(&repo, old_oid, new_oid)
+        compute_changed_paths_in_repo(&repo, old_oid, new_oid).unwrap()
     }
 
     use catalog_proto::{
@@ -811,6 +778,227 @@ mod tests {
             .is_err());
         assert_eq!(store.load(&id).unwrap(), missing_object);
         assert_eq!(count.load(Ordering::SeqCst), 6);
+    }
+
+    #[tokio::test]
+    async fn variant_receipt_waits_for_complete_nested_tree_discovery() {
+        use super::super::admission_receipts::ReceiptPhase;
+
+        for mode in ["added", "modified-old", "modified-new", "replaced"] {
+            let directory = tempfile::TempDir::new().unwrap();
+            let repository_id = "01960000-0000-7000-8000-000000000253";
+            let git_dir = crate::git::repo::fanout_path(directory.path(), repository_id).unwrap();
+            std::fs::create_dir_all(git_dir.parent().unwrap()).unwrap();
+            let mut files: Vec<(&str, &[u8])> = vec![("README.md", b"before")];
+            if mode != "added" {
+                files.push(("variants/red.md", b"old variant"));
+            }
+            let (repo, old) = make_repo_with_files(&git_dir, &files);
+            let next = if mode == "replaced" {
+                add_file_to_repo(&repo, old, "variants", b"replacement")
+            } else {
+                add_file_to_repo(&repo, old, "variants/red.md", b"new variant")
+            };
+            let new = add_file_to_repo(&repo, next, "README.md", b"after");
+            let side = if mode == "modified-old" || mode == "replaced" {
+                old
+            } else {
+                new
+            };
+            let subtree =
+                crate::git::tree_diff::decode_tree(&repo, get_tree_id(&repo, side).unwrap())
+                    .into_iter()
+                    .find(|entry| entry.filename == "variants")
+                    .unwrap()
+                    .oid
+                    .to_string();
+            let object_path = git_dir
+                .join("objects")
+                .join(&subtree[..2])
+                .join(&subtree[2..]);
+            let offline_path = directory.path().join("retained-subtree.offline");
+            let context = HookContext {
+                repository_id: repository_id.to_owned(),
+                receive_id: "accepted-nested-variant-receive".to_owned(),
+                actor_subject: "variant-author".to_owned(),
+                actor_auth_method: "static-users".to_owned(),
+                ..HookContext::default()
+            };
+            let update = RefUpdate {
+                ref_name: "refs/heads/variant-lifecycle".to_owned(),
+                old_oid: old.to_string(),
+                new_oid: new.to_string(),
+            };
+            let authorization = context.callback_authorization(vec![(&update).into()]);
+            let store = Arc::new(AdmissionReceiptStore::open(directory.path()).unwrap());
+            repo.reference(
+                update.ref_name.as_str(),
+                old,
+                gix::refs::transaction::PreviousValue::MustNotExist,
+                "fixture",
+            )
+            .unwrap();
+            let id = store.prepare_fenced(&repo, &authorization).unwrap();
+            store.recover_prepared(&repo, &id).unwrap();
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let address = start_mock_server_with_service(MockCatalogService {
+                requests: requests.clone(),
+                ..Default::default()
+            })
+            .await;
+            let handler = AdmissionControlHandler::connect(&address, "^refs/heads/".to_owned())
+                .await
+                .unwrap()
+                .with_service_token(test_service_secret());
+            let lock = Arc::new(tokio::sync::RwLock::new(()));
+            std::fs::rename(&object_path, &offline_path).unwrap();
+            assert!(
+                handler
+                    .replay_committed(store.clone(), id.clone(), directory.path(), lock.clone())
+                    .await
+                    .is_err(),
+                "{mode}: incomplete discovery must not acknowledge the receipt"
+            );
+            assert!(requests.lock().unwrap().is_empty(), "{mode}");
+            assert_eq!(store.load(&id).unwrap(), authorization);
+            assert_eq!(
+                store.list(None, 1).unwrap().entries,
+                vec![(id.clone(), ReceiptPhase::Committed)]
+            );
+            std::fs::rename(&offline_path, &object_path).unwrap();
+            handler
+                .replay_committed(store.clone(), id, directory.path(), lock)
+                .await
+                .unwrap();
+            assert!(store.list(None, 1).unwrap().entries.is_empty());
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].authorization.as_ref(), Some(&authorization));
+            let mut paths = requests[0].changed_paths.clone();
+            paths.sort();
+            let expected = if mode == "replaced" {
+                vec!["README.md", "variants", "variants/red.md"]
+            } else {
+                vec!["README.md", "variants/red.md"]
+            };
+            assert_eq!(paths, expected, "{mode}");
+        }
+    }
+
+    #[tokio::test]
+    async fn variant_receipt_refusals_survive_replacement_without_losing_later_receive() {
+        use super::super::admission_receipts::ReceiptPhase;
+
+        for code in [
+            tonic::Code::FailedPrecondition,
+            tonic::Code::Internal,
+            tonic::Code::Aborted,
+        ] {
+            let directory = tempfile::TempDir::new().unwrap();
+            let repository_id = "01960000-0000-7000-8000-000000000252";
+            let git_dir = crate::git::repo::fanout_path(directory.path(), repository_id).unwrap();
+            std::fs::create_dir_all(git_dir.parent().unwrap()).unwrap();
+            let (repo, commit) = make_repo_with_files(
+                &git_dir,
+                &[("variants/red.md", b"---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: ProductVariant\nmetadata:\n  name: red\n  namespace: acme\nspec:\n  sku: SKU-1\n  productRef:\n    name: widget\n---\n")],
+            );
+            let update = RefUpdate {
+                ref_name: "refs/heads/variant-lifecycle".to_owned(),
+                old_oid: "0".repeat(40),
+                new_oid: commit.to_string(),
+            };
+            let context = HookContext {
+                repository_id: repository_id.to_owned(),
+                receive_id: "accepted-variant-receive".to_owned(),
+                actor_subject: "variant-author".to_owned(),
+                actor_auth_method: "static-users".to_owned(),
+                ..HookContext::default()
+            };
+            let authorization = context.callback_authorization(vec![(&update).into()]);
+            let store = Arc::new(AdmissionReceiptStore::open(directory.path()).unwrap());
+            let id = store.prepare_fenced(&repo, &authorization).unwrap();
+            store.recover_prepared(&repo, &id).unwrap();
+            let count = Arc::new(AtomicU32::new(0));
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let failing_addr = start_mock_server_with_service(MockCatalogService {
+                admit_call_count: count.clone(),
+                requests: requests.clone(),
+                failures_remaining: AtomicU32::new(10),
+                failure_code: Some(code),
+                ..Default::default()
+            })
+            .await;
+            let handler =
+                AdmissionControlHandler::connect(&failing_addr, "^refs/heads/".to_owned())
+                    .await
+                    .unwrap()
+                    .with_service_token(test_service_secret());
+            let lock = Arc::new(tokio::sync::RwLock::new(()));
+            assert!(handler
+                .replay_committed(store.clone(), id.clone(), directory.path(), lock.clone())
+                .await
+                .is_err());
+            assert_eq!(
+                count.load(Ordering::SeqCst),
+                if code == tonic::Code::FailedPrecondition {
+                    1
+                } else {
+                    3
+                }
+            );
+            assert_eq!(
+                store.list(None, 1).unwrap().entries,
+                vec![(id.clone(), ReceiptPhase::Committed)]
+            );
+
+            drop(handler);
+            drop(store);
+            let store = Arc::new(AdmissionReceiptStore::open(directory.path()).unwrap());
+            assert_eq!(store.load(&id).unwrap(), authorization);
+            let mut next = authorization.clone();
+            next.receive_id = "overlapping-variant-receive".to_owned();
+            next.refs[0].old_commit_sha = commit.to_string();
+            let next_id = store.prepare_fenced(&repo, &next).unwrap();
+            store.recover_prepared(&repo, &next_id).unwrap();
+            let healthy_addr = start_mock_server_with_service(MockCatalogService {
+                requests: requests.clone(),
+                ..Default::default()
+            })
+            .await;
+            let replacement =
+                AdmissionControlHandler::connect(&healthy_addr, "^refs/tags/".to_owned())
+                    .await
+                    .unwrap()
+                    .with_service_token(test_service_secret());
+            replacement
+                .replay_committed(store.clone(), id, directory.path(), lock.clone())
+                .await
+                .unwrap();
+            assert_eq!(
+                store.list(None, 1).unwrap().entries,
+                vec![(next_id.clone(), ReceiptPhase::Committed)]
+            );
+            for request in requests.lock().unwrap().iter() {
+                assert_eq!(request.authorization.as_ref(), Some(&authorization));
+                assert_eq!(request.changed_paths, vec!["variants/red.md"]);
+                assert_eq!(request.new_commit_sha, commit.to_string());
+            }
+            replacement
+                .replay_committed(store.clone(), next_id, directory.path(), lock)
+                .await
+                .unwrap();
+            assert!(store.list(None, 1).unwrap().entries.is_empty());
+            assert_eq!(
+                requests
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .authorization
+                    .as_ref(),
+                Some(&next)
+            );
+        }
     }
 
     #[tokio::test]

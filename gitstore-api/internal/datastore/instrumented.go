@@ -18,11 +18,14 @@ import (
 
 // InstrumentedDatastore wraps any Datastore with per-operation OpenTelemetry
 // metrics (latency histogram, error counter) and structured zap error logs.
+// Variant calls share a bounded API operation budget; native providers also
+// share that admission with their direct claim primitives.
 type InstrumentedDatastore struct {
-	next    Datastore
-	backend string
-	log     *zap.Logger
-	metrics *datastoreMetrics
+	next              Datastore
+	backend           string
+	log               *zap.Logger
+	metrics           *datastoreMetrics
+	variantOperations *ProductVariantOperationBudget
 }
 
 // NewInstrumentedDatastore returns a Datastore that records metrics and logs
@@ -34,7 +37,19 @@ func NewInstrumentedDatastore(next Datastore, backend string, log *zap.Logger) D
 // NewInstrumentedDatastoreWithMeter is like NewInstrumentedDatastore but
 // uses an explicit meter, enabling isolated SDK providers in tests.
 func NewInstrumentedDatastoreWithMeter(next Datastore, backend string, log *zap.Logger, meter metric.Meter) Datastore {
-	return &InstrumentedDatastore{next: next, backend: backend, log: log, metrics: newMetrics(meter)}
+	var budget *ProductVariantOperationBudget
+	if provider, ok := next.(ProductVariantOperationBudgetProvider); ok {
+		budget = provider.ProductVariantOperationBudget()
+	}
+	if budget == nil {
+		budget = &ProductVariantOperationBudget{}
+	}
+	return &InstrumentedDatastore{next: next, backend: backend, log: log, metrics: newMetrics(meter),
+		variantOperations: budget}
+}
+
+func (d *InstrumentedDatastore) ProductVariantOperationBudget() *ProductVariantOperationBudget {
+	return d.variantOperations
 }
 
 func (d *InstrumentedDatastore) observe(op string, start time.Time, err error) {
@@ -76,6 +91,264 @@ func (d *InstrumentedDatastore) observeFinding(finding ProjectionFinding) {
 		zap.String("lookup_key", finding.LookupKey),
 		zap.String("finding_type", string(finding.Type)),
 	)
+}
+
+func (d *InstrumentedDatastore) GetProductVariantMutation(ctx context.Context, identity ProductVariantIdentity) (result *ProductVariant, err error) {
+	start := time.Now()
+	defer func() { d.observe("GetProductVariantMutation", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantMutationStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: backend does not support ProductVariant mutations", ErrProjectionNotReady)
+	}
+	return store.GetProductVariantMutation(d.withFindingObserver(ctx), identity)
+}
+
+func (d *InstrumentedDatastore) BeginProductVariantMutation(ctx context.Context, intent ProductVariantMutationIntent) (result *ProductVariant, err error) {
+	start := time.Now()
+	defer func() { d.observe("BeginProductVariantMutation", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantMutationStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: backend does not support ProductVariant mutations", ErrProjectionNotReady)
+	}
+	return store.BeginProductVariantMutation(d.withFindingObserver(ctx), intent)
+}
+
+func (d *InstrumentedDatastore) CommitProductVariantMutation(ctx context.Context, variant *ProductVariant, expectedVersion, fence string) (err error) {
+	start := time.Now()
+	defer func() { d.observe("CommitProductVariantMutation", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantMutationStore)
+	if !ok {
+		return fmt.Errorf("%w: backend does not support ProductVariant mutations", ErrProjectionNotReady)
+	}
+	return store.CommitProductVariantMutation(d.withFindingObserver(ctx), variant, expectedVersion, fence)
+}
+
+func (d *InstrumentedDatastore) AbortProductVariantMutation(ctx context.Context, identity ProductVariantIdentity, expectedVersion, fence string) (err error) {
+	start := time.Now()
+	defer func() { d.observe("AbortProductVariantMutation", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantMutationStore)
+	if !ok {
+		return fmt.Errorf("%w: backend does not support ProductVariant mutations", ErrProjectionNotReady)
+	}
+	return store.AbortProductVariantMutation(d.withFindingObserver(ctx), identity, expectedVersion, fence)
+}
+
+func (d *InstrumentedDatastore) MarkProductVariantTerminating(ctx context.Context, uid, expectedVersion, finalizer string, at time.Time) (result *ProductVariant, err error) {
+	start := time.Now()
+	defer func() { d.observe("MarkProductVariantTerminating", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantLifecycleStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: backend does not support ProductVariant lifecycle", ErrProjectionNotReady)
+	}
+	return store.MarkProductVariantTerminating(d.withFindingObserver(ctx), uid, expectedVersion, finalizer, at)
+}
+
+func (d *InstrumentedDatastore) UpdateProductVariantStatus(ctx context.Context, namespace, name, exactUID string, patch ProductVariantStatusPatch) (result *ProductVariant, err error) {
+	start := time.Now()
+	defer func() { d.observe("UpdateProductVariantStatus", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantLifecycleStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: backend does not support ProductVariant lifecycle", ErrProjectionNotReady)
+	}
+	return store.UpdateProductVariantStatus(d.withFindingObserver(ctx), namespace, name, exactUID, patch)
+}
+
+func (d *InstrumentedDatastore) ReadProductVariantParentPageStatus(ctx context.Context, requests []ProductVariantParentReadRequest) (result []ProductVariantParentReadResult, err error) {
+	start := time.Now()
+	defer func() { d.observe("ReadProductVariantParentPageStatus", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantParentReadTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if err := ValidateProductVariantParentPageReadRequests(requests); err != nil {
+		return nil, err
+	}
+	store, ok := d.next.(ProductVariantParentPageReadStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: backend does not support ProductVariant parent page proof", ErrProjectionNotReady)
+	}
+	return store.ReadProductVariantParentPageStatus(d.withFindingObserver(ctx), requests)
+}
+
+func (d *InstrumentedDatastore) ReadProductVariantParentStatus(ctx context.Context, request ProductVariantParentReadRequest) (result ProductVariantParentReadResult, err error) {
+	start := time.Now()
+	defer func() { d.observe("ReadProductVariantParentStatus", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantParentReadTimeout)
+	if err != nil {
+		return result, err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantParentReadStore)
+	if !ok {
+		return result, fmt.Errorf("%w: backend does not support guarded ProductVariant parent reads", ErrProjectionNotReady)
+	}
+	return store.ReadProductVariantParentStatus(d.withFindingObserver(ctx), request)
+}
+
+func (d *InstrumentedDatastore) CompleteProductVariantDeletion(ctx context.Context, uid, expectedVersion string) (err error) {
+	start := time.Now()
+	defer func() { d.observe("CompleteProductVariantDeletion", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantLifecycleStore)
+	if !ok {
+		return fmt.Errorf("%w: backend does not support ProductVariant lifecycle", ErrProjectionNotReady)
+	}
+	return store.CompleteProductVariantDeletion(d.withFindingObserver(ctx), uid, expectedVersion)
+}
+
+func (d *InstrumentedDatastore) ReadProductVariantRetirement(ctx context.Context, namespace, uid string) (proved bool, err error) {
+	start := time.Now()
+	defer func() { d.observe("ReadProductVariantRetirement", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantRetirementStore)
+	if !ok {
+		return false, fmt.Errorf("%w: backend does not support ProductVariant retirement proof", ErrProjectionNotReady)
+	}
+	return store.ReadProductVariantRetirement(d.withFindingObserver(ctx), namespace, uid)
+}
+
+func (d *InstrumentedDatastore) GetProductVariantRelationHead(ctx context.Context, key ProductVariantRelationKey) (result *ProductVariantRelationHead, err error) {
+	start := time.Now()
+	defer func() { d.observe("GetProductVariantRelationHead", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantRelationStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: backend does not support ProductVariant relations", ErrProjectionNotReady)
+	}
+	return store.GetProductVariantRelationHead(d.withFindingObserver(ctx), key)
+}
+
+func (d *InstrumentedDatastore) ReserveProductVariantRelationHead(ctx context.Context, key ProductVariantRelationKey, epoch uint64, intent ProductVariantRelationIntent) (result *ProductVariantRelationHead, err error) {
+	start := time.Now()
+	defer func() { d.observe("ReserveProductVariantRelationHead", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantRelationStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: backend does not support ProductVariant relations", ErrProjectionNotReady)
+	}
+	return store.ReserveProductVariantRelationHead(d.withFindingObserver(ctx), key, epoch, intent)
+}
+
+func (d *InstrumentedDatastore) BindProductVariantRelationHead(ctx context.Context, key ProductVariantRelationKey, epoch uint64, operationID string) (result *ProductVariantRelationHead, err error) {
+	start := time.Now()
+	defer func() { d.observe("BindProductVariantRelationHead", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantRelationStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: backend does not support ProductVariant relations", ErrProjectionNotReady)
+	}
+	return store.BindProductVariantRelationHead(d.withFindingObserver(ctx), key, epoch, operationID)
+}
+
+func (d *InstrumentedDatastore) FinishProductVariantRelationHead(ctx context.Context, key ProductVariantRelationKey, epoch uint64, operationID string, committed bool) (result *ProductVariantRelationHead, err error) {
+	start := time.Now()
+	defer func() { d.observe("FinishProductVariantRelationHead", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantRelationStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: backend does not support ProductVariant relations", ErrProjectionNotReady)
+	}
+	return store.FinishProductVariantRelationHead(d.withFindingObserver(ctx), key, epoch, operationID, committed)
+}
+
+func (d *InstrumentedDatastore) ListProductVariantMetadata(ctx context.Context, namespace string, page PageParams) (result *ProductVariantMetadataPage, err error) {
+	start := time.Now()
+	defer func() { d.observe("ListProductVariantMetadata", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantPageStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: backend does not support ProductVariant pages", ErrProjectionNotReady)
+	}
+	return store.ListProductVariantMetadata(d.withFindingObserver(ctx), namespace, page)
+}
+
+func (d *InstrumentedDatastore) ListProductVariantsByParentName(ctx context.Context, namespace, parentName string, page PageParams) (result *ProductVariantPage, err error) {
+	start := time.Now()
+	defer func() { d.observe("ListProductVariantsByParentName", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantPageStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: backend does not support ProductVariant pages", ErrProjectionNotReady)
+	}
+	return store.ListProductVariantsByParentName(d.withFindingObserver(ctx), namespace, parentName, page)
+}
+
+func (d *InstrumentedDatastore) ListProductVariantsByProductUID(ctx context.Context, namespace, productUID string, page PageParams) (result *ProductVariantPage, err error) {
+	start := time.Now()
+	defer func() { d.observe("ListProductVariantsByProductUID", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	store, ok := d.next.(ProductVariantPageStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: backend does not support ProductVariant pages", ErrProjectionNotReady)
+	}
+	return store.ListProductVariantsByProductUID(d.withFindingObserver(ctx), namespace, productUID, page)
 }
 
 func (d *InstrumentedDatastore) withFindingObserver(ctx context.Context) context.Context {
@@ -273,67 +546,103 @@ func (d *InstrumentedDatastore) DeleteCategoryTaxonomy(ctx context.Context, uid 
 
 // ── ProductVariant ────────────────────────────────────────────────────────
 
-func (d *InstrumentedDatastore) CreateProductVariant(ctx context.Context, v *ProductVariant) error {
+func (d *InstrumentedDatastore) CreateProductVariant(ctx context.Context, v *ProductVariant) (err error) {
 	start := time.Now()
-	err := d.next.CreateProductVariant(d.withFindingObserver(ctx), v)
-	d.observe("CreateProductVariant", start, err)
-	return err
+	defer func() { d.observe("CreateProductVariant", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return d.next.CreateProductVariant(d.withFindingObserver(ctx), v)
 }
 
-func (d *InstrumentedDatastore) GetProductVariant(ctx context.Context, uid string) (*ProductVariant, error) {
+func (d *InstrumentedDatastore) GetProductVariant(ctx context.Context, uid string) (result *ProductVariant, err error) {
 	start := time.Now()
-	result, err := d.next.GetProductVariant(d.withFindingObserver(ctx), uid)
-	d.observe("GetProductVariant", start, err)
-	return result, err
+	defer func() { d.observe("GetProductVariant", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return d.next.GetProductVariant(d.withFindingObserver(ctx), uid)
 }
 
-func (d *InstrumentedDatastore) GetProductVariantByName(ctx context.Context, namespace, name string) (*ProductVariant, error) {
+func (d *InstrumentedDatastore) GetProductVariantByName(ctx context.Context, namespace, name string) (result *ProductVariant, err error) {
 	start := time.Now()
-	result, err := d.next.GetProductVariantByName(d.withFindingObserver(ctx), namespace, name)
-	d.observe("GetProductVariantByName", start, err)
-	return result, err
+	defer func() { d.observe("GetProductVariantByName", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return d.next.GetProductVariantByName(d.withFindingObserver(ctx), namespace, name)
 }
 
-func (d *InstrumentedDatastore) GetProductVariantBySKU(ctx context.Context, namespace, sku string) (*ProductVariant, error) {
+func (d *InstrumentedDatastore) GetProductVariantBySKU(ctx context.Context, namespace, sku string) (result *ProductVariant, err error) {
 	start := time.Now()
-	result, err := d.next.GetProductVariantBySKU(d.withFindingObserver(ctx), namespace, sku)
-	d.observe("GetProductVariantBySKU", start, err)
-	return result, err
+	defer func() { d.observe("GetProductVariantBySKU", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return d.next.GetProductVariantBySKU(d.withFindingObserver(ctx), namespace, sku)
 }
 
-func (d *InstrumentedDatastore) ListProductVariants(ctx context.Context, namespace string, params PageParams) (*PageResult[ProductVariant], error) {
+func (d *InstrumentedDatastore) ListProductVariants(ctx context.Context, namespace string, params PageParams) (result *PageResult[ProductVariant], err error) {
 	start := time.Now()
-	result, err := d.next.ListProductVariants(d.withFindingObserver(ctx), namespace, params)
-	d.observe("ListProductVariants", start, err)
-	return result, err
+	defer func() { d.observe("ListProductVariants", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return d.next.ListProductVariants(d.withFindingObserver(ctx), namespace, params)
 }
 
-func (d *InstrumentedDatastore) ListProductVariantsByProductRef(ctx context.Context, namespace, productRefName string) ([]*ProductVariant, error) {
+func (d *InstrumentedDatastore) ListProductVariantsByProductRef(ctx context.Context, namespace, productRefName string) (result []*ProductVariant, err error) {
 	start := time.Now()
-	result, err := d.next.ListProductVariantsByProductRef(d.withFindingObserver(ctx), namespace, productRefName)
-	d.observe("ListProductVariantsByProductRef", start, err)
-	return result, err
+	defer func() { d.observe("ListProductVariantsByProductRef", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return d.next.ListProductVariantsByProductRef(d.withFindingObserver(ctx), namespace, productRefName)
 }
 
-func (d *InstrumentedDatastore) UpdateProductVariant(ctx context.Context, v *ProductVariant, expectedResourceVersion string) error {
+func (d *InstrumentedDatastore) UpdateProductVariant(ctx context.Context, v *ProductVariant, expectedResourceVersion string) (err error) {
 	start := time.Now()
-	err := d.next.UpdateProductVariant(d.withFindingObserver(ctx), v, expectedResourceVersion)
-	d.observe("UpdateProductVariant", start, err)
-	return err
+	defer func() { d.observe("UpdateProductVariant", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return d.next.UpdateProductVariant(d.withFindingObserver(ctx), v, expectedResourceVersion)
 }
 
-func (d *InstrumentedDatastore) DeleteProductVariant(ctx context.Context, uid string) error {
+func (d *InstrumentedDatastore) DeleteProductVariant(ctx context.Context, uid string) (err error) {
 	start := time.Now()
-	err := d.next.DeleteProductVariant(d.withFindingObserver(ctx), uid)
-	d.observe("DeleteProductVariant", start, err)
-	return err
+	defer func() { d.observe("DeleteProductVariant", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return d.next.DeleteProductVariant(d.withFindingObserver(ctx), uid)
 }
 
-func (d *InstrumentedDatastore) DeleteProductVariantWithResourceVersion(ctx context.Context, uid, expectedResourceVersion string) error {
+func (d *InstrumentedDatastore) DeleteProductVariantWithResourceVersion(ctx context.Context, uid, expectedResourceVersion string) (err error) {
 	start := time.Now()
-	err := d.next.DeleteProductVariantWithResourceVersion(d.withFindingObserver(ctx), uid, expectedResourceVersion)
-	d.observe("DeleteProductVariantWithResourceVersion", start, err)
-	return err
+	defer func() { d.observe("DeleteProductVariantWithResourceVersion", start, err) }()
+	ctx, release, err := d.beginProductVariantOperation(ctx, productVariantOperationTimeout)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return d.next.DeleteProductVariantWithResourceVersion(d.withFindingObserver(ctx), uid, expectedResourceVersion)
 }
 
 // ── Collection ─────────────────────────────────────────────────────────────

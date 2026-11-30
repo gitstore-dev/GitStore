@@ -8,7 +8,10 @@
   singleton-only; replication, placement-aware routing and autoscaling are not
   implied scope.
 - Reuse existing component interfaces and fields rather than planning
-  parallel abstractions. Read the relevant component `AGENTS.md` first.
+  parallel abstractions. Follow the shipped resource-kind consistency baseline;
+  deviations require a demonstrated correctness need or concrete customer
+  requirement. Keep the alpha baseline minimal rather than adding speculative
+  extension surfaces. Read the relevant component `AGENTS.md` first.
 - `/speckit.plan` and `/speckit.tasks` must explicitly include the ADR status
   flip when implementing an ADR's core decision. That same PR changes
   `Proposed` to `Accepted (YYYY-MM-DD)`, and closes the implemented spec.

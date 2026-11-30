@@ -18,19 +18,27 @@ values, identifiers, URIs or Markdown.
 | Namespace `spec.tier` | `User`, `Organization` | `USER`, `ORGANIZATION` |
 | Repository `spec.visibility`, Namespace `spec.repositoryDefaults.visibility` | `Public`, `Private`, `Internal` | uppercase and lowercase equivalents |
 | Product `spec.lifecycle.state` | `Active`, `Retired` | `ACTIVE`, `RETIRED` |
+| Product `spec.options[].inline.dataType` | `Choice` | none |
 | ProductVariant `spec.inventory.policy` | `Deny`, `Backorder` | `deny`, `backorder` |
 | ProductVariant pricing `strategy.type` | `Fixed`, `FixedUnitPrice`, `Percentage`, `Tiered` | `fixed`, `fixedUnitPrice`, `percentage`, `tiered` |
 | ProductVariant pricing `eligibility.operator` | `All`, `Any` | unchanged |
 | Collection selector `operator` | `In`, `NotIn`, `Exists`, `DoesNotExist` | unchanged |
 | File `spec.provider` | `Git`, `Lfs`, `S3`, `Gcs` | `git`, `lfs`, `s3`, `gcs` |
 
-Legacy manifests need not be rewritten. Decoding preserves established internal
-values and semantics; newly encoded frontmatter uses canonical spelling.
+The accepted legacy enum spellings above need not be rewritten. Decoding
+preserves established internal values and semantics; newly encoded frontmatter
+uses canonical spelling.
 Omitted values and defaults are unchanged, including the empty inventory policy.
 Compatibility is an explicit set of aliases, not arbitrary case folding.
 GraphQL fields that are strings rather than enums (`File.spec.provider` and
 pricing `strategy.type`) retain their established provider/strategy identifiers.
 System-owned status is not authored frontmatter.
+
+Product options use keyed inline choice definitions; ProductVariant selections
+use `optionKey`/`valueKey`. Legacy flat option/selection shapes are not aliases.
+Option and choice titles must contain a non-whitespace Unicode character.
+Duplicate-key and aggregate-choice limits require semantic validation in
+addition to these structural schemas.
 
 ## Scope: frontmatter only
 
@@ -84,7 +92,7 @@ scope before validating namespace-free manifests.
 | [collection.schema.json](catalog.gitstore.dev/v1beta1/collection.schema.json) | `Collection` | `catalog.gitstore.dev/v1beta1` | Yes |
 | [file.schema.json](storage.gitstore.dev/v1beta1/file.schema.json) | `File` | `storage.gitstore.dev/v1beta1` | Yes |
 | [namespace.schema.json](gitstore.dev/v1beta1/namespace.schema.json) | `Namespace` | `gitstore.dev/v1beta1` | Yes |
-| [repository.schema.json](gitstore.dev/v1beta1/repository.schema.json) | `Repository` | `gitstore.dev/v1beta1` | **No** — see below |
+| [repository.schema.json](gitstore.dev/v1beta1/repository.schema.json) | `Repository` | `gitstore.dev/v1beta1` | Yes |
 
 Translation and RBAC schemas follow the same layout under
 `i18n.gitstore.dev/v1beta1/` and
@@ -97,16 +105,6 @@ definitions (`ObjectMeta`, `ObjectReference`, `FileReference`,
 `MediaDefinition`, etc.) across files. All schemas use `additionalProperties:
 false` throughout, so unknown/system-managed fields (e.g. `status`, `uid`,
 `resourceVersion`) are rejected — matching the real admission contract.
-
-### Repository is a special case
-
-Unlike the other six kinds, `Repository` resources are **not** currently
-created by pushing a manifest through `git push` — the server's
-frontmatter parser has no case for `kind: Repository` yet. Repositories are
-created via the `createRepository` GraphQL mutation. `repository.schema.json`
-documents the shape of a Repository as read back from the API today, and
-anticipates a possible future declarative/git-authored form. Don't expect a
-file matching this schema to be accepted by `git push`.
 
 ## Ground truth
 

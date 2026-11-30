@@ -146,6 +146,7 @@ func TestCommittedAuthorizationCatalogParity(t *testing.T) {
 		"role.escalate": true, "clusterRole.escalate": true,
 		"roleBinding.bind": true, "clusterRoleBinding.bind": true,
 		"role.access-review.create": true, "clusterRole.access-review.create": true,
+		"productVariant.purge": true,
 	}
 	for _, kind := range []string{"role", "roleBinding", "clusterRole", "clusterRoleBinding"} {
 		for _, verb := range []string{"create", "read", "list", "watch", "update", "delete", "purge", "status.write"} {

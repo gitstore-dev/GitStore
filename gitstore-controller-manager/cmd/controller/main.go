@@ -29,6 +29,7 @@ import (
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/manager"
 	namespacecontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/namespace"
 	productcontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/product"
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/productvariant"
 	rbaccontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/rbac"
 	repositorycontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/repository"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/secret"
@@ -323,6 +324,25 @@ func wireTranslationTargetHandoffs(handoff *translationcontroller.TargetHandoff,
 	}
 }
 
+func wireVariantParentChanges(dependencies *productvariant.Dependencies, product *listwatch.Runner[categorytaxonomy.Product]) {
+	prior := product.BeforeDiskChange
+	product.BeforeDiskChange = func(ctx context.Context, previous, current *categorytaxonomy.Product) error {
+		if prior != nil {
+			if err := prior(ctx, previous, current); err != nil {
+				return err
+			}
+		}
+		var before, after *productvariant.Parent
+		if previous != nil {
+			before = &productvariant.Parent{Namespace: previous.Namespace, Name: previous.Name, ID: previous.ID}
+		}
+		if current != nil {
+			after = &productvariant.Parent{Namespace: current.Namespace, Name: current.Name, ID: current.ID}
+		}
+		return dependencies.Change(ctx, before, after)
+	}
+}
+
 func registerDiskControllers(ctx context.Context, runners *sync.WaitGroup, mgr *manager.Manager, cfg *config.Config, log *zap.Logger, client *graphqlclient.Client) (func() error, error) {
 	return registerDiskControllersWithRBAC(ctx, runners, mgr, cfg, log, client, false)
 }
@@ -346,9 +366,9 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 		}
 		return result
 	}
-	kinds := []string{"Namespace", "Repository", "CategoryTaxonomy", "Product"}
+	kinds := []string{"Namespace", "Repository", "CategoryTaxonomy", "Product", "ProductVariant"}
 	if enableTranslation {
-		kinds = append(kinds, "Translation", "ProductVariant", "Collection", "File")
+		kinds = append(kinds, "Translation", "Collection", "File")
 	}
 	if enableRBAC {
 		kinds = append(kinds, rbaccontroller.Kinds...)
@@ -385,17 +405,50 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 			return types.WorkItemKey{Kind: "Product", Namespace: p.Namespace, Name: p.Name}
 		},
 		func(p categorytaxonomy.Product) string { return p.ResourceVersion })
+	variantWatcher, err := listwatch.NewProductVariantMetadataListWatcher(client)
+	if err != nil {
+		return nil, errors.Join(err, closeStores())
+	}
+	variant := newDiskRunner("ProductVariant", variantWatcher, stores["ProductVariant"], cfg, log,
+		func(resource listwatch.TargetMetadataResource) types.WorkItemKey {
+			return types.WorkItemKey{Kind: "ProductVariant", Namespace: resource.Metadata.Namespace, Name: resource.Metadata.Name}
+		}, func(resource listwatch.TargetMetadataResource) string { return resource.Metadata.ResourceVersion })
+	variantDependencies := productvariant.NewDependencies(stores["ProductVariant"])
+	if err := variantDependencies.Initialize(context.Background()); err != nil {
+		return nil, errors.Join(err, closeStores())
+	}
+	variant.PrepareDiskItem = func(ctx context.Context, _ listwatch.TargetMetadataResource, item *checkpoint.DiskItem) error {
+		return variantDependencies.PrepareProjection(ctx, item)
+	}
+	pricingSweep, err := productvariant.NewPricingSweep(stores["ProductVariant"], variantWatcher)
+	if err != nil {
+		return nil, errors.Join(err, closeStores())
+	}
+	variantReconciler, err := productvariant.NewPricingReconciler(stores["ProductVariant"], variantWatcher,
+		status.NewGraphQLProductVariantStatusClient(client), pricingSweep)
+	if err != nil {
+		return nil, errors.Join(err, closeStores())
+	}
+	variantReconciler.WithLogger(log).WithCompletion(status.NewGraphQLProductVariantCompletionClient(client))
+	variantReconciler.WithLifecycle(productvariant.NewReconcilerWithLookup(
+		variantWatcher.LifecycleVariant, variantWatcher.LifecycleParent,
+		status.NewGraphQLProductVariantStatusClient(client), status.NewGraphQLProductVariantCompletionClient(client)).
+		WithDependencies(variantDependencies))
 	var translationRunner *listwatch.Runner[translationcontroller.Resource]
 	var targetRunners []*listwatch.Runner[listwatch.TargetMetadataResource]
 	translationClient := translationcontroller.NewGraphQLClient(client)
 	if enableTranslation {
+		// Replacement binaries must also revisit sources behind a retained sweep cursor.
+		if err := stores["Translation"].RequestCoalescedFanout(context.Background(), "*"); err != nil {
+			return nil, errors.Join(err, closeStores())
+		}
 		translationRunner = newDiskRunner("Translation", listwatch.NewTranslationListWatcher(client), stores["Translation"], cfg, log,
 			func(source translationcontroller.Resource) types.WorkItemKey {
 				return types.WorkItemKey{Kind: "Translation", Namespace: source.Metadata.Namespace, Name: source.Metadata.Name}
 			}, func(source translationcontroller.Resource) string { return source.Metadata.ResourceVersion })
 		translationRunner.PrepareDiskItem = prepareTranslationSource(translationClient)
 		translationRunner.RequeueUnchanged = true
-		for _, kind := range []string{"ProductVariant", "Collection", "File"} {
+		for _, kind := range []string{"Collection", "File"} {
 			watcher, err := listwatch.NewTranslationTargetListWatcher(client, kind)
 			if err != nil {
 				return nil, errors.Join(err, closeStores())
@@ -408,8 +461,10 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 			targetRunners = append(targetRunners, runner)
 		}
 		wireTranslationTargetHandoffs(translationcontroller.NewTargetHandoff(stores["Translation"], translationClient),
-			stores["Translation"], ns, product, cat, targetRunners)
+			stores["Translation"], ns, product, cat,
+			append([]*listwatch.Runner[listwatch.TargetMetadataResource]{variant}, targetRunners...))
 	}
+	wireVariantParentChanges(variantDependencies, product)
 	rbacClient := rbaccontroller.NewGraphQLClient(client)
 	rbacRunners := map[string]*listwatch.Runner[rbaccontroller.Resource]{}
 	if enableRBAC {
@@ -506,6 +561,12 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 		func() error { return registerDiskRunner(ctx, runners, mgr, cat, categoryReconciler, cfg, related) },
 		func() error {
 			return registerDiskRunner(ctx, runners, mgr, product, productcontroller.NewReconcilerWithLookup(product.Lookup, cat.Lookup, status.NewGraphQLProductStatusClient(client), productcontroller.NewGraphQLCompletionClient(client)), cfg, related)
+		},
+		func() error {
+			if err := registerDiskRunner(ctx, runners, mgr, variant, variantReconciler, cfg, related); err != nil {
+				return err
+			}
+			return variant.Disk.EnsureEnqueued(context.Background(), productvariant.PricingSweepWorkKey())
 		},
 	}
 	if enableTranslation {

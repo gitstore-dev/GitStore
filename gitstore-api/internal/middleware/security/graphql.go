@@ -346,6 +346,7 @@ func (a *Authorize) GraphQLFieldAuthorizer(ctx context.Context, next graphql.Res
 	if fc.Object == "Mutation" {
 		switch fc.Field.Name {
 		case "createProduct", "updateProduct", "deleteProduct",
+			"createProductVariant", "updateProductVariant", "deleteProductVariant",
 			"createCategory", "updateCategory", "deleteCategory",
 			"createRepository", "updateRepository", "deleteRepository",
 			"createNamespace", "updateNamespace", "deleteNamespace":
@@ -405,6 +406,8 @@ func (a *Authorize) GraphQLFieldAuthorizer(ctx context.Context, next graphql.Res
 		switch fc.Field.Name {
 		case "createProduct", "updateProduct":
 			kind = "Product"
+		case "createProductVariant", "updateProductVariant":
+			kind = "ProductVariant"
 		case "createCategory", "updateCategory":
 			kind = "CategoryTaxonomy"
 		case "createRepository", "updateRepository":
@@ -498,6 +501,32 @@ func (a *Authorize) GraphQLFieldAuthorizer(ctx context.Context, next graphql.Res
 	}
 
 	switch fc.Field.Name {
+	case "createProductVariant":
+		namespace, _ := nestedStringPath(fc.Args, "input", "metadata", "namespace")
+		name, _ := nestedStringPath(fc.Args, "input", "metadata", "name")
+		owner, err := a.namespaceOwnerFact(ctx, namespace)
+		if err != nil {
+			return nil, err
+		}
+		if err := authorizeCategoryAction(ctx, authz, principal, auth.ActionProductVariantCreate,
+			auth.ResourceContext{Kind: "productVariant", Name: name, OwnerSub: owner, Attrs: map[string]any{"namespace": namespace}}); err != nil {
+			return nil, err
+		}
+	case "updateProductVariant":
+		namespace, _ := nestedStringPath(fc.Args, "input", "metadata", "namespace")
+		name, _ := nestedStringPath(fc.Args, "input", "metadata", "name")
+		if err := a.authorizeStoredProductVariantAction(ctx, authz, principal, auth.ActionProductVariantUpdate, namespace, name, ""); err != nil {
+			return nil, err
+		}
+	case "deleteProductVariant":
+		id, _ := nestedStringArg(fc.Args, "input", "id")
+		uid, err := decodeGlobalIDAs("ProductVariant", id)
+		if err != nil {
+			return nil, admission.NewError(admission.CodeBadUserInput, "INVALID_GLOBAL_ID", "invalid ProductVariant ID").ToGQLError()
+		}
+		if err := a.authorizeStoredProductVariantAction(ctx, authz, principal, auth.ActionProductVariantDelete, "", "", uid); err != nil {
+			return nil, err
+		}
 	case "createProduct":
 		namespace, _ := nestedStringPath(fc.Args, "input", "metadata", "namespace")
 		name, _ := nestedStringPath(fc.Args, "input", "metadata", "name")
@@ -705,8 +734,11 @@ func (a *Authorize) GraphQLFieldAuthorizer(ctx context.Context, next graphql.Res
 				Extensions: map[string]any{"code": "FORBIDDEN"},
 			}
 		}
-	case "updateProductStatus", "updateTranslationStatus":
+	case "updateProductStatus", "updateTranslationStatus", "updateProductVariantStatus", "completeProductVariantDeletion":
 		if authz == nil {
+			if fc.Field.Name == "updateProductVariantStatus" || fc.Field.Name == "completeProductVariantDeletion" {
+				return nil, &gqlerror.Error{Message: "authorization service unavailable", Extensions: map[string]any{"code": "AUTHORIZATION_UNAVAILABLE", "retryable": true}}
+			}
 			return nil, gqlerror.Errorf("authorization service unavailable")
 		}
 		name, _ := nestedStringArg(fc.Args, "input", "name")
@@ -714,6 +746,10 @@ func (a *Authorize) GraphQLFieldAuthorizer(ctx context.Context, next graphql.Res
 		kind, action := "product", auth.ActionProductStatusWrite
 		if fc.Field.Name == "updateTranslationStatus" {
 			kind, action = "translation", auth.ActionTranslationStatusWrite
+		} else if fc.Field.Name == "updateProductVariantStatus" {
+			kind, action = "productVariant", auth.ActionProductVariantStatusWrite
+		} else if fc.Field.Name == "completeProductVariantDeletion" {
+			kind, action = "productVariant", auth.ActionProductVariantPurge
 		}
 		decision, err := authz.Authorize(ctx, principal, action, auth.ResourceContext{
 			Kind: kind, Name: name, Attrs: map[string]any{"namespace": namespace},
@@ -1735,7 +1771,8 @@ func graphqlFieldRequiresAuthorization(fc *graphql.FieldContext) bool {
 		switch fc.Field.Name {
 		case "createProduct", "updateProduct", "deleteProduct", "completeProductDeletion", "createRepository", "deleteRepository", "deleteNamespace", "completeNamespaceDeletion", "provisionNamespaceSystemRepository", "completeRepositoryDeletion", "provisionRepositoryStorage", "updateCategoryStatus", "updateProductStatus", "updateNamespaceStatus", "createCategory", "updateCategory", "deleteCategory", "completeCategoryDeletion", "updateResourceStatus", "issueServiceAccountToken", "createServiceAccount", "rotateServiceAccountKey", "deleteServiceAccount":
 			return true
-		case "createNamespace", "updateNamespace", "transferNamespaceOwner", "updateRepository", "updateRepositoryStatus", "updateTranslationStatus":
+		case "createNamespace", "updateNamespace", "transferNamespaceOwner", "updateRepository", "updateRepositoryStatus", "updateTranslationStatus", "updateProductVariantStatus", "completeProductVariantDeletion",
+			"createProductVariant", "updateProductVariant", "deleteProductVariant":
 			return true
 		}
 	case "Subscription":
@@ -1743,6 +1780,37 @@ func graphqlFieldRequiresAuthorization(fc *graphql.FieldContext) bool {
 			fc.Field.Name == "watchRoles" || fc.Field.Name == "watchClusterRoles" || fc.Field.Name == "watchRoleBindings" || fc.Field.Name == "watchClusterRoleBindings"
 	}
 	return false
+}
+
+func (a *Authorize) authorizeStoredProductVariantAction(ctx context.Context, authz auth.AuthZProvider, principal *auth.Principal, action, namespace, name, uid string) error {
+	store, ok := a.store.(interface {
+		GetProductVariant(context.Context, string) (*datastore.ProductVariant, error)
+		GetProductVariantByName(context.Context, string, string) (*datastore.ProductVariant, error)
+	})
+	if !ok {
+		return authorizationGraphQLError(datastore.ErrProjectionNotReady)
+	}
+	var source *datastore.ProductVariant
+	var err error
+	if uid != "" {
+		source, err = store.GetProductVariant(ctx, uid)
+	} else {
+		source, err = store.GetProductVariantByName(ctx, namespace, name)
+	}
+	if errors.Is(err, datastore.ErrNotFound) {
+		return admission.ResourceNotFound("ProductVariant", "ProductVariant not found")
+	}
+	if err != nil {
+		return authorizationGraphQLError(err)
+	}
+	if source == nil || source.Name == "" || source.Namespace == "" ||
+		uid != "" && source.UID != uid || uid == "" && (source.Namespace != namespace || source.Name != name) {
+		return authorizationGraphQLError(datastore.ErrRepairRequired)
+	}
+	return authorizeCategoryAction(ctx, authz, principal, action, auth.ResourceContext{
+		Kind: "productVariant", Name: source.Name, OwnerSub: source.EffectiveOwnerSub(),
+		Attrs: map[string]any{"namespace": source.Namespace},
+	})
 }
 
 func (a *Authorize) authorizeStoredProductAction(ctx context.Context, authz auth.AuthZProvider, principal *auth.Principal, action, namespace, name, uid string) error {

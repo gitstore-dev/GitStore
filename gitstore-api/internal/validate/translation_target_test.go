@@ -53,8 +53,8 @@ func TestTranslationSuppliedTargetSnapshot(t *testing.T) {
 		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", Namespace: "acme-store", Name: "laptop",
 		UID: "00000000-0000-4000-8000-000000000001", ResourceVersion: "7",
 		Spec: map[string]any{"title": "Original", "options": []any{
-			map[string]any{"name": "other", "title": "Other"},
-			map[string]any{"name": "color", "title": "Color"},
+			map[string]any{"key": "other", "inline": map[string]any{"title": "Other"}},
+			map[string]any{"key": "color", "inline": map[string]any{"title": "Color"}},
 		}},
 	}
 	before, err := json.Marshal(target)
@@ -62,7 +62,7 @@ func TestTranslationSuppliedTargetSnapshot(t *testing.T) {
 	observation, err := ValidateTranslationSnapshot(t.Context(), parsed.Translation, body, "acme-store", &target)
 	require.NoError(t, err)
 	require.True(t, observation.TargetResolved)
-	require.Equal(t, []string{"spec.title", "spec.options{color}.title", "{body}"}, observation.ValidatedPaths)
+	require.Equal(t, []string{"spec.title", "spec.options{color}.inline.title", "{body}"}, observation.ValidatedPaths)
 	after, err := json.Marshal(target)
 	require.NoError(t, err)
 	require.Equal(t, before, after, "validation must not translate or otherwise change the supplied target")
@@ -74,7 +74,7 @@ func TestTranslationSuppliedTargetSnapshot(t *testing.T) {
 	require.Equal(t, "Missing", unresolved.Reason)
 	require.Nil(t, unresolved.ValidatedPaths)
 
-	parsed.Translation.Spec.Patches[1].FieldPath = "spec.options{absent}.title"
+	parsed.Translation.Spec.Patches[1].FieldPath = "spec.options{absent}.inline.title"
 	rejected, err := ValidateTranslationSnapshot(t.Context(), parsed.Translation, body, "acme-store", &target)
 	require.Error(t, err)
 	require.Nil(t, rejected, "one invalid patch cannot leave a validated subset")

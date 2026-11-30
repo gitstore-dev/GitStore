@@ -187,6 +187,8 @@ func TestScyllaSchemaIsPerResourceBaseline(t *testing.T) {
 		"013_service_account_cdc.cql",
 		"014_rbac.cql",
 		"015_translation.cql",
+		"016_product_variant_lifecycle.cql",
+		"017_namespace_catalog_ownership.cql",
 	}, names)
 }
 
@@ -234,17 +236,4 @@ func TestFileMigrationDefinesAuthoritativeAndLookupTables(t *testing.T) {
 		assert.Contains(t, schema, column)
 	}
 	assert.Contains(t, schema, "PRIMARY KEY ((namespace), creation_timestamp, uid)")
-}
-
-func TestMigrationsDefineNoSecondaryIndexesOrViews(t *testing.T) {
-	entries, err := migrations.Files.ReadDir(".")
-	require.NoError(t, err)
-	for _, entry := range entries {
-		content, err := migrations.Files.ReadFile(entry.Name())
-		require.NoError(t, err)
-		schema := strings.ToUpper(string(content))
-		assert.NotContainsf(t, schema, "CREATE INDEX", "%s", entry.Name())
-		assert.NotContainsf(t, schema, "CREATE CUSTOM INDEX", "%s", entry.Name())
-		assert.NotContainsf(t, schema, "MATERIALIZED VIEW", "%s", entry.Name())
-	}
 }

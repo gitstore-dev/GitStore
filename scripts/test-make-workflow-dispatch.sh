@@ -154,17 +154,25 @@ rg -q '^  workflow_dispatch:' "${core_ci}"
 for check_name in 'API Tests' 'Controller Manager Tests' 'Git Service Tests'; do
   rg -q "^    name: ${check_name}$" "${core_ci}"
 done
-for module in observability secretmaterial scylla-cdc-go translation; do
+for module in observability secretmaterial scylla-cdc-go translation lifecycle; do
   rg -Fq "go-version-file: shared/${module}/go.mod" "${core_ci}"
-  rg -Fq "cache-dependency-path: shared/${module}/go.sum" "${core_ci}"
   rg -Fq "working-directory: ./shared/${module}" "${core_ci}"
 done
+for module in observability secretmaterial scylla-cdc-go translation; do
+  rg -Fq "cache-dependency-path: shared/${module}/go.sum" "${core_ci}"
+done
+rg -Fq 'cache-dependency-path: shared/lifecycle/go.mod' "${core_ci}"
 rg -q "^      GOWORK: 'off'$" "${core_ci}"
-for setup in go_observability go_secretmaterial go_scylla_cdc go_translation; do
+for setup in go_observability go_secretmaterial go_scylla_cdc go_translation go_lifecycle; do
   rg -Fq "if: \${{ !cancelled() && steps.${setup}.outcome == 'success' }}" "${core_ci}"
 done
-[[ "$(rg -Fc "if: \${{ !cancelled() && steps.checkout.outcome == 'success' }}" "${core_ci}")" -eq 3 ]]
+[[ "$(rg -Fc "if: \${{ !cancelled() && steps.checkout.outcome == 'success' }}" "${core_ci}")" -eq 4 ]]
 [[ "$(rg -Fc "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" "${core_ci}")" -eq 2 ]]
+
+for target in build test lint; do
+  output="$(make --no-print-directory -C "${repo_root}" -n "${target}")"
+  [[ "${output}" == *"/shared/lifecycle"* ]]
+done
 
 for target in controller dev enroll-controller-serviceaccount; do
   output="$(make --no-print-directory -C "${repo_root}" -n "${target}")"
