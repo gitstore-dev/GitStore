@@ -234,7 +234,7 @@ Implement incremental schema and conversion first, then verify correspondence,
 view build/coverage and the retained CDC/journal boundary before enabling new
 writers; API contracts precede controller activation. No applied ledger rewrite,
 reset, silent source normalization or automatic old-authority deletion is
-approved. Broader #605 work is not a dependency.
+approved. Broader #605 work is not a dependency. Deferred follow-ups: #616 (pricing runtime contract and implementation), #617 (Q-067 production qualification), #500 (SKU gates), #492 (options).
 
 | Focused command | Evidence state |
 | --- | --- |
