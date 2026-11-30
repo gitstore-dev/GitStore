@@ -49,6 +49,44 @@ children is accepted. Modified files also undergo removal/identity checks,
 including multi-document files. API timeout, transport failure, or malformed
 resource trees reject safely; schema validation remains active.
 
+## ProductVariant lifecycle
+
+Variants are authored in Git or through the same admission pipeline as GraphQL
+mutations. A variant may be admitted before its Product exists; it reports
+`ProductResolved=False` until the Product appears, and the controller resolves
+it without a new push.
+
+Diagnose a variant that is not ready from its conditions:
+
+| Reason | Meaning and action |
+| --- | --- |
+| `ProductTerminating` | The parent Product is being deleted. The variant is retained and not ready; it is not deleted for you. |
+| `ProductReplaced` | A different Product now holds the referenced name. Re-resolution runs against the new Product; no action is normally needed. |
+| `OptionsNotAccepted` | The selections no longer match the Product's keyed options (for example a removed choice). Fix the variant or restore the option in Git. |
+| `PricingNotCurrent` / `AdmissionNotCurrent` | Pricing or admission evidence is older than the stored resource. The controller re-evaluates it; investigate only if it does not clear. |
+
+Reads withhold a positive parent resolution or readiness when current parent
+evidence cannot be verified, and persisted conditions converge asynchronously.
+A watch event is not a promise of current readiness.
+
+An admitted non-empty SKU is immutable and unique within the namespace. It can
+be assigned once to a variant admitted without one.
+
+Deleting a Product with variants is rejected while any variant blocks it. Delete
+the variants first, wait for their final removal, then delete the Product.
+A push that deletes both in one commit is rejected as a whole.
+
+Variant deletion is foreground: `deleteProductVariant` leaves the variant
+visible with a deletion timestamp, and the controller later calls
+`completeProductVariantDeletion` (`productVariant.purge`). Status writes use
+`updateProductVariantStatus` (`productVariant.status.write`). Retained
+dependents, foreign finalizers or unverified cleanup prevent final removal;
+never remove the finalizer by hand.
+
+Recovery of derived lookup state is automatic and bounded. Do not run projection
+repair routinely. Use [audit and repair](scylla-projection-repair.md) only for
+findings that automatic recovery has not resolved.
+
 ## Rollout and rollback
 
 For Product durable watches:
@@ -72,6 +110,13 @@ journal reader and CDC materializer are always on; there is no independent
 disable flag. If journal service must stop, drain watch ingress and stop every
 API replica. Retain CDC and journal state while issued cursors may still be
 replayed; do not substitute an unreplayable watch implementation.
+
+ProductVariant lifecycle is an initial-alpha feature with no supported earlier
+released baseline. Activate the schema, API and controller changes together,
+keep each controller's checkpoint storage, and fix forward rather than
+downgrading. Do not assume upgrade, backfill or downgrade guarantees from a
+prior release. The Git service stays singleton-only: stop the old process
+before starting one replacement on retained storage.
 
 Category deletion enforcement requires coordinated API/controller versions and
 valid owner references; incompatible old/new deployments are unsupported.

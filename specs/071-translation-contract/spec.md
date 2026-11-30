@@ -82,7 +82,7 @@ this design; current Product fields alone are not a sufficient target model.
 
 | Related resource or value | Required design consideration |
 | --- | --- |
-| Product and owned inline options | Address local labels and choice titles using stable member identities; inline objects remain owned values, not separate resources |
+| Product and owned inline options | Address local labels and choice titles using stable member identities; inline objects remain owned values, not separate resources; spec 067 defines the keyed `{key, inline}` Product option bindings and keyed choice objects these paths address |
 | Proposed AttributeDefinition | Address shared labels and choice titles on the defining resource; a Product reference is not ownership or permission to translate it indirectly |
 | ProductVariant | Keep presentation separate from option/value selection identity and canonical combinations |
 | CategoryTaxonomy and Collection | Declare their own eligible text/body fields and reference boundaries rather than copying Product-specific paths |

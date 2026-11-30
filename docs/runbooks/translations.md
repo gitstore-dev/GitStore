@@ -111,3 +111,13 @@ authored/resolved content after recovery.
 The Git service remains singleton-only. If it needs replacement, stop the old
 process before starting one replacement on retained storage. Do not overlap
 Git processes or claim zero-downtime failover.
+
+## ProductVariant and Product targets
+
+Variant titles and Product option and choice labels are keyed, so a
+Translation targets them by key rather than by position. A Translation may be
+accepted before its Variant or Product exists and resolves when the target
+arrives. Variant content changes, termination, removal and replacement withdraw
+stale resolution and queue bounded recovery work for the Translation
+controller. Status-only variant changes do not invalidate a Translation that
+pins content rather than an explicit resource version.
