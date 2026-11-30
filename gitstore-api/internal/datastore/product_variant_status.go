@@ -191,6 +191,25 @@ func QualifyProductVariantParentStatus(source *ProductVariant, patch ProductVari
 	return patch, nil
 }
 
+// QualifyProductVariantParentStatusUnfenced qualifies a parent observation from
+// a plain current read of the Product, without a relation head. The synthetic
+// head is stable at the parent's version with an issuance token of one: the
+// variant-versus-termination race is closed by controller convergence, not by a
+// cross-partition fence. Claim evidence must still prove the canonical
+// combination is owned by this variant.
+func QualifyProductVariantParentStatusUnfenced(source *ProductVariant, patch ProductVariantStatusPatch, parent *Product, assignmentHash *string, combination *ProductVariantCombinationClaimEvidence) (ProductVariantStatusPatch, error) {
+	if source == nil || parent == nil {
+		return patch, ErrProjectionNotReady
+	}
+	head := &ProductVariantRelationHead{
+		Key:   ProductVariantRelationKey{NamespaceUID: source.TranslationTargetSource.NamespaceUID, ProductUID: parent.UID},
+		Epoch: 1, Phase: ProductVariantRelationStable, ResourceVersion: parent.ResourceVersion, BlockingCount: 1,
+	}
+	return QualifyProductVariantParentStatus(source, patch, ProductVariantParentStatusEvidence{
+		Parent: parent, Head: head, AssignmentHash: assignmentHash, Combination: combination,
+	})
+}
+
 // ProductVariantParentStatusEvidenceMatches consumes a qualification captured
 // with the current source, parent, relation, assignment and canonical claim.
 func ProductVariantParentStatusEvidenceMatches(source *ProductVariant, patch ProductVariantStatusPatch) bool {

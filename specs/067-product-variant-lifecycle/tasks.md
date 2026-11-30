@@ -7334,9 +7334,19 @@ must reuse these cases before feature acceptance.
   `MarkProductVariantTerminating`, `UpdateProductVariantStatus` (parent observations
   still fail closed with `ErrProjectionNotReady`) and `CompleteProductVariantDeletion`
   with a fresh blocking-dependent check. The shared SKU contract now passes on
-  both backends, and `TestContractScylla` passes. Combination-claim release on
-  removal, parent-observation qualification and `ReadProductVariantRetirement`
-  remain open.
+  both backends, and `TestContractScylla` passes.
+  Parent observations are qualified from a current Product read and a per-key
+  combination claim reserved at first positive resolution
+  (`QualifyProductVariantParentStatusUnfenced`): a held claim reports
+  `ProjectionNotReady` for a positive `OptionsAccepted`, the loser can record an
+  explicit not-accepted result, a superseded selection releases its claim before
+  publishing, and final removal releases it. Native tests
+  `TestProductVariantNativeParentResolution*` pass. Authoring-path claim
+  reservation, `ReadProductVariantRetirement` and the Scylla
+  `ProductVariantMutationStore` (three red native tests in
+  `product_variant_relations_test.go`) remain open; the broader native suite
+  shows load-sensitive flakes (11s deadlines, namespace automatic recovery) that
+  pass in isolation.
   Memdb half passes (exact case/space/namespace lookup, empty-lookup rejection,
   absent SKUs never colliding, SKU retained through termination and reusable by
   a new UID only after final removal). `product_variant_sku_contract_test.go`
