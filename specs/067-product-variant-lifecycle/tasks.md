@@ -7313,6 +7313,12 @@ must reuse these cases before feature acceptance.
 
 - [X] T029 [P] [US8] Add lifecycle/SKU domain tests in `shared/lifecycle/productvariant/definition_test.go` for every normative transition, guard uncertainty, repeat/no-op, forbidden resurrection/change/clear, replacement-manifest omission and absence orthogonal to readiness.
 - [ ] T030 [P] [US8] Add `gitstore-api/internal/datastore/product_variant_sku_contract_test.go` for absent/null/empty versus whitespace, exact namespace lookup, two-actor first assignment, reserve-before-publish failures, termination retention, safe post-removal reuse and ambiguous/empty-claim recovery in both backends.
+  Memdb half passes (exact case/space/namespace lookup, empty-lookup rejection,
+  absent SKUs never colliding, SKU retained through termination and reusable by
+  a new UID only after final removal). `product_variant_sku_contract_test.go`
+  exists; the Scylla half waits on its public mutation/lifecycle stores
+  (T011/T012/T018), so T030 stays open. T031's definitions and API/memdb use
+  exist, and its Scylla/admission adapter use remains with T033.
 
 ### Implementation
 
