@@ -7330,6 +7330,13 @@ must reuse these cases before feature acceptance.
   fails because the Scylla datastore does not implement
   `ProductVariantLifecycleStore`; its termination/removal must go through the
   intent/source-token protocol (T012), not a legacy row update.
+  Scylla lifecycle store landed on the CAS path (`scylla/product_variant_lifecycle.go`):
+  `MarkProductVariantTerminating`, `UpdateProductVariantStatus` (parent observations
+  still fail closed with `ErrProjectionNotReady`) and `CompleteProductVariantDeletion`
+  with a fresh blocking-dependent check. The shared SKU contract now passes on
+  both backends, and `TestContractScylla` passes. Combination-claim release on
+  removal, parent-observation qualification and `ReadProductVariantRetirement`
+  remain open.
   Memdb half passes (exact case/space/namespace lookup, empty-lookup rejection,
   absent SKUs never colliding, SKU retained through termination and reusable by
   a new UID only after final removal). `product_variant_sku_contract_test.go`
