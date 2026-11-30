@@ -2530,6 +2530,14 @@ func (s *scyllaDatastore) updateCollectionAuthoritative(ctx context.Context, row
 }
 
 func (s *scyllaDatastore) updateProductVariantAuthoritative(ctx context.Context, row *productVariantRow, expectedResourceVersion string) error {
+	return s.updateProductVariantAuthoritativeFenced(ctx, row, expectedResourceVersion, nil, "", "")
+}
+
+// updateProductVariantAuthoritativeFenced replaces the authoritative row. With
+// no saved fence it requires the row to carry no pending intent. With a saved
+// fence it additionally requires that exact fence and intent, then installs
+// nextFence and clears the intent in the same conditional write.
+func (s *scyllaDatastore) updateProductVariantAuthoritativeFenced(ctx context.Context, row *productVariantRow, expectedResourceVersion string, nextFence *string, savedFence, savedIntent string) error {
 	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
 		return err
 	}
@@ -2541,21 +2549,38 @@ func (s *scyllaDatastore) updateProductVariantAuthoritative(ctx context.Context,
 	if err != nil {
 		return err
 	}
-	const statement = "UPDATE product_variants_by_namespace SET name=?,api_version=?,kind=?,generation=?,resource_version=?,revision=?," +
+	set := "UPDATE product_variants_by_namespace SET name=?,api_version=?,kind=?,generation=?,resource_version=?,revision=?," +
 		"creation_actor=?,update_timestamp=?,update_actor=?,labels=?,annotations=?,owner_references=?,finalizers=?,deletion_timestamp=?," +
-		"repository_id=?,source_path=?,git_commit_sha=?,git_ref=?,spec=?,body=?,status=?,sku=?,product_ref_name=?,translation_source_identity=? " +
-		"WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=? AND translation_retired=null AND translation_source_identity=?"
+		"repository_id=?,source_path=?,git_commit_sha=?,git_ref=?,spec=?,body=?,status=?,sku=?,product_ref_name=?,translation_source_identity=?"
+	condition := " WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=? AND translation_retired=null AND "
+	fenced := savedFence != ""
+	if fenced {
+		set += ",write_fence=?,mutation_intent=null"
+		condition += "write_fence=? AND mutation_intent=? AND "
+	} else {
+		condition += "mutation_intent=null AND "
+	}
+	statement := set + condition + "translation_source_identity=?"
 	applied, err := s.executeTranslationTargetCAS(ctx, translationTargetRowMutation(row, previousIdentity, false, pending), func() (bool, error) {
 		if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
 			return false, err
 		}
-		return s.session.Query(statement, nil).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).Bind(
+		args := []any{
 			row.Name, row.APIVersion, row.Kind, row.Generation, row.ResourceVersion, row.Revision,
 			row.CreationActor, row.UpdateTimestamp, row.UpdateActor, row.Labels, row.Annotations,
 			row.OwnerReferences, row.Finalizers, row.DeletionTimestamp, row.RepositoryID,
 			row.SourcePath, row.GitCommitSHA, row.GitRef, row.Spec, row.Body, row.Status,
-			row.SKU, row.ProductRefName, row.TranslationSourceIdentity, row.Namespace, row.CreationTimestamp, row.UID, expectedResourceVersion, previousIdentity,
-		).ExecCASRelease()
+			row.SKU, row.ProductRefName, row.TranslationSourceIdentity,
+		}
+		if fenced {
+			args = append(args, nextFence)
+		}
+		args = append(args, row.Namespace, row.CreationTimestamp, row.UID, expectedResourceVersion)
+		if fenced {
+			args = append(args, savedFence, savedIntent)
+		}
+		args = append(args, previousIdentity)
+		return s.session.Query(statement, nil).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).Bind(args...).ExecCASRelease()
 	})
 	return s.finishTranslationTargetSourceUpdate(ctx, row, pending, applied, err)
 }

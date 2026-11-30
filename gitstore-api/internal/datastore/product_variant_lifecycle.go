@@ -755,7 +755,16 @@ func ProductVariantAuthoringSupported(store Datastore) bool {
 	}
 	_, mutations := store.(ProductVariantMutationStore)
 	_, lifecycle := store.(ProductVariantLifecycleStore)
+	if gate, ok := store.(ProductVariantAuthoringGate); ok && !gate.ProductVariantAuthoringReady() {
+		return false
+	}
 	return mutations && lifecycle
+}
+
+// ProductVariantAuthoringGate lets a backend implement the guarded stores
+// before every authoring intent is supported, without enabling the path early.
+type ProductVariantAuthoringGate interface {
+	ProductVariantAuthoringReady() bool
 }
 
 func ValidateProductVariantProductBinding(current *ProductVariant, parentUID string) error {

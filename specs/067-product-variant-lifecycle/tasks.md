@@ -7341,10 +7341,16 @@ must reuse these cases before feature acceptance.
   `ProjectionNotReady` for a positive `OptionsAccepted`, the loser can record an
   explicit not-accepted result, a superseded selection releases its claim before
   publishing, and final removal releases it. Native tests
-  `TestProductVariantNativeParentResolution*` pass. Authoring-path claim
-  reservation, `ReadProductVariantRetirement` and the Scylla
-  `ProductVariantMutationStore` (three red native tests in
-  `product_variant_relations_test.go`) remain open; the broader native suite
+  `TestProductVariantNativeParentResolution*` pass.
+  The Scylla `ProductVariantMutationStore` (`scylla/product_variant_mutation.go`,
+  migration `018_product_variant_write_fence.cql`) keeps the write fence and saved
+  intent on the legacy authoritative row and swaps them with conditional writes;
+  the three former red native tests now pass and ordinary updates conflict while a
+  fence is held. It supports plain UPDATE intents only: claim-bearing intents
+  (first SKU, combination, attachment) return `ProjectionNotReady`, and the backend
+  reports `ProductVariantAuthoringReady() == false`, so authoring stays gated.
+  Fence-only CDC event suppression is unverified. Authoring-path claim
+  reservation and `ReadProductVariantRetirement` remain open; the broader native suite
   shows load-sensitive flakes (11s deadlines, namespace automatic recovery) that
   pass in isolation.
   Memdb half passes (exact case/space/namespace lookup, empty-lookup rejection,

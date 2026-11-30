@@ -28,7 +28,11 @@ func (s *scyllaDatastore) variantForLifecycle(ctx context.Context, uid string) (
 	if err != nil {
 		return nil, err
 	}
-	if len(variant.MutationIntent) != 0 {
+	state, err := s.readProductVariantFenceState(ctx, variant)
+	if err != nil {
+		return nil, err
+	}
+	if state.Intent != nil {
 		return nil, datastore.ErrConflict
 	}
 	return variant, nil

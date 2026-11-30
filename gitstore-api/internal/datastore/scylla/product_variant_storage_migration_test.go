@@ -4168,7 +4168,8 @@ func TestProductVariantStorageMigrationRetainsAuthorityAndHistory(t *testing.T) 
 	}
 	require.Contains(t, after, "016_product_variant_lifecycle.cql")
 	require.Contains(t, after, "017_namespace_catalog_ownership.cql")
-	require.Len(t, after, len(before)+2, "lifecycle and forward ownership DDL append without rewriting applied history")
+	require.Contains(t, after, "018_product_variant_write_fence.cql")
+	require.Len(t, after, len(before)+3, "lifecycle, ownership and write-fence DDL append without rewriting applied history")
 	var retainedNamespaceUID *gocql.UUID
 	var retainedName, retainedOperation, retainedFence *string
 	require.NoError(t, session.Query(`SELECT namespace_uid,initial_name,initial_operation_id,initial_write_fence
