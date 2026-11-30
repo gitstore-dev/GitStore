@@ -9,6 +9,15 @@ production qualification remain incomplete. STORAGE-067's design gate is approve
 expected failure, implement, then run the narrow existing runner covering that
 slice. Preserve unrelated work and existing contracts.
 
+**Scope amendment 2026-11-30**: The strict Product relation-head, operation-token
+and write-fence protocol is dropped for the Scylla backend (see the spec's
+2026-11-30 clarification). T006, T011, T012, T018 and the fence-specific parts of
+T068/T069 are re-scoped to version-CAS lifecycle writes with per-key unique
+claims reserved before publication; a variant that races onto a terminating or
+removed Product converges to not-resolved through the controller. Existing
+relation-head primitives are retained unused, not extended. Strict fencing may
+return only if the residual window proves to matter.
+
 **Retained committed Repository Namespace publication (storage/window partial)**:
 Both destination listing insertion and stale-source deletion crossed COPY after
 committed Repository authority update (31.044s red). The shared Namespace-move
