@@ -7313,6 +7313,14 @@ must reuse these cases before feature acceptance.
 
 - [X] T029 [P] [US8] Add lifecycle/SKU domain tests in `shared/lifecycle/productvariant/definition_test.go` for every normative transition, guard uncertainty, repeat/no-op, forbidden resurrection/change/clear, replacement-manifest omission and absence orthogonal to readiness.
 - [ ] T030 [P] [US8] Add `gitstore-api/internal/datastore/product_variant_sku_contract_test.go` for absent/null/empty versus whitespace, exact namespace lookup, two-actor first assignment, reserve-before-publish failures, termination retention, safe post-removal reuse and ambiguous/empty-claim recovery in both backends.
+  The contract moved to the existing backend-agnostic suite:
+  `gitstore-api/tests/contract/datastore/product_variant_sku_test.go`, wired by
+  `TestProductVariantSKUMemdb` (`-tags memdb`) and `TestProductVariantSKUScylla`
+  (`-tags scylla`, `GITSTORE_TEST_SCYLLA_ADDR`). Native red evidence: exact
+  lookup and absent-SKU cases pass on Scylla, while the termination/reuse case
+  fails because the Scylla datastore does not implement
+  `ProductVariantLifecycleStore`; its termination/removal must go through the
+  intent/source-token protocol (T012), not a legacy row update.
   Memdb half passes (exact case/space/namespace lookup, empty-lookup rejection,
   absent SKUs never colliding, SKU retained through termination and reusable by
   a new UID only after final removal). `product_variant_sku_contract_test.go`
