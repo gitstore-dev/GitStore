@@ -78,6 +78,10 @@ func (f mutationFixture) candidate(t *testing.T, source *datastore.ProductVarian
 // RunProductVariantMutationSKUContract verifies first SKU assignment, immutability
 // and uniqueness through the guarded Begin/Commit/Abort store.
 func RunProductVariantMutationSKUContract(t *testing.T, ds datastore.Datastore) {
+	t.Run("authoring is supported", func(t *testing.T) {
+		require.True(t, datastore.ProductVariantAuthoringSupported(ds))
+	})
+
 	t.Run("first assignment", func(t *testing.T) {
 		for _, declare := range []bool{false, true} {
 			f := newMutationFixture(t, ds)
@@ -242,6 +246,52 @@ func RunProductVariantMutationSKUContract(t *testing.T, ds datastore.Datastore) 
 		require.NoError(t, err)
 		require.NoError(t, f.coordinator.CommitProductVariantMutation(t.Context(), &candidate, "7", reserved.WriteFence))
 		assert.Equal(t, before+1, settle(), "only the committed assignment publishes an event")
+	})
+	t.Run("ordinary update assigns the first SKU once", func(t *testing.T) {
+		f := newMutationFixture(t, ds)
+		sources := []*datastore.ProductVariant{f.variant(t, "one", ""), f.variant(t, "two", "")}
+		var failures [2]error
+		var workers sync.WaitGroup
+		start := make(chan struct{})
+		for i, source := range sources {
+			candidate := *source
+			candidate.SKU, candidate.ResourceVersion, candidate.Spec = "Plain-SKU", "8", skuSpec("Plain-SKU")
+			workers.Go(func() {
+				<-start
+				failures[i] = f.store.UpdateProductVariant(t.Context(), &candidate, "7")
+			})
+		}
+		close(start)
+		workers.Wait()
+		wins := 0
+		for i, failure := range failures {
+			current, err := f.store.GetProductVariant(t.Context(), sources[i].UID)
+			require.NoError(t, err)
+			if failure == nil {
+				wins++
+				assert.Equal(t, "Plain-SKU", current.SKU)
+			} else {
+				require.ErrorIs(t, failure, datastore.ErrAlreadyExists)
+				assert.Empty(t, current.SKU)
+				assert.Equal(t, "7", current.ResourceVersion)
+			}
+		}
+		require.Equal(t, 1, wins, "exactly one ordinary update wins the SKU")
+		owner, err := f.store.GetProductVariantBySKU(t.Context(), f.namespace, "Plain-SKU")
+		require.NoError(t, err)
+		assert.Contains(t, []string{sources[0].UID, sources[1].UID}, owner.UID)
+
+		// Immutable afterwards.
+		winner := sources[0]
+		if owner.UID == sources[1].UID {
+			winner = sources[1]
+		}
+		changed := *winner
+		changed.SKU, changed.ResourceVersion, changed.Spec = "Other", "9", skuSpec("Other")
+		current, err := f.store.GetProductVariant(t.Context(), winner.UID)
+		require.NoError(t, err)
+		changed.ResourceVersion = "9"
+		require.ErrorIs(t, f.store.UpdateProductVariant(t.Context(), &changed, current.ResourceVersion), datastore.ErrConflict)
 	})
 }
 

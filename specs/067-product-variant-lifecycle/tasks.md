@@ -7352,9 +7352,15 @@ must reuse these cases before feature acceptance.
   definitive publication conflict releases only that variant's reservation. The
   shared `tests/contract/datastore` suite (`TestProductVariantMutationSKU*`) passes
   on memdb and Scylla, including that Begin/Abort publish no watch event and a
-  commit publishes exactly one. Combination and attachment intents return
-  `ProjectionNotReady`, and the backend reports
-  `ProductVariantAuthoringReady() == false`, so authoring stays gated. Authoring-path claim
+  commit publishes exactly one. Ordinary `UpdateProductVariant` now performs the
+  same reserve-before-publish first SKU assignment (shared contract subtest
+  `ordinary update assigns the first SKU once` passes on both backends).
+  The API only uses plain create/update plus the lifecycle store, so the Scylla
+  backend now reports `ProductVariantAuthoringReady() == true`. Combination and
+  attachment intents of the mutation store stay `ProjectionNotReady` because the
+  API does not call them; `ReadProductVariantRetirement` has no production caller
+  and is deferred, since a legacy deletion cannot be told from a guarded removal
+  without a persisted marker. Authoring-path claim
   reservation and `ReadProductVariantRetirement` remain open; the broader native suite
   shows load-sensitive flakes (11s deadlines, namespace automatic recovery) that
   pass in isolation.

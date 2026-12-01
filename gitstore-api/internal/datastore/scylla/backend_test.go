@@ -986,12 +986,19 @@ func TestScylla_UnassignedVariantsDoNotCreateEmptySKUClaims(t *testing.T) {
 	_, err := store.GetProductVariantBySKU(ctx, ns, "")
 	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
 	first.SKU, first.ResourceVersion, first.Generation = "first-"+newID(), "2", 2
-	require.ErrorIs(t, store.UpdateProductVariant(ctx, first, "1"), datastore.ErrProjectionNotReady,
-		"ordinary publication must not bypass the unfinished reserve-before-publish adapter")
+	require.NoError(t, store.UpdateProductVariant(ctx, first, "1"),
+		"first assignment reserves the namespace SKU before publishing")
 	got, err := store.GetProductVariant(ctx, first.UID)
 	require.NoError(t, err)
-	require.Empty(t, got.SKU)
-	require.Equal(t, "1", got.ResourceVersion)
+	require.Equal(t, first.SKU, got.SKU)
+	require.Equal(t, "2", got.ResourceVersion)
+	owner, err := store.GetProductVariantBySKU(ctx, ns, first.SKU)
+	require.NoError(t, err)
+	require.Equal(t, first.UID, owner.UID)
+	// The unassigned sibling still holds no claim.
+	untouched, err := store.GetProductVariant(ctx, second.UID)
+	require.NoError(t, err)
+	require.Empty(t, untouched.SKU)
 }
 
 func TestScylla_UpdateProduct(t *testing.T) {

@@ -2170,12 +2170,22 @@ func (s *scyllaDatastore) updateProductVariant(ctx context.Context, v *datastore
 	if existing.SKU != "" && v.SKU != existing.SKU {
 		return datastore.ErrConflict
 	}
-	if existing.SKU == "" && v.SKU != "" {
-		return datastore.ErrProjectionNotReady
+	firstSKU := existing.SKU == "" && v.SKU != ""
+	if firstSKU && strings.TrimSpace(v.SKU) == "" {
+		return datastore.ErrInvalidArgument
 	}
 	row := toProductVariantRow(v)
 	row.CreationTimestamp = existing.CreationTimestamp
 	existingUID := mustParseUUID(existing.UID)
+	if firstSKU {
+		// Reserve before publishing so only one contender can reach the CAS.
+		if err := s.reserveSKU(ctx, row.Namespace, row.SKU, existingUID, row.CreationTimestamp); err != nil {
+			if owner, lookup := s.GetProductVariantBySKU(ctx, row.Namespace, row.SKU); lookup == nil && owner.UID != existing.UID {
+				return datastore.ErrAlreadyExists
+			}
+			return err
+		}
+	}
 	skuConverged := row.SKU == ""
 	productRefConverged := row.ProductRefName == ""
 
@@ -2269,6 +2279,12 @@ func (s *scyllaDatastore) updateProductVariant(ctx context.Context, v *datastore
 		projections...,
 	)
 	if err != nil {
+		if firstSKU && errors.Is(err, datastore.ErrConflict) {
+			// Definitively unpublished: release only this variant's reservation.
+			if releaseErr := s.releaseSKU(ctx, row.Namespace, row.SKU, existingUID); releaseErr != nil {
+				err = errors.Join(err, releaseErr)
+			}
+		}
 		return fmt.Errorf("scylla: update product_variant: %w", err)
 	}
 	return nil

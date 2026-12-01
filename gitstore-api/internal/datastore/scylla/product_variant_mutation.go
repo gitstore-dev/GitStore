@@ -19,9 +19,11 @@ var (
 	_ datastore.ProductVariantAuthoringGate = (*scyllaDatastore)(nil)
 )
 
-// ProductVariantAuthoringReady is false until claim-bearing intents (first SKU,
-// combination, attachment) are supported, so authoring stays gated.
-func (s *scyllaDatastore) ProductVariantAuthoringReady() bool { return false }
+// ProductVariantAuthoringReady reports that every path the API uses is supported:
+// guarded lifecycle writes, first SKU assignment (ordinary and guarded) and
+// parent resolution. Combination and attachment intents of the mutation store
+// are not used by the API and return ProjectionNotReady.
+func (s *scyllaDatastore) ProductVariantAuthoringReady() bool { return true }
 
 // The guarded mutation store keeps a per-row write fence and saved intent on the
 // authoritative ProductVariant row. A conditional write on the row's resource
