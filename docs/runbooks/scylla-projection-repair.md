@@ -244,7 +244,44 @@ inverse plan. If apply stops:
 5. Escalate any conditional mutation failure that persists after writers are
    quiesced, or any non-empty post-repair verification.
 
-## 7. Capacity and compaction follow-up
+## 7. ProductVariant automatic recovery
+
+ProductVariant claims, lookups and parent state recover without operator
+commands. The API runs bounded, durable maintenance turns alongside the Translation
+target maintenance worker, resumes them after a restart and repeats them
+periodically:
+
+- **Claims.** SKU and combination claims reserved for a variant are verified
+  against the authoritative variant row. A claim for an incarnation that was
+  never published is closed, and a claim held by a live variant is never
+  released or reassigned.
+- **Lookups.** Namespace, parent-name and Product-UID listings are
+  rebuilt from the authoritative rows under a persisted cursor. Missing, stale,
+  dangling and duplicate entries converge; a true conflict between two live
+  variants is reported and left in place.
+- **Parent state.** A variant whose Product is replaced or removed is not resolved
+  again until the controller observes the new Product, and reads withhold the
+  stale positive result meanwhile.
+
+No routine audit or repair command is needed. Watch these signals instead:
+
+- `gitstore_productvariant_reconciliation_total{phase,outcome}` and its
+  duration histogram show controller progress. A sustained rise in
+  `conflict`, `unavailable` or `denied` outcomes needs investigation.
+- `gitstore_productvariant_unready_age_seconds` shows how long variants stay
+  not ready. A long tail with `ProductNotFound` is an authoring gap, not a fault.
+- `gitstore_productvariant_admission_total` and
+  `gitstore_productvariant_admission_condition_total` show admission decisions
+  and failed checks without any resource identity in the labels.
+- A variant that stays `Terminating` is waiting for a blocking dependent, a
+  foreign finalizer or an unavailable dependency. Resolve that cause and let
+  the controller retry; never remove the foreground-deletion finalizer by hand.
+
+Use the audit and repair commands in this runbook only to diagnose a finding
+that automatic recovery has not resolved after several maintenance periods, and
+correct authored Git content rather than deleting a claim.
+
+## 8. Capacity and compaction follow-up
 
 Review partition size, tombstones, pending compactions, and read/write latency
 before changing compaction. Prefer measured table-specific changes; never adopt

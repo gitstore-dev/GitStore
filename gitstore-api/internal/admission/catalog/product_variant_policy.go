@@ -14,6 +14,10 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/validate"
+	"github.com/gitstore-dev/gitstore/observability"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	"go.uber.org/zap"
 )
 
@@ -25,19 +29,78 @@ type ProductVariantValidatingPolicy struct {
 	store   datastore.Datastore
 	pricing validate.PricingStaticValidator
 	log     *zap.Logger
+	metrics *productVariantAdmissionMetrics
+}
+
+// productVariantAdmissionMetrics counts decisions and failed checks. Labels are
+// the fixed decision outcome and condition vocabularies; resource and parent
+// identities, SKUs and expressions are never labels.
+type productVariantAdmissionMetrics struct {
+	decisions  metric.Float64Counter
+	conditions metric.Float64Counter
+}
+
+func newProductVariantAdmissionMetrics(meter metric.Meter) *productVariantAdmissionMetrics {
+	return &productVariantAdmissionMetrics{
+		decisions: observability.MustInstrument(meter.Float64Counter("gitstore_productvariant_admission_total",
+			metric.WithDescription("ProductVariant admission decisions by outcome."))),
+		conditions: observability.MustInstrument(meter.Float64Counter("gitstore_productvariant_admission_condition_total",
+			metric.WithDescription("ProductVariant admission condition results for the lifecycle checks."))),
+	}
+}
+
+var defaultProductVariantAdmissionMetrics = newProductVariantAdmissionMetrics(otel.Meter("gitstore/admission/catalog"))
+
+// WithMeter replaces the metric meter, for isolated instrumentation checks.
+func (p *ProductVariantValidatingPolicy) WithMeter(meter metric.Meter) *ProductVariantValidatingPolicy {
+	p.metrics = newProductVariantAdmissionMetrics(meter)
+	return p
+}
+
+func (m *productVariantAdmissionMetrics) observe(ctx context.Context, decision admission.AdmissionDecision) {
+	if m == nil {
+		return
+	}
+	outcome := "allowed"
+	switch decision := decision.(type) {
+	case admission.Denied:
+		outcome = "denied"
+	case admission.Errored:
+		outcome = "error"
+	case admission.Allowed:
+		for _, condition := range decision.Conditions {
+			switch condition.Type {
+			case string(catalog.ConditionProductResolved), string(catalog.ConditionOptionsAccepted), string(catalog.ConditionPricingAccepted):
+				status := "false"
+				if condition.Status {
+					status = "true"
+				}
+				m.conditions.Add(ctx, 1, metric.WithAttributes(attribute.String("condition", condition.Type), attribute.String("status", status)))
+			}
+		}
+	}
+	m.decisions.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
 }
 
 // NewProductVariantValidatingPolicy constructs the policy.
 // pricing may be nil; only expression-free validation can succeed without it.
 // store may be nil; ProductResolved will always be false when nil.
 func NewProductVariantValidatingPolicy(store datastore.Datastore, pricing validate.PricingStaticValidator, log *zap.Logger) *ProductVariantValidatingPolicy {
-	return &ProductVariantValidatingPolicy{store: store, pricing: pricing, log: log}
+	return &ProductVariantValidatingPolicy{store: store, pricing: pricing, log: log, metrics: defaultProductVariantAdmissionMetrics}
 }
 
 func (p *ProductVariantValidatingPolicy) Name() string { return "ProductVariantValidatingPolicy" }
 
 // Validate checks the ProductVariant resource and returns Allowed with conditions.
 func (p *ProductVariantValidatingPolicy) Validate(ctx context.Context, req admission.AdmissionRequest) admission.AdmissionDecision {
+	decision := p.validate(ctx, req)
+	if req.Kind == "ProductVariant" {
+		p.metrics.observe(ctx, decision)
+	}
+	return decision
+}
+
+func (p *ProductVariantValidatingPolicy) validate(ctx context.Context, req admission.AdmissionRequest) admission.AdmissionDecision {
 	if req.Kind != "ProductVariant" {
 		return admission.DecisionAllow()
 	}

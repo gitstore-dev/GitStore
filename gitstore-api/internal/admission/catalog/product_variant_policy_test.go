@@ -15,6 +15,8 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
 	"github.com/gitstore-dev/gitstore/api/internal/validate"
+	"github.com/gitstore-dev/gitstore/observability/observabilitytest"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -301,4 +303,50 @@ func TestProductVariantPolicy_RejectsNewSubmissionTargetingTerminatingProduct(t 
 	assert.Equal(t, "ProductTerminating", denied.Reason)
 	_, allowed := submit("not-yet-admitted").(admission.Allowed)
 	assert.True(t, allowed, "a missing parent stays a deferred, admitted dependency")
+}
+
+func TestProductVariantPolicyMetricsCountOutcomesAndFailedConditionsWithFixedLabels(t *testing.T) {
+	registry := prometheus.NewRegistry()
+	store, err := memdb.New()
+	require.NoError(t, err)
+	parent := &datastore.Product{
+		UID: "00000000-0000-0000-0000-0000000000b1", Namespace: "ns", Name: "shirt", ResourceVersion: "1",
+		Spec: []byte(`{"title":"Shirt","options":[{"key":"size","inline":{"title":"Size","dataType":"Choice","values":[{"key":"m","title":"M"}]}}]}`),
+	}
+	require.NoError(t, store.CreateProduct(context.Background(), parent))
+	policy := admcatalog.NewProductVariantValidatingPolicy(store, nil, zap.NewNop()).
+		WithMeter(observabilitytest.Meter(t, registry, "gitstore/admission/catalog"))
+	submit := func(selected ...catalog.SelectedOptionDefinition) {
+		policy.Validate(context.Background(), admission.AdmissionRequest{
+			Kind: "ProductVariant", Namespace: "ns", Object: &catalog.ProductVariantResource{
+				Metadata: catalog.ObjectMeta{Namespace: "ns", Name: "blue"},
+				Spec:     catalog.ProductVariantSpec{ProductRef: &catalog.ObjectReference{Name: "shirt"}, SelectedOptions: selected},
+			},
+		})
+	}
+	submit(catalog.SelectedOptionDefinition{OptionKey: "size", ValueKey: "m"})
+	submit(catalog.SelectedOptionDefinition{OptionKey: "size", ValueKey: "xl"})
+
+	families, err := registry.Gather()
+	require.NoError(t, err)
+	counts := map[string]float64{}
+	for _, family := range families {
+		for _, sample := range family.Metric {
+			key := family.GetName()
+			for _, label := range sample.Label {
+				if len(label.GetName()) > 4 && label.GetName()[:4] == "otel" {
+					continue
+				}
+				key += "/" + label.GetName() + "=" + label.GetValue()
+			}
+			counts[key] += sample.GetCounter().GetValue()
+		}
+	}
+	assert.EqualValues(t, 2, counts["gitstore_productvariant_admission_total/outcome=allowed"])
+	assert.EqualValues(t, 1, counts["gitstore_productvariant_admission_condition_total/condition=OptionsAccepted/status=false"])
+	assert.EqualValues(t, 1, counts["gitstore_productvariant_admission_condition_total/condition=OptionsAccepted/status=true"])
+	for key := range counts {
+		assert.NotContains(t, key, "blue", "no resource name may become a label")
+		assert.NotContains(t, key, "shirt", "no parent name may become a label")
+	}
 }

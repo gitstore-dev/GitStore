@@ -46,10 +46,11 @@ type Reconciler struct {
 	status       status.StatusClient
 	completion   status.ProductVariantCompletionClient
 	dependencies *Dependencies
+	metrics      *metrics
 }
 
 func NewReconcilerWithLookup(lookup cache.LookupFunc[Variant], parents cache.LookupFunc[Parent], writer status.StatusClient, completion status.ProductVariantCompletionClient) *Reconciler {
-	return &Reconciler{lookup: lookup, parentLookup: parents, status: writer, completion: completion}
+	return &Reconciler{lookup: lookup, parentLookup: parents, status: writer, completion: completion, metrics: defaultMetrics}
 }
 
 func (r *Reconciler) WithDependencies(dependencies *Dependencies) *Reconciler {
@@ -64,48 +65,58 @@ func (r *Reconciler) Reconcile(ctx context.Context, key types.WorkItemKey) types
 // ReconcileExact preserves a durable UID obligation across same-name replacement.
 // The API, not this observation, qualifies claims and parent evidence at commit.
 func (r *Reconciler) ReconcileExact(ctx context.Context, key types.WorkItemKey, id string) types.ReconcileResult {
+	started := time.Now()
+	result, phase, outcome := r.reconcileExact(ctx, key, id)
+	r.metrics.observe(ctx, phase, outcome, started)
+	return result
+}
+
+func (r *Reconciler) reconcileExact(ctx context.Context, key types.WorkItemKey, id string) (types.ReconcileResult, string, string) {
 	if ctx.Err() != nil || r.lookup == nil || key.Kind != "ProductVariant" || key.Namespace == "" || key.Name == "" {
-		return types.ResultAfter(5 * time.Second)
+		return types.ResultAfter(5 * time.Second), phaseLifecycle, "invalid"
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	current, found, err := r.lookup(ctx, key)
 	if err != nil {
-		return types.ResultAfter(5 * time.Second)
+		return types.ResultAfter(5 * time.Second), phaseLifecycle, failureOutcome(err)
 	}
 	if !found {
 		if id != "" {
-			return types.ResultAfter(5 * time.Second)
+			return types.ResultAfter(5 * time.Second), phaseLifecycle, "missing"
 		}
-		return types.ResultOK()
+		return types.ResultOK(), phaseLifecycle, "absent"
 	}
 	if current.ID == "" || current.Namespace != key.Namespace || current.Name != key.Name ||
 		current.ResourceVersion == "" || current.Generation < 1 || id != "" && current.ID != id {
-		return types.ResultAfter(5 * time.Second)
+		return types.ResultAfter(5 * time.Second), phaseLifecycle, "invalid"
 	}
 	if current.DeletionTimestamp != nil {
 		if deletionDecision(current).Outcome() == lifecycle.Denied {
-			return types.ResultAfter(5 * time.Second)
+			return types.ResultAfter(5 * time.Second), phaseCompletion, "denied"
 		}
-		if r.completion == nil || r.completion.Complete(ctx, key, current.ID, current.ResourceVersion) != nil {
-			return types.ResultAfter(5 * time.Second)
+		if r.completion == nil {
+			return types.ResultAfter(5 * time.Second), phaseCompletion, "unavailable"
 		}
-		return types.ResultOK()
+		if err := r.completion.Complete(ctx, key, current.ID, current.ResourceVersion); err != nil {
+			return types.ResultAfter(5 * time.Second), phaseCompletion, failureOutcome(err)
+		}
+		return types.ResultOK(), phaseCompletion, "success"
 	}
 	if r.parentLookup == nil || r.status == nil || current.ProductRefName == "" || current.Revision == "" {
-		return types.ResultAfter(5 * time.Second)
+		return types.ResultAfter(5 * time.Second), phaseLifecycle, "invalid"
 	}
 	if r.dependencies != nil {
 		if err := r.dependencies.Record(ctx, current); err != nil {
-			return types.ResultAfter(5 * time.Second)
+			return types.ResultAfter(5 * time.Second), phaseLifecycle, failureOutcome(err)
 		}
 	}
 	parent, found, err := r.parentLookup(ctx, types.WorkItemKey{Kind: "Product", Namespace: key.Namespace, Name: current.ProductRefName})
 	if err != nil {
-		return types.ResultAfter(5 * time.Second)
+		return types.ResultAfter(5 * time.Second), phaseLifecycle, failureOutcome(err)
 	}
 	if found && (parent.ID == "" || parent.Namespace != key.Namespace || parent.Name != current.ProductRefName || parent.ResourceVersion == "") {
-		return types.ResultAfter(5 * time.Second)
+		return types.ResultAfter(5 * time.Second), phaseLifecycle, "invalid"
 	}
 	resolvedStatus, resolvedReason := "FALSE", "ProductNotFound"
 	optionsStatus, optionsReason := "UNKNOWN", "ProductUnresolved"
@@ -119,7 +130,7 @@ func (r *Reconciler) ReconcileExact(ctx context.Context, key types.WorkItemKey, 
 		default:
 			accepted, valid := selectionsOffered(parent.Options, current.SelectedOptions)
 			if reconcileDecision(current, valid, true).Outcome() == lifecycle.Denied {
-				return types.ResultAfter(5 * time.Second)
+				return types.ResultAfter(5 * time.Second), phaseLifecycle, "denied"
 			}
 			resolvedStatus, resolvedReason = "TRUE", "ProductFound"
 			optionsStatus, optionsReason = "FALSE", "IncompleteOrInvalidSelection"
@@ -166,12 +177,13 @@ func (r *Reconciler) ReconcileExact(ctx context.Context, key types.WorkItemKey, 
 	patch.LastAppliedRevision = &current.Revision
 	// Even an unchanged lifecycle patch asks the API to recheck pricing.
 	if err := r.status.Apply(ctx, key, patch); err != nil {
-		return types.ResultAfter(5 * time.Second)
+		return types.ResultAfter(5 * time.Second), phaseLifecycle, failureOutcome(err)
 	}
 	if readyStatus != "TRUE" {
-		return types.ResultAfter(time.Minute)
+		r.metrics.observeUnready(ctx, current.Status.Conditions)
+		return types.ResultAfter(time.Minute), phaseLifecycle, "requeue"
 	}
-	return types.ResultOK()
+	return types.ResultOK(), phaseLifecycle, "success"
 }
 
 func currentVariantCondition(conditions []*status.Condition, kind string, generation int64) bool {
