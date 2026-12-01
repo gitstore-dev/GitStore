@@ -1565,3 +1565,70 @@ func TestProductVariant_ProductVariantsPageInfo(t *testing.T) {
 		t.Errorf("hasNextPage should be false on the last page")
 	}
 }
+
+// waitVariantCondition polls until the variant reports the condition with the
+// wanted status, failing after the timeout.
+func waitVariantCondition(t *testing.T, namespace, name, condType, want string, timeout time.Duration) {
+	t.Helper()
+	var last *variantCondition
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if v := queryVariant(t, namespace, name); v != nil && v.Status != nil {
+			if last = findVariantCondition(v.Status.Conditions, condType); last != nil && last.Status == want {
+				return
+			}
+		}
+		time.Sleep(time.Second)
+	}
+	t.Fatalf("variant %q condition %s: %+v, want %s within %s", name, condType, last, want, timeout)
+}
+
+// TestProductVariant_DeletionFlow verifies foreground deletion through Git: a
+// Product with a bound variant cannot be removed, removing the variant lets the
+// controller complete its deletion, and the Product can then be removed.
+func TestProductVariant_DeletionFlow(t *testing.T) {
+	ns := getEnv("NAMESPACE", "gitstore-test")
+	ts := time.Now().UnixNano()
+	productName := fmt.Sprintf("pv-del-parent-%d", ts)
+	variantName := fmt.Sprintf("pv-del-%d", ts)
+	sku := fmt.Sprintf("SKU-DEL-%d", ts)
+
+	h := newPushHelper(t)
+	h.commitProduct(productName+".md", validProductFixture(productName, ns))
+	h.commitVariant(variantName+".md", minimalVariantFixture(variantName, ns, sku, productName))
+	if out, err := h.push(); err != nil {
+		t.Fatalf("push product and variant failed:\n%s", out)
+	}
+	waitVariantCondition(t, ns, variantName, "ProductResolved", "TRUE", 45*time.Second)
+
+	// The bound variant blocks removal of its Product.
+	h2 := newPushHelper(t)
+	run(t, h2.workDir, "git", "rm", "products/"+productName+".md")
+	run(t, h2.workDir, "git", "commit", "-m", "remove product")
+	if out, err := h2.push(); err == nil {
+		t.Fatalf("removing a Product with a bound variant must be rejected, got success:\n%s", out)
+	}
+
+	// Removing the variant starts foreground deletion; the controller completes it.
+	h3 := newPushHelper(t)
+	run(t, h3.workDir, "git", "rm", "variants/"+variantName+".md")
+	run(t, h3.workDir, "git", "commit", "-m", "remove variant")
+	if out, err := h3.push(); err != nil {
+		t.Fatalf("removing the variant failed:\n%s", out)
+	}
+	deadline := time.Now().Add(45 * time.Second)
+	for variantAdmitted(t, ns, variantName) && time.Now().Before(deadline) {
+		time.Sleep(time.Second)
+	}
+	if variantAdmitted(t, ns, variantName) {
+		t.Fatalf("variant %q was not removed after its manifest was deleted", variantName)
+	}
+
+	// With the blocker gone the Product can be removed.
+	h4 := newPushHelper(t)
+	run(t, h4.workDir, "git", "rm", "products/"+productName+".md")
+	run(t, h4.workDir, "git", "commit", "-m", "remove product")
+	if out, err := h4.push(); err != nil {
+		t.Fatalf("removing the Product after its variant is gone failed:\n%s", out)
+	}
+}

@@ -7,11 +7,13 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
 	admcatalog "github.com/gitstore-dev/gitstore/api/internal/admission/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
 	"github.com/gitstore-dev/gitstore/api/internal/validate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -270,4 +272,33 @@ func TestProductVariantValidatingPolicy_NilProductRef_AllowedNoPRCondition(t *te
 	for _, c := range allowed.Conditions {
 		assert.NotEqual(t, "ProductResolved", c.Type)
 	}
+}
+
+func TestProductVariantPolicy_RejectsNewSubmissionTargetingTerminatingProduct(t *testing.T) {
+	store, err := memdb.New()
+	require.NoError(t, err)
+	parent := &datastore.Product{
+		UID: "00000000-0000-0000-0000-0000000000a1", Namespace: "ns", Name: "retiring", ResourceVersion: "1",
+		Spec: []byte(`{"title":"Retiring"}`),
+	}
+	require.NoError(t, store.CreateProduct(context.Background(), parent))
+	lifecycle, ok := store.(datastore.ProductLifecycleStore)
+	require.True(t, ok)
+	_, err = lifecycle.MarkProductTerminating(context.Background(), parent.UID, "1", "gitstore.dev/foreground-deletion", time.Now())
+	require.NoError(t, err)
+
+	policy := admcatalog.NewProductVariantValidatingPolicy(store, nil, zap.NewNop())
+	submit := func(parentName string) admission.AdmissionDecision {
+		return policy.Validate(context.Background(), admission.AdmissionRequest{
+			Kind: "ProductVariant", Namespace: "ns", Object: &catalog.ProductVariantResource{
+				Metadata: catalog.ObjectMeta{Namespace: "ns", Name: "new-variant"},
+				Spec:     catalog.ProductVariantSpec{ProductRef: &catalog.ObjectReference{Name: parentName}},
+			},
+		})
+	}
+	denied, ok := submit("retiring").(admission.Denied)
+	require.True(t, ok, "a submission targeting a terminating Product is rejected")
+	assert.Equal(t, "ProductTerminating", denied.Reason)
+	_, allowed := submit("not-yet-admitted").(admission.Allowed)
+	assert.True(t, allowed, "a missing parent stays a deferred, admitted dependency")
 }

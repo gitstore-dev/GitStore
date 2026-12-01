@@ -68,6 +68,10 @@ func (p *ProductVariantValidatingPolicy) Validate(ctx context.Context, req admis
 			if err == nil && parent == nil {
 				return admission.DecisionError(fmt.Errorf("resolve ProductVariant parent: missing lookup result"))
 			}
+			if err == nil && parent.DeletionTimestamp != nil {
+				// A new submission never targets a Product that is being removed.
+				return admission.DecisionDeny("ProductTerminating", "spec.productRef.name")
+			}
 			if err == nil {
 				productResolved = true
 				optionsAccepted, optionsMsg = ValidateSelectedOptions(resource.Spec.SelectedOptions, parent.Spec)
