@@ -7346,10 +7346,15 @@ must reuse these cases before feature acceptance.
   migration `018_product_variant_write_fence.cql`) keeps the write fence and saved
   intent on the legacy authoritative row and swaps them with conditional writes;
   the three former red native tests now pass and ordinary updates conflict while a
-  fence is held. It supports plain UPDATE intents only: claim-bearing intents
-  (first SKU, combination, attachment) return `ProjectionNotReady`, and the backend
-  reports `ProductVariantAuthoringReady() == false`, so authoring stays gated.
-  Fence-only CDC event suppression is unverified. Authoring-path claim
+  fence is held. It supports plain UPDATE intents and first SKU assignment (declared
+  `sku:` claim or undeclared): the namespace SKU lookup is reserved before the
+  fenced publication, losers get `AlreadyExists` and keep their prior state, and a
+  definitive publication conflict releases only that variant's reservation. The
+  shared `tests/contract/datastore` suite (`TestProductVariantMutationSKU*`) passes
+  on memdb and Scylla, including that Begin/Abort publish no watch event and a
+  commit publishes exactly one. Combination and attachment intents return
+  `ProjectionNotReady`, and the backend reports
+  `ProductVariantAuthoringReady() == false`, so authoring stays gated. Authoring-path claim
   reservation and `ReadProductVariantRetirement` remain open; the broader native suite
   shows load-sensitive flakes (11s deadlines, namespace automatic recovery) that
   pass in isolation.

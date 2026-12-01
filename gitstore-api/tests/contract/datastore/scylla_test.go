@@ -180,3 +180,7 @@ func TestPaginationScylla(t *testing.T) {
 func TestProductVariantSKUScylla(t *testing.T) {
 	RunProductVariantSKUContract(t, newScyllaDatastore(t))
 }
+
+func TestProductVariantMutationSKUScylla(t *testing.T) {
+	RunProductVariantMutationSKUContract(t, newScyllaDatastore(t))
+}

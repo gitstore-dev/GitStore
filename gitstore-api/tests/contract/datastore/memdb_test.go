@@ -35,3 +35,7 @@ func TestPaginationMemdb(t *testing.T) {
 func TestProductVariantSKUMemdb(t *testing.T) {
 	RunProductVariantSKUContract(t, newMemdbDatastore(t))
 }
+
+func TestProductVariantMutationSKUMemdb(t *testing.T) {
+	RunProductVariantMutationSKUContract(t, newMemdbDatastore(t))
+}

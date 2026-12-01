@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gocql/gocql"
@@ -26,8 +27,9 @@ func (s *scyllaDatastore) ProductVariantAuthoringReady() bool { return false }
 // authoritative ProductVariant row. A conditional write on the row's resource
 // version and fence gives one winner per variant. It carries no Product relation
 // head: a variant that races onto a terminating or removed Product converges
-// through controller reconciliation. Claim-bearing intents (SKU, combination,
-// attachment) are not yet supported on this backend and fail closed.
+// through controller reconciliation. First SKU assignment reserves the namespace
+// SKU lookup before publishing; combination and attachment intents are not yet
+// supported on this backend and fail closed.
 
 type productVariantFenceState struct {
 	Fence, Intent *string
@@ -77,8 +79,7 @@ func (s *scyllaDatastore) GetProductVariantMutation(ctx context.Context, identit
 }
 
 func (s *scyllaDatastore) BeginProductVariantMutation(ctx context.Context, intent datastore.ProductVariantMutationIntent) (*datastore.ProductVariant, error) {
-	if intent.Kind != datastore.ProductVariantMutationUpdate || intent.ParentUID != "" ||
-		len(intent.OldClaimKeys) != 0 || len(intent.NewClaimKeys) != 0 {
+	if !supportedProductVariantMutationClaims(intent) {
 		return nil, datastore.ErrProjectionNotReady
 	}
 	if intent.CandidateDigest == "" {
@@ -130,18 +131,83 @@ func (s *scyllaDatastore) CommitProductVariantMutation(ctx context.Context, cand
 	if err != nil {
 		return err
 	}
-	if intent.Kind != datastore.ProductVariantMutationUpdate || intent.ParentUID != "" ||
-		len(intent.OldClaimKeys) != 0 || len(intent.NewClaimKeys) != 0 || (current.SKU == "" && candidate.SKU != "") {
+	if !supportedProductVariantMutationClaims(intent) {
 		return datastore.ErrProjectionNotReady
 	}
-	next, _, err := datastore.PrepareProductVariantMutationCommit(current, candidate, expectedVersion, fence)
+	if candidate.SKU != "" && strings.TrimSpace(candidate.SKU) == "" {
+		return datastore.ErrInvalidArgument
+	}
+	if err := datastore.CheckProductVariantSKUTransition(current, candidate, func() (string, error) {
+		owner, err := s.GetProductVariantBySKU(ctx, candidate.Namespace, candidate.SKU)
+		if errors.Is(err, datastore.ErrNotFound) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		return owner.UID, nil
+	}); err != nil {
+		return err
+	}
+	firstSKU := current.SKU == "" && candidate.SKU != ""
+	var next *datastore.ProductVariant
+	if len(intent.NewClaimKeys) == 1 || firstSKU {
+		if err := s.loadProductVariantSourceIdentity(ctx, current); err != nil {
+			return err
+		}
+		claim := datastore.ProductVariantSKUClaimEvidence{
+			NamespaceUID: current.TranslationTargetSource.NamespaceUID, SKU: candidate.SKU, VariantUID: current.UID,
+			CreationTimestamp: current.CreationTimestamp, OperationID: intent.OperationID, WriteFence: fence,
+		}
+		if len(intent.NewClaimKeys) == 1 {
+			next, _, err = datastore.PrepareProductVariantMutationCommitWithSKUClaim(current, candidate, expectedVersion, fence, claim)
+		} else {
+			next, _, err = datastore.PrepareProductVariantMutationCommit(current, candidate, expectedVersion, fence, claim)
+		}
+	} else {
+		next, _, err = datastore.PrepareProductVariantMutationCommit(current, candidate, expectedVersion, fence)
+	}
 	if err != nil {
 		return err
 	}
 	if err := datastore.CloseProductVariantMutation(next, identity, candidate.ResourceVersion, fence, uuid.NewString(), true); err != nil {
 		return err
 	}
-	return s.writeProductVariantFenced(ctx, next, current.ResourceVersion, fence, string(current.MutationIntent))
+	if firstSKU {
+		// Reserve before publishing: the namespace lookup row is the uniqueness
+		// authority, so only one contender can reach the fenced publication.
+		if err := s.reserveSKU(ctx, current.Namespace, candidate.SKU, mustParseUUID(current.UID), current.CreationTimestamp); err != nil {
+			if owner, lookup := s.GetProductVariantBySKU(ctx, current.Namespace, candidate.SKU); lookup == nil && owner.UID != current.UID {
+				return datastore.ErrAlreadyExists
+			}
+			return err
+		}
+	}
+	err = s.writeProductVariantFenced(ctx, next, current.ResourceVersion, fence, string(current.MutationIntent))
+	if err != nil && firstSKU && errors.Is(err, datastore.ErrConflict) {
+		// Definitively not published: release only this variant's reservation.
+		if releaseErr := s.releaseSKU(ctx, current.Namespace, candidate.SKU, mustParseUUID(current.UID)); releaseErr != nil {
+			return errors.Join(err, releaseErr)
+		}
+	}
+	return err
+}
+
+// supportedProductVariantMutationClaims accepts plain updates and updates that
+// declare exactly one valid SKU claim. Combination and attachment claims are
+// not yet supported on this backend.
+func supportedProductVariantMutationClaims(intent datastore.ProductVariantMutationIntent) bool {
+	if intent.Kind != datastore.ProductVariantMutationUpdate || intent.ParentUID != "" || len(intent.OldClaimKeys) != 0 {
+		return false
+	}
+	switch len(intent.NewClaimKeys) {
+	case 0:
+		return true
+	case 1:
+		_, ok := datastore.ParseProductVariantSKUClaimKey(intent.NewClaimKeys[0])
+		return ok
+	}
+	return false
 }
 
 // compareProductVariantFence swaps only the private fence and intent columns.

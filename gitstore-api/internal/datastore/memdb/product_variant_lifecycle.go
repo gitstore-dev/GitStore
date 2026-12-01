@@ -10,12 +10,9 @@ import (
 	"math"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
-	"github.com/gitstore-dev/gitstore/lifecycle"
-	"github.com/gitstore-dev/gitstore/lifecycle/productvariant"
 	"github.com/google/uuid"
 	gomemdb "github.com/hashicorp/go-memdb"
 )
@@ -501,55 +498,18 @@ func supportedVariantMutationClaims(intent datastore.ProductVariantMutationInten
 	if intent.Kind != datastore.ProductVariantMutationUpdate || len(intent.NewClaimKeys) != 1 || len(intent.OldClaimKeys) != 0 {
 		return false
 	}
-	value, found := strings.CutPrefix(intent.NewClaimKeys[0], "sku:")
-	return found && strings.TrimSpace(value) != "" && utf8.ValidString(value) && !strings.ContainsRune(value, 0)
+	_, found := datastore.ParseProductVariantSKUClaimKey(intent.NewClaimKeys[0])
+	return found
 }
 
 func variantMutationSKUAvailable(txn *gomemdb.Txn, candidate, current *datastore.ProductVariant) error {
-	if err := datastore.ValidateCatalogUpdateVersion(current.ResourceVersion, current.ResourceVersion, candidate.ResourceVersion); err != nil {
-		return err
-	}
-	state, event := productvariant.Unassigned, productvariant.WithoutSKU
-	if current.SKU != "" {
-		state, event = productvariant.Assigned, productvariant.KeepSKU
-		if candidate.SKU == "" {
-			event = productvariant.ClearSKU
-		} else if candidate.SKU != current.SKU {
-			event = productvariant.ReplaceSKU
+	return datastore.CheckProductVariantSKUTransition(current, candidate, func() (string, error) {
+		owner, err := txn.First("product_variant", "sku_namespace", candidate.Namespace, candidate.SKU)
+		if err != nil || owner == nil {
+			return "", err
 		}
-	} else if candidate.SKU != "" {
-		event = productvariant.AssignSKU
-	}
-	evidence := lifecycle.Evidence{
-		productvariant.LiveIncarnation: lifecycle.Allowed, productvariant.VersionCurrent: lifecycle.Allowed,
-		productvariant.SKUUnchanged: lifecycle.Allowed,
-	}
-	if current.DeletionTimestamp != nil {
-		evidence[productvariant.LiveIncarnation] = lifecycle.Denied
-	}
-	decision := productvariant.SKU().Evaluate(state, event, evidence)
-	if decision.Outcome() == lifecycle.Denied {
-		return datastore.ErrConflict
-	}
-	if decision.Outcome() == lifecycle.Unevaluable && decision.Guard() != productvariant.NamespaceClaimAvailable {
-		return datastore.ErrProjectionNotReady
-	}
-	if candidate.SKU == "" {
-		return nil
-	}
-	owner, err := txn.First("product_variant", "sku_namespace", candidate.Namespace, candidate.SKU)
-	if err != nil {
-		return err
-	}
-	if owner != nil && owner.(*datastore.ProductVariant).UID != current.UID {
-		return datastore.ErrAlreadyExists
-	}
-	evidence[productvariant.NamespaceClaimAvailable] = lifecycle.Allowed
-	decision = productvariant.SKU().Evaluate(state, event, evidence)
-	if decision.Outcome() != lifecycle.Allowed {
-		return datastore.ErrProjectionNotReady
-	}
-	return nil
+		return owner.(*datastore.ProductVariant).UID, nil
+	})
 }
 
 func (m *memdbDatastore) BeginProductVariantMutation(ctx context.Context, intent datastore.ProductVariantMutationIntent) (*datastore.ProductVariant, error) {
