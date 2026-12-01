@@ -122,3 +122,37 @@ func TestVariantCompletionPreservesForeignFinalizers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, source, current)
 }
+
+func TestVariantTerminationIsVisibleRepeatableAndForbidsOrdinaryUpdates(t *testing.T) {
+	root, source, _, _, _ := variantParentStatusFixture(t)
+	lifecycle := root.store.(datastore.ProductVariantLifecycleStore)
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	first, err := lifecycle.MarkProductVariantTerminating(t.Context(), source.UID, source.ResourceVersion,
+		datastore.ProductVariantForegroundDeletionFinalizer, at)
+	require.NoError(t, err)
+	require.NotNil(t, first.DeletionTimestamp, "termination is visible with a deletion timestamp")
+	require.Contains(t, first.Finalizers, datastore.ProductVariantForegroundDeletionFinalizer)
+
+	// A repeated request resumes the same workflow without a new version or event.
+	before, err := root.store.(datastore.ResourceWatchCapable).ResourceWatchJournal().Bounds(t.Context())
+	require.NoError(t, err)
+	again, err := lifecycle.MarkProductVariantTerminating(t.Context(), source.UID, first.ResourceVersion,
+		datastore.ProductVariantForegroundDeletionFinalizer, at.Add(time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, first.ResourceVersion, again.ResourceVersion)
+	require.Equal(t, first.DeletionTimestamp, again.DeletionTimestamp)
+	after, err := root.store.(datastore.ResourceWatchCapable).ResourceWatchJournal().Bounds(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, before, after, "a repeated termination must not publish")
+
+	// A stale version never restarts termination, and ordinary updates are refused.
+	_, err = lifecycle.MarkProductVariantTerminating(t.Context(), source.UID, "stale-version",
+		datastore.ProductVariantForegroundDeletionFinalizer, at)
+	require.ErrorIs(t, err, datastore.ErrConflict)
+	candidate := *again
+	candidate.Body, candidate.ResourceVersion = "changed while terminating", "99"
+	require.ErrorIs(t, root.store.UpdateProductVariant(t.Context(), &candidate, again.ResourceVersion), datastore.ErrConflict)
+	current, err := root.store.GetProductVariant(t.Context(), source.UID)
+	require.NoError(t, err)
+	require.Equal(t, again, current, "a refused update must leave the terminating variant unchanged")
+}

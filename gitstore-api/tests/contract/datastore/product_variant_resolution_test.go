@@ -222,6 +222,47 @@ func RunProductVariantParentResolutionContract(t *testing.T, ds datastore.Datast
 		assert.Equal(t, f.parent.UID, bound)
 		assert.Empty(t, resolvedSelectionHash(t, resolved), "an incomplete selection holds no combination")
 	})
+	t.Run("completion is refused until the exact terminating incarnation is clean", func(t *testing.T) {
+		f := newResolutionFixture(t, ds, 1)
+		lifecycle := ds.(datastore.ProductVariantLifecycleStore)
+		variant := f.variants[0]
+
+		require.ErrorIs(t, lifecycle.CompleteProductVariantDeletion(t.Context(), variant.UID, variant.ResourceVersion), datastore.ErrConflict,
+			"a variant that is not terminating cannot be completed")
+
+		terminating, err := lifecycle.MarkProductVariantTerminating(t.Context(), variant.UID, variant.ResourceVersion,
+			datastore.ProductVariantForegroundDeletionFinalizer, time.Now())
+		require.NoError(t, err)
+		require.ErrorIs(t, lifecycle.CompleteProductVariantDeletion(t.Context(), variant.UID, "stale-version"), datastore.ErrConflict,
+			"a stale resource version is refused")
+		require.ErrorIs(t, lifecycle.CompleteProductVariantDeletion(t.Context(), uuid.NewString(), terminating.ResourceVersion), datastore.ErrNotFound,
+			"another incarnation's UID is not this variant")
+		stored, err := ds.GetProductVariant(t.Context(), variant.UID)
+		require.NoError(t, err)
+		assert.Equal(t, terminating.ResourceVersion, stored.ResourceVersion, "refusals leave the variant untouched")
+
+		require.NoError(t, lifecycle.CompleteProductVariantDeletion(t.Context(), variant.UID, terminating.ResourceVersion))
+		require.ErrorIs(t, lifecycle.CompleteProductVariantDeletion(t.Context(), variant.UID, terminating.ResourceVersion), datastore.ErrNotFound,
+			"completion of a removed incarnation is a not-found, never a second removal")
+	})
+
+	t.Run("a foreign finalizer blocks completion and is preserved", func(t *testing.T) {
+		f := newResolutionFixture(t, ds, 1)
+		lifecycle := ds.(datastore.ProductVariantLifecycleStore)
+		variant := f.variants[0]
+		held := *variant
+		held.ResourceVersion, held.Finalizers = "2", []string{"example.dev/cleanup"}
+		require.NoError(t, ds.UpdateProductVariant(t.Context(), &held, variant.ResourceVersion))
+		terminating, err := lifecycle.MarkProductVariantTerminating(t.Context(), variant.UID, "2",
+			datastore.ProductVariantForegroundDeletionFinalizer, time.Now())
+		require.NoError(t, err)
+		assert.Contains(t, terminating.Finalizers, "example.dev/cleanup")
+		require.ErrorIs(t, lifecycle.CompleteProductVariantDeletion(t.Context(), variant.UID, terminating.ResourceVersion), datastore.ErrConflict)
+		stored, err := ds.GetProductVariant(t.Context(), variant.UID)
+		require.NoError(t, err)
+		assert.Equal(t, terminating.Finalizers, stored.Finalizers, "another component's finalizer is never removed")
+	})
+
 }
 
 func withVersion(variant *datastore.ProductVariant, version string) *datastore.ProductVariant {
