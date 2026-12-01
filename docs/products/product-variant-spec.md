@@ -63,8 +63,21 @@ publishing absence. Lifecycle proposals include only controller-owned
 conditions and the observed Product ID/version, preserve immutable bindings,
 and do not depend transitively on the Product's own readiness. Pricing is
 checked before lifecycle reads, which do not request monetary amounts.
-Guarded status publication on existing bindings is supported; this controller
-path does not implement first attachment or enable native lifecycle storage.
+The first positive Product observation also records the Product as the
+variant's blocking owner in the same write that reserves the variant's
+canonical option combination, so a variant is bound only to a Product that was
+observed, and only one variant can hold a given combination. A variant that
+races onto a Product that is terminating or removed converges to not resolved
+through reconciliation and is never reported ready from stale evidence.
+
+These states mean different things and are never combined:
+
+| State | Meaning |
+| --- | --- |
+| Admitted (`AdmissionAccepted`) | The manifest passed validation; it says nothing about the parent. |
+| Resolved and ready (`ProductResolved`, `OptionsAccepted`, `Ready`) | The parent exists, the selection is complete and unique, and pricing structure is valid. |
+| Runtime price | Not selected here: `Ready` does not mean an applicable price, quote or stock exists. |
+| Release eligibility | Not decided here: publication and sale rules are separate from variant readiness. |
 
 ScyllaDB Namespace removal, including unversioned deletion, also blocks on
 positively discovered native variants, even without a Repository link.
