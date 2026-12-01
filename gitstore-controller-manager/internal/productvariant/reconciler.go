@@ -11,6 +11,7 @@ import (
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/cache"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/status"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/types"
+	"github.com/gitstore-dev/gitstore/lifecycle"
 )
 
 // IDs in this projection are opaque Admin IDs, including the immutable binding.
@@ -83,6 +84,9 @@ func (r *Reconciler) ReconcileExact(ctx context.Context, key types.WorkItemKey, 
 		return types.ResultAfter(5 * time.Second)
 	}
 	if current.DeletionTimestamp != nil {
+		if deletionDecision(current).Outcome() == lifecycle.Denied {
+			return types.ResultAfter(5 * time.Second)
+		}
 		if r.completion == nil || r.completion.Complete(ctx, key, current.ID, current.ResourceVersion) != nil {
 			return types.ResultAfter(5 * time.Second)
 		}
@@ -114,7 +118,7 @@ func (r *Reconciler) ReconcileExact(ctx context.Context, key types.WorkItemKey, 
 			resolvedReason = "ProductTerminating"
 		default:
 			accepted, valid := selectionsOffered(parent.Options, current.SelectedOptions)
-			if !valid {
+			if reconcileDecision(current, valid, true).Outcome() == lifecycle.Denied {
 				return types.ResultAfter(5 * time.Second)
 			}
 			resolvedStatus, resolvedReason = "TRUE", "ProductFound"
