@@ -206,7 +206,9 @@ func (s *scyllaDatastore) ReadProductVariantParentStatus(ctx context.Context, re
 		return datastore.ProductVariantParentReadResult{}, err
 	}
 	defer cancel()
-	if result, handled, err := s.readProductVariantParentUnfenced(ctx, request); handled || err != nil {
+	// Only a variant stored without a relation head is verified here; anything
+	// else, including a lookup that is not conclusive, takes the guarded proof.
+	if result, handled, err := s.readProductVariantParentUnfenced(ctx, request); handled {
 		return result, err
 	}
 	frame, err := s.readProductVariantParentReadFrame(ctx, request)
