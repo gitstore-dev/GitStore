@@ -184,3 +184,7 @@ func TestProductVariantSKUScylla(t *testing.T) {
 func TestProductVariantMutationSKUScylla(t *testing.T) {
 	RunProductVariantMutationSKUContract(t, newScyllaDatastore(t))
 }
+
+func TestProductVariantParentResolutionScylla(t *testing.T) {
+	RunProductVariantParentResolutionContract(t, newScyllaDatastore(t))
+}

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"strings"
 	"time"
@@ -147,11 +148,9 @@ func guardVariantStatusRelation(txn *gomemdb.Txn, variant *datastore.ProductVari
 	}
 	head, err := variantRelationHead(txn, key)
 	if err == datastore.ErrNotFound {
-		for _, owner := range owners {
-			if owner.Kind == "Product" {
-				return datastore.ErrProjectionNotReady
-			}
-		}
+		// No relation head is maintained for ordinarily stored variants; a
+		// variant that races onto a terminating or removed Product converges
+		// through controller reconciliation.
 		return nil
 	}
 	if err != nil {
@@ -236,7 +235,28 @@ func (m *memdbDatastore) UpdateProductVariantStatus(ctx context.Context, namespa
 		return nil, err
 	}
 	if patch.Parent != nil {
-		patch, err = qualifyVariantParentStatus(txn, variant, patch)
+		// A variant attached through the guarded relation keeps its head-based
+		// qualification; an ordinarily stored variant has no head.
+		bound, bindErr := datastore.ProductVariantBoundProductUID(variant.OwnerReferences)
+		guarded := false
+		if bindErr == nil && bound != "" {
+			_, headErr := variantRelationHead(txn, datastore.ProductVariantRelationKey{
+				NamespaceUID: variant.TranslationTargetSource.NamespaceUID, ProductUID: bound,
+			})
+			if headErr != nil && !errors.Is(headErr, datastore.ErrNotFound) {
+				return nil, headErr
+			}
+			guarded = headErr == nil
+		}
+		if guarded {
+			patch, err = qualifyVariantParentStatus(txn, variant, patch)
+		} else {
+			var owners json.RawMessage
+			patch, owners, err = qualifyVariantParentStatusUnfenced(txn, variant, patch)
+			if err == nil {
+				variant.OwnerReferences = owners
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -304,15 +324,17 @@ func guardVariantRetirement(txn *gomemdb.Txn, variant *datastore.ProductVariant)
 		}
 		return nil, guardVariantStatusRelation(txn, variant)
 	}
-	if variant.WriteFence == "" {
-		return nil, datastore.ErrProjectionNotReady
-	}
 	if uuid.Validate(bound.UID) != nil || !bound.BlockOwnerDeletion ||
 		bound.APIVersion != "catalog.gitstore.dev/v1beta1" || bound.Name != variant.ProductRefName {
 		return nil, datastore.ErrRepairRequired
 	}
 	key := datastore.ProductVariantRelationKey{NamespaceUID: variant.TranslationTargetSource.NamespaceUID, ProductUID: bound.UID}
 	head, err := variantRelationHead(txn, key)
+	if errors.Is(err, datastore.ErrNotFound) {
+		// Ordinarily stored variants keep no relation head; removal rechecks
+		// blocking dependents and releases claims without one.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

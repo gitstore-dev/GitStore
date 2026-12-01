@@ -32,8 +32,14 @@ spec:
   title: Integration Test Product
   tags: [integration, test]
   options:
-  - name: size
-    values: [S, M, L]
+  - key: size
+    inline:
+      title: Size
+      dataType: Choice
+      values:
+      - {key: s, title: S}
+      - {key: m, title: M}
+      - {key: l, title: L}
 ---
 
 Integration test product.

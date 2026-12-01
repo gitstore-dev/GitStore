@@ -291,6 +291,7 @@ controller: ## Run gitstore-controller-manager locally in the foreground.
 		test -n "$$resolved_uid" || { echo "Enrolled ServiceAccount identity file is missing a UID."; exit 2; }; \
 	fi; \
 	cd "$(CONTROLLER_MANAGER_DIR)" && \
+		GITSTORE_CONTROLLER__API_URI="$(API_URL)" \
 		GITSTORE_CONTROLLER__CHECKPOINT__DIR="$(CONTROLLER_CHECKPOINT_DIR)" \
 		GITSTORE_CONTROLLER__SERVICEACCOUNT__NAME="$(CONTROLLER_SERVICEACCOUNT_NAME)" \
 		GITSTORE_CONTROLLER__SERVICEACCOUNT__UID="$$resolved_uid" \
@@ -395,6 +396,7 @@ dev: ## Generate/enroll local credentials and run all three core services in the
 	fi; \
 	( set +e; \
 		cd "$(CONTROLLER_MANAGER_DIR)" || { printf 'controller 1\n' > "$$fifo"; exit 0; }; \
+		GITSTORE_CONTROLLER__API_URI="$(API_URL)" \
 		GITSTORE_CONTROLLER__CHECKPOINT__DIR="$(CONTROLLER_CHECKPOINT_DIR)" \
 		GITSTORE_CONTROLLER__SERVICEACCOUNT__NAME="$(CONTROLLER_SERVICEACCOUNT_NAME)" \
 		GITSTORE_CONTROLLER__SERVICEACCOUNT__UID="$$resolved_uid" \
@@ -501,6 +503,7 @@ endif
 else ifeq ($(TEST_TARGET),all)
 	@$(MAKE) --no-print-directory _check-generated
 	@bash ./scripts/test-secret-config.sh
+	@bash ./scripts/test-bootstrap-token.sh
 	@bash ./scripts/test-license-headers.sh
 	@bash ./scripts/test-secret-capacity-evidence.sh
 	@cd "$(ROOT)/tests/integration" && GOWORK=off go test -count=1 -race -run '^TestSecretCapacity|^Test(CapacityPush|CapacityPreflight|PushHelper|EndpointSplit|EndpointLoad|RepositoryController|RBACCapacity|TranslationCapacity|TranslationAuthoring|TranslationIntegration)' .
@@ -848,30 +851,7 @@ _bootstrap-token: _bootstrap-tools
 
 _bootstrap-namespace: _bootstrap-tools
 	@set -u; \
-	token="$${BOOTSTRAP_TOKEN:-}"; \
-	if [ -z "$$token" ] && [ -f "$${BOOTSTRAP_TOKEN_CACHE}" ]; then token=$$(cat "$${BOOTSTRAP_TOKEN_CACHE}"); fi; \
-	if [ -z "$$token" ]; then \
-		if [ -z "$${ADMIN_PASSWORD:-}" ]; then \
-			echo "ADMIN_PASSWORD is required unless BOOTSTRAP_TOKEN is provided or $${BOOTSTRAP_TOKEN_CACHE} exists"; \
-			exit 2; \
-		fi; \
-		query='mutation Login($$username: String!, $$password: String!) { login(input: { username: $$username, password: $$password }) { token { accessToken } } }'; \
-		payload=$$(jq -n --arg query "$$query" --arg username "$${ADMIN_USERNAME}" --arg password "$${ADMIN_PASSWORD}" '{query: $$query, variables: {username: $$username, password: $$password}}'); \
-		response=$$(curl --silent --show-error --connect-timeout 5 -H 'Content-Type: application/json' --data "$$payload" "$${API_URL}") || { \
-			echo "Failed to reach GitStore API at $${API_URL}. Start it with make compose or make dev."; \
-			exit 1; \
-		}; \
-		if echo "$$response" | jq -e '(.errors // []) | length > 0' >/dev/null; then \
-			echo "$$response" | jq -r '.errors[]?.message' | sed 's/^/GraphQL error: /'; \
-			echo "Hint: verify ADMIN_USERNAME and ADMIN_PASSWORD match users.yaml (run 'make hash-user-password PASSWORD=<password>' to generate a hash)."; \
-			exit 1; \
-		fi; \
-		token=$$(echo "$$response" | jq -er '.data.login.token.accessToken // empty') || { \
-			echo "Login response did not contain a token."; \
-			echo "Hint: run 'make hash-user-password PASSWORD=<password>' to generate a users.yaml password hash."; \
-			exit 1; \
-		}; \
-	fi; \
+	token=$$(./scripts/bootstrap-token.sh) || exit $$?; \
 	query='mutation CreateNamespace($$input: CreateNamespaceInput!) { createNamespace(input: $$input) { namespace { id metadata { name } spec { tier } } } }'; \
 	payload=$$(jq -n --arg query "$$query" --arg name "$${NAMESPACE}" --arg title "$${NAMESPACE_DISPLAY_NAME}" --arg tier "$${NAMESPACE_TIER}" '{query: $$query, variables: {input: {apiVersion: "gitstore.dev/v1beta1", kind: "Namespace", metadata: {name: $$name}, spec: {title: $$title, tier: $$tier}}}}'); \
 	response=$$(curl --silent --show-error --connect-timeout 5 -H 'Content-Type: application/json' -H "Authorization: Bearer $$token" --data "$$payload" "$${API_URL}") || { \
@@ -886,30 +866,7 @@ _bootstrap-namespace: _bootstrap-tools
 
 _bootstrap-repository: _bootstrap-tools
 	@set -u; \
-	token="$${BOOTSTRAP_TOKEN:-}"; \
-	if [ -z "$$token" ] && [ -f "$${BOOTSTRAP_TOKEN_CACHE}" ]; then token=$$(cat "$${BOOTSTRAP_TOKEN_CACHE}"); fi; \
-	if [ -z "$$token" ]; then \
-		if [ -z "$${ADMIN_PASSWORD:-}" ]; then \
-			echo "ADMIN_PASSWORD is required unless BOOTSTRAP_TOKEN is provided or $${BOOTSTRAP_TOKEN_CACHE} exists"; \
-			exit 2; \
-		fi; \
-		query='mutation Login($$username: String!, $$password: String!) { login(input: { username: $$username, password: $$password }) { token { accessToken } } }'; \
-		payload=$$(jq -n --arg query "$$query" --arg username "$${ADMIN_USERNAME}" --arg password "$${ADMIN_PASSWORD}" '{query: $$query, variables: {username: $$username, password: $$password}}'); \
-		response=$$(curl --silent --show-error --connect-timeout 5 -H 'Content-Type: application/json' --data "$$payload" "$${API_URL}") || { \
-			echo "Failed to reach GitStore API at $${API_URL}. Start it with make compose or make dev."; \
-			exit 1; \
-		}; \
-		if echo "$$response" | jq -e '(.errors // []) | length > 0' >/dev/null; then \
-			echo "$$response" | jq -r '.errors[]?.message' | sed 's/^/GraphQL error: /'; \
-			echo "Hint: verify ADMIN_USERNAME and ADMIN_PASSWORD match users.yaml (run 'make hash-user-password PASSWORD=<password>' to generate a hash)."; \
-			exit 1; \
-		fi; \
-		token=$$(echo "$$response" | jq -er '.data.login.token.accessToken // empty') || { \
-			echo "Login response did not contain a token."; \
-			echo "Hint: run 'make hash-user-password PASSWORD=<password>' to generate a users.yaml password hash."; \
-			exit 1; \
-		}; \
-	fi; \
+	token=$$(./scripts/bootstrap-token.sh) || exit $$?; \
 	query='query Namespace($$name: String!) { namespace(by: { name: $$name }) { id metadata { name } } }'; \
 	payload=$$(jq -n --arg query "$$query" --arg name "$${NAMESPACE}" '{query: $$query, variables: {name: $$name}}'); \
 	response=$$(curl --silent --show-error --connect-timeout 5 -H 'Content-Type: application/json' -H "Authorization: Bearer $$token" --data "$$payload" "$${API_URL}") || { \

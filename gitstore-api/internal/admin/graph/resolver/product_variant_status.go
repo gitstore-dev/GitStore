@@ -98,10 +98,10 @@ func (r *Resolver) writeProductVariantStatus(ctx context.Context, input model.Up
 			if err != nil {
 				return nil, variantStatusWriteError(err)
 			}
-			if bound == "" {
-				return nil, variantStatusWriteError(datastore.ErrProjectionNotReady)
-			}
-			if bound != parentUID || source.ProductRefName != parent.Name {
+			// An authored variant starts unbound; the first positive observation
+			// records the blocking Product owner. A different bound Product means
+			// the parent was replaced.
+			if bound != "" && bound != parentUID || source.ProductRefName != parent.Name {
 				return nil, statusConflictError(nodeKindProductVariant, input.Namespace, input.Name, source.ResourceVersion)
 			}
 			patch.Parent = &datastore.ProductVariantParentObservation{Name: parent.Name, UID: parentUID, ResourceVersion: parent.ResourceVersion}

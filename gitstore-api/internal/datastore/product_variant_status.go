@@ -191,23 +191,74 @@ func QualifyProductVariantParentStatus(source *ProductVariant, patch ProductVari
 	return patch, nil
 }
 
+// BindProductVariantParentOwner returns the variant's owner references with the
+// live parent Product recorded as its blocking owner. An existing Product owner
+// must already name this exact Product; a different one means the parent was
+// replaced and the immutable binding is never rewritten.
+func BindProductVariantParentOwner(variant *ProductVariant, parent *Product) (json.RawMessage, error) {
+	if variant == nil || parent == nil {
+		return nil, ErrInvalidArgument
+	}
+	if parent.Kind != "Product" || parent.APIVersion != "catalog.gitstore.dev/v1beta1" {
+		return nil, ErrProjectionNotReady
+	}
+	if variant.TranslationTargetSource.NamespaceUID == "" {
+		return nil, ErrRepairRequired
+	}
+	if parent.Namespace != variant.Namespace || parent.Name != variant.ProductRefName ||
+		parent.TranslationTargetSource.NamespaceUID != variant.TranslationTargetSource.NamespaceUID || parent.DeletionTimestamp != nil {
+		return nil, ErrConflict
+	}
+	bound, err := ProductVariantBoundProductUID(variant.OwnerReferences)
+	if err != nil {
+		return nil, err
+	}
+	if bound != "" {
+		if bound != parent.UID {
+			return nil, ErrConflict
+		}
+		return variant.OwnerReferences, nil
+	}
+	var owners []json.RawMessage
+	if len(variant.OwnerReferences) != 0 && json.Unmarshal(variant.OwnerReferences, &owners) != nil {
+		return nil, ErrRepairRequired
+	}
+	owner, err := json.Marshal(catalog.OwnerReference{
+		APIVersion: parent.APIVersion, Kind: parent.Kind, Name: parent.Name, UID: parent.UID,
+		BlockOwnerDeletion: true, RepositoryID: parent.RepositoryID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(append(owners, owner))
+}
+
 // QualifyProductVariantParentStatusUnfenced qualifies a parent observation from
 // a plain current read of the Product, without a relation head. The synthetic
 // head is stable at the parent's version with an issuance token of one: the
 // variant-versus-termination race is closed by controller convergence, not by a
 // cross-partition fence. Claim evidence must still prove the canonical
-// combination is owned by this variant.
-func QualifyProductVariantParentStatusUnfenced(source *ProductVariant, patch ProductVariantStatusPatch, parent *Product, assignmentHash *string, combination *ProductVariantCombinationClaimEvidence) (ProductVariantStatusPatch, error) {
+// combination is owned by this variant. It also returns the owner references the
+// caller must store with the status, so the blocking Product binding is created
+// with the first positive observation.
+func QualifyProductVariantParentStatusUnfenced(source *ProductVariant, patch ProductVariantStatusPatch, parent *Product, assignmentHash *string, combination *ProductVariantCombinationClaimEvidence) (ProductVariantStatusPatch, json.RawMessage, error) {
 	if source == nil || parent == nil {
-		return patch, ErrProjectionNotReady
+		return patch, nil, ErrProjectionNotReady
 	}
+	owners, err := BindProductVariantParentOwner(source, parent)
+	if err != nil {
+		return patch, nil, err
+	}
+	bound := *source
+	bound.OwnerReferences = owners
 	head := &ProductVariantRelationHead{
 		Key:   ProductVariantRelationKey{NamespaceUID: source.TranslationTargetSource.NamespaceUID, ProductUID: parent.UID},
 		Epoch: 1, Phase: ProductVariantRelationStable, ResourceVersion: parent.ResourceVersion, BlockingCount: 1,
 	}
-	return QualifyProductVariantParentStatus(source, patch, ProductVariantParentStatusEvidence{
+	qualified, err := QualifyProductVariantParentStatus(&bound, patch, ProductVariantParentStatusEvidence{
 		Parent: parent, Head: head, AssignmentHash: assignmentHash, Combination: combination,
 	})
+	return qualified, owners, err
 }
 
 // ProductVariantParentStatusEvidenceMatches consumes a qualification captured

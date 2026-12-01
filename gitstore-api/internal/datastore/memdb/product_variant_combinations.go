@@ -6,6 +6,7 @@ package memdb
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
@@ -266,8 +267,17 @@ func deleteVariantCombinationState(txn *gomemdb.Txn, source *datastore.ProductVa
 			if err != nil {
 				return datastore.ErrRepairRequired
 			}
-			if len(pairs) != 0 {
-				return datastore.ErrProjectionNotReady
+			_ = pairs
+			// Without an assignment record, a claim this variant owns is
+			// uncertain authority and must not be dropped silently.
+			claims, err := txn.Get("product_variant_combination", "id")
+			if err != nil {
+				return err
+			}
+			for raw := claims.Next(); raw != nil; raw = claims.Next() {
+				if raw.(*datastore.ProductVariantCombinationClaimEvidence).VariantUID == source.UID {
+					return datastore.ErrProjectionNotReady
+				}
 			}
 		}
 		return nil
@@ -293,4 +303,109 @@ func deleteVariantCombinationState(txn *gomemdb.Txn, source *datastore.ProductVa
 		}
 	}
 	return txn.Delete("product_variant_assignment", state)
+}
+
+// unfencedParentResolution is the claim owner marker for combinations held by
+// parent resolution rather than a guarded attachment.
+const unfencedParentResolution = "parent-resolution"
+
+// qualifyVariantParentStatusUnfenced qualifies a parent observation from a plain
+// read of the Product and a per-key combination claim, with no relation head. A
+// variant that races onto a terminating or removed Product converges through
+// controller reconciliation instead of a cross-resource fence. It also releases
+// a claim for a selection the variant no longer holds.
+func qualifyVariantParentStatusUnfenced(txn *gomemdb.Txn, source *datastore.ProductVariant, patch datastore.ProductVariantStatusPatch) (datastore.ProductVariantStatusPatch, json.RawMessage, error) {
+	raw, err := txn.First("product", "name_namespace", source.Namespace, source.ProductRefName)
+	if err != nil {
+		return patch, nil, err
+	}
+	if raw == nil {
+		return patch, nil, datastore.ErrConflict
+	}
+	parent := raw.(*datastore.Product)
+	namespaceUID := source.TranslationTargetSource.NamespaceUID
+	options, err := catalog.DecodeProductOptionKeySets(parent.Spec)
+	if err != nil {
+		return patch, nil, datastore.ErrProjectionNotReady
+	}
+	pairs, err := catalog.DecodeProductVariantOptionKeyPairs(source.Spec)
+	if err != nil {
+		return patch, nil, datastore.ErrProjectionNotReady
+	}
+	combination, _, offeredErr := catalog.ResolveProductVariantOptionKeys(options, pairs)
+	assignment := ""
+	var evidence *datastore.ProductVariantCombinationClaimEvidence
+	if offeredErr == nil && combination != nil && namespaceUID != "" && parent.DeletionTimestamp == nil &&
+		parent.TranslationTargetSource.NamespaceUID == namespaceUID {
+		assignment = combination.Hash
+		key := datastore.ProductVariantRelationKey{NamespaceUID: namespaceUID, ProductUID: parent.UID}
+		claim, err := variantCombinationClaim(txn, key, combination.Hash)
+		if err != nil {
+			return patch, nil, err
+		}
+		if claim == nil {
+			claim = &datastore.ProductVariantCombinationClaimEvidence{
+				NamespaceUID: namespaceUID, ProductUID: parent.UID, Hash: combination.Hash, CanonicalBytes: combination.Bytes,
+				VariantUID: source.UID, CreationTimestamp: source.CreationTimestamp,
+				OperationID: unfencedParentResolution + "/" + source.UID, WriteFence: unfencedParentResolution,
+			}
+			if err := txn.Insert("product_variant_combination", claim); err != nil {
+				return patch, nil, err
+			}
+		}
+		copied := *claim
+		evidence = &copied
+		if claim.VariantUID == source.UID {
+			if err := txn.Insert("product_variant_assignment", &variantCombinationAssignment{
+				VariantUID: source.UID, NamespaceUID: namespaceUID, ProductUID: parent.UID,
+				Hash: combination.Hash, CreationTimestamp: source.CreationTimestamp,
+			}); err != nil {
+				return patch, nil, err
+			}
+		}
+	}
+	if held, err := txn.First("product_variant_assignment", "id", source.UID); err != nil {
+		return patch, nil, err
+	} else if held != nil {
+		state := held.(*variantCombinationAssignment)
+		if state.Hash != "" && state.Hash != assignment {
+			if old, err := variantCombinationClaim(txn, datastore.ProductVariantRelationKey{NamespaceUID: state.NamespaceUID, ProductUID: state.ProductUID}, state.Hash); err != nil {
+				return patch, nil, err
+			} else if old != nil && old.VariantUID == source.UID {
+				if err := txn.Delete("product_variant_combination", old); err != nil {
+					return patch, nil, err
+				}
+			}
+			if err := txn.Delete("product_variant_assignment", state); err != nil {
+				return patch, nil, err
+			}
+		}
+	}
+	return datastore.QualifyProductVariantParentStatusUnfenced(source, patch, parent, &assignment, evidence)
+}
+
+// unfencedCombinationFacts reads, without writing, the canonical combination a
+// bound variant's selections resolve to under the parent's options and the claim
+// currently holding it.
+func unfencedCombinationFacts(txn *gomemdb.Txn, source *datastore.ProductVariant, parent *datastore.Product) (string, *datastore.ProductVariantCombinationClaimEvidence, error) {
+	options, err := catalog.DecodeProductOptionKeySets(parent.Spec)
+	if err != nil {
+		return "", nil, datastore.ErrProjectionNotReady
+	}
+	pairs, err := catalog.DecodeProductVariantOptionKeyPairs(source.Spec)
+	if err != nil {
+		return "", nil, datastore.ErrProjectionNotReady
+	}
+	combination, _, offeredErr := catalog.ResolveProductVariantOptionKeys(options, pairs)
+	namespaceUID := source.TranslationTargetSource.NamespaceUID
+	if offeredErr != nil || combination == nil || namespaceUID == "" || parent.DeletionTimestamp != nil ||
+		parent.TranslationTargetSource.NamespaceUID != namespaceUID {
+		return "", nil, nil
+	}
+	claim, err := variantCombinationClaim(txn, datastore.ProductVariantRelationKey{NamespaceUID: namespaceUID, ProductUID: parent.UID}, combination.Hash)
+	if err != nil || claim == nil {
+		return combination.Hash, nil, err
+	}
+	copied := *claim
+	return combination.Hash, &copied, nil
 }

@@ -47,6 +47,9 @@ func (m *memdbDatastore) ReadProductVariantParentStatus(ctx context.Context, req
 	if json.Unmarshal(source.Status, &status) != nil || status.ParentEvidence == nil {
 		return unknown, datastore.ErrProjectionNotReady
 	}
+	if _, headErr := variantRelationHead(txn, key); errors.Is(headErr, datastore.ErrNotFound) {
+		return readVariantParentStatusUnfenced(txn, source, parent, request, status)
+	}
 	patch, err := qualifyVariantParentStatus(txn, source, datastore.ProductVariantStatusPatch{
 		ResourceVersion: source.ResourceVersion,
 		Parent: &datastore.ProductVariantParentObservation{
@@ -95,7 +98,8 @@ func (m *memdbDatastore) ReadProductVariantParentPageStatus(ctx context.Context,
 		return results, nil
 	}
 	head, err := variantRelationHead(txn, key)
-	if err != nil {
+	unfenced := errors.Is(err, datastore.ErrNotFound)
+	if err != nil && !unfenced {
 		if variantParentPageUnknown(err) {
 			return results, nil
 		}
@@ -105,7 +109,13 @@ func (m *memdbDatastore) ReadProductVariantParentPageStatus(ctx context.Context,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		result, err := readVariantParentPageItem(txn, request, parent, head)
+		var result datastore.ProductVariantParentReadResult
+		var err error
+		if unfenced {
+			result, err = readVariantParentPageItemUnfenced(txn, request, parent)
+		} else {
+			result, err = readVariantParentPageItem(txn, request, parent, head)
+		}
 		if err != nil && !variantParentPageUnknown(err) {
 			return nil, err
 		}
@@ -195,3 +205,39 @@ func variantParentReadSource(txn *gomemdb.Txn, request datastore.ProductVariantP
 
 var _ datastore.ProductVariantParentReadStore = (*memdbDatastore)(nil)
 var _ datastore.ProductVariantParentPageReadStore = (*memdbDatastore)(nil)
+
+// readVariantParentStatusUnfenced verifies a bound variant against a plain read
+// of its current Product and the combination claim, with no relation head.
+func readVariantParentStatusUnfenced(txn *gomemdb.Txn, source *datastore.ProductVariant, parent *datastore.Product, request datastore.ProductVariantParentReadRequest, status catalog.ProductVariantStatus) (datastore.ProductVariantParentReadResult, error) {
+	unknown := datastore.ProductVariantParentReadResult{}
+	assignment, claim, err := unfencedCombinationFacts(txn, source, parent)
+	if err != nil {
+		return unknown, err
+	}
+	patch, _, err := datastore.QualifyProductVariantParentStatusUnfenced(source, datastore.ProductVariantStatusPatch{
+		ResourceVersion: source.ResourceVersion,
+		Parent: &datastore.ProductVariantParentObservation{
+			Name: request.ParentName, UID: request.ParentUID, ResourceVersion: status.ParentEvidence.ParentResourceVersion,
+		},
+	}, parent, &assignment, claim)
+	if err != nil {
+		return unknown, err
+	}
+	return datastore.ProductVariantParentReadResult{Current: datastore.ProductVariantParentStatusEvidenceMatches(source, patch)}, nil
+}
+
+func readVariantParentPageItemUnfenced(txn *gomemdb.Txn, request datastore.ProductVariantParentReadRequest, parent *datastore.Product) (datastore.ProductVariantParentReadResult, error) {
+	unknown := datastore.ProductVariantParentReadResult{}
+	source, err := variantParentReadSource(txn, request)
+	if err != nil {
+		return unknown, err
+	}
+	if parent.DeletionTimestamp != nil {
+		return datastore.ProductVariantParentReadResult{Terminating: true}, nil
+	}
+	var status catalog.ProductVariantStatus
+	if json.Unmarshal(source.Status, &status) != nil || status.ParentEvidence == nil {
+		return unknown, datastore.ErrProjectionNotReady
+	}
+	return readVariantParentStatusUnfenced(txn, source, parent, request, status)
+}

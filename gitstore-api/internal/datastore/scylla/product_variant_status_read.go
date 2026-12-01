@@ -63,6 +63,28 @@ func (s *scyllaDatastore) ReadProductVariantParentPageStatus(ctx context.Context
 		return nil, err
 	}
 	defer cancel()
+	// Variants stored without a relation head are verified one by one against
+	// plain reads; a head means the guarded page proof applies.
+	first, handled, err := s.readProductVariantParentUnfenced(ctx, requests[0])
+	if handled {
+		results := make([]datastore.ProductVariantParentReadResult, len(requests))
+		if err == nil || productVariantParentPageUnknown(err) {
+			if err == nil {
+				results[0] = first
+			}
+			for index := 1; index < len(requests); index++ {
+				item, _, itemErr := s.readProductVariantParentUnfenced(ctx, requests[index])
+				if itemErr != nil && !productVariantParentPageUnknown(itemErr) {
+					return nil, itemErr
+				}
+				if itemErr == nil {
+					results[index] = item
+				}
+			}
+			return results, ctx.Err()
+		}
+		return nil, err
+	}
 	frame, err := s.prepareProductVariantParentPageRead(ctx, requests)
 	if err != nil {
 		return nil, err
@@ -184,6 +206,9 @@ func (s *scyllaDatastore) ReadProductVariantParentStatus(ctx context.Context, re
 		return datastore.ProductVariantParentReadResult{}, err
 	}
 	defer cancel()
+	if result, handled, err := s.readProductVariantParentUnfenced(ctx, request); handled || err != nil {
+		return result, err
+	}
 	frame, err := s.readProductVariantParentReadFrame(ctx, request)
 	if err != nil {
 		return datastore.ProductVariantParentReadResult{}, err

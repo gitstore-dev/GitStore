@@ -126,8 +126,14 @@ metadata:
 spec:
   title: %s
   options:
-  - name: size
-    values: [S, M, L]
+  - key: size
+    inline:
+      title: Size
+      dataType: Choice
+      values:
+      - {key: s, title: S}
+      - {key: m, title: M}
+      - {key: l, title: L}
 ---
 
 Product with label %s=%s.
