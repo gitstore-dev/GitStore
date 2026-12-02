@@ -170,6 +170,9 @@ func (o *variantCapacityOracle) verify(observed []variantCapacityObservation, kn
 				violations = append(violations, fmt.Sprintf("variant %s sku %q differs from authored %q", got.Name, got.SKU, want.sku))
 			}
 		}
+		if ok && !want.deleted && !got.ParentResolved {
+			violations = append(violations, fmt.Sprintf("variant %s is not resolved against its parent", got.Name))
+		}
 		if uid, known := knownUIDs[got.Name]; known && uid != got.UID {
 			violations = append(violations, fmt.Sprintf("variant %s was rebound to a new uid", got.Name))
 		}

@@ -28,7 +28,9 @@ case "${REPOSITORY_CAPACITY_VARIANT_SCENARIO:-0}" in
 esac
 capacity_target="${CAPACITY_STACK_TARGET:-repository}"
 capacity_profile="${CAPACITY_STACK_PROFILE:-lifecycle}"
-controller_kind="${CAPACITY_STACK_CONTROLLER_KIND:-${capacity_target^}}"
+default_controller_kind="${capacity_target^}"
+[[ "${REPOSITORY_CAPACITY_VARIANT_SCENARIO:-0}" != 1 ]] || default_controller_kind=ProductVariant
+controller_kind="${CAPACITY_STACK_CONTROLLER_KIND:-${default_controller_kind}}"
 controller_readiness_filter='length == 1 and (.[0] | .ready == true and .credentialReady == true and .kinds[$kind].registered == true)'
 state_dir="${REPOSITORY_CAPACITY_STATE_DIR:-${repo_root}/.gitstore/repository-capacity}"
 token_file="${REPOSITORY_TOKEN_FILE:-${state_dir}/token}"

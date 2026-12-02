@@ -121,6 +121,7 @@ type repositoryCapacitySlowMutation struct {
 func runRepositoryLifecycleCapacity(t *testing.T) {
 	t.Helper()
 	require.NoError(t, validateSecretCapacityAvailability(os.Getenv("REPOSITORY_CAPACITY_SECRET_SCENARIO")))
+	require.NoError(t, validateVariantCapacityAvailability(os.Getenv("REPOSITORY_CAPACITY_VARIANT_SCENARIO")))
 	if os.Getenv("REPOSITORY_LIFECYCLE_CAPACITY_RUN") != "1" {
 		t.Skip("run through make capacity TARGET=repository PROFILE=lifecycle MODE=alpha or MODE=production against a deployed two-API/two-controller stack")
 	}
@@ -161,6 +162,11 @@ func runRepositoryCapacityWorkload(t *testing.T, cfg repositoryCapacityConfig) {
 	createRepositoryCapacityPool(t, client, cfg, poolPrefix)
 	assertRepositoryCrossReplicaRead(t, cfg, poolPrefix+"1")
 	assertRepositoryCapacityDeletionParity(t, client, cfg, "rcd-"+runID)
+	var variantDriver *variantCapacityDriver
+	if variantCapacityRequested() {
+		variantDriver = prepareVariantCapacityDriver(t, cfg, poolPrefix, runID)
+		variantDriver.verify(t)
+	}
 	var fileWorkload *secretCapacityFileWorkload
 	if secretCapacityRequested() {
 		fileWorkload = prepareSecretCapacityFileWorkload(t, cfg, poolPrefix, runID)
@@ -266,7 +272,21 @@ func runRepositoryCapacityWorkload(t *testing.T, cfg repositoryCapacityConfig) {
 	} else {
 		go func() { replacementDone <- runRepositoryCapacityReplacement(cfg, client, soakStarted) }()
 	}
+	variantLoad := make(chan struct{})
+	if variantDriver != nil {
+		go func() {
+			defer close(variantLoad)
+			variantDriver.runLoad(t.Context(), 1, cfg.duration)
+		}()
+	} else {
+		close(variantLoad)
+	}
 	load := runRepositoryCapacityLoad(t, client, cfg, poolPrefix, livePrefix, maxTransitions)
+	<-variantLoad
+	if variantDriver != nil {
+		variantDriver.runLoad(t.Context(), 2, variantDriver.scale.doubleLoadDuration)
+		variantDriver.verify(t)
+	}
 	if fileLoad != nil {
 		result := <-fileLoad
 		assertSecretCapacityFileLoad(t, result)
