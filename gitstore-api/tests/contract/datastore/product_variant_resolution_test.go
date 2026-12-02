@@ -193,6 +193,18 @@ func RunProductVariantParentResolutionContract(t *testing.T, ds datastore.Datast
 		require.Len(t, page, 1)
 		assert.True(t, page[0].Current)
 
+		// A request naming a different Product than the immutable binding (a
+		// same-name replacement) is refused, never reported as current.
+		replaced := request(stored)
+		replaced.ParentUID = uuid.NewString()
+		if replacedResult, err := reader.ReadProductVariantParentStatus(t.Context(), replaced); err == nil {
+			assert.False(t, replacedResult.Current, "a replacement Product cannot inherit the binding")
+		}
+		replacedPage, err := pages.ReadProductVariantParentPageStatus(t.Context(), []datastore.ProductVariantParentReadRequest{replaced})
+		require.NoError(t, err)
+		require.Len(t, replacedPage, 1)
+		assert.False(t, replacedPage[0].Current)
+
 		// Any parent change invalidates the stored positive resolution until the
 		// controller observes the new version.
 		changed := *f.parent
