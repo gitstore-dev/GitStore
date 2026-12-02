@@ -50,10 +50,14 @@ applicable instruction file rather than growing this root file.
   Preserve storage and use non-overlapping replacement; do not claim
   zero-downtime failover or add replication, sharding or autoscaling scope
   without explicit approval.
-- API and controller plans and tests must verify concurrent-replica correctness
-  and rolling upgrades per path. All core-service changes must cover pluggable
-  AuthN/AuthZ, bounded work and sustained push or reconciliation load where
-  applicable; these are requirements, not blanket claims of implemented HA.
+- API/controller replica requirements apply to production-capable profiles and
+  providers. Development-only profiles/providers are exempt; preserve useful
+  in-process concurrency tests and focused tests of shared production code.
+  Follow the constitution's Deployment Profile and Provider Scope; do not turn
+  local providers into distributed services. Document supported version windows
+  or coordinated initial-alpha activation with retained data and fix-forward
+  recovery. Pluggable AuthN/AuthZ and bounded work remain PR requirements;
+  sustained load and full deployed qualification are separate production gates.
 - Never calculate related-resource aggregates with live datastore queries in
   GraphQL resolvers. Materialize them asynchronously into `status.resolved`.
 
@@ -73,7 +77,7 @@ applicable instruction file rather than growing this root file.
 <!-- SPECKIT START -->
 For feature-specific technologies, structure and implementation context, read
 the applicable plan; the current planning reference is
-`specs/075-admission-progress-reports/plan.md`. Planning history and
+`specs/071-translation-contract/plan.md`. Planning history and
 technology baselines belong in `specs/AGENTS.md`, not this repository-wide
 entry point.
 <!-- SPECKIT END -->

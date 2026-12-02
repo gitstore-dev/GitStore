@@ -1,5 +1,12 @@
 # Proposed Admission Report and Push Workflows
 
+## Current constitution and delivery scope
+
+Replica, failover and rolling-version requirements apply only to production-capable profiles/providers. Development-only memdb, rbac-local, static-users AuthN/UserDir, MailSlurper and other development-only providers are exempt from distributed-state and replica qualification requirements. Authentication, authorization, isolation, bounded work and useful in-process concurrency tests still apply. Focused changed-risk tests and full default `make pr-ready` gate implementation PRs; sustained capacity, soak, chaos and complete deployed rehearsals are separate production qualification gates. Coordinated initial-alpha activation may exclude incompatible binaries with retained data and fix-forward recovery, without hypothetical downgrade machinery.
+
+The [foundation contract](contracts/foundation.md) defines the first independent delivery. Persistence alone does not implement accepted execution, source recovery, streaming or controller readiness, and does not close #501. All replica and qualification clauses below inherit this scope.
+
+
 These are design examples for spec 075, not shipped endpoints/options. Implement the source/effect prerequisites and enable compatible versions first. API/Git source handoff depends on spec 074/#139's owned slice; Event/Audit/Svix delivery is not required to observe reports. Examples use current Admin GraphQL HTTP/WS transport, canonical resource envelope/status and existing errors/extensions.
 
 ## Inspect retained admission results

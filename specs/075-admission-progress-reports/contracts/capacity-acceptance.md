@@ -1,5 +1,12 @@
 # Verification and Production Acceptance (Proposed)
 
+## Current constitution and delivery scope
+
+Replica, failover and rolling-version requirements apply only to production-capable profiles/providers. Development-only memdb, rbac-local, static-users AuthN/UserDir, MailSlurper and other development-only providers are exempt from distributed-state and replica qualification requirements. Authentication, authorization, isolation, bounded work and useful in-process concurrency tests still apply. Focused changed-risk tests and full default `make pr-ready` gate implementation PRs; sustained capacity, soak, chaos and complete deployed rehearsals are separate production qualification gates. Coordinated initial-alpha activation may exclude incompatible binaries with retained data and fix-forward recovery, without hypothetical downgrade machinery.
+
+The [foundation contract](foundation.md) defines the first independent delivery. Persistence alone does not implement accepted execution, source recovery, streaming or controller readiness, and does not close #501. All replica and qualification clauses below inherit this scope.
+
+
 No deployed, crash, proxy, performance or capacity acceptance is claimed by these artifacts. Preserve full normal make pr-ready and generated-source checks for implementing PRs; use existing test/capacity/chaos families, not feature-specific Make targets. These admission/report probes are proposed additions to existing runners and do not exist as current selectors/flags.
 
 ## Required correctness fixtures

@@ -1,10 +1,19 @@
 # Implementation Plan: Admission Progress and Durable Reports
 
+## Current constitution and delivery scope
+
+Replica, failover and rolling-version requirements apply only to production-capable profiles/providers. Development-only memdb, rbac-local, static-users AuthN/UserDir, MailSlurper and other development-only providers are exempt from distributed-state and replica qualification requirements. Authentication, authorization, isolation, bounded work and useful in-process concurrency tests still apply. Focused changed-risk tests and full default `make pr-ready` gate implementation PRs; sustained capacity, soak, chaos and complete deployed rehearsals are separate production qualification gates. Coordinated initial-alpha activation may exclude incompatible binaries with retained data and fix-forward recovery, without hypothetical downgrade machinery.
+
+The [foundation contract](contracts/foundation.md) defines the first independent delivery. Persistence alone does not implement accepted execution, source recovery, streaming or controller readiness, and does not close #501. All replica and qualification clauses below inherit this scope.
+
+
 **Branch**: `codex/075-admission-progress-reports` | **Date**: 2026-11-22 | **Spec**: [spec.md](spec.md)
 
 **Input**: Spec075/#501, requirements commit 982502f8, runtime baseline f8bd3bca. Spec074's #139 source/handoff is a proposed dependency in draft PR602, not implemented source infrastructure on this branch.
 
 ## Summary
+
+**Storage design scope**: Follow the current mechanism-neutral Scylla rule: evaluate database indexes/views and explicit tables per implemented access pattern, with bounded cost and automatic convergence where derived state exists. The table families in this design are proposals, not a requirement to build manual projections upfront. The foundation's point lookup/CAS needs one authoritative table and no derived indexes. Revisit list/discovery storage when that slice is implemented.
 
 Implement API-owned accepted admission execution and attempt-scoped AdmissionReport around the existing CommittedManifestAdmitter/catalog rules. Git callback, retained committed-source ingestion and synchronous GraphQL writes converge on immutable source/input/producer identity and shared semantic leaf effect receipts. Recovery depends on target-owned guarded effects and verifiers, not work leases or a nil callback error. Reports summarize execution, not ref acceptance or controller readiness.
 
@@ -102,14 +111,16 @@ docs/implementation/039-resource-lifecycle-hooks.md / docs/ADRs/
 
 [data-model.md](data-model.md) defines identity/state and query-first authority. [execution recovery](contracts/execution-recovery.md) defines acceptance/effect/terminal ordering; [Admin SDL](contracts/admin.graphqls), [Git messages](contracts/git-stream.proto), [transport](contracts/transport.md), [diagnostics/operations](contracts/diagnostics-operations.md), [export/notes](contracts/export-notes.md) and [acceptance](contracts/capacity-acceptance.md) define external/owner contracts. [quickstart.md](quickstart.md) demonstrates proposed observations and mutations. Canonical agent-context reference points here; proposed schemas are not mounted/generated runtime code.
 
-## Phase 2 — Implementation sequence (tasks generated separately)
+## Phase 2 — Implementation sequence
+
+Start with the narrower [foundation slice](contracts/foundation.md), then proceed through the full-feature sequence below. [tasks.md](tasks.md) records independent delivery boundaries.
 
 1. **Foundations/US1**: failing source/identity/effect/metadata/error fixtures, action vocabulary, forward query-first migrations/interfaces; converge spec 074 source receipt/command handshake and additive Git write/callback result fields. Preserve verified actor/service distinction and finite pre-publication source/input budgets.
 2. **US1 durable execution**: typed batch decisions retaining all outcomes/dependencies; enumerable immutable input/work; shared leaf effect ownership/verifiers for every enabled create/update/delete/RBAC path; contribution/attempt recovery and closed-key horizons. Prove target stale-write and unknown-effect behavior in both backends before producer activation. No dual legacy/source executor.
 3. **US2/US4 reports+GraphQL**: canonical report/snapshot resource, summary CDC adapter and typed/generic journal integration, guarded terminal counts/snapshots, query/cursor/auth/expiry and the owning shared exact repository/revision query subset; explicit correlated clean-success collector and unchanged synchronous mutation result/error behavior. Fixtures can drive accepted work before source-driven production activation.
 4. **US3 Git observation**: additive typed bidi RPC/stubs, capability preservation/advertisement repair, one API wire encoder, complete-upload boundary, API report observer, wait-until-admission completion across negotiated/non-sideband/quiet modes, explicit detach/execution-timeout/revocation policies, supported proxy tests and real Git bytes. Feature selection before sending data; no uncertain push fallback. DEP-016 requires this end-to-end evidence.
 5. **US5 export+notes**: bounded terminal SARIF/schema fixtures, cursor/audit controls, API projection intents, exact protected notes writer/read disclosure and native target ordinal/ref CAS; bounded repair/expiry and recursion exclusions. No source-of-truth shift or new worker SDL.
-6. **Qualification/lifecycle**: full normal checks, two-replica/rolling/auth/retention/source+effect crash proofs, complete healthy/overload/recovery/proxy runs, design039/storage/source/operator docs and explicit ADR status/index assessment. Preserve pending inputs/source/reports during rollback. Generate tasks separately; do not create tasks.md or runtime code in planning.
+6. **Qualification/lifecycle**: full normal checks, two-replica/rolling/auth/retention/source+effect crash proofs, complete healthy/overload/recovery/proxy runs, design039/storage/source/operator docs and explicit ADR status/index assessment. Preserve pending inputs/source/reports during rollback. Track remaining deliveries separately; do not treat planning checks as runtime acceptance.
 
 ## Complexity Tracking
 

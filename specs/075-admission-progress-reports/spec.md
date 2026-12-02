@@ -1,10 +1,17 @@
 # Feature Specification: Admission Progress and Durable Reports
 
+## Current constitution and delivery scope
+
+Replica, failover and rolling-version requirements apply only to production-capable profiles/providers. Development-only memdb, rbac-local, static-users AuthN/UserDir, MailSlurper and other development-only providers are exempt from distributed-state and replica qualification requirements. Authentication, authorization, isolation, bounded work and useful in-process concurrency tests still apply. Focused changed-risk tests and full default `make pr-ready` gate implementation PRs; sustained capacity, soak, chaos and complete deployed rehearsals are separate production qualification gates. Coordinated initial-alpha activation may exclude incompatible binaries with retained data and fix-forward recovery, without hypothetical downgrade machinery.
+
+The [foundation contract](contracts/foundation.md) defines the first independent delivery. Persistence alone does not implement accepted execution, source recovery, streaming or controller readiness, and does not close #501. All replica and qualification clauses below inherit this scope.
+
+
 **Feature Branch**: `codex/075-admission-progress-reports`
 
 **Created**: 2026-11-21
 
-**Status**: Draft
+**Status**: Planned (design only; delivery slices remain unimplemented)
 
 **Input**: Specify #501: attached Git push admission progress, durable accepted admission execution and AdmissionReport, shared Git/GraphQL diagnostics, authorized report observation/export and rebuildable Git notes. Disconnect ends observation without cancelling accepted work. Preserve current completion behavior, canonical resource contracts and the retained Git source handoff designed under #139/spec 074.
 

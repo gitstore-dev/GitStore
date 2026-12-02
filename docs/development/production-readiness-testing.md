@@ -4,11 +4,25 @@ This contributor guide describes validation requirements and reusable test
 patterns, **not a declaration of production acceptance**. For maintenance and
 recovery procedures, use the [operations index](../runbooks/README.md).
 
-API and controller changes must verify concurrent-replica correctness and
-rolling upgrades on affected paths. Core-service validation must cover
-pluggable authentication/authorization, bounded work and sustained push or
-reconciliation load where applicable. Link the tests and complete deployed
-evidence that establish each claim; record remaining limitations explicitly.
+PR readiness requires focused tests of changed concurrency, authorization,
+migration, replay and recovery risks, compatibility documentation and the full
+default `make pr-ready`. Reuse existing coverage rather than adding a complete
+deployed old/new-version rehearsal to every feature.
+
+Declare the affected profile and provider contracts before selecting replica
+tests. Development-only providers, including memdb, rbac-local, static-users
+AuthN/UserDir and development notification sinks such as MailSlurper, have no
+replica-safety requirement. They do not need shared durable state, distributed
+coordination, failover or rolling upgrades. Local correctness, security and
+bounded work still apply. Useful in-process handler/reconciler races remain
+appropriate for changed shared-code risks; they neither qualify distributed
+memdb nor exempt production paths exercised through that adapter.
+
+Capacity/soak, chaos and full deployed rolling-upgrade rehearsals qualify
+production claims. Run them explicitly for the affected boundaries; they are
+not ordinary alpha PR CI prerequisites. Keep deferred qualification visible,
+preserve bounded work and deployment safety, and never describe a local test
+or partial diagnostic as production acceptance.
 
 The Git service is stateful and singleton-only. Preserve its repositories and
 stop the old process before starting its replacement. Multiple containers,
@@ -35,6 +49,11 @@ Local `TestPushHelper` regressions cover these mechanics, not deployed admission
 replica recovery or capacity acceptance.
 
 ## 1. Multi-replica correctness
+
+Apply distributed guarantees to production-capable contracts. The in-process
+patterns here remain useful for shared application correctness even when a
+development adapter supplies storage; do not add infrastructure or a mandatory
+replica count to qualify that adapter itself.
 
 Exercise independently constructed reconcilers or handlers against the same
 conflicting resource and shared conditional-write boundary. Protect fake-client
@@ -76,12 +95,19 @@ For deterministic overlap coverage:
    when a stale status write loses.
 4. Test cancellation, retry, same-name recreation with a new UID, and a
    delayed acknowledgement after newer work arrives.
-5. Separately test retained-checkpoint restart and actual simultaneous
-   deployed replicas. For controller replacement, retain separate checkpoint
-   roots and keep the peer active.
+5. Test changed retained-checkpoint restart behavior. When qualifying deployed
+   replica claims, separately test actual simultaneous replicas; for controller
+   replacement, retain separate checkpoint roots and keep the peer active.
 
 Do not substitute a sequential test or a successful restart for an unverified
 overlap gate.
+
+Initial unreleased alpha activation may instead use a coordinated maintenance
+window that excludes incompatible development binaries, preserves retained
+state and uses fix-forward recovery with downgrades unsupported. Document that
+contract explicitly. A hypothetical prior release does not require migration,
+backfill or downgrade machinery; actual retained data and released contracts
+remain protected. Define a safe version window before claiming rolling upgrades.
 
 ## 2. Capacity/soak testing
 

@@ -673,12 +673,31 @@ pub(crate) fn small_pack_objects(
 /// Small packs become loose objects; larger packs keep their pack/index files.
 /// Cross-filesystem pack moves fall back to copy and deletion.
 pub fn promote_quarantine(repo: &gix::Repository, q: Quarantine) -> Result<()> {
+    promote_quarantine_inner(repo, q, false)
+}
+
+/// Sync accepted objects and their directory chain before receive preparation.
+pub fn promote_quarantine_durable(repo: &gix::Repository, q: Quarantine) -> Result<()> {
+    promote_quarantine_inner(repo, q, true)
+}
+
+fn promote_quarantine_inner(repo: &gix::Repository, q: Quarantine, durable: bool) -> Result<()> {
     if let Some(objects) = small_pack_objects(&q.pack_path) {
         use gix::objs::Write;
         for (id, kind, data) in objects {
             repo.objects
                 .write_buf_with_known_id(kind, &data, id)
                 .context("publish accepted loose object")?;
+            if durable {
+                let oid = id.to_string();
+                let directory = repo.objects.store_ref().path().join(&oid[..2]);
+                std::fs::File::open(directory.join(&oid[2..]))?.sync_all()?;
+                std::fs::File::open(directory)?.sync_all()?;
+            }
+        }
+        if durable {
+            std::fs::File::open(repo.objects.store_ref().path())?.sync_all()?;
+            std::fs::File::open(repo.path())?.sync_all()?;
         }
         info!(
             objects_written = q.num_objects,
@@ -687,6 +706,10 @@ pub fn promote_quarantine(repo: &gix::Repository, q: Quarantine) -> Result<()> {
         );
         return Ok(());
     }
+    promote_packed_quarantine(repo, q, durable)
+}
+
+fn promote_packed_quarantine(repo: &gix::Repository, q: Quarantine, durable: bool) -> Result<()> {
     let pack_dir = repo.objects.store_ref().path().join("pack");
     std::fs::create_dir_all(&pack_dir).context("ensure pack dir")?;
 
@@ -695,6 +718,19 @@ pub fn promote_quarantine(repo: &gix::Repository, q: Quarantine) -> Result<()> {
 
     move_file(&q.pack_path, &pack_dest).context("move pack file")?;
     move_file(&q.index_path, &idx_dest).context("move index file")?;
+    if durable {
+        for path in [
+            &pack_dest,
+            &idx_dest,
+            &pack_dir,
+            repo.objects.store_ref().path(),
+            repo.path(),
+        ] {
+            std::fs::File::open(path)?
+                .sync_all()
+                .context("sync accepted pack")?;
+        }
+    }
 
     drop(q.dir);
 
@@ -766,7 +802,16 @@ pub fn check_blob_sizes_in_quarantine_paths(
                         pack_entry,
                         &mut out,
                         &mut inflate,
-                        &|_, _| Ok(None),
+                        &|id, _| {
+                            index_file
+                                .lookup(id)
+                                .map(|index| {
+                                    pack_file
+                                        .entry(index_file.pack_offset_at_index(index))
+                                        .map(gix_pack::data::decode::entry::ResolvedBase::InPack)
+                                })
+                                .transpose()
+                        },
                         &mut gix_pack::cache::Never,
                     )
                     .with_context(|| {
@@ -798,31 +843,115 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quarantine_blob_limits_resolve_reference_and_offset_deltas() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        for (offset_deltas, thin) in [(false, false), (true, false), (false, true)] {
+            let (directory, source) = make_test_repo();
+            let common = "shared category description with unicode café\n".repeat(2048);
+            let first = format!("{common}first\n");
+            let second = format!("{common}other\n");
+            let parent = make_commit(&source, &first, None);
+            let tip = make_commit(&source, &second, Some(parent));
+            let mut command = Command::new("git");
+            command
+                .arg("--git-dir")
+                .arg(directory.path())
+                .args([
+                    "pack-objects",
+                    "--stdout",
+                    "--revs",
+                    "--window=10",
+                    "--depth=10",
+                ])
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if offset_deltas {
+                command.arg("--delta-base-offset");
+            }
+            if thin {
+                command.arg("--thin");
+            }
+            let mut child = command.spawn().expect("git pack-objects fixture");
+            let mut stdin = child.stdin.take().unwrap();
+            writeln!(stdin, "{tip}").unwrap();
+            if thin {
+                writeln!(stdin, "^{parent}").unwrap();
+            }
+            drop(stdin);
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let (_target_directory, target) = make_test_repo();
+            let odb = if thin {
+                (*source.objects).clone()
+            } else {
+                (*target.objects).clone()
+            };
+            let quarantine =
+                stage_pack_from_reader(std::io::Cursor::new(output.stdout), Some(odb)).unwrap();
+            let pack =
+                gix_pack::data::File::at(&quarantine.pack_path, gix::hash::Kind::Sha1).unwrap();
+            let index =
+                gix_pack::index::File::at(&quarantine.index_path, gix::hash::Kind::Sha1).unwrap();
+            assert!(
+                index.iter().any(
+                    |entry| match pack.entry(entry.pack_offset).unwrap().header {
+                        gix_pack::data::entry::Header::OfsDelta { .. } => offset_deltas || thin,
+                        gix_pack::data::entry::Header::RefDelta { .. } => !offset_deltas && !thin,
+                        _ => false,
+                    }
+                ),
+                "fixture must contain the requested delta type"
+            );
+            if let Err(error) = check_blob_sizes_in_quarantine(&quarantine, second.len() as u64) {
+                panic!("validation: {error:#}");
+            }
+            let error =
+                check_blob_sizes_in_quarantine(&quarantine, second.len() as u64 - 1).unwrap_err();
+            assert!(format!("{error:#}").contains("exceeds"), "{error:#}");
+        }
+    }
+
+    #[test]
     fn small_accepted_pack_is_visible_without_refreshing_cached_indexes() {
-        let (_source_directory, source) = make_test_repo();
-        let commit = make_commit(&source, "accepted incremental content", None);
-        let pack = build_pack_for_wants(&source, &[commit.to_string()], &[]).unwrap();
-        let quarantine =
-            stage_pack_from_reader(std::io::Cursor::new(pack), Some((*source.objects).clone()))
-                .unwrap();
-        let (directory, target) = make_test_repo();
-        let cached = crate::git::repo::open_repository(directory.path()).unwrap();
-        assert!(cached.find_object(commit).is_err());
-        let before = cached.objects.store_ref().metrics().num_refreshes;
-        promote_quarantine(&target, quarantine).unwrap();
-        assert_eq!(
-            std::fs::read_dir(directory.path().join("objects/pack"))
-                .unwrap()
-                .count(),
-            0,
-            "small accepted packs must not add another pack index"
-        );
-        assert!(cached.find_object(commit).is_ok());
-        assert_eq!(
-            cached.objects.store_ref().metrics().num_refreshes,
-            before,
-            "new loose objects must be visible without index discovery"
-        );
+        for durable in [false, true] {
+            let (_source_directory, source) = make_test_repo();
+            let commit = make_commit(&source, "accepted incremental content", None);
+            let pack = build_pack_for_wants(&source, &[commit.to_string()], &[]).unwrap();
+            let quarantine =
+                stage_pack_from_reader(std::io::Cursor::new(pack), Some((*source.objects).clone()))
+                    .unwrap();
+            let (directory, target) = make_test_repo();
+            let cached = crate::git::repo::open_repository(directory.path()).unwrap();
+            assert!(cached.find_object(commit).is_err());
+            let before = cached.objects.store_ref().metrics().num_refreshes;
+            if durable {
+                promote_quarantine_durable(&target, quarantine).unwrap();
+            } else {
+                promote_quarantine(&target, quarantine).unwrap();
+            }
+            assert_eq!(
+                std::fs::read_dir(directory.path().join("objects/pack"))
+                    .unwrap()
+                    .count(),
+                0,
+                "small accepted packs must not add another pack index"
+            );
+            assert!(cached.find_object(commit).is_ok());
+            assert_eq!(
+                cached.objects.store_ref().metrics().num_refreshes,
+                before,
+                "new loose objects must be visible without index discovery"
+            );
+        }
     }
 
     #[test]
@@ -850,6 +979,30 @@ mod tests {
             .unwrap()
             .find_object(commit)
             .is_ok());
+        let parent = source
+            .find_commit(commit)
+            .unwrap()
+            .parent_ids()
+            .next()
+            .unwrap()
+            .to_string();
+        let incremental = build_pack_for_wants(&source, &[commit.to_string()], &[parent]).unwrap();
+        let quarantine = stage_pack_from_reader(
+            std::io::Cursor::new(incremental),
+            Some((*source.objects).clone()),
+        )
+        .unwrap();
+        promote_quarantine_durable(&target, quarantine).unwrap();
+        let oid = commit.to_string();
+        assert!(
+            directory
+                .path()
+                .join("objects")
+                .join(&oid[..2])
+                .join(&oid[2..])
+                .is_file(),
+            "durable small publication must also handle objects already present in packs"
+        );
     }
 
     #[test]
