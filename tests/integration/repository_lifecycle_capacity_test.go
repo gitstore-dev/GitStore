@@ -1106,6 +1106,14 @@ func repositoryCapacityMutation(ctx context.Context, client *http.Client, endpoi
 		return errors.New("invalid capacity GraphQL response")
 	}
 	if len(result.Errors) != 0 {
+		if os.Getenv("REPOSITORY_CAPACITY_DEBUG_ERRORS") == "1" {
+			// Opt-in diagnostic: the server's first error text, bounded, never the request.
+			var first struct {
+				Message string `json:"message"`
+			}
+			_ = json.Unmarshal(result.Errors[0], &first)
+			return fmt.Errorf("GraphQL returned %d operation errors; first: %.200s", len(result.Errors), first.Message)
+		}
 		return fmt.Errorf("GraphQL returned %d operation errors", len(result.Errors))
 	}
 	return nil
