@@ -1,9 +1,11 @@
 # ProductVariant Lifecycle: Implementation Verification
 
-**Status**: Planned acceptance walkthrough. New mutations, profiles and engine
-are not currently implemented. Run these steps only after their implementation
-slices land, using an explicitly owned development deployment and existing
-authentication/bootstrap prerequisites.
+**Status**: Implemented walkthrough. Sections 2 to 4 run as
+`TestProductVariant_QuickstartWalkthrough` and the other `TestProductVariant_*`
+integration tests against `make dev` (memdb) after `make bootstrap`. Steps that
+need a deployed or Scylla-backed stack, a Translation deployment or a controller
+restart are listed in `tasks.md` as not yet run. Use an explicitly owned
+development deployment and the existing authentication/bootstrap prerequisites.
 
 ## 1. Verify contracts and focused behavior
 
@@ -94,9 +96,9 @@ readiness. The price expression is statically checked only: no eligible price
 or quote is asserted. Repeat equivalent authoring with planned
 `createProductVariant` at `/admin/graphql`; creation implicitly selects the
 namespace system repository.
-The [Product/Variant option contract](contracts/product-options.md) and its
-schema patches are planned together. Live schemas still use the old shape
-until implementation; these are not currently executable authoring commands.
+The [Product/Variant option contract](contracts/product-options.md) defines the
+keyed option shape used above; the old flat option and selection shapes are
+rejected.
 
 Also exercise the dependency-late path: admit the variant first while the
 Product is absent. Verify successful admission, `ProductResolved=False`/
