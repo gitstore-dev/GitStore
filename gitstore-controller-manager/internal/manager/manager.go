@@ -33,7 +33,7 @@ import (
 
 const (
 	defaultMaxAttempts     = 5
-	defaultInitialInterval = 500 * time.Millisecond
+	defaultInitialInterval = 100 * time.Millisecond
 	defaultMaxInterval     = 30 * time.Second
 	defaultMultiplier      = 2.0
 	defaultStallThreshold  = 5 * time.Minute
