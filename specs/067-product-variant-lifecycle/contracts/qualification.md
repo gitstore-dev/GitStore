@@ -94,6 +94,35 @@ Scylla; opt-in tagged Scylla tests use a test-owned keyspace. Full default
 Local actors, injected lost responses and memdb do not certify live deployed
 replacement, network faults or production persistence.
 
+## Implementation test evidence (2026-12-02)
+
+These are executed results from a single-node fixture, not production
+qualification. Compilation and execution are reported separately.
+
+- **Database**: ScyllaDB `2026.1.15-0.20261012.e56847478575`, one node,
+  `--smp=1 --memory=1G`, a 1 CPU / 1.5 GiB container, replication factor 1,
+  addressed with `GITSTORE_TEST_SCYLLA_ADDR=127.0.0.1:19042`.
+- **Default suite**: the full default `make pr-ready` (lint, build, tests, license
+  and credential checks) passes on the branch.
+- **Datastore contracts**: `tests/contract/datastore` passes on memdb and on the
+  fixture, including first-SKU races, parent resolution, combination claims,
+  owner binding, completion refusals and that fence-only writes publish no watch
+  event.
+- **Native ProductVariant run** (`go test -tags scylla ./internal/datastore/scylla/ -run ProductVariant -v`):
+  249 tests passed and 5 failed. `TestProductVariantNativeRetainedNamespaceCreatePublication`
+  passed when run alone (load sensitive). The other four fail identically on the
+  commit before the Scylla lifecycle work (`9cd71e1e`) and are not caused by it:
+  `TestProductVariantNativeProjectionUIDCorrespondence`,
+  `TestProductVariantNativeNamespaceInitialSourceRecovery`,
+  `TestProductVariantNativeNamespaceOwnerPermissionCopyExclusion` and
+  `TestProductVariantNativeRetainedSourceCopy`. They exercise the unfinished
+  retained-copy storage cutover.
+- **Live stack**: 22 `TestProductVariant_*` integration tests pass against
+  `make dev` on memdb. No deployed, two-API, Scylla-backed or fault run was
+  performed.
+
+Q-067 remains NOT RUN; none of the above certifies it.
+
 ## Production gate Q-067 (DEFERRED / NOT RUN)
 
 **Owner**: Core-service maintainers. Tracked by #617; track implementation
