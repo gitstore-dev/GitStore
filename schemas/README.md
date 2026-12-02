@@ -34,7 +34,11 @@ System-owned status is not authored frontmatter.
 
 ## Scope: frontmatter only
 
-Every GitStore resource is a Markdown file: a YAML frontmatter block
+These are schemas for Git-authored frontmatter. Datastore-only AdmissionReport
+observations have an Admin GraphQL contract and cannot be authored as Markdown
+resources; they deliberately have no frontmatter schema.
+
+Every Git-authored resource is a Markdown file: a YAML frontmatter block
 (delimited by `---`) followed by a free-form Markdown body (the resource's
 "description"). **These schemas validate only the frontmatter object** — the
 Markdown body below it is not modeled here, since the Markdown parser/IR for

@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 GitStore contributors
+
+package resolver
+
+import (
+	"github.com/stretchr/testify/require"
+	"testing"
+)
+
+func TestAdmissionReportSchemaContract(t *testing.T) {
+	schema := productContractSchema(t)
+	requireGraphQLField(t, schema, "Query", "admissionReport", "AdmissionReport")
+	lookup := schema.Query.Fields.ForName("admissionReport")
+	require.Len(t, lookup.Arguments, 1)
+	require.NotNil(t, lookup.Arguments.ForName("by"), "single-item queries must use a by selector")
+	require.Equal(t, "AdmissionReportBy!", lookup.Arguments.ForName("by").Type.String())
+	require.NotNil(t, schema.Types["AdmissionReportBy"].Directives.ForName("oneOf"))
+	requireGraphQLField(t, schema, "AdmissionReportBy", "id", "ID")
+	requireGraphQLField(t, schema, "AdmissionReportBy", "namespacePath", "AdmissionReportNamespacePath")
+	requireGraphQLField(t, schema, "AdmissionReportNamespacePath", "namespace", "String!")
+	requireGraphQLField(t, schema, "AdmissionReportNamespacePath", "name", "String!")
+	require.Contains(t, schema.Types["AdmissionReport"].Interfaces, "Node")
+	requireGraphQLField(t, schema, "AdmissionReport", "metadata", "ObjectMeta!")
+	requireGraphQLField(t, schema, "AdmissionReport", "spec", "AdmissionReportSpec!")
+	requireGraphQLField(t, schema, "AdmissionReportStatus", "resolved", "ResolvedAdmissionReport!")
+	require.Nil(t, schema.Mutation.Fields.ForName("createAdmissionReport"))
+	require.Nil(t, schema.Subscription.Fields.ForName("watchAdmissionReports"))
+	require.Nil(t, schema.Query.Fields.ForName("admissionReports"))
+}
