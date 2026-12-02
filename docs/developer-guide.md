@@ -274,6 +274,13 @@ restart the process when finished.
 
 ## Datastore Backends
 
+Migration restart can recover an interrupted simple `ALTER TABLE ... ADD` only
+under the normal migration lock with a matching embedded checksum and exact
+existing column type/kind. Completed migration history and resource data are
+preserved. Incompatible columns or history fail closed; never edit applied
+migrations or the ledger to bypass them. Read-only schema validation does not
+perform recovery.
+
 `gitstore-api` owns the application datastore abstraction.
 
 | Backend  | Use                         | Notes                                      |
@@ -664,6 +671,15 @@ their existing event coverage.
 These settings reduce redundant jobs, not the account-wide runner limit.
 Repository merge-queue concurrency and GitHub-managed CodeQL scheduling are
 configured separately.
+
+### Translation development
+
+Use [Translation authoring](storage-groups/translations.md) for manifests and
+[the API reference](api-reference.md#translations) for client contracts.
+[The operator guide](runbooks/translations.md) owns activation and recovery;
+[native fixture usage](../tests/capacity/README.md#translation-native-correctness-fixtures)
+belongs with the test harness. The implementation details below are the
+contributor reference.
 
 Translation locale, field-path and target-descriptor validation lives in
 `shared/translation`, independently of service authorization and storage.
