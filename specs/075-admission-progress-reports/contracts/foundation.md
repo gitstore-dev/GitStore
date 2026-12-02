@@ -5,7 +5,7 @@ remain the target; fields and operations outside this slice are not shipped prom
 
 ## Included
 
-- Datastore-only `gitstore.dev/v1beta1` / `AdmissionReport` with canonical resource
+- Datastore-only `admission.gitstore.dev/v1beta1` / `AdmissionReport` with canonical resource
   metadata, service ownership, immutable execution/attempt/repository/namespace
   incarnation and producer/input correlation. No public `mutationId`.
 - Deterministic attempt identity, idempotent identical creation, contradictory
