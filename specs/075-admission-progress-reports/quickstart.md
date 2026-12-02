@@ -15,7 +15,7 @@ Use the real report ID supplied by an authorized correlated response or negotiat
 
 ```graphql
 query InspectAdmission($id: ID!) {
-  admissionReport(id: $id) {
+  admissionReport(by: {id: $id}) {
     id apiVersion kind
     metadata { name namespace uid resourceVersion generation creationTimestamp }
     spec {

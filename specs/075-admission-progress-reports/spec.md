@@ -11,7 +11,7 @@ The [foundation contract](contracts/foundation.md) defines the first independent
 
 **Created**: 2026-11-21
 
-**Status**: Planned (design only; delivery slices remain unimplemented)
+**Status**: Draft (implementation incomplete; foundation tracked separately in PR #620)
 
 **Input**: Specify #501: attached Git push admission progress, durable accepted admission execution and AdmissionReport, shared Git/GraphQL diagnostics, authorized report observation/export and rebuildable Git notes. Disconnect ends observation without cancelling accepted work. Preserve current completion behavior, canonical resource contracts and the retained Git source handoff designed under #139/spec 074.
 

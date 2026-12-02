@@ -2,7 +2,7 @@
 # Reuse existing Node, ObjectMeta, Condition, PageInfo and references.
 
 extend type Query {
-  admissionReport(id: ID!): AdmissionReport
+  admissionReport(by: AdmissionReportBy!): AdmissionReport
   admissionReports(namespace: String!, first: Int, after: String, last: Int, before: String, query: String): AdmissionReportConnection!
 }
 
@@ -14,6 +14,12 @@ extend type Mutation {
 extend type Subscription {
   watchAdmissionReports(namespace: String, resourceVersion: String, query: String): AdmissionReportWatchEvent!
 }
+
+input AdmissionReportBy @oneOf {
+  id: ID
+  namespacePath: AdmissionReportNamespacePath
+}
+input AdmissionReportNamespacePath { namespace: String!, name: String! }
 
 type AdmissionReport implements Node {
   id: ID!
