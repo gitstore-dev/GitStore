@@ -718,6 +718,9 @@ func (s *Service) CommitRepositoryManifest(ctx context.Context, apiVersion, kind
 	}
 	mapping, err := s.store.LookupRepository(ctx, namespaceValue(metadata.Namespace), SystemRepositoryName)
 	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("namespace system repository lookup failed", zap.String("namespace", namespaceValue(metadata.Namespace)), zap.Error(err))
+		}
 		return nil, gqlerror.Errorf("namespace system repository is unavailable")
 	}
 	datastore.NormalizeNamespaceMappingContract(mapping)

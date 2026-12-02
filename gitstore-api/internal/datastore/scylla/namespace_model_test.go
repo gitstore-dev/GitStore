@@ -187,9 +187,8 @@ func TestScyllaSchemaIsPerResourceBaseline(t *testing.T) {
 		"013_service_account_cdc.cql",
 		"014_rbac.cql",
 		"015_translation.cql",
-		"016_product_variant_lifecycle.cql",
-		"017_namespace_catalog_ownership.cql",
-		"018_product_variant_write_fence.cql",
+		"016_admission_report.cql",
+		"017_product_variant_lifecycle.cql",
 	}, names)
 }
 

@@ -948,6 +948,13 @@
       "resource": "iam",
       "verb": "manage",
       "reserved": true
+    },
+    {
+      "action": "admissionReport.read",
+      "kind": "admissionReport",
+      "scope": "namespace",
+      "resource": "admissionReport",
+      "verb": "read"
     }
   ]
 }

@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	nodeKindAdmissionReport    = "AdmissionReport"
 	nodeKindProduct            = "Product"
 	nodeKindCategory           = "Category"
 	nodeKindCollection         = "Collection"
@@ -36,6 +37,7 @@ const (
 )
 
 var supportedNodeKinds = map[string]struct{}{
+	nodeKindAdmissionReport:    {},
 	nodeKindProduct:            {},
 	nodeKindCategory:           {},
 	nodeKindCollection:         {},

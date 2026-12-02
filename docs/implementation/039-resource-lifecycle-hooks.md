@@ -373,6 +373,12 @@ sequenceDiagram
 
 ## 4. `AdmissionReport`
 
+The implemented [report foundation](../api-reference.md#admissionreport) uses
+`admission.gitstore.dev/v1beta1` for datastore-only attempt storage and authorized
+Admin point reads. It does not activate producers, recoverable execution or this
+document's hook platform. The broader example and operational surfaces below
+remain proposals; ADR 0015 remains Proposed.
+
 ```yaml
 apiVersion: admission.gitstore.dev/v1alpha1
 kind: AdmissionReport

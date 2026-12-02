@@ -975,6 +975,25 @@ interface rather than assembling those variables manually:
 make capacity TARGET=repository PROFILE=lifecycle MODE=alpha
 ```
 
+`REPOSITORY_CAPACITY_VARIANT_SCENARIO=1` adds the ProductVariant workload to the
+same run: it seeds a Product/Variant dataset (including one option-grid family),
+then offers Git pushes of one Product plus up to nine Variants and Admin
+mutations (create with and without a SKU, a deliberate duplicate-SKU conflict
+and deletion) on absolute schedules, followed by a 2x-load window. After the
+load an independent oracle reads every Variant through both APIs and fails on a
+substituted price, a rebound parent or UID, a duplicate or missing SKU, a
+deleted Variant that is still readable or an unresolved parent. The run writes
+`product-variant/receipt.json` (dataset counts, topology, offered/missed/
+backpressured accounting, outcomes). `certifiesQ067` is true only for
+`MODE=production` at or above the Q-067 floor (5,000,000 Products and
+Variants, a 10,000-Variant family, 1,000 observers, 32 authors, 5 pushes/s of
+up to 10 documents, 10 mutations/s, 60 minutes plus five minutes at 2x);
+diagnostic and alpha scales exercise the driver and never certify. The flag is
+valid only for `repository/lifecycle`, and the stack then waits for the
+`ProductVariant` controller kind to be registered. Per-dimension overrides use
+`REPOSITORY_CAPACITY_VARIANT_{PRODUCTS,VARIANTS,FAMILY,AUTHORS,
+PUSHES_PER_SECOND,DOCUMENTS_PER_PUSH,MUTATIONS_PER_SECOND,DOUBLE_LOAD}`.
+
 The command manages stack startup, readiness, token bootstrap, API-B
 replacement, evidence capture, and cleanup. Production mode does not create a
 local stack; point it at an externally managed topology with the documented
@@ -1133,6 +1152,56 @@ that meets the envelope with documented headroom and safe overload behavior.
 Record the chosen evidence run IDs beside the config change. Never promote a
 diagnostic run, a debug build, or a fault run without successful rollback into
 a default.
+
+## Translation native correctness fixtures
+
+These opt-in fixtures exercise an explicitly owned deployment; they do not enable
+Translation or certify production capacity. Keep production disabled until the
+[activation and recovery requirements](../../docs/runbooks/translations.md) pass.
+Development-only providers have no distributed-replica qualification requirement.
+
+The common fixture requires `TRANSLATION_TEST_RUN=1`,
+`TRANSLATION_TEST_OWNED_DEPLOYMENT=1`, distinct Admin base URLs in
+`TRANSLATION_TEST_API_A`/`TRANSLATION_TEST_API_B`, distinct Smart HTTP base URLs in
+`TRANSLATION_TEST_GIT_URL_A`/`TRANSLATION_TEST_GIT_URL_B`, an owned `translation-`
+namespace in `TRANSLATION_TEST_NAMESPACE`, and private credential files in
+`TRANSLATION_TEST_TOKEN_FILE` and `TRANSLATION_TEST_CONTROLLER_TOKEN_FILE`.
+Prepare the namespace, Ready system repository and target coverage first.
+Run from the repository root, selecting one fixture and its opt-in flags:
+
+```sh
+GOWORK=off go -C tests/integration test -count=1 -run '^TestTranslationNativeGitIngestion$' .
+```
+
+| Fixture | Additional selection and prerequisites |
+| --- | --- |
+| `TestTranslationNativeGitIngestion` | Common fixture; retains accepted data. |
+| `TestTranslationNativeQuickstartLifecycle` | `TRANSLATION_TEST_QUICKSTART_LIFECYCLE=1`; separate fresh namespace with an empty system repository. |
+| `TestTranslationNativeReplicaStatusAndBinding` | Retained accepted namespace and independently issued `TRANSLATION_TEST_CONTROLLER_TOKEN_FILE_B`. |
+| `TestTranslationNativeDuplicateAndOutOfOrderCallbacks` | `TRANSLATION_TEST_CALLBACK_DRIVER` is the compiled Catalog test binary; supply actual `TRANSLATION_TEST_CATALOG_A`/`TRANSLATION_TEST_CATALOG_B` and private `TRANSLATION_TEST_RPC_SECRET_FILE`. |
+| `TestTranslationNativeCallbackTransportRecovery` | Owned loopback proxy with fresh `TRANSLATION_TEST_CALLBACK_RUN_ID` and `TRANSLATION_TEST_CALLBACK_EVIDENCE_DIR`; see the transport helper below. |
+| `TestTranslationNativeCapableRollback` | A completed owned capable-only rollback, `TRANSLATION_TEST_ROLLOUT_DIR`, `TRANSLATION_TEST_OWNER`, optionally `TRANSLATION_TEST_DOCKER_CONTEXT`; this verifier does not replace processes. |
+| `TestTranslationNativeCapacityDataset` | `TRANSLATION_TEST_CAPACITY_DATASET=1` and ten fresh prepared `TRANSLATION_TEST_CAPACITY_NAMESPACES`; retains the seeded corpus. |
+| `TestTranslationNativeCapacityPushSchedule` | `TRANSLATION_TEST_CAPACITY_DRIVER=1` in a separate fresh prepared namespace. |
+| `TestTranslationNativeCapacityRetainedSource` | `TRANSLATION_TEST_CAPACITY_RETAINED_SOURCE=1`, original namespace names and recorded source UID/revision; never resubmit the retained corpus. |
+
+The [native fixture](../integration/translation_native_test.go),
+[recovery fixtures](../integration/translation_recovery_test.go) and
+[capacity fixtures](../integration/translation_capacity_test.go) define remaining
+per-fixture settings and validate private receipt formats. The rollback verifier
+requires its original fixture, preactivation/rollback proofs and before/after
+authority captures; driver success alone does not establish recovery.
+
+The Catalog package's `TestTranslationNativeCallbackTransportProxy` is a bounded
+signed-request-preserving injector selected with
+`TRANSLATION_TEST_CALLBACK_PROXY=1`. Keep its listen/upstream addresses loopback
+only and preserve matching run IDs and private evidence. Callback loss and reply
+loss are distinct. Restore direct Catalog routing through a non-overlapping
+singleton Git replacement before stopping the proxy; its expiry is not a recovery
+mechanism. Physical restart/chaos options require explicit ownership and retained
+storage. Preserve accepted resources, refs, independent checkpoints and private
+receipts; clean up only fixture-owned keys and processes. See the connected
+read/push profiles below for full workload and attribution requirements.
 
 ## Included profiles
 

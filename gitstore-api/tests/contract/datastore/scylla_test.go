@@ -192,3 +192,8 @@ func TestProductVariantParentResolutionScylla(t *testing.T) {
 func TestProductVariantStatusScylla(t *testing.T) {
 	RunProductVariantStatusContract(t, newScyllaDatastore(t))
 }
+
+func TestAdmissionReportScylla(t *testing.T) {
+	a, b := newScyllaDatastores(t)
+	RunAdmissionReportContract(t, a, b)
+}

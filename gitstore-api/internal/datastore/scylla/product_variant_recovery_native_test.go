@@ -6556,7 +6556,7 @@ func TestProductVariantNativeProjectionViewShapeQualification(t *testing.T) {
 	}
 	root := gocql.UUID(uuid.NewSHA1(uuid.NameSpaceOID, []byte("gitstore/translation/target-maintenance")))
 	const scope = "ProductVariantProjection"
-	raw, err := migrations.Files.ReadFile("016_product_variant_lifecycle.cql")
+	raw, err := migrations.Files.ReadFile("017_product_variant_lifecycle.cql")
 	require.NoError(t, err)
 	var canonical string
 	for _, statement := range strings.Split(string(raw), ";") {

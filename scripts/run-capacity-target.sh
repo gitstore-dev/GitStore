@@ -152,6 +152,21 @@ case "${REPOSITORY_CAPACITY_SECRET_SCENARIO:-0}" in
     ;;
 esac
 
+case "${REPOSITORY_CAPACITY_VARIANT_SCENARIO:-0}" in
+  0) ;;
+  1)
+    if [[ "${target}/${profile}" != "repository/lifecycle" ]]; then
+      echo "REPOSITORY_CAPACITY_VARIANT_SCENARIO is only valid for repository/lifecycle" >&2
+      exit 2
+    fi
+    command+=("REPOSITORY_CAPACITY_VARIANT_SCENARIO=1")
+    ;;
+  *)
+    echo "REPOSITORY_CAPACITY_VARIANT_SCENARIO must be 0 or 1" >&2
+    exit 2
+    ;;
+esac
+
 if [[ "${target}/${profile}" == "repository/lifecycle" ]]; then
   export NAMESPACE_WATCH_API_A="${REPOSITORY_API_A:-}"
   export NAMESPACE_WATCH_API_B="${REPOSITORY_API_B:-}"

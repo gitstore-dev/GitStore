@@ -147,6 +147,13 @@ func (ec *executionContext) _Node(ctx context.Context, sel ast.SelectionSet, obj
 			return graphql.Null
 		}
 		return ec._Category(ctx, sel, obj)
+	case model.AdmissionReport:
+		return ec._AdmissionReport(ctx, sel, &obj)
+	case *model.AdmissionReport:
+		if obj == nil {
+			return graphql.Null
+		}
+		return ec._AdmissionReport(ctx, sel, obj)
 	case model.Actor:
 		if obj == nil {
 			return graphql.Null

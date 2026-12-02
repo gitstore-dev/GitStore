@@ -80,6 +80,8 @@ func (r *queryResolver) resolveNode(ctx context.Context, kind, rawID string) (mo
 		return nil, err
 	}
 	switch kind {
+	case nodeKindAdmissionReport:
+		return r.readAdmissionReport(ctx, rawID)
 	case nodeKindTranslation:
 		if !r.translationActivation.Enabled {
 			return nil, translationNotActivated()
