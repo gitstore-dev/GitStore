@@ -231,3 +231,55 @@ func TestProductVariant_OptionKeyRemovalAndRestoration(t *testing.T) {
 	}
 	waitVariantCondition(t, ns, variant, "OptionsAccepted", "TRUE", 45*time.Second)
 }
+
+// A removed variant's name and SKU are free again only after its final removal,
+// and a recreated variant is a new incarnation with a new UID.
+func TestProductVariant_RecreationAfterRemovalGetsNewIdentity(t *testing.T) {
+	ns := getEnv("NAMESPACE", "gitstore-test")
+	ts := time.Now().UnixNano()
+	product := fmt.Sprintf("pv-recreate-parent-%d", ts)
+	variant := fmt.Sprintf("pv-recreate-%d", ts)
+	sku := fmt.Sprintf("SKU-RECREATE-%d", ts)
+	options := []scenarioOption{{"size", []string{"small", "large"}}}
+	manifest := scenarioVariant(variant, ns, product, sku, [][2]string{{"size", "small"}}, "")
+
+	h := newPushHelper(t)
+	h.commitProduct(product+".md", scenarioProduct(product, ns, options))
+	h.commitVariant(variant+".md", manifest)
+	if out, err := h.push(); err != nil {
+		t.Fatalf("initial push failed:\n%s", out)
+	}
+	waitVariantCondition(t, ns, variant, "ProductResolved", "TRUE", 45*time.Second)
+	original := readVariantEnvelope(t, ns, variant)
+	if original == nil {
+		t.Fatal("variant not readable")
+	}
+
+	h2 := newPushHelper(t)
+	run(t, h2.workDir, "git", "rm", "variants/"+variant+".md")
+	run(t, h2.workDir, "git", "commit", "-m", "remove variant")
+	if out, err := h2.push(); err != nil {
+		t.Fatalf("removal failed:\n%s", out)
+	}
+	deadline := time.Now().Add(45 * time.Second)
+	for variantAdmitted(t, ns, variant) && time.Now().Before(deadline) {
+		time.Sleep(time.Second)
+	}
+	if variantAdmitted(t, ns, variant) {
+		t.Fatalf("variant %q was not finalized", variant)
+	}
+
+	h3 := newPushHelper(t)
+	h3.commitVariant(variant+".md", manifest)
+	if out, err := h3.push(); err != nil {
+		t.Fatalf("recreating the removed name and SKU failed:\n%s", out)
+	}
+	waitVariantCondition(t, ns, variant, "ProductResolved", "TRUE", 45*time.Second)
+	recreated := readVariantEnvelope(t, ns, variant)
+	if recreated == nil || recreated.Metadata.UID == original.Metadata.UID {
+		t.Fatalf("a recreated variant must be a new incarnation: %+v then %+v", original, recreated)
+	}
+	if recreated.Spec.SKU == nil || *recreated.Spec.SKU != sku {
+		t.Errorf("the released SKU must be reusable: %+v", recreated.Spec.SKU)
+	}
+}
