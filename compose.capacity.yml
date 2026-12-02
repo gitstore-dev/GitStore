@@ -61,7 +61,7 @@ services:
       test: ["CMD", "/app/api", "gitctl", "healthcheck"]
       interval: 2s
       timeout: 2s
-      retries: 30
+      retries: ${CAPACITY_API_HEALTH_RETRIES:-30}
       start_period: 5s
 
   api-b:
@@ -199,7 +199,7 @@ services:
       test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:5001/health"]
       interval: 2s
       timeout: 2s
-      retries: 30
+      retries: ${CAPACITY_API_HEALTH_RETRIES:-30}
       start_period: 5s
 
   controller-manager-b:
@@ -219,17 +219,23 @@ services:
     profiles: [capacity-stack]
     image: scylladb/scylla:2026.1
     container_name: gitstore-capacity-scylla-1
+    # One rack per node keeps RF=3 RF-rack-valid, which Scylla requires for views.
+    command: --developer-mode=1 --overprovisioned=1 --smp=${SCYLLA_CLUSTER_SMP:-1} --max-networking-io-control-blocks=${SCYLLA_CLUSTER_MAX_NETWORKING_IO_CONTROL_BLOCKS:-2048} --seeds=scylla-1 --rack=rack1
     ports: !reset []
 
   scylla-2:
     profiles: [capacity-stack]
     image: scylladb/scylla:2026.1
     container_name: gitstore-capacity-scylla-2
+    # One rack per node keeps RF=3 RF-rack-valid, which Scylla requires for views.
+    command: --developer-mode=1 --overprovisioned=1 --smp=${SCYLLA_CLUSTER_SMP:-1} --max-networking-io-control-blocks=${SCYLLA_CLUSTER_MAX_NETWORKING_IO_CONTROL_BLOCKS:-2048} --seeds=scylla-1 --rack=rack2
 
   scylla-3:
     profiles: [capacity-stack]
     image: scylladb/scylla:2026.1
     container_name: gitstore-capacity-scylla-3
+    # One rack per node keeps RF=3 RF-rack-valid, which Scylla requires for views.
+    command: --developer-mode=1 --overprovisioned=1 --smp=${SCYLLA_CLUSTER_SMP:-1} --max-networking-io-control-blocks=${SCYLLA_CLUSTER_MAX_NETWORKING_IO_CONTROL_BLOCKS:-2048} --seeds=scylla-1 --rack=rack3
 
   scylla-init:
     profiles: [capacity-stack]
