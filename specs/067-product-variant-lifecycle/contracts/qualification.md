@@ -178,7 +178,7 @@ carry bounded resource/revision/correlation diagnostics without credentials.
 DF-067-PRICING is owned by catalog/pricing maintainers and tracked by #616: separately review the
 runtime contract AND implementation. DF-067-GATES is owned by catalog/extension
 maintainers and remains tracked by #500. DF-067-OPTIONS remains with #492.
-Follow-ups are assigned and linked: #616 (pricing), #617 (Q-067), #500
+Follow-ups are assigned and linked: #616 (pricing), #617 (Q-067), #618 (controller work budgets), #500
 (SKU gates), #492 (options) and #605 (storage). Preserve NOT RUN
 for deferred qualification. None of these requires implementing a pricing or
 release runtime in this feature.
