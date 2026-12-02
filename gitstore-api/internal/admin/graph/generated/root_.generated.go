@@ -54,6 +54,59 @@ type ComplexityRoot struct {
 		Phase         func(childComplexity int) int
 	}
 
+	AdmissionReport struct {
+		APIVersion func(childComplexity int) int
+		Body       func(childComplexity int) int
+		ID         func(childComplexity int) int
+		Kind       func(childComplexity int) int
+		Metadata   func(childComplexity int) int
+		Spec       func(childComplexity int) int
+		Status     func(childComplexity int) int
+	}
+
+	AdmissionReportCounts struct {
+		Accepted   func(childComplexity int) int
+		Denied     func(childComplexity int) int
+		Failed     func(childComplexity int) int
+		NoOp       func(childComplexity int) int
+		Planned    func(childComplexity int) int
+		Skipped    func(childComplexity int) int
+		Unresolved func(childComplexity int) int
+	}
+
+	AdmissionReportProducer struct {
+		Name    func(childComplexity int) int
+		Version func(childComplexity int) int
+	}
+
+	AdmissionReportSpec struct {
+		Attempt            func(childComplexity int) int
+		BatchID            func(childComplexity int) int
+		ExecutionID        func(childComplexity int) int
+		Phase              func(childComplexity int) int
+		PreviousAttemptRef func(childComplexity int) int
+		Producer           func(childComplexity int) int
+		RepositoryRef      func(childComplexity int) int
+		Target             func(childComplexity int) int
+	}
+
+	AdmissionReportStatus struct {
+		Conditions          func(childComplexity int) int
+		LastAppliedRevision func(childComplexity int) int
+		ObservedGeneration  func(childComplexity int) int
+		Resolved            func(childComplexity int) int
+	}
+
+	AdmissionReportTarget struct {
+		Commit         func(childComplexity int) int
+		InputDigest    func(childComplexity int) int
+		Origin         func(childComplexity int) int
+		PreviousCommit func(childComplexity int) int
+		Ref            func(childComplexity int) int
+		ScopeDigest    func(childComplexity int) int
+		SourceCursor   func(childComplexity int) int
+	}
+
 	AssignUserGroupPayload struct {
 		Actor func(childComplexity int) int
 	}
@@ -788,6 +841,7 @@ type ComplexityRoot struct {
 		AccessReview                  func(childComplexity int, review model.AccessReviewInput) int
 		Actor                         func(childComplexity int, by model.ActorBy) int
 		Actors                        func(childComplexity int, first *int32, after *string, last *int32, before *string) int
+		AdmissionReport               func(childComplexity int, by model.AdmissionReportBy) int
 		Categories                    func(childComplexity int, namespace string, filter *model.CategoryFilterInput, first *int32, after *string, last *int32, before *string) int
 		Category                      func(childComplexity int, by model.CategoryBy) int
 		ClusterRole                   func(childComplexity int, by model.ClusterRoleBy) int
@@ -940,6 +994,18 @@ type ComplexityRoot struct {
 
 	ResendStaffInvitationPayload struct {
 		Staff func(childComplexity int) int
+	}
+
+	ResolvedAdmissionReport struct {
+		AcceptedAt  func(childComplexity int) int
+		CompletedAt func(childComplexity int) int
+		Conclusion  func(childComplexity int) int
+		Counts      func(childComplexity int) int
+		ExpiresAt   func(childComplexity int) int
+		ObservedAt  func(childComplexity int) int
+		StartedAt   func(childComplexity int) int
+		State       func(childComplexity int) int
+		Summary     func(childComplexity int) int
 	}
 
 	ResolvedCategoryDefinition struct {
@@ -1488,6 +1554,251 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.AdmissionControlDefaults.Phase(childComplexity), true
+
+	case "AdmissionReport.apiVersion":
+		if e.ComplexityRoot.AdmissionReport.APIVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.APIVersion(childComplexity), true
+
+	case "AdmissionReport.body":
+		if e.ComplexityRoot.AdmissionReport.Body == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.Body(childComplexity), true
+
+	case "AdmissionReport.id":
+		if e.ComplexityRoot.AdmissionReport.ID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.ID(childComplexity), true
+
+	case "AdmissionReport.kind":
+		if e.ComplexityRoot.AdmissionReport.Kind == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.Kind(childComplexity), true
+
+	case "AdmissionReport.metadata":
+		if e.ComplexityRoot.AdmissionReport.Metadata == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.Metadata(childComplexity), true
+
+	case "AdmissionReport.spec":
+		if e.ComplexityRoot.AdmissionReport.Spec == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.Spec(childComplexity), true
+
+	case "AdmissionReport.status":
+		if e.ComplexityRoot.AdmissionReport.Status == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.Status(childComplexity), true
+
+	case "AdmissionReportCounts.accepted":
+		if e.ComplexityRoot.AdmissionReportCounts.Accepted == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.Accepted(childComplexity), true
+
+	case "AdmissionReportCounts.denied":
+		if e.ComplexityRoot.AdmissionReportCounts.Denied == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.Denied(childComplexity), true
+
+	case "AdmissionReportCounts.failed":
+		if e.ComplexityRoot.AdmissionReportCounts.Failed == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.Failed(childComplexity), true
+
+	case "AdmissionReportCounts.noOp":
+		if e.ComplexityRoot.AdmissionReportCounts.NoOp == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.NoOp(childComplexity), true
+
+	case "AdmissionReportCounts.planned":
+		if e.ComplexityRoot.AdmissionReportCounts.Planned == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.Planned(childComplexity), true
+
+	case "AdmissionReportCounts.skipped":
+		if e.ComplexityRoot.AdmissionReportCounts.Skipped == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.Skipped(childComplexity), true
+
+	case "AdmissionReportCounts.unresolved":
+		if e.ComplexityRoot.AdmissionReportCounts.Unresolved == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.Unresolved(childComplexity), true
+
+	case "AdmissionReportProducer.name":
+		if e.ComplexityRoot.AdmissionReportProducer.Name == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportProducer.Name(childComplexity), true
+
+	case "AdmissionReportProducer.version":
+		if e.ComplexityRoot.AdmissionReportProducer.Version == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportProducer.Version(childComplexity), true
+
+	case "AdmissionReportSpec.attempt":
+		if e.ComplexityRoot.AdmissionReportSpec.Attempt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.Attempt(childComplexity), true
+
+	case "AdmissionReportSpec.batchId":
+		if e.ComplexityRoot.AdmissionReportSpec.BatchID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.BatchID(childComplexity), true
+
+	case "AdmissionReportSpec.executionId":
+		if e.ComplexityRoot.AdmissionReportSpec.ExecutionID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.ExecutionID(childComplexity), true
+
+	case "AdmissionReportSpec.phase":
+		if e.ComplexityRoot.AdmissionReportSpec.Phase == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.Phase(childComplexity), true
+
+	case "AdmissionReportSpec.previousAttemptRef":
+		if e.ComplexityRoot.AdmissionReportSpec.PreviousAttemptRef == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.PreviousAttemptRef(childComplexity), true
+
+	case "AdmissionReportSpec.producer":
+		if e.ComplexityRoot.AdmissionReportSpec.Producer == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.Producer(childComplexity), true
+
+	case "AdmissionReportSpec.repositoryRef":
+		if e.ComplexityRoot.AdmissionReportSpec.RepositoryRef == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.RepositoryRef(childComplexity), true
+
+	case "AdmissionReportSpec.target":
+		if e.ComplexityRoot.AdmissionReportSpec.Target == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.Target(childComplexity), true
+
+	case "AdmissionReportStatus.conditions":
+		if e.ComplexityRoot.AdmissionReportStatus.Conditions == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportStatus.Conditions(childComplexity), true
+
+	case "AdmissionReportStatus.lastAppliedRevision":
+		if e.ComplexityRoot.AdmissionReportStatus.LastAppliedRevision == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportStatus.LastAppliedRevision(childComplexity), true
+
+	case "AdmissionReportStatus.observedGeneration":
+		if e.ComplexityRoot.AdmissionReportStatus.ObservedGeneration == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportStatus.ObservedGeneration(childComplexity), true
+
+	case "AdmissionReportStatus.resolved":
+		if e.ComplexityRoot.AdmissionReportStatus.Resolved == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportStatus.Resolved(childComplexity), true
+
+	case "AdmissionReportTarget.commit":
+		if e.ComplexityRoot.AdmissionReportTarget.Commit == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportTarget.Commit(childComplexity), true
+
+	case "AdmissionReportTarget.inputDigest":
+		if e.ComplexityRoot.AdmissionReportTarget.InputDigest == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportTarget.InputDigest(childComplexity), true
+
+	case "AdmissionReportTarget.origin":
+		if e.ComplexityRoot.AdmissionReportTarget.Origin == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportTarget.Origin(childComplexity), true
+
+	case "AdmissionReportTarget.previousCommit":
+		if e.ComplexityRoot.AdmissionReportTarget.PreviousCommit == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportTarget.PreviousCommit(childComplexity), true
+
+	case "AdmissionReportTarget.ref":
+		if e.ComplexityRoot.AdmissionReportTarget.Ref == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportTarget.Ref(childComplexity), true
+
+	case "AdmissionReportTarget.scopeDigest":
+		if e.ComplexityRoot.AdmissionReportTarget.ScopeDigest == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportTarget.ScopeDigest(childComplexity), true
+
+	case "AdmissionReportTarget.sourceCursor":
+		if e.ComplexityRoot.AdmissionReportTarget.SourceCursor == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportTarget.SourceCursor(childComplexity), true
 
 	case "AssignUserGroupPayload.actor":
 		if e.ComplexityRoot.AssignUserGroupPayload.Actor == nil {
@@ -4572,6 +4883,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.Query.Actors(childComplexity, args["first"].(*int32), args["after"].(*string), args["last"].(*int32), args["before"].(*string)), true
 
+	case "Query.admissionReport":
+		if e.ComplexityRoot.Query.AdmissionReport == nil {
+			break
+		}
+
+		args, err := ec.field_Query_admissionReport_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.AdmissionReport(childComplexity, args["by"].(model.AdmissionReportBy)), true
+
 	case "Query.categories":
 		if e.ComplexityRoot.Query.Categories == nil {
 			break
@@ -5370,6 +5693,69 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.ResendStaffInvitationPayload.Staff(childComplexity), true
+
+	case "ResolvedAdmissionReport.acceptedAt":
+		if e.ComplexityRoot.ResolvedAdmissionReport.AcceptedAt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.AcceptedAt(childComplexity), true
+
+	case "ResolvedAdmissionReport.completedAt":
+		if e.ComplexityRoot.ResolvedAdmissionReport.CompletedAt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.CompletedAt(childComplexity), true
+
+	case "ResolvedAdmissionReport.conclusion":
+		if e.ComplexityRoot.ResolvedAdmissionReport.Conclusion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.Conclusion(childComplexity), true
+
+	case "ResolvedAdmissionReport.counts":
+		if e.ComplexityRoot.ResolvedAdmissionReport.Counts == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.Counts(childComplexity), true
+
+	case "ResolvedAdmissionReport.expiresAt":
+		if e.ComplexityRoot.ResolvedAdmissionReport.ExpiresAt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.ExpiresAt(childComplexity), true
+
+	case "ResolvedAdmissionReport.observedAt":
+		if e.ComplexityRoot.ResolvedAdmissionReport.ObservedAt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.ObservedAt(childComplexity), true
+
+	case "ResolvedAdmissionReport.startedAt":
+		if e.ComplexityRoot.ResolvedAdmissionReport.StartedAt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.StartedAt(childComplexity), true
+
+	case "ResolvedAdmissionReport.state":
+		if e.ComplexityRoot.ResolvedAdmissionReport.State == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.State(childComplexity), true
+
+	case "ResolvedAdmissionReport.summary":
+		if e.ComplexityRoot.ResolvedAdmissionReport.Summary == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.Summary(childComplexity), true
 
 	case "ResolvedCategoryDefinition.name":
 		if e.ComplexityRoot.ResolvedCategoryDefinition.Name == nil {
@@ -7189,6 +7575,8 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 	inputUnmarshalMap := graphql.BuildUnmarshalerMap(
 		ec.unmarshalInputAccessReviewInput,
 		ec.unmarshalInputActorBy,
+		ec.unmarshalInputAdmissionReportBy,
+		ec.unmarshalInputAdmissionReportNamespacePath,
 		ec.unmarshalInputAssignUserGroupInput,
 		ec.unmarshalInputBindTranslationTargetInput,
 		ec.unmarshalInputCatalogObjectReferenceInput,
@@ -7398,6 +7786,95 @@ func newExecutionContext(
 }
 
 var sources = []*ast.Source{
+	{Name: "../../../../../shared/schemas/admin/admission_report.graphqls", Input: `"""
+A retained observation of one admission attempt. Completion describes admission,
+not Git ref acceptance or controller readiness. Reports are datastore-only and
+cannot be authored through Git. Producers are not activated by this read API.
+"""
+type AdmissionReport implements Node {
+  id: ID!
+  apiVersion: String!
+  kind: String!
+  metadata: ObjectMeta!
+  spec: AdmissionReportSpec!
+  status: AdmissionReportStatus!
+  body: String
+}
+
+type AdmissionReportSpec {
+  repositoryRef: CatalogObjectReference!
+  executionId: ID!
+  batchId: ID!
+  attempt: Int!
+  previousAttemptRef: CatalogObjectReference
+  phase: AdmissionReportPhase!
+  producer: AdmissionReportProducer!
+  target: AdmissionReportTarget!
+}
+enum AdmissionReportPhase { POST_RECEIVE }
+enum AdmissionReportTargetOrigin { COMMITTED_TRANSITION RECONCILIATION }
+type AdmissionReportProducer { name: String!, version: String! }
+type AdmissionReportTarget {
+  origin: AdmissionReportTargetOrigin!
+  ref: String!
+  commit: String
+  previousCommit: String
+  sourceCursor: String
+  inputDigest: String!
+  scopeDigest: String!
+}
+
+type AdmissionReportStatus {
+  observedGeneration: Int
+  lastAppliedRevision: String
+  conditions: [Condition!]!
+  resolved: ResolvedAdmissionReport!
+}
+enum AdmissionReportState { QUEUED IN_PROGRESS COMPLETED }
+enum AdmissionReportConclusion { SUCCESS FAILURE NEUTRAL SKIPPED TIMED_OUT }
+type ResolvedAdmissionReport {
+  state: AdmissionReportState!
+  conclusion: AdmissionReportConclusion
+  acceptedAt: DateTime!
+  startedAt: DateTime
+  completedAt: DateTime
+  observedAt: DateTime!
+  expiresAt: DateTime
+  summary: String!
+  counts: AdmissionReportCounts!
+}
+type AdmissionReportCounts {
+  planned: Long!
+  accepted: Long!
+  noOp: Long!
+  denied: Long!
+  failed: Long!
+  skipped: Long!
+  unresolved: Long!
+}
+
+"""Selector for one AdmissionReport. Exactly one field must be set."""
+input AdmissionReportBy @oneOf {
+  """Look up by globally unique Relay ID."""
+  id: ID
+  """Look up by namespace identifier and metadata.name."""
+  namespacePath: AdmissionReportNamespacePath
+}
+
+input AdmissionReportNamespacePath {
+  namespace: String!
+  name: String!
+}
+
+extend type Query {
+  """
+  Read a retained attempt by ID or namespace/name. Requires admissionReport.read and
+  current source repository read access. Expired or deleted-scope reports are
+  unavailable. This initial API has no list, watch or diagnostic snapshot query.
+  """
+  admissionReport(by: AdmissionReportBy!): AdmissionReport
+}
+`, BuiltIn: false},
 	{Name: "../../../../../shared/schemas/admin/auth.graphqls", Input: `# Authentication Types and Mutations
 
 """OIDC-compatible token response."""
@@ -11406,6 +11883,112 @@ func (ec *executionContext) childFields_AdmissionControlDefaults(ctx context.Con
 	return nil, fmt.Errorf("no field named %q was found under type AdmissionControlDefaults", field.Name)
 }
 
+func (ec *executionContext) childFields_AdmissionReport(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "id":
+		return ec.fieldContext_AdmissionReport_id(ctx, field)
+	case "apiVersion":
+		return ec.fieldContext_AdmissionReport_apiVersion(ctx, field)
+	case "kind":
+		return ec.fieldContext_AdmissionReport_kind(ctx, field)
+	case "metadata":
+		return ec.fieldContext_AdmissionReport_metadata(ctx, field)
+	case "spec":
+		return ec.fieldContext_AdmissionReport_spec(ctx, field)
+	case "status":
+		return ec.fieldContext_AdmissionReport_status(ctx, field)
+	case "body":
+		return ec.fieldContext_AdmissionReport_body(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReport", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReportCounts(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "planned":
+		return ec.fieldContext_AdmissionReportCounts_planned(ctx, field)
+	case "accepted":
+		return ec.fieldContext_AdmissionReportCounts_accepted(ctx, field)
+	case "noOp":
+		return ec.fieldContext_AdmissionReportCounts_noOp(ctx, field)
+	case "denied":
+		return ec.fieldContext_AdmissionReportCounts_denied(ctx, field)
+	case "failed":
+		return ec.fieldContext_AdmissionReportCounts_failed(ctx, field)
+	case "skipped":
+		return ec.fieldContext_AdmissionReportCounts_skipped(ctx, field)
+	case "unresolved":
+		return ec.fieldContext_AdmissionReportCounts_unresolved(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportCounts", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReportProducer(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "name":
+		return ec.fieldContext_AdmissionReportProducer_name(ctx, field)
+	case "version":
+		return ec.fieldContext_AdmissionReportProducer_version(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportProducer", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReportSpec(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "repositoryRef":
+		return ec.fieldContext_AdmissionReportSpec_repositoryRef(ctx, field)
+	case "executionId":
+		return ec.fieldContext_AdmissionReportSpec_executionId(ctx, field)
+	case "batchId":
+		return ec.fieldContext_AdmissionReportSpec_batchId(ctx, field)
+	case "attempt":
+		return ec.fieldContext_AdmissionReportSpec_attempt(ctx, field)
+	case "previousAttemptRef":
+		return ec.fieldContext_AdmissionReportSpec_previousAttemptRef(ctx, field)
+	case "phase":
+		return ec.fieldContext_AdmissionReportSpec_phase(ctx, field)
+	case "producer":
+		return ec.fieldContext_AdmissionReportSpec_producer(ctx, field)
+	case "target":
+		return ec.fieldContext_AdmissionReportSpec_target(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportSpec", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReportStatus(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "observedGeneration":
+		return ec.fieldContext_AdmissionReportStatus_observedGeneration(ctx, field)
+	case "lastAppliedRevision":
+		return ec.fieldContext_AdmissionReportStatus_lastAppliedRevision(ctx, field)
+	case "conditions":
+		return ec.fieldContext_AdmissionReportStatus_conditions(ctx, field)
+	case "resolved":
+		return ec.fieldContext_AdmissionReportStatus_resolved(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportStatus", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReportTarget(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "origin":
+		return ec.fieldContext_AdmissionReportTarget_origin(ctx, field)
+	case "ref":
+		return ec.fieldContext_AdmissionReportTarget_ref(ctx, field)
+	case "commit":
+		return ec.fieldContext_AdmissionReportTarget_commit(ctx, field)
+	case "previousCommit":
+		return ec.fieldContext_AdmissionReportTarget_previousCommit(ctx, field)
+	case "sourceCursor":
+		return ec.fieldContext_AdmissionReportTarget_sourceCursor(ctx, field)
+	case "inputDigest":
+		return ec.fieldContext_AdmissionReportTarget_inputDigest(ctx, field)
+	case "scopeDigest":
+		return ec.fieldContext_AdmissionReportTarget_scopeDigest(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportTarget", field.Name)
+}
+
 func (ec *executionContext) childFields_AssignUserGroupPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "actor":
@@ -12950,6 +13533,30 @@ func (ec *executionContext) childFields_ResendStaffInvitationPayload(ctx context
 		return ec.fieldContext_ResendStaffInvitationPayload_staff(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type ResendStaffInvitationPayload", field.Name)
+}
+
+func (ec *executionContext) childFields_ResolvedAdmissionReport(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "state":
+		return ec.fieldContext_ResolvedAdmissionReport_state(ctx, field)
+	case "conclusion":
+		return ec.fieldContext_ResolvedAdmissionReport_conclusion(ctx, field)
+	case "acceptedAt":
+		return ec.fieldContext_ResolvedAdmissionReport_acceptedAt(ctx, field)
+	case "startedAt":
+		return ec.fieldContext_ResolvedAdmissionReport_startedAt(ctx, field)
+	case "completedAt":
+		return ec.fieldContext_ResolvedAdmissionReport_completedAt(ctx, field)
+	case "observedAt":
+		return ec.fieldContext_ResolvedAdmissionReport_observedAt(ctx, field)
+	case "expiresAt":
+		return ec.fieldContext_ResolvedAdmissionReport_expiresAt(ctx, field)
+	case "summary":
+		return ec.fieldContext_ResolvedAdmissionReport_summary(ctx, field)
+	case "counts":
+		return ec.fieldContext_ResolvedAdmissionReport_counts(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type ResolvedAdmissionReport", field.Name)
 }
 
 func (ec *executionContext) childFields_ResolvedCategoryDefinition(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {

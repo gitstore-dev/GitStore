@@ -91,6 +91,80 @@ type AdmissionControlDefaults struct {
 	BranchPattern *string `json:"branchPattern,omitempty"`
 }
 
+// A retained observation of one admission attempt. Completion describes admission,
+// not Git ref acceptance or controller readiness. Reports are datastore-only and
+// cannot be authored through Git. Producers are not activated by this read API.
+type AdmissionReport struct {
+	ID         string                 `json:"id"`
+	APIVersion string                 `json:"apiVersion"`
+	Kind       string                 `json:"kind"`
+	Metadata   *ObjectMeta            `json:"metadata"`
+	Spec       *AdmissionReportSpec   `json:"spec"`
+	Status     *AdmissionReportStatus `json:"status"`
+	Body       *string                `json:"body,omitempty"`
+}
+
+func (AdmissionReport) IsNode() {}
+
+// Opaque identifier encoding a resource kind and stable resource UID.
+func (this AdmissionReport) GetID() string { return this.ID }
+
+// Selector for one AdmissionReport. Exactly one field must be set.
+type AdmissionReportBy struct {
+	// Look up by globally unique Relay ID.
+	ID *string `json:"id,omitempty"`
+	// Look up by namespace identifier and metadata.name.
+	NamespacePath *AdmissionReportNamespacePath `json:"namespacePath,omitempty"`
+}
+
+type AdmissionReportCounts struct {
+	Planned    int64 `json:"planned"`
+	Accepted   int64 `json:"accepted"`
+	NoOp       int64 `json:"noOp"`
+	Denied     int64 `json:"denied"`
+	Failed     int64 `json:"failed"`
+	Skipped    int64 `json:"skipped"`
+	Unresolved int64 `json:"unresolved"`
+}
+
+type AdmissionReportNamespacePath struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+}
+
+type AdmissionReportProducer struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+type AdmissionReportSpec struct {
+	RepositoryRef      *CatalogObjectReference  `json:"repositoryRef"`
+	ExecutionID        string                   `json:"executionId"`
+	BatchID            string                   `json:"batchId"`
+	Attempt            int32                    `json:"attempt"`
+	PreviousAttemptRef *CatalogObjectReference  `json:"previousAttemptRef,omitempty"`
+	Phase              AdmissionReportPhase     `json:"phase"`
+	Producer           *AdmissionReportProducer `json:"producer"`
+	Target             *AdmissionReportTarget   `json:"target"`
+}
+
+type AdmissionReportStatus struct {
+	ObservedGeneration  *int32                   `json:"observedGeneration,omitempty"`
+	LastAppliedRevision *string                  `json:"lastAppliedRevision,omitempty"`
+	Conditions          []*Condition             `json:"conditions"`
+	Resolved            *ResolvedAdmissionReport `json:"resolved"`
+}
+
+type AdmissionReportTarget struct {
+	Origin         AdmissionReportTargetOrigin `json:"origin"`
+	Ref            string                      `json:"ref"`
+	Commit         *string                     `json:"commit,omitempty"`
+	PreviousCommit *string                     `json:"previousCommit,omitempty"`
+	SourceCursor   *string                     `json:"sourceCursor,omitempty"`
+	InputDigest    string                      `json:"inputDigest"`
+	ScopeDigest    string                      `json:"scopeDigest"`
+}
+
 type AssignUserGroupInput struct {
 	ID    string `json:"id"`
 	Group string `json:"group"`
@@ -1731,6 +1805,18 @@ type ResendStaffInvitationPayload struct {
 	Staff *Staff `json:"staff,omitempty"`
 }
 
+type ResolvedAdmissionReport struct {
+	State       AdmissionReportState       `json:"state"`
+	Conclusion  *AdmissionReportConclusion `json:"conclusion,omitempty"`
+	AcceptedAt  time.Time                  `json:"acceptedAt"`
+	StartedAt   *time.Time                 `json:"startedAt,omitempty"`
+	CompletedAt *time.Time                 `json:"completedAt,omitempty"`
+	ObservedAt  time.Time                  `json:"observedAt"`
+	ExpiresAt   *time.Time                 `json:"expiresAt,omitempty"`
+	Summary     string                     `json:"summary"`
+	Counts      *AdmissionReportCounts     `json:"counts"`
+}
+
 type ResolvedCategoryDefinition struct {
 	Name string   `json:"name"`
 	Path []string `json:"path"`
@@ -2718,6 +2804,232 @@ func (e *ActorLifecycleState) UnmarshalJSON(b []byte) error {
 }
 
 func (e ActorLifecycleState) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type AdmissionReportConclusion string
+
+const (
+	AdmissionReportConclusionSuccess  AdmissionReportConclusion = "SUCCESS"
+	AdmissionReportConclusionFailure  AdmissionReportConclusion = "FAILURE"
+	AdmissionReportConclusionNeutral  AdmissionReportConclusion = "NEUTRAL"
+	AdmissionReportConclusionSkipped  AdmissionReportConclusion = "SKIPPED"
+	AdmissionReportConclusionTimedOut AdmissionReportConclusion = "TIMED_OUT"
+)
+
+var AllAdmissionReportConclusion = []AdmissionReportConclusion{
+	AdmissionReportConclusionSuccess,
+	AdmissionReportConclusionFailure,
+	AdmissionReportConclusionNeutral,
+	AdmissionReportConclusionSkipped,
+	AdmissionReportConclusionTimedOut,
+}
+
+func (e AdmissionReportConclusion) IsValid() bool {
+	switch e {
+	case AdmissionReportConclusionSuccess, AdmissionReportConclusionFailure, AdmissionReportConclusionNeutral, AdmissionReportConclusionSkipped, AdmissionReportConclusionTimedOut:
+		return true
+	}
+	return false
+}
+
+func (e AdmissionReportConclusion) String() string {
+	return string(e)
+}
+
+func (e *AdmissionReportConclusion) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = AdmissionReportConclusion(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid AdmissionReportConclusion", str)
+	}
+	return nil
+}
+
+func (e AdmissionReportConclusion) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *AdmissionReportConclusion) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e AdmissionReportConclusion) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type AdmissionReportPhase string
+
+const (
+	AdmissionReportPhasePostReceive AdmissionReportPhase = "POST_RECEIVE"
+)
+
+var AllAdmissionReportPhase = []AdmissionReportPhase{
+	AdmissionReportPhasePostReceive,
+}
+
+func (e AdmissionReportPhase) IsValid() bool {
+	switch e {
+	case AdmissionReportPhasePostReceive:
+		return true
+	}
+	return false
+}
+
+func (e AdmissionReportPhase) String() string {
+	return string(e)
+}
+
+func (e *AdmissionReportPhase) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = AdmissionReportPhase(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid AdmissionReportPhase", str)
+	}
+	return nil
+}
+
+func (e AdmissionReportPhase) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *AdmissionReportPhase) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e AdmissionReportPhase) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type AdmissionReportState string
+
+const (
+	AdmissionReportStateQueued     AdmissionReportState = "QUEUED"
+	AdmissionReportStateInProgress AdmissionReportState = "IN_PROGRESS"
+	AdmissionReportStateCompleted  AdmissionReportState = "COMPLETED"
+)
+
+var AllAdmissionReportState = []AdmissionReportState{
+	AdmissionReportStateQueued,
+	AdmissionReportStateInProgress,
+	AdmissionReportStateCompleted,
+}
+
+func (e AdmissionReportState) IsValid() bool {
+	switch e {
+	case AdmissionReportStateQueued, AdmissionReportStateInProgress, AdmissionReportStateCompleted:
+		return true
+	}
+	return false
+}
+
+func (e AdmissionReportState) String() string {
+	return string(e)
+}
+
+func (e *AdmissionReportState) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = AdmissionReportState(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid AdmissionReportState", str)
+	}
+	return nil
+}
+
+func (e AdmissionReportState) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *AdmissionReportState) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e AdmissionReportState) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type AdmissionReportTargetOrigin string
+
+const (
+	AdmissionReportTargetOriginCommittedTransition AdmissionReportTargetOrigin = "COMMITTED_TRANSITION"
+	AdmissionReportTargetOriginReconciliation      AdmissionReportTargetOrigin = "RECONCILIATION"
+)
+
+var AllAdmissionReportTargetOrigin = []AdmissionReportTargetOrigin{
+	AdmissionReportTargetOriginCommittedTransition,
+	AdmissionReportTargetOriginReconciliation,
+}
+
+func (e AdmissionReportTargetOrigin) IsValid() bool {
+	switch e {
+	case AdmissionReportTargetOriginCommittedTransition, AdmissionReportTargetOriginReconciliation:
+		return true
+	}
+	return false
+}
+
+func (e AdmissionReportTargetOrigin) String() string {
+	return string(e)
+}
+
+func (e *AdmissionReportTargetOrigin) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = AdmissionReportTargetOrigin(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid AdmissionReportTargetOrigin", str)
+	}
+	return nil
+}
+
+func (e AdmissionReportTargetOrigin) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *AdmissionReportTargetOrigin) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e AdmissionReportTargetOrigin) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer
 	e.MarshalGQL(&buf)
 	return buf.Bytes(), nil

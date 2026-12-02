@@ -176,3 +176,8 @@ func TestContractScylla(t *testing.T) {
 func TestPaginationScylla(t *testing.T) {
 	RunPaginationSuite(t, newScyllaDatastore(t))
 }
+
+func TestAdmissionReportScylla(t *testing.T) {
+	a, b := newScyllaDatastores(t)
+	RunAdmissionReportContract(t, a, b)
+}
