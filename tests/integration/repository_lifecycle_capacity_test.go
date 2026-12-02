@@ -686,6 +686,32 @@ func repositoryCapacityToken(t *testing.T) string {
 
 func ensureRepositoryCapacityNamespace(t *testing.T, cfg repositoryCapacityConfig) {
 	t.Helper()
+	ensureRepositoryCapacityNamespaceCreated(t, cfg)
+	waitRepositoryCapacitySystemRepository(t, cfg)
+}
+
+// waitRepositoryCapacitySystemRepository waits for the namespace's system
+// repository, which is created asynchronously after the Namespace; creating a
+// Repository earlier fails with a transient "system repository is unavailable".
+func waitRepositoryCapacitySystemRepository(t *testing.T, cfg repositoryCapacityConfig) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		response := gqlQueryWithURL(t, cfg.apiA, cfg.token,
+			`query($ns: String!) { repository(by: {namespacePath: {namespace: $ns, name: "gitstore-system"}}) { metadata { name } } }`,
+			map[string]any{"ns": cfg.namespace})
+		if len(response.Errors) == 0 && strings.Contains(string(response.Data), `"name":"gitstore-system"`) {
+			return
+		}
+		if time.Now().After(deadline) {
+			require.Fail(t, "namespace system repository did not become available within two minutes")
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func ensureRepositoryCapacityNamespaceCreated(t *testing.T, cfg repositoryCapacityConfig) {
+	t.Helper()
 	response := gqlQueryWithURL(t, cfg.apiA, cfg.token, `query($name: String!) { namespace(by: {name: $name}) { metadata { name } } }`, map[string]any{"name": cfg.namespace})
 	if len(response.Errors) == 0 && strings.Contains(string(response.Data), `"name":"`+cfg.namespace+`"`) {
 		return
