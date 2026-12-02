@@ -6,11 +6,13 @@ package security
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/vektah/gqlparser/v2/ast"
 	"github.com/vektah/gqlparser/v2/gqlerror"
 )
 
@@ -44,20 +46,45 @@ func (a *Authorize) authorizeAdmissionReports(ctx context.Context, fc *graphql.F
 		return ctx, nil
 	}
 	ids, _ := directStringsArg(fc.Args, "ids")
-	if fc.Field.Name != "nodes" {
+	namespace, name, byName := "", "", false
+	if isAdmissionReportQueryField(fc) {
+		id, hasID := nestedStringPath(fc.Args, "by", "id")
+		var hasNamespace, hasName bool
+		namespace, hasNamespace = nestedStringPath(fc.Args, "by", "namespacePath", "namespace")
+		name, hasName = nestedStringPath(fc.Args, "by", "namespacePath", "name")
+		valid := (hasID && id != "" && !hasNamespace && !hasName) || (!hasID && hasNamespace && hasName && strings.TrimSpace(namespace) != "" && strings.TrimSpace(name) != "" && len(namespace) <= 253 && len(name) <= 253)
+		if argument := fc.Field.Arguments.ForName("by"); argument != nil && argument.Value.Kind == ast.Variable && graphql.HasOperationContext(ctx) {
+			value, err := argument.Value.Value(graphql.GetOperationContext(ctx).Variables)
+			fields, ok := value.(map[string]any)
+			valid = valid && err == nil && ok && len(fields) == 1
+		}
+		if !valid {
+			return ctx, admission.NewError(admission.CodeBadUserInput, "INVALID_SELECTOR", "AdmissionReportBy: exactly one selector required").ToGQLError()
+		}
+		byName = !hasID
+		ids = []string{id}
+	} else if fc.Field.Name == "node" {
 		id, _ := directStringArg(fc.Args, "id")
 		ids = []string{id}
 	}
 	reads := &authorizedAdmissionReports{field: fc, reports: map[string]*datastore.AdmissionReport{}}
 	for _, id := range ids {
 		kind, uid, err := decodeGlobalID(id)
+		if byName {
+			kind, err = "AdmissionReport", nil
+			var canonical bool
+			uid, canonical = datastore.AdmissionReportUIDFromName(name)
+			if !canonical {
+				uid = ""
+			}
+		}
 		if fc.Field.Name == "admissionReport" && (err != nil || kind != "AdmissionReport") {
 			return ctx, admission.NewError(admission.CodeBadUserInput, "INVALID_GLOBAL_ID", "expected AdmissionReport ID").ToGQLError()
 		}
 		if err != nil || kind != "AdmissionReport" {
 			continue
 		}
-		if err := datastore.ValidateAdmissionReportUID(uid); err != nil {
+		if err := datastore.ValidateAdmissionReportUID(uid); err != nil && !byName {
 			return ctx, admission.NewError(admission.CodeBadUserInput, "INVALID_GLOBAL_ID", "expected AdmissionReport UUID").ToGQLError()
 		}
 		if _, ok := reads.reports[uid]; ok {
@@ -70,13 +97,23 @@ func (a *Authorize) authorizeAdmissionReports(ctx context.Context, fc *graphql.F
 		if !ok || capable.AdmissionReportStore() == nil {
 			return ctx, reportReadUnavailable()
 		}
-		r, err := capable.AdmissionReportStore().GetAdmissionReport(ctx, uid)
-		if errors.Is(err, datastore.ErrNotFound) {
+		var r *datastore.AdmissionReport
+		if uid != "" {
+			r, err = capable.AdmissionReportStore().GetAdmissionReport(ctx, uid)
+			if errors.Is(err, datastore.ErrNotFound) {
+				r = nil
+			} else if err != nil || r == nil || r.UID != uid {
+				return ctx, reportReadUnavailable()
+			}
+		}
+		if byName && r != nil && (r.Namespace != namespace || r.Name != name) {
 			r = nil
-		} else if err != nil || r == nil || r.UID != uid {
-			return ctx, reportReadUnavailable()
 		}
 		resource := auth.ResourceContext{Kind: "admissionReport", Attrs: map[string]any{}}
+		if byName {
+			resource.Name = name
+			resource.Attrs["namespace"] = namespace
+		}
 		if r != nil {
 			resource.Name = r.Name
 			resource.OwnerSub = "system:serviceaccount:" + r.OwnerName

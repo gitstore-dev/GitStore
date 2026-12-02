@@ -5,6 +5,7 @@ package resolver
 
 import (
 	"context"
+	"strings"
 
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
@@ -18,6 +19,39 @@ func invalidAdmissionReportID() error {
 }
 
 func (r *queryResolver) readAdmissionReport(ctx context.Context, uid string) (*model.AdmissionReport, error) {
+	source, err := r.admissionReportSource(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	return admissionReportToGraphQL(source), nil
+}
+
+func (r *queryResolver) readAdmissionReportBy(ctx context.Context, by model.AdmissionReportBy) (*model.AdmissionReport, error) {
+	if (by.ID == nil) == (by.NamespacePath == nil) || (by.NamespacePath != nil && (strings.TrimSpace(by.NamespacePath.Namespace) == "" || strings.TrimSpace(by.NamespacePath.Name) == "" || len(by.NamespacePath.Namespace) > 253 || len(by.NamespacePath.Name) > 253)) {
+		return nil, admission.NewError(admission.CodeBadUserInput, "INVALID_SELECTOR", "AdmissionReportBy: exactly one selector required").ToGQLError()
+	}
+	if by.ID != nil {
+		kind, uid, err := DecodeNodeID(*by.ID)
+		if err != nil || kind != nodeKindAdmissionReport || datastore.ValidateAdmissionReportUID(uid) != nil {
+			return nil, invalidAdmissionReportID()
+		}
+		return r.readAdmissionReport(ctx, uid)
+	}
+	uid, canonical := datastore.AdmissionReportUIDFromName(by.NamespacePath.Name)
+	if !canonical {
+		uid = ""
+	}
+	source, err := r.admissionReportSource(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	if source.Namespace != by.NamespacePath.Namespace || source.Name != by.NamespacePath.Name {
+		return nil, admission.ResourceNotFound("AdmissionReport", "resource not found")
+	}
+	return admissionReportToGraphQL(source), nil
+}
+
+func (r *queryResolver) admissionReportSource(ctx context.Context, uid string) (*datastore.AdmissionReport, error) {
 	source, ok := security.AuthorizedAdmissionReport(ctx, uid)
 	if !ok {
 		return nil, &gqlerror.Error{Message: "report read requires authorization", Extensions: map[string]any{"code": "FORBIDDEN"}}
@@ -28,7 +62,7 @@ func (r *queryResolver) readAdmissionReport(ctx context.Context, uid string) (*m
 	if err := datastore.ValidateAdmissionReport(source); err != nil {
 		return nil, err
 	}
-	return admissionReportToGraphQL(source), nil
+	return source, nil
 }
 
 func reportOptional(s string) *string {

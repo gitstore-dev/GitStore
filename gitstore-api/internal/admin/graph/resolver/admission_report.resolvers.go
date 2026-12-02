@@ -12,10 +12,6 @@ import (
 )
 
 // AdmissionReport is the resolver for the admissionReport field.
-func (r *queryResolver) AdmissionReport(ctx context.Context, id string) (*model.AdmissionReport, error) {
-	kind, uid, err := DecodeNodeID(id)
-	if err != nil || kind != nodeKindAdmissionReport {
-		return nil, invalidAdmissionReportID()
-	}
-	return r.readAdmissionReport(ctx, uid)
+func (r *queryResolver) AdmissionReport(ctx context.Context, by model.AdmissionReportBy) (*model.AdmissionReport, error) {
+	return r.readAdmissionReportBy(ctx, by)
 }

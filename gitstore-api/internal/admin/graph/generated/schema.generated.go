@@ -86,7 +86,7 @@ type MutationResolver interface {
 type QueryResolver interface {
 	Node(ctx context.Context, id string) (model.Node, error)
 	Nodes(ctx context.Context, ids []string) ([]model.Node, error)
-	AdmissionReport(ctx context.Context, id string) (*model.AdmissionReport, error)
+	AdmissionReport(ctx context.Context, by model.AdmissionReportBy) (*model.AdmissionReport, error)
 	Category(ctx context.Context, by model.CategoryBy) (*model.Category, error)
 	Categories(ctx context.Context, namespace string, filter *model.CategoryFilterInput, first *int32, after *string, last *int32, before *string) (*model.CategoryConnection, error)
 	Collection(ctx context.Context, by model.CollectionBy) (*model.Collection, error)
@@ -1049,14 +1049,14 @@ func (ec *executionContext) field_Query_actors_args(ctx context.Context, rawArgs
 func (ec *executionContext) field_Query_admissionReport_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "id",
-		func(ctx context.Context, v any) (string, error) {
-			return ec.unmarshalNID2string(ctx, v)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "by",
+		func(ctx context.Context, v any) (model.AdmissionReportBy, error) {
+			return ec.unmarshalNAdmissionReportBy2githubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐAdmissionReportBy(ctx, v)
 		})
 	if err != nil {
 		return nil, err
 	}
-	args["id"] = arg0
+	args["by"] = arg0
 	return args, nil
 }
 
@@ -5604,7 +5604,7 @@ func (ec *executionContext) _Query_admissionReport(ctx context.Context, field gr
 		},
 		func(ctx context.Context) (any, error) {
 			fc := graphql.GetFieldContext(ctx)
-			return ec.Resolvers.Query().AdmissionReport(ctx, fc.Args["id"].(string))
+			return ec.Resolvers.Query().AdmissionReport(ctx, fc.Args["by"].(model.AdmissionReportBy))
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v *model.AdmissionReport) graphql.Marshaler {

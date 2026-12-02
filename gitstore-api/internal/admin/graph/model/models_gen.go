@@ -109,6 +109,14 @@ func (AdmissionReport) IsNode() {}
 // Opaque identifier encoding a resource kind and stable resource UID.
 func (this AdmissionReport) GetID() string { return this.ID }
 
+// Selector for one AdmissionReport. Exactly one field must be set.
+type AdmissionReportBy struct {
+	// Look up by globally unique Relay ID.
+	ID *string `json:"id,omitempty"`
+	// Look up by namespace identifier and metadata.name.
+	NamespacePath *AdmissionReportNamespacePath `json:"namespacePath,omitempty"`
+}
+
 type AdmissionReportCounts struct {
 	Planned    int64 `json:"planned"`
 	Accepted   int64 `json:"accepted"`
@@ -117,6 +125,11 @@ type AdmissionReportCounts struct {
 	Failed     int64 `json:"failed"`
 	Skipped    int64 `json:"skipped"`
 	Unresolved int64 `json:"unresolved"`
+}
+
+type AdmissionReportNamespacePath struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
 }
 
 type AdmissionReportProducer struct {

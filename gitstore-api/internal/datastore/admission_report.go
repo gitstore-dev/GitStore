@@ -136,6 +136,13 @@ func ValidateAdmissionReportUID(uid string) error {
 	}
 	return nil
 }
+
+// AdmissionReportUIDFromName resolves the canonical generated name without a
+// secondary index. Callers must still match namespace and name on the authority.
+func AdmissionReportUIDFromName(name string) (string, bool) {
+	uid, ok := strings.CutPrefix(name, "admission-")
+	return uid, ok && ValidateAdmissionReportUID(uid) == nil
+}
 func reportText(value string, max int) bool {
 	return strings.TrimSpace(value) != "" && len(value) <= max && utf8.ValidString(value) && !strings.ContainsAny(value, "\x00\r\n")
 }

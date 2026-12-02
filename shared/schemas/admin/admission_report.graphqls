@@ -65,11 +65,24 @@ type AdmissionReportCounts {
   unresolved: Long!
 }
 
+"""Selector for one AdmissionReport. Exactly one field must be set."""
+input AdmissionReportBy @oneOf {
+  """Look up by globally unique Relay ID."""
+  id: ID
+  """Look up by namespace identifier and metadata.name."""
+  namespacePath: AdmissionReportNamespacePath
+}
+
+input AdmissionReportNamespacePath {
+  namespace: String!
+  name: String!
+}
+
 extend type Query {
   """
-  Read a retained attempt by opaque Node ID. Requires admissionReport.read and
+  Read a retained attempt by ID or namespace/name. Requires admissionReport.read and
   current source repository read access. Expired or deleted-scope reports are
   unavailable. This initial API has no list, watch or diagnostic snapshot query.
   """
-  admissionReport(id: ID!): AdmissionReport
+  admissionReport(by: AdmissionReportBy!): AdmissionReport
 }

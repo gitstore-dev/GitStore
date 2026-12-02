@@ -841,7 +841,7 @@ type ComplexityRoot struct {
 		AccessReview                  func(childComplexity int, review model.AccessReviewInput) int
 		Actor                         func(childComplexity int, by model.ActorBy) int
 		Actors                        func(childComplexity int, first *int32, after *string, last *int32, before *string) int
-		AdmissionReport               func(childComplexity int, id string) int
+		AdmissionReport               func(childComplexity int, by model.AdmissionReportBy) int
 		Categories                    func(childComplexity int, namespace string, filter *model.CategoryFilterInput, first *int32, after *string, last *int32, before *string) int
 		Category                      func(childComplexity int, by model.CategoryBy) int
 		ClusterRole                   func(childComplexity int, by model.ClusterRoleBy) int
@@ -4893,7 +4893,7 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			return 0, false
 		}
 
-		return e.ComplexityRoot.Query.AdmissionReport(childComplexity, args["id"].(string)), true
+		return e.ComplexityRoot.Query.AdmissionReport(childComplexity, args["by"].(model.AdmissionReportBy)), true
 
 	case "Query.categories":
 		if e.ComplexityRoot.Query.Categories == nil {
@@ -7575,6 +7575,8 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 	inputUnmarshalMap := graphql.BuildUnmarshalerMap(
 		ec.unmarshalInputAccessReviewInput,
 		ec.unmarshalInputActorBy,
+		ec.unmarshalInputAdmissionReportBy,
+		ec.unmarshalInputAdmissionReportNamespacePath,
 		ec.unmarshalInputAssignUserGroupInput,
 		ec.unmarshalInputBindTranslationTargetInput,
 		ec.unmarshalInputCatalogObjectReferenceInput,
@@ -7851,13 +7853,26 @@ type AdmissionReportCounts {
   unresolved: Long!
 }
 
+"""Selector for one AdmissionReport. Exactly one field must be set."""
+input AdmissionReportBy @oneOf {
+  """Look up by globally unique Relay ID."""
+  id: ID
+  """Look up by namespace identifier and metadata.name."""
+  namespacePath: AdmissionReportNamespacePath
+}
+
+input AdmissionReportNamespacePath {
+  namespace: String!
+  name: String!
+}
+
 extend type Query {
   """
-  Read a retained attempt by opaque Node ID. Requires admissionReport.read and
+  Read a retained attempt by ID or namespace/name. Requires admissionReport.read and
   current source repository read access. Expired or deleted-scope reports are
   unavailable. This initial API has no list, watch or diagnostic snapshot query.
   """
-  admissionReport(id: ID!): AdmissionReport
+  admissionReport(by: AdmissionReportBy!): AdmissionReport
 }
 `, BuiltIn: false},
 	{Name: "../../../../../shared/schemas/admin/auth.graphqls", Input: `# Authentication Types and Mutations

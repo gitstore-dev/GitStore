@@ -373,7 +373,7 @@ sequenceDiagram
 
 ## 4. `AdmissionReport`
 
-The implemented [report foundation](../development/admission-reports.md) uses
+The implemented [report foundation](../api-reference.md#admissionreport) uses
 `admission.gitstore.dev/v1beta1` for datastore-only attempt storage and authorized
 Admin point reads. It does not activate producers, recoverable execution or this
 document's hook platform. The broader example and operational surfaces below
