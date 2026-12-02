@@ -336,6 +336,15 @@ func (s *scyllaDatastore) CompleteProductDeletion(ctx context.Context, uid, expe
 	if product.DeletionTimestamp == nil {
 		return fmt.Errorf("%w: product is not terminating", datastore.ErrInvalidArgument)
 	}
+	// Final removal always rechecks blocking dependents against the durable
+	// reverse index, regardless of what the caller verified earlier.
+	blocked, err := s.HasBlockingOwnerDependents(ctx, datastore.OwnerReferenceScope{Namespace: product.Namespace, RepositoryID: product.RepositoryID}, product.UID)
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return fmt.Errorf("%w: product has blocking dependents", datastore.ErrConflict)
+	}
 	return s.DeleteProductWithResourceVersion(ctx, uid, expectedResourceVersion)
 }
 

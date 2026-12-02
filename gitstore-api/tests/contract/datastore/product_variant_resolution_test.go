@@ -263,6 +263,58 @@ func RunProductVariantParentResolutionContract(t *testing.T, ds datastore.Datast
 		assert.Equal(t, terminating.Finalizers, stored.Finalizers, "another component's finalizer is never removed")
 	})
 
+	t.Run("a terminating Product never gains or keeps a current variant", func(t *testing.T) {
+		f := newResolutionFixture(t, ds, 2)
+		lifecycle := ds.(datastore.ProductVariantLifecycleStore)
+		products, ok := ds.(datastore.ProductLifecycleStore)
+		require.True(t, ok)
+		bound, unbound := f.variants[0], f.variants[1]
+		resolved, err := lifecycle.UpdateProductVariantStatus(t.Context(), bound.Namespace, bound.Name, bound.UID, f.patch(bound, true))
+		require.NoError(t, err)
+
+		parent, err := ds.GetProduct(t.Context(), f.parent.UID)
+		require.NoError(t, err)
+		terminatingParent, err := products.MarkProductTerminating(t.Context(), parent.UID, parent.ResourceVersion,
+			"gitstore.dev/foreground-deletion", time.Now())
+		require.NoError(t, err)
+
+		// The parent cannot be removed while the bound variant blocks it.
+		require.ErrorIs(t, products.CompleteProductDeletion(t.Context(), parent.UID, terminatingParent.ResourceVersion), datastore.ErrConflict,
+			"a live blocking variant keeps the Product")
+
+		// A variant that was not yet bound cannot attach to the terminating Product.
+		observation := f.patch(unbound, true)
+		observation.Parent.ResourceVersion = terminatingParent.ResourceVersion
+		_, err = lifecycle.UpdateProductVariantStatus(t.Context(), unbound.Namespace, unbound.Name, unbound.UID, observation)
+		require.Error(t, err, "a terminating parent is never a new relationship")
+		current, err := ds.GetProductVariant(t.Context(), unbound.UID)
+		require.NoError(t, err)
+		bindingUID, err := datastore.ProductVariantBoundProductUID(current.OwnerReferences)
+		require.NoError(t, err)
+		assert.Empty(t, bindingUID, "a refused observation creates no owner")
+
+		// The bound variant reads as terminating, never as current.
+		reader := ds.(datastore.ProductVariantParentReadStore)
+		stored, err := ds.GetProductVariant(t.Context(), resolved.UID)
+		require.NoError(t, err)
+		result, err := reader.ReadProductVariantParentStatus(t.Context(), datastore.ProductVariantParentReadRequest{
+			Identity:        datastore.ProductVariantIdentity{Namespace: stored.Namespace, Name: stored.Name, UID: stored.UID},
+			ResourceVersion: stored.ResourceVersion, Generation: stored.Generation,
+			SpecDigest: sha256.Sum256(stored.Spec), StatusDigest: sha256.Sum256(stored.Status),
+			ParentName: f.parent.Name, ParentUID: f.parent.UID,
+		})
+		require.NoError(t, err)
+		assert.False(t, result.Current, "a terminating parent is not current evidence")
+		assert.True(t, result.Terminating)
+
+		// Once the blocking variant is gone the Product can be removed.
+		terminating, err := lifecycle.MarkProductVariantTerminating(t.Context(), stored.UID, stored.ResourceVersion,
+			datastore.ProductVariantForegroundDeletionFinalizer, time.Now())
+		require.NoError(t, err)
+		require.NoError(t, lifecycle.CompleteProductVariantDeletion(t.Context(), stored.UID, terminating.ResourceVersion))
+		require.NoError(t, products.CompleteProductDeletion(t.Context(), parent.UID, terminatingParent.ResourceVersion))
+	})
+
 }
 
 func withVersion(variant *datastore.ProductVariant, version string) *datastore.ProductVariant {
