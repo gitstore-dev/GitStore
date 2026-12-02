@@ -1,0 +1,75 @@
+"""
+A retained observation of one admission attempt. Completion describes admission,
+not Git ref acceptance or controller readiness. Reports are datastore-only and
+cannot be authored through Git. Producers are not activated by this read API.
+"""
+type AdmissionReport implements Node {
+  id: ID!
+  apiVersion: String!
+  kind: String!
+  metadata: ObjectMeta!
+  spec: AdmissionReportSpec!
+  status: AdmissionReportStatus!
+  body: String
+}
+
+type AdmissionReportSpec {
+  repositoryRef: CatalogObjectReference!
+  executionId: ID!
+  batchId: ID!
+  attempt: Int!
+  previousAttemptRef: CatalogObjectReference
+  phase: AdmissionReportPhase!
+  producer: AdmissionReportProducer!
+  target: AdmissionReportTarget!
+}
+enum AdmissionReportPhase { POST_RECEIVE }
+enum AdmissionReportTargetOrigin { COMMITTED_TRANSITION RECONCILIATION }
+type AdmissionReportProducer { name: String!, version: String! }
+type AdmissionReportTarget {
+  origin: AdmissionReportTargetOrigin!
+  ref: String!
+  commit: String
+  previousCommit: String
+  sourceCursor: String
+  inputDigest: String!
+  scopeDigest: String!
+}
+
+type AdmissionReportStatus {
+  observedGeneration: Int
+  lastAppliedRevision: String
+  conditions: [Condition!]!
+  resolved: ResolvedAdmissionReport!
+}
+enum AdmissionReportState { QUEUED IN_PROGRESS COMPLETED }
+enum AdmissionReportConclusion { SUCCESS FAILURE NEUTRAL SKIPPED TIMED_OUT }
+type ResolvedAdmissionReport {
+  state: AdmissionReportState!
+  conclusion: AdmissionReportConclusion
+  acceptedAt: DateTime!
+  startedAt: DateTime
+  completedAt: DateTime
+  observedAt: DateTime!
+  expiresAt: DateTime
+  summary: String!
+  counts: AdmissionReportCounts!
+}
+type AdmissionReportCounts {
+  planned: Long!
+  accepted: Long!
+  noOp: Long!
+  denied: Long!
+  failed: Long!
+  skipped: Long!
+  unresolved: Long!
+}
+
+extend type Query {
+  """
+  Read a retained attempt by opaque Node ID. Requires admissionReport.read and
+  current source repository read access. Expired or deleted-scope reports are
+  unavailable. This initial API has no list, watch or diagnostic snapshot query.
+  """
+  admissionReport(id: ID!): AdmissionReport
+}

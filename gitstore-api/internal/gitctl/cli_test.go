@@ -141,6 +141,7 @@ func TestCommittedAuthorizationCatalogParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	additions := map[string]bool{
+		"admissionReport.read": true,
 		"user.create": true, "user.read": true, "user.list": true,
 		"user.update": true, "user.delete": true, "user.group.update": true,
 		"role.escalate": true, "clusterRole.escalate": true,

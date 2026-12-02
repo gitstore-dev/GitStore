@@ -37,6 +37,8 @@ proposed designs and historical plans are not supported-feature references.
 ## Contributors and design provenance
 
 - [Developer guide](developer-guide.md)
+- [Admission report foundation](development/admission-reports.md): datastore
+  contracts, authorized reads and current activation boundaries
 - [Translation implementation boundaries](development/translation-contract.md):
   descriptors, binding, snapshots and disabled-runtime safety limits
 - [Make command reference](development/make-reference.md)
