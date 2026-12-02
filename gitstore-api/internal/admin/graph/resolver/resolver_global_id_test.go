@@ -133,7 +133,8 @@ func requireReadNotFoundEnvelope(t *testing.T, err error, kind string) {
 	var diagnostics []map[string]any
 	require.NoError(t, json.Unmarshal(encoded, &diagnostics))
 	reasons := map[string]string{
-		nodeKindProduct: "PRODUCT_NOT_FOUND", nodeKindNamespace: "NAMESPACE_NOT_FOUND",
+		nodeKindAdmissionReport: "ADMISSIONREPORT_NOT_FOUND",
+		nodeKindProduct:         "PRODUCT_NOT_FOUND", nodeKindNamespace: "NAMESPACE_NOT_FOUND",
 		nodeKindCategory: "CATEGORY_NOT_FOUND", nodeKindRepository: "REPOSITORY_NOT_FOUND",
 		nodeKindCollection: "COLLECTION_NOT_FOUND", nodeKindProductVariant: "PRODUCT_VARIANT_NOT_FOUND", nodeKindFile: "FILE_NOT_FOUND",
 		nodeKindStaff: "STAFF_NOT_FOUND", nodeKindCustomer: "CUSTOMER_NOT_FOUND", nodeKindServiceAccount: "SERVICEACCOUNT_NOT_FOUND",
@@ -852,6 +853,19 @@ func TestNodeReadsDistinguishAbsenceFromInfrastructureFailure(t *testing.T) {
 				id := mustEncodeNodeID(kind, globalIDTestProductUID)
 				node, err := query.Node(t.Context(), id)
 				require.Nil(t, node)
+				if kind == nodeKindAdmissionReport {
+					// Report reads require a field-scoped authorization snapshot;
+					// direct resolver calls must never fall back to another lookup.
+					var denied *gqlerror.Error
+					require.ErrorAs(t, err, &denied)
+					require.Equal(t, "FORBIDDEN", denied.Extensions["code"])
+					ctx := graphql.WithResponseContext(t.Context(), graphql.DefaultErrorPresenter, graphql.DefaultRecover)
+					nodes, listErr := query.Nodes(ctx, []string{id, id})
+					require.Nil(t, nodes)
+					require.ErrorAs(t, listErr, &denied)
+					require.Equal(t, "FORBIDDEN", denied.Extensions["code"])
+					return
+				}
 				if kind == nodeKindTranslation {
 					var gated *gqlerror.Error
 					require.ErrorAs(t, err, &gated)

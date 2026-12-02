@@ -4141,7 +4141,7 @@ func TestProductVariantStorageMigrationRetainsAuthorityAndHistory(t *testing.T) 
 	})
 	session := newRawSessionForKeyspace(t, keyspace)
 	require.NoError(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop(),
-		migrationSetThrough(t, "015_translation.cql")))
+		migrationSetThrough(t, "016_admission_report.cql")))
 	history := func() map[string]map[string]any {
 		rows, err := session.Query("SELECT name,checksum,done,writetime(done) FROM gocqlx_migrate").Iter().SliceMap()
 		require.NoError(t, err)
@@ -4166,10 +4166,8 @@ func TestProductVariantStorageMigrationRetainsAuthorityAndHistory(t *testing.T) 
 	for name, entry := range before {
 		require.Equal(t, entry, after[name], "retained migration history must not change")
 	}
-	require.Contains(t, after, "016_product_variant_lifecycle.cql")
-	require.Contains(t, after, "017_namespace_catalog_ownership.cql")
-	require.Contains(t, after, "018_product_variant_write_fence.cql")
-	require.Len(t, after, len(before)+3, "lifecycle, ownership and write-fence DDL append without rewriting applied history")
+	require.Contains(t, after, "017_product_variant_lifecycle.cql")
+	require.Len(t, after, len(before)+1, "lifecycle, ownership and write-fence DDL append as one migration without rewriting applied history")
 	var retainedNamespaceUID *gocql.UUID
 	var retainedName, retainedOperation, retainedFence *string
 	require.NoError(t, session.Query(`SELECT namespace_uid,initial_name,initial_operation_id,initial_write_fence

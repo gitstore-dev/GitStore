@@ -435,7 +435,7 @@ func TestServiceAccountCDCUpgradePreservesDataAndMigrationHistory(t *testing.T) 
 
 	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
 	after := readHistory()
-	require.Len(t, after, 18)
+	require.Len(t, after, 17)
 	for name, entry := range before {
 		require.Equal(t, entry, after[name], "upgrade must preserve the applied ledger for %s", name)
 	}
@@ -611,7 +611,7 @@ func TestRBACMigrationRetainsLegacyAuditPayloadAndLedger(t *testing.T) {
 		tier, "", int64(1), 1, 0, int64(len(payload)), []byte(`{}`)).Exec())
 	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
 	after := readLedger()
-	require.Len(t, after, 18)
+	require.Len(t, after, 17)
 	for name, entry := range before {
 		require.Equal(t, entry, after[name], "applied migration ledger must remain untouched")
 	}
@@ -660,7 +660,7 @@ func TestNamespaceCatalogOwnershipUpgradePreservesLegacyFencesAndLedger(t *testi
 		assert.NoError(t, root.Query("DROP KEYSPACE "+keyspace).WithContext(ctx).SetRequestTimeout(30*time.Second).Exec())
 	})
 	session := newRawSessionForKeyspace(t, keyspace)
-	baseline := migrationSetThrough(t, "016_product_variant_lifecycle.cql")
+	baseline := migrationSetThrough(t, "016_admission_report.cql")
 	require.NoError(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop(), baseline))
 	type ledgerEntry struct {
 		checksum string
@@ -685,17 +685,9 @@ func TestNamespaceCatalogOwnershipUpgradePreservesLegacyFencesAndLedger(t *testi
 		uid, int64(41), int64(1)).Exec())
 	require.ErrorContains(t, scylla.ValidateSchema(t.Context(), session), "incompatible schema")
 	require.Equal(t, before, readHistory())
-	const migration = "017_namespace_catalog_ownership.cql"
-	content, err := fs.ReadFile(migrations.Files, migration)
-	require.NoError(t, err)
-	require.NoError(t, session.Query("INSERT INTO gocqlx_migrate (name,checksum,done,start_time) VALUES (?,?,?,?)",
-		migration, fmt.Sprintf("%x", md5.Sum(content)), 1, time.Now().UTC()).Exec())
-	partial := readHistory()
-	require.NoError(t, session.Query("ALTER TABLE namespace_catalog_fences_by_uid ADD owner_operation text").Exec())
-	require.Equal(t, partial, readHistory(), "unrecorded additive DDL cannot rewrite earlier ledger entries")
 	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
 	after := readHistory()
-	require.Len(t, after, 18)
+	require.Len(t, after, 17)
 	for name, entry := range before {
 		require.Equal(t, entry, after[name], "adding ownership cannot rewrite the retained migration %s", name)
 	}

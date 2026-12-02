@@ -2086,9 +2086,9 @@ ownership and public native orchestration remain unfinished. No table, public
 API or retained-intent format is changed by this source-revocation primitive.
 
 The private native Namespace preparation capability now persists that permission
-in the existing `namespace_catalog_fences_by_uid` row. Incremental migration
-`017_namespace_catalog_ownership.cql` adds nullable `owner_operation` without
-rewriting applied `016` or earlier history. Existing epoch/pending values and
+in the existing `namespace_catalog_fences_by_uid` row. The unreleased
+`017_product_variant_lifecycle.cql` migration also adds nullable
+`owner_operation` without rewriting applied `016` or earlier history. Existing epoch/pending values and
 all prior ledger checksums/progress/write timestamps survive forward upgrade;
 null legacy ownership is not synthesized. Exact unfinished ledger progress and
 column/type proof recover an interrupted ADD, including ledger completion when

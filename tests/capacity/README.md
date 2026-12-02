@@ -1153,6 +1153,56 @@ Record the chosen evidence run IDs beside the config change. Never promote a
 diagnostic run, a debug build, or a fault run without successful rollback into
 a default.
 
+## Translation native correctness fixtures
+
+These opt-in fixtures exercise an explicitly owned deployment; they do not enable
+Translation or certify production capacity. Keep production disabled until the
+[activation and recovery requirements](../../docs/runbooks/translations.md) pass.
+Development-only providers have no distributed-replica qualification requirement.
+
+The common fixture requires `TRANSLATION_TEST_RUN=1`,
+`TRANSLATION_TEST_OWNED_DEPLOYMENT=1`, distinct Admin base URLs in
+`TRANSLATION_TEST_API_A`/`TRANSLATION_TEST_API_B`, distinct Smart HTTP base URLs in
+`TRANSLATION_TEST_GIT_URL_A`/`TRANSLATION_TEST_GIT_URL_B`, an owned `translation-`
+namespace in `TRANSLATION_TEST_NAMESPACE`, and private credential files in
+`TRANSLATION_TEST_TOKEN_FILE` and `TRANSLATION_TEST_CONTROLLER_TOKEN_FILE`.
+Prepare the namespace, Ready system repository and target coverage first.
+Run from the repository root, selecting one fixture and its opt-in flags:
+
+```sh
+GOWORK=off go -C tests/integration test -count=1 -run '^TestTranslationNativeGitIngestion$' .
+```
+
+| Fixture | Additional selection and prerequisites |
+| --- | --- |
+| `TestTranslationNativeGitIngestion` | Common fixture; retains accepted data. |
+| `TestTranslationNativeQuickstartLifecycle` | `TRANSLATION_TEST_QUICKSTART_LIFECYCLE=1`; separate fresh namespace with an empty system repository. |
+| `TestTranslationNativeReplicaStatusAndBinding` | Retained accepted namespace and independently issued `TRANSLATION_TEST_CONTROLLER_TOKEN_FILE_B`. |
+| `TestTranslationNativeDuplicateAndOutOfOrderCallbacks` | `TRANSLATION_TEST_CALLBACK_DRIVER` is the compiled Catalog test binary; supply actual `TRANSLATION_TEST_CATALOG_A`/`TRANSLATION_TEST_CATALOG_B` and private `TRANSLATION_TEST_RPC_SECRET_FILE`. |
+| `TestTranslationNativeCallbackTransportRecovery` | Owned loopback proxy with fresh `TRANSLATION_TEST_CALLBACK_RUN_ID` and `TRANSLATION_TEST_CALLBACK_EVIDENCE_DIR`; see the transport helper below. |
+| `TestTranslationNativeCapableRollback` | A completed owned capable-only rollback, `TRANSLATION_TEST_ROLLOUT_DIR`, `TRANSLATION_TEST_OWNER`, optionally `TRANSLATION_TEST_DOCKER_CONTEXT`; this verifier does not replace processes. |
+| `TestTranslationNativeCapacityDataset` | `TRANSLATION_TEST_CAPACITY_DATASET=1` and ten fresh prepared `TRANSLATION_TEST_CAPACITY_NAMESPACES`; retains the seeded corpus. |
+| `TestTranslationNativeCapacityPushSchedule` | `TRANSLATION_TEST_CAPACITY_DRIVER=1` in a separate fresh prepared namespace. |
+| `TestTranslationNativeCapacityRetainedSource` | `TRANSLATION_TEST_CAPACITY_RETAINED_SOURCE=1`, original namespace names and recorded source UID/revision; never resubmit the retained corpus. |
+
+The [native fixture](../integration/translation_native_test.go),
+[recovery fixtures](../integration/translation_recovery_test.go) and
+[capacity fixtures](../integration/translation_capacity_test.go) define remaining
+per-fixture settings and validate private receipt formats. The rollback verifier
+requires its original fixture, preactivation/rollback proofs and before/after
+authority captures; driver success alone does not establish recovery.
+
+The Catalog package's `TestTranslationNativeCallbackTransportProxy` is a bounded
+signed-request-preserving injector selected with
+`TRANSLATION_TEST_CALLBACK_PROXY=1`. Keep its listen/upstream addresses loopback
+only and preserve matching run IDs and private evidence. Callback loss and reply
+loss are distinct. Restore direct Catalog routing through a non-overlapping
+singleton Git replacement before stopping the proxy; its expiry is not a recovery
+mechanism. Physical restart/chaos options require explicit ownership and retained
+storage. Preserve accepted resources, refs, independent checkpoints and private
+receipts; clean up only fixture-owned keys and processes. See the connected
+read/push profiles below for full workload and attribution requirements.
+
 ## Included profiles
 
 - `namespace/validation` runs two independent CatalogService test-helper

@@ -229,6 +229,7 @@ mutation Logout {
 |--------------------------------------------|-----------------------------------------|
 | `node(id: ID!)`                            | Fetch one Relay node by global ID       |
 | `nodes(ids: [ID!]!)`                       | Fetch multiple Relay nodes by global ID |
+| `admissionReport(by: AdmissionReportBy!)`  | Fetch one retained admission attempt |
 | `actor(by: ActorBy!)`                      | Fetch a Staff, Customer or ServiceAccount |
 | `actors(...)`                             | List the configured identity directory |
 | `serviceAccounts(...)`                    | List authoritative ServiceAccounts independently of UserDir |
@@ -308,6 +309,39 @@ query {
 ```
 
 ## Query Operations
+
+### admissionReport
+
+```graphql
+admissionReport(by: AdmissionReportBy!): AdmissionReport
+```
+
+`AdmissionReportBy` is an `@oneOf` selector: supply `id` or
+`namespacePath: { namespace, name }`, as with other namespaced single-item
+queries. The name is the report's `metadata.name`.
+
+```graphql
+query InspectAdmissionReport($by: AdmissionReportBy!) {
+  admissionReport(by: $by) {
+    id metadata { name namespace resourceVersion }
+    spec { executionId batchId attempt target { ref commit previousCommit } }
+    status { resolved { state conclusion summary expiresAt } }
+  }
+}
+```
+
+Pass `{ "by": { "id": "<opaque-report-id>" } }` or
+`{ "by": { "namespacePath": { "namespace": "demo", "name": "<report-name>" } } }`.
+Reads require both `admissionReport.read` and current `repository.read` access.
+Generic `node` and `nodes` reads enforce the same permissions. Missing, expired
+or replaced namespace/repository lifetimes are unavailable.
+
+Reports are datastore-only `admission.gitstore.dev/v1beta1` observations, with
+terminal retention of 90 days. Completion describes admission, not Git ref
+acceptance or controller readiness; queued/in-progress reports have no conclusion.
+Report producers are not activated yet, so ordinary pushes and mutations do not
+create these reports. There is no public report write, Git-authored manifest,
+list, watch or diagnostic-snapshot query in the current API.
 
 ### node
 
