@@ -11,6 +11,8 @@ type AdmissionReport implements Node {
   spec: AdmissionReportSpec!
   status: AdmissionReportStatus!
   body: String
+  """One complete SARIF 2.1.0 document for a retained terminal snapshot. Requires current report/repository read access; unavailable snapshots fail explicitly."""
+  sarif: JSON
 }
 
 type AdmissionReportSpec {

@@ -22,6 +22,7 @@ func NewExecutableSchema(cfg Config) graphql.ExecutableSchema {
 type Config = graphql.Config[ResolverRoot, DirectiveRoot, ComplexityRoot]
 
 type ResolverRoot interface {
+	AdmissionReport() AdmissionReportResolver
 	Category() CategoryResolver
 	Collection() CollectionResolver
 	Mutation() MutationResolver
@@ -87,6 +88,7 @@ type ComplexityRoot struct {
 		ID         func(childComplexity int) int
 		Kind       func(childComplexity int) int
 		Metadata   func(childComplexity int) int
+		Sarif      func(childComplexity int) int
 		Spec       func(childComplexity int) int
 		Status     func(childComplexity int) int
 	}
@@ -1720,6 +1722,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.AdmissionReport.Metadata(childComplexity), true
+
+	case "AdmissionReport.sarif":
+		if e.ComplexityRoot.AdmissionReport.Sarif == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.Sarif(childComplexity), true
 
 	case "AdmissionReport.spec":
 		if e.ComplexityRoot.AdmissionReport.Spec == nil {
@@ -7977,6 +7986,8 @@ type AdmissionReport implements Node {
   spec: AdmissionReportSpec!
   status: AdmissionReportStatus!
   body: String
+  """One complete SARIF 2.1.0 document for a retained terminal snapshot. Requires current report/repository read access; unavailable snapshots fail explicitly."""
+  sarif: JSON
 }
 
 type AdmissionReportSpec {
@@ -12158,6 +12169,8 @@ func (ec *executionContext) childFields_AdmissionReport(ctx context.Context, fie
 		return ec.fieldContext_AdmissionReport_status(ctx, field)
 	case "body":
 		return ec.fieldContext_AdmissionReport_body(ctx, field)
+	case "sarif":
+		return ec.fieldContext_AdmissionReport_sarif(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type AdmissionReport", field.Name)
 }
