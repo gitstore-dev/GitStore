@@ -284,8 +284,13 @@ func (c *Client) doAttempt(ctx context.Context, doc string, vars map[string]any,
 		}
 		if gr.Errors[0] != nil && gr.Errors[0].Extensions["retryable"] == true {
 			switch gr.Errors[0].Extensions["code"] {
-			case "AUTHORIZATION_UNAVAILABLE", "TRANSLATION_UNAVAILABLE":
+			case "AUTHORIZATION_UNAVAILABLE":
+				// A shared dependency is down: pause every kind.
 				c.recordThrottle()
+				return fmt.Errorf("%w: %w", types.ErrAPIUnavailable, gr.Errors[0])
+			case "TRANSLATION_UNAVAILABLE":
+				// One target is not readable yet. The caller retries that key;
+				// pausing the shared client would stall unrelated kinds.
 				return fmt.Errorf("%w: %w", types.ErrAPIUnavailable, gr.Errors[0])
 			}
 		}
