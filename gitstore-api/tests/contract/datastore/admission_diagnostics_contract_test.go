@@ -40,7 +40,7 @@ func RunAdmissionDiagnosticContract(t *testing.T, db, peer datastore.Datastore) 
 	status.StartedAt = &started
 	var collector datastore.AdmissionDiagnosticCollector
 	for range 33 {
-		require.NoError(t, collector.Add(admission.Diagnostic{Reason: "POLICY_DENIED", Message: "safe finding", Level: admission.LevelFailure, File: "products/example.md", Field: "spec.title"}))
+		require.NoError(t, collector.Add(admission.Diagnostic{Reason: "POLICY_DENIED", Message: "safe finding", Level: admission.LevelFailure, File: "products/example.md", Field: "spec.title", Region: &admission.DiagnosticRegion{StartLine: 3, StartColumn: 2, EndColumn: 5}}))
 	}
 	require.NoError(t, collector.Omit(admission.LevelFailure))
 	input := collector.Result(false)
@@ -75,12 +75,14 @@ func RunAdmissionDiagnosticContract(t *testing.T, db, peer datastore.Datastore) 
 		require.NoError(t, err)
 		require.NoError(t, datastore.ValidateAdmissionDiagnosticPage(page, manifest))
 		page.Findings[0].Message = "mutated"
+		page.Findings[0].Region.StartLine = 99
 		page, err = reader.GetAdmissionDiagnosticPage(t.Context(), r.UID, manifest.Digest, i)
 		require.NoError(t, err)
 		require.Equal(t, "safe finding", page.Findings[0].Message)
+		require.EqualValues(t, 3, page.Findings[0].Region.StartLine)
 	}
 	changed := collector.Result(false)
-	changed.Findings[0].Message = "contradictory result"
+	changed.Findings[0].Region.StartLine = 4
 	_, err = writer.CompleteAdmissionReport(t.Context(), r.UID, "1", status, changed)
 	require.ErrorIs(t, err, datastore.ErrConflict)
 	_, err = reader.GetAdmissionDiagnosticPage(t.Context(), r.UID, strings.Repeat("0", 64), 0)

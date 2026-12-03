@@ -61,6 +61,7 @@ type ComplexityRoot struct {
 		Level   func(childComplexity int) int
 		Message func(childComplexity int) int
 		Reason  func(childComplexity int) int
+		Region  func(childComplexity int) int
 	}
 
 	AdmissionDiagnosticConnection struct {
@@ -71,6 +72,13 @@ type ComplexityRoot struct {
 	AdmissionDiagnosticEdge struct {
 		Cursor func(childComplexity int) int
 		Node   func(childComplexity int) int
+	}
+
+	AdmissionDiagnosticRegion struct {
+		EndColumn   func(childComplexity int) int
+		EndLine     func(childComplexity int) int
+		StartColumn func(childComplexity int) int
+		StartLine   func(childComplexity int) int
 	}
 
 	AdmissionReport struct {
@@ -1615,6 +1623,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.AdmissionDiagnostic.Reason(childComplexity), true
 
+	case "AdmissionDiagnostic.region":
+		if e.ComplexityRoot.AdmissionDiagnostic.Region == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnostic.Region(childComplexity), true
+
 	case "AdmissionDiagnosticConnection.edges":
 		if e.ComplexityRoot.AdmissionDiagnosticConnection.Edges == nil {
 			break
@@ -1642,6 +1657,34 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.AdmissionDiagnosticEdge.Node(childComplexity), true
+
+	case "AdmissionDiagnosticRegion.endColumn":
+		if e.ComplexityRoot.AdmissionDiagnosticRegion.EndColumn == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticRegion.EndColumn(childComplexity), true
+
+	case "AdmissionDiagnosticRegion.endLine":
+		if e.ComplexityRoot.AdmissionDiagnosticRegion.EndLine == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticRegion.EndLine(childComplexity), true
+
+	case "AdmissionDiagnosticRegion.startColumn":
+		if e.ComplexityRoot.AdmissionDiagnosticRegion.StartColumn == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticRegion.StartColumn(childComplexity), true
+
+	case "AdmissionDiagnosticRegion.startLine":
+		if e.ComplexityRoot.AdmissionDiagnosticRegion.StartLine == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticRegion.StartLine(childComplexity), true
 
 	case "AdmissionReport.apiVersion":
 		if e.ComplexityRoot.AdmissionReport.APIVersion == nil {
@@ -8004,6 +8047,15 @@ type AdmissionDiagnostic {
   level: AdmissionDiagnosticLevel!
   file: String
   field: String
+  region: AdmissionDiagnosticRegion
+}
+
+"""Producer-supplied 1-based lines and Unicode-code-point columns; endColumn is exclusive. Unknown coordinates are omitted."""
+type AdmissionDiagnosticRegion {
+  startLine: Int!
+  startColumn: Int
+  endLine: Int
+  endColumn: Int
 }
 type AdmissionDiagnosticEdge { cursor: String!, node: AdmissionDiagnostic! }
 type AdmissionDiagnosticConnection { edges: [AdmissionDiagnosticEdge!]!, pageInfo: PageInfo! }
@@ -12050,6 +12102,8 @@ func (ec *executionContext) childFields_AdmissionDiagnostic(ctx context.Context,
 		return ec.fieldContext_AdmissionDiagnostic_file(ctx, field)
 	case "field":
 		return ec.fieldContext_AdmissionDiagnostic_field(ctx, field)
+	case "region":
+		return ec.fieldContext_AdmissionDiagnostic_region(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type AdmissionDiagnostic", field.Name)
 }
@@ -12072,6 +12126,20 @@ func (ec *executionContext) childFields_AdmissionDiagnosticEdge(ctx context.Cont
 		return ec.fieldContext_AdmissionDiagnosticEdge_node(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type AdmissionDiagnosticEdge", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionDiagnosticRegion(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "startLine":
+		return ec.fieldContext_AdmissionDiagnosticRegion_startLine(ctx, field)
+	case "startColumn":
+		return ec.fieldContext_AdmissionDiagnosticRegion_startColumn(ctx, field)
+	case "endLine":
+		return ec.fieldContext_AdmissionDiagnosticRegion_endLine(ctx, field)
+	case "endColumn":
+		return ec.fieldContext_AdmissionDiagnosticRegion_endColumn(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionDiagnosticRegion", field.Name)
 }
 
 func (ec *executionContext) childFields_AdmissionReport(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {

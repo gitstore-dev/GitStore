@@ -81,6 +81,15 @@ type AdmissionDiagnostic {
   level: AdmissionDiagnosticLevel!
   file: String
   field: String
+  region: AdmissionDiagnosticRegion
+}
+
+"""Producer-supplied 1-based lines and Unicode-code-point columns; endColumn is exclusive. Unknown coordinates are omitted."""
+type AdmissionDiagnosticRegion {
+  startLine: Int!
+  startColumn: Int
+  endLine: Int
+  endColumn: Int
 }
 type AdmissionDiagnosticEdge { cursor: String!, node: AdmissionDiagnostic! }
 type AdmissionDiagnosticConnection { edges: [AdmissionDiagnosticEdge!]!, pageInfo: PageInfo! }

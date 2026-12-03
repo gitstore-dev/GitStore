@@ -9,11 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"math"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -75,7 +73,7 @@ func ValidateAdmissionDiagnostic(d diagnostic.Diagnostic) error {
 	if !reportText(d.Reason, 128) || d.Message == "" || len(d.Message) > 4096 || len(d.File) > 2048 || len(d.Field) > 2048 || !utf8.ValidString(d.Message) || !utf8.ValidString(d.File) || !utf8.ValidString(d.Field) || !validDiagnosticLevel(d.Level) {
 		return ErrInvalidArgument
 	}
-	if d.File != "" && (!fs.ValidPath(d.File) || d.File == "." || strings.ContainsAny(d.File, "\\\x00") || (len(d.File) >= 2 && d.File[1] == ':')) {
+	if (d.File != "" && !diagnostic.ValidFile(d.File)) || (d.Region != nil && (d.File == "" || !d.Region.Valid())) {
 		return ErrInvalidArgument
 	}
 	encoded, err := json.Marshal(d)
@@ -95,6 +93,7 @@ func (c *AdmissionDiagnosticCollector) count(level diagnostic.DiagnosticLevel) e
 	return nil
 }
 func (c *AdmissionDiagnosticCollector) Add(d diagnostic.Diagnostic) error {
+	d = d.Normalized()
 	if err := ValidateAdmissionDiagnostic(d); err != nil {
 		return err
 	}
@@ -128,7 +127,7 @@ func (c *AdmissionDiagnosticCollector) Omit(level diagnostic.DiagnosticLevel) er
 }
 func (c *AdmissionDiagnosticCollector) Result(incomplete bool) AdmissionDiagnosticBatch {
 	out := c.batch
-	out.Findings = slices.Clone(out.Findings)
+	out.Findings = diagnostic.CloneAll(out.Findings)
 	out.Incomplete = incomplete
 	return out
 }
@@ -224,6 +223,7 @@ func PrepareAdmissionDiagnostics(r *AdmissionReport, status AdmissionReportResol
 	out := &AdmissionDiagnosticSnapshot{UID: r.UID, Manifest: m}
 	total, failures := 0, int64(0)
 	for _, f := range input.Findings {
+		f = f.Normalized()
 		if err := ValidateAdmissionDiagnostic(f); err != nil {
 			return nil, err
 		}
@@ -284,7 +284,7 @@ func CloneAdmissionDiagnosticPage(p *AdmissionDiagnosticPage) *AdmissionDiagnost
 		return nil
 	}
 	out := *p
-	out.Findings = slices.Clone(p.Findings)
+	out.Findings = diagnostic.CloneAll(p.Findings)
 	return &out
 }
 func CloneAdmissionDiagnosticSnapshot(s *AdmissionDiagnosticSnapshot) *AdmissionDiagnosticSnapshot {

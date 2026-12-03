@@ -94,11 +94,12 @@ type AdmissionControlDefaults struct {
 
 // A diagnostic value, not a globally addressable resource.
 type AdmissionDiagnostic struct {
-	Reason  string                   `json:"reason"`
-	Message string                   `json:"message"`
-	Level   AdmissionDiagnosticLevel `json:"level"`
-	File    *string                  `json:"file,omitempty"`
-	Field   *string                  `json:"field,omitempty"`
+	Reason  string                     `json:"reason"`
+	Message string                     `json:"message"`
+	Level   AdmissionDiagnosticLevel   `json:"level"`
+	File    *string                    `json:"file,omitempty"`
+	Field   *string                    `json:"field,omitempty"`
+	Region  *AdmissionDiagnosticRegion `json:"region,omitempty"`
 }
 
 type AdmissionDiagnosticConnection struct {
@@ -109,6 +110,14 @@ type AdmissionDiagnosticConnection struct {
 type AdmissionDiagnosticEdge struct {
 	Cursor string               `json:"cursor"`
 	Node   *AdmissionDiagnostic `json:"node"`
+}
+
+// Producer-supplied 1-based lines and Unicode-code-point columns; endColumn is exclusive. Unknown coordinates are omitted.
+type AdmissionDiagnosticRegion struct {
+	StartLine   int32  `json:"startLine"`
+	StartColumn *int32 `json:"startColumn,omitempty"`
+	EndLine     *int32 `json:"endLine,omitempty"`
+	EndColumn   *int32 `json:"endColumn,omitempty"`
 }
 
 // A retained observation of one admission attempt. Completion describes admission,
