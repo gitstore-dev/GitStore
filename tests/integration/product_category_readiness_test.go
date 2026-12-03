@@ -240,8 +240,13 @@ Product in category %s.
 	if out, err := h2.push(); err != nil {
 		t.Fatalf("re-push product failed:\n%s", out)
 	}
-	time.Sleep(2 * time.Second)
-	restatus := queryProductStatus(t, ns, productName)
+	// Wait for the controller to settle after the re-push instead of sleeping
+	// for a guessed time, then check the converged state did not change.
+	restatus := waitForProductStatus(t, ns, productName, 30*time.Second, func(status *productStatusResult) bool {
+		ready, cat := productCondition(status, "Ready"), productCondition(status, "CategoryResolved")
+		return ready != nil && ready.Status == "TRUE" && cat != nil && cat.Status == "TRUE" &&
+			status.Resolved != nil && status.Resolved.Category != nil
+	})
 	reready := productCondition(restatus, "Ready")
 	if reready == nil || reready.Status != "TRUE" {
 		t.Errorf("Ready after re-push: got %+v, want status=TRUE (still converged)", reready)
