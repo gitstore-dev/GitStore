@@ -35,7 +35,11 @@ func diagnosticHTTPFixture(t *testing.T, provider auth.AuthZProvider, padding in
 	status.StartedAt = &started
 	var c datastore.AdmissionDiagnosticCollector
 	for i := range 33 {
-		require.NoError(t, c.Add(admission.Diagnostic{Reason: "NOTICE", Message: fmt.Sprintf("finding-%02d", i) + strings.Repeat("x", padding), Level: admission.LevelNotice, File: "products/example.md"}))
+		var region *admission.DiagnosticRegion
+		if i == 0 {
+			region = &admission.DiagnosticRegion{StartLine: 3, StartColumn: 2, EndColumn: 7}
+		}
+		require.NoError(t, c.Add(admission.Diagnostic{Reason: "NOTICE", Message: fmt.Sprintf("finding-%02d", i) + strings.Repeat("x", padding), Level: admission.LevelNotice, File: "products/example.md", Region: region}))
 	}
 	var err error
 	r, err = h.store.(datastore.AdmissionReportDiagnosticsCapable).AdmissionReportDiagnostics().CompleteAdmissionReport(t.Context(), r.UID, "1", status, c.Result(false))
@@ -70,6 +74,12 @@ type diagnosticHTTPResult struct {
 							Cursor string `json:"cursor"`
 							Node   struct {
 								Message string `json:"message"`
+								Region  *struct {
+									StartLine   int32  `json:"startLine"`
+									StartColumn *int32 `json:"startColumn"`
+									EndLine     *int32 `json:"endLine"`
+									EndColumn   *int32 `json:"endColumn"`
+								} `json:"region"`
 							} `json:"node"`
 						} `json:"edges"`
 						PageInfo struct {
@@ -97,7 +107,7 @@ func executeDiagnosticHTTP(t *testing.T, server http.Handler, r *datastore.Admis
 	for key, value := range args {
 		variables[key] = value
 	}
-	query := `query($by:AdmissionReportBy!,$first:Int,$after:String,$last:Int,$before:String){admissionReport(by:$by){status{resolved{diagnosticsSnapshot counts{diagnosticsKnown diagnosticsRetained diagnosticsOmitted diagnosticsIncomplete} diagnostics(first:$first,after:$after,last:$last,before:$before){edges{cursor node{message}} pageInfo{hasNextPage hasPreviousPage startCursor endCursor}}}}}}`
+	query := `query($by:AdmissionReportBy!,$first:Int,$after:String,$last:Int,$before:String){admissionReport(by:$by){status{resolved{diagnosticsSnapshot counts{diagnosticsKnown diagnosticsRetained diagnosticsOmitted diagnosticsIncomplete} diagnostics(first:$first,after:$after,last:$last,before:$before){edges{cursor node{message region{startLine startColumn endLine endColumn}}} pageInfo{hasNextPage hasPreviousPage startCursor endCursor}}}}}}`
 	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	require.NoError(t, err)
 	request := httptest.NewRequest(http.MethodPost, "/admin/graphql", strings.NewReader(string(body)))
@@ -126,6 +136,13 @@ func TestAdmissionDiagnosticRelayValues(t *testing.T) {
 	require.NotNil(t, result.Snapshot)
 	require.Len(t, result.Diagnostics.Edges, 2)
 	require.Equal(t, "finding-00", result.Diagnostics.Edges[0].Node.Message)
+	region := result.Diagnostics.Edges[0].Node.Region
+	require.NotNil(t, region)
+	require.EqualValues(t, 3, region.StartLine)
+	require.EqualValues(t, 2, *region.StartColumn)
+	require.Nil(t, region.EndLine, "unknown coordinates stay absent")
+	require.EqualValues(t, 7, *region.EndColumn)
+	require.Nil(t, result.Diagnostics.Edges[1].Node.Region)
 	require.True(t, result.Diagnostics.PageInfo.HasNext)
 	next := executeDiagnosticHTTP(t, server, r, map[string]any{"first": 17, "after": *result.Diagnostics.PageInfo.End}, "alice")
 	require.Empty(t, next.Errors)

@@ -23,6 +23,23 @@ func fieldContext(ctx context.Context, alias string) context.Context {
 
 var warning = admission.Diagnostic{Reason: "MEDIA_UNRESOLVED", Message: "media not found", Level: admission.LevelWarning, File: "categories/tv.md", Field: "spec.media"}
 
+func TestExtensionCapturesSourceRegionWithoutAliasing(t *testing.T) {
+	d := warning
+	d.Region = &admission.DiagnosticRegion{StartLine: 3, EndColumn: 7}
+	response := admissionreport.Extension{}.InterceptResponse(context.Background(), func(ctx context.Context) *graphql.Response {
+		admissionreport.Report(fieldContext(ctx, "aliased"), "abc", []admission.Diagnostic{d})
+		d.Region.StartLine = 99
+		d.Region.StartColumn = -1
+		admissionreport.Report(fieldContext(ctx, "invalid"), "abc", []admission.Diagnostic{d})
+		return &graphql.Response{}
+	})
+	entries := response.Extensions[admissionreport.ExtensionKey].([]any)
+	first := entries[0].(map[string]any)
+	require.Equal(t, []any{"aliased"}, first["path"])
+	require.Equal(t, map[string]any{"startLine": int32(3), "endColumn": int32(7)}, first["diagnostics"].([]map[string]any)[0]["region"])
+	require.NotContains(t, entries[1].(map[string]any)["diagnostics"].([]map[string]any)[0], "region")
+}
+
 func TestExtensionReportsAliasedMutationsAndKeepsOtherKeys(t *testing.T) {
 	response := admissionreport.Extension{}.InterceptResponse(context.Background(), func(ctx context.Context) *graphql.Response {
 		admissionreport.Report(fieldContext(ctx, "a"), "", nil)

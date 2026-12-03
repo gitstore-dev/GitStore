@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {"name":"absent","file":"products/a.md","region":null,"expectedRegion":null,"expectedLocation":"products/a.md"},
+    {"name":"line-only","file":"products/a.md","region":{"startLine":7},"expectedRegion":{"startLine":7},"expectedLocation":"products/a.md:7"},
+    {"name":"unicode-columns","file":"products/café🧥.md","region":{"startLine":4,"startColumn":3,"endColumn":6},"expectedRegion":{"startLine":4,"startColumn":3,"endColumn":6},"expectedLocation":"products/café🧥.md:4:3"},
+    {"name":"multiple-lines","file":"products/a.md","region":{"startLine":2,"startColumn":8,"endLine":3,"endColumn":1},"expectedRegion":{"startLine":2,"startColumn":8,"endLine":3,"endColumn":1},"expectedLocation":"products/a.md:2:8"},
+    {"name":"insertion-point","file":"products/a.md","region":{"startLine":2,"startColumn":8,"endColumn":8},"expectedRegion":{"startLine":2,"startColumn":8,"endColumn":8},"expectedLocation":"products/a.md:2:8"},
+    {"name":"end-without-start-column","file":"products/a.md","region":{"startLine":2,"endColumn":4},"expectedRegion":{"startLine":2,"endColumn":4},"expectedLocation":"products/a.md:2"},
+    {"name":"no-file","file":"","region":{"startLine":2},"expectedRegion":null,"expectedLocation":""},
+    {"name":"absolute-file","file":"/private/a.md","region":{"startLine":2},"expectedRegion":null,"expectedLocation":"/private/a.md"},
+    {"name":"traversal-file","file":"products/../a.md","region":{"startLine":2},"expectedRegion":null,"expectedLocation":"products/../a.md"},
+    {"name":"zero-line","file":"products/a.md","region":{"startLine":0,"startColumn":2},"expectedRegion":null,"expectedLocation":"products/a.md"},
+    {"name":"negative-column","file":"products/a.md","region":{"startLine":2,"startColumn":-1},"expectedRegion":null,"expectedLocation":"products/a.md"},
+    {"name":"reversed-lines","file":"products/a.md","region":{"startLine":3,"endLine":2},"expectedRegion":null,"expectedLocation":"products/a.md"},
+    {"name":"reversed-columns","file":"products/a.md","region":{"startLine":3,"startColumn":8,"endColumn":7},"expectedRegion":null,"expectedLocation":"products/a.md"},
+    {"name":"negative-end-line","file":"products/a.md","region":{"startLine":3,"endLine":-1},"expectedRegion":null,"expectedLocation":"products/a.md"},
+    {"name":"negative-end-column","file":"products/a.md","region":{"startLine":3,"endColumn":-1},"expectedRegion":null,"expectedLocation":"products/a.md"},
+    {"name":"maximum-coordinate","file":"products/a.md","region":{"startLine":2147483647,"startColumn":2147483647},"expectedRegion":{"startLine":2147483647,"startColumn":2147483647},"expectedLocation":"products/a.md:2147483647:2147483647"}
+  ]
+}

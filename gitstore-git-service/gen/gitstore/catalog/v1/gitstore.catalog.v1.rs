@@ -86,6 +86,23 @@ pub struct ValidationError {
     /// message is a human-readable explanation of the violation.
     #[prost(string, tag="4")]
     pub message: ::prost::alloc::string::String,
+    /// Optional producer-supplied source coordinates; absent/invalid locations
+    /// are omitted by renderers. No coordinates are inferred from byte offsets.
+    #[prost(message, optional, tag="5")]
+    pub region: ::core::option::Option<DiagnosticRegion>,
+}
+/// DiagnosticRegion uses 1-based lines and Unicode-code-point columns.
+/// end_column is exclusive. Zero optional coordinates mean unknown.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DiagnosticRegion {
+    #[prost(int32, tag="1")]
+    pub start_line: i32,
+    #[prost(int32, tag="2")]
+    pub start_column: i32,
+    #[prost(int32, tag="3")]
+    pub end_line: i32,
+    #[prost(int32, tag="4")]
+    pub end_column: i32,
 }
 /// ValidateResourcesRequest carries resource blobs to validate.
 #[derive(Clone, PartialEq, ::prost::Message)]
