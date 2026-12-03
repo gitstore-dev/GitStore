@@ -211,6 +211,15 @@ models:
         resolver: true
       children:
         resolver: true
+  ResolvedAdmissionReport:
+    extraFields:
+      ReportSource:
+        type: '*github.com/gitstore-dev/gitstore/api/internal/datastore.AdmissionReport'
+        overrideTags: 'json:"-"'
+        description: 'Authorized report snapshot for nested reads; never serialized.'
+    fields:
+      diagnostics:
+        resolver: true
   Collection:
     fields:
       products:

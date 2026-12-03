@@ -8,6 +8,7 @@ package resolver
 import (
 	"context"
 
+	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/generated"
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
 )
 
@@ -15,3 +16,15 @@ import (
 func (r *queryResolver) AdmissionReport(ctx context.Context, by model.AdmissionReportBy) (*model.AdmissionReport, error) {
 	return r.readAdmissionReportBy(ctx, by)
 }
+
+// Diagnostics is the resolver for the diagnostics field.
+func (r *resolvedAdmissionReportResolver) Diagnostics(ctx context.Context, obj *model.ResolvedAdmissionReport, first *int32, after *string, last *int32, before *string) (*model.AdmissionDiagnosticConnection, error) {
+	return r.admissionDiagnosticConnection(ctx, obj, first, after, last, before)
+}
+
+// ResolvedAdmissionReport returns generated.ResolvedAdmissionReportResolver implementation.
+func (r *Resolver) ResolvedAdmissionReport() generated.ResolvedAdmissionReportResolver {
+	return &resolvedAdmissionReportResolver{r}
+}
+
+type resolvedAdmissionReportResolver struct{ *Resolver }

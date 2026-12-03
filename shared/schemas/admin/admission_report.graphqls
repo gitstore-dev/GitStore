@@ -54,6 +54,10 @@ type ResolvedAdmissionReport {
   expiresAt: DateTime
   summary: String!
   counts: AdmissionReportCounts!
+  """Immutable terminal snapshot, or null when no snapshot was published."""
+  diagnosticsSnapshot: String
+  """Snapshot-pinned findings. Cursors are not permissions; reads recheck current access."""
+  diagnostics(first: Int, after: String, last: Int, before: String): AdmissionDiagnosticConnection!
 }
 type AdmissionReportCounts {
   planned: Long!
@@ -63,7 +67,23 @@ type AdmissionReportCounts {
   failed: Long!
   skipped: Long!
   unresolved: Long!
+  diagnosticsKnown: Long!
+  diagnosticsRetained: Int!
+  diagnosticsOmitted: Long!
+  diagnosticsIncomplete: Boolean!
 }
+
+enum AdmissionDiagnosticLevel { FAILURE WARNING NOTICE }
+"""A diagnostic value, not a globally addressable resource."""
+type AdmissionDiagnostic {
+  reason: String!
+  message: String!
+  level: AdmissionDiagnosticLevel!
+  file: String
+  field: String
+}
+type AdmissionDiagnosticEdge { cursor: String!, node: AdmissionDiagnostic! }
+type AdmissionDiagnosticConnection { edges: [AdmissionDiagnosticEdge!]!, pageInfo: PageInfo! }
 
 """Selector for one AdmissionReport. Exactly one field must be set."""
 input AdmissionReportBy @oneOf {
@@ -82,7 +102,7 @@ extend type Query {
   """
   Read a retained attempt by ID or namespace/name. Requires admissionReport.read and
   current source repository read access. Expired or deleted-scope reports are
-  unavailable. This initial API has no list, watch or diagnostic snapshot query.
+  unavailable. Report list and watch queries are not available.
   """
   admissionReport(by: AdmissionReportBy!): AdmissionReport
 }

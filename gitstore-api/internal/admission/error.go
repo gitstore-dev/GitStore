@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	catalogv1 "github.com/gitstore-dev/gitstore/api/gen/gitstore/catalog/v1"
+	"github.com/gitstore-dev/gitstore/api/internal/admission/diagnostic"
 	"github.com/vektah/gqlparser/v2/gqlerror"
 )
 
@@ -23,23 +24,17 @@ const (
 )
 
 // DiagnosticLevel is the severity of one diagnostic entry.
-type DiagnosticLevel string
+type DiagnosticLevel = diagnostic.DiagnosticLevel
 
 const (
-	LevelFailure DiagnosticLevel = "FAILURE"
-	LevelWarning DiagnosticLevel = "WARNING"
-	LevelNotice  DiagnosticLevel = "NOTICE"
+	LevelFailure = diagnostic.LevelFailure
+	LevelWarning = diagnostic.LevelWarning
+	LevelNotice  = diagnostic.LevelNotice
 )
 
 // Diagnostic is one machine-readable finding. Reason is required; File and
 // Field are set for manifest-level problems.
-type Diagnostic struct {
-	Reason  string
-	Message string
-	Level   DiagnosticLevel
-	File    string
-	Field   string
-}
+type Diagnostic = diagnostic.Diagnostic
 
 // Code is the kind-neutral domain error code.
 type Code string
