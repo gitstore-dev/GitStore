@@ -1,15 +1,22 @@
 # Delivery tasks
 
-Unchecked items are unimplemented; this is a design PR, not completion evidence.
+Unchecked items are unimplemented. This PR remains draft; merged delivery PRs
+below establish only their scoped behavior, not completion of the initiative.
 
 ## F1 — Report foundation (focused implementation PR)
 
-- [ ] F1.1 Write failing immutable identity, bounds, lifecycle and CAS tests.
-- [ ] F1.2 Implement backend-neutral report contracts and deterministic identity.
-- [ ] F1.3 Add memdb parity and forward Scylla conditional-write storage; exercise concurrent create/update conflicts and expiry.
-- [ ] F1.4 Add authorized Admin point and generic-node reads, with missing/denied/cross-scope/incarnation tests and no public report writes.
-- [ ] F1.5 Generate contracts/actions, document supported behavior and exclusions, run focused checks and full default `make pr-ready`.
-- [ ] F1.6 Assess ADR status, verify Git identity before pushing and open a focused PR linked to #501.
+- [x] F1.1 Write failing immutable identity, bounds, lifecycle and CAS tests.
+- [x] F1.2 Implement backend-neutral report contracts and deterministic identity.
+- [x] F1.3 Add memdb parity and forward Scylla conditional-write storage; exercise concurrent create/update conflicts and expiry.
+- [x] F1.4 Add authorized Admin point and generic-node reads, with missing/denied/cross-scope/incarnation tests and no public report writes.
+- [x] F1.5 Generate contracts/actions, document supported behavior and exclusions, run focused checks and full default `make pr-ready`.
+- [x] F1.6 Assess ADR status, verify Git identity before pushing and open a focused PR linked to #501.
+
+Delivered in [#620](https://github.com/gitstore-dev/GitStore/pull/620).
+[#621](https://github.com/gitstore-dev/GitStore/pull/621) consolidated the related
+documentation. ADRs remain Proposed. The local full gate encountered the existing
+Rust telemetry failure; merged-delivery CI passed. No accepted execution or
+deployed production qualification is implied.
 
 ## F2 — Accepted execution (separate delivery)
 
@@ -19,15 +26,19 @@ Unchecked items are unimplemented; this is a design PR, not completion evidence.
 
 ## F3 — Discovery and diagnostics (separate delivery)
 
-- [ ] Add bounded immutable diagnostic value pages and authorized disclosure.
-- [ ] Add query-first lists, automatic derived-index convergence and summary-only journal/CDC integration.
-- [ ] Correlate synchronous GraphQL admission, including clean success, without changing mutation outcomes.
+- [x] F3.1 Add bounded immutable terminal diagnostic value pages, omission accounting and authorized snapshot-pinned pagination — [#627](https://github.com/gitstore-dev/GitStore/pull/627), merged with CI passing. Legacy reports without a snapshot remain explicitly incomplete; producers are disabled.
+- [ ] F3.2 Extend canonical diagnostics with validated optional source regions across stored snapshots, GraphQL errors/extensions/value reads and native Git RPC/rendering. Preserve legacy bytes, omit invalid/unavailable locations and never infer coordinates from byte offsets; verify shared compatibility fixtures. Current scoped delivery; not merged yet.
+- [ ] F3.3 Add query-first lists and exact repository/revision discovery with bounded automatic derived-index convergence.
+- [ ] F3.4 Add summary-only journal/CDC integration through the existing watch mechanism, including authorized replay and expiry.
+- [ ] F3.5 Correlate synchronous GraphQL admission, including clean success, without changing mutation outcomes. Requires real accepted-execution/report identity, not fabricated collector IDs.
 
 ## F4 — Observation and exports (separate deliveries)
 
 - [ ] Implement signed typed Git streaming and default attached admission waits for ordinary, quiet and non-sideband clients.
 - [ ] Prove disconnect ends observation while accepted work continues.
-- [ ] Add bounded authorized reruns, SARIF and protected rebuildable notes using existing create/read actions.
+- [ ] Add bounded authorized reruns using existing create authority and verified original-source/effect prerequisites.
+- [ ] Add bounded snapshot-pinned SARIF using existing read authority and current diagnostic disclosure.
+- [ ] Add protected rebuildable notes with target-checked projection ordering and repository-wide safe-summary disclosure.
 
 ## F5 — Production qualification (separate gate)
 
