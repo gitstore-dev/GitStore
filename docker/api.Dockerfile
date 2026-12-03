@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1.7
 
 # Multi-stage build for GraphQL API (Go)
-FROM golang:1.27.2-alpine3.23 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.2-alpine3.23 AS builder
+ARG TARGETOS TARGETARCH
 
 RUN apk add --no-cache git
 
@@ -30,7 +31,7 @@ COPY shared/schemas /build/shared/schemas
 # Build application
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /build/api ./cmd/server
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /build/api ./cmd/server
 
 # Opt-in shell image for debugging and privileged credential-volume setup.
 FROM alpine:3.23.3 AS debug
