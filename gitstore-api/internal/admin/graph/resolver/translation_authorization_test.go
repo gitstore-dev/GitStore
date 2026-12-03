@@ -23,12 +23,10 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
-	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
 	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
-	"github.com/vektah/gqlparser/v2/gqlerror"
 	"go.uber.org/zap"
 )
 
@@ -176,7 +174,6 @@ func TestTranslationConfiguredProviderRoutes(t *testing.T) {
 			deps.Registry = root.registry
 			replica, err := NewResolver(deps)
 			require.NoError(t, err)
-			replica.translationActivation.Enabled = true
 			watchCtx, stopWatch := context.WithCancel(auth.ContextWithPrincipal(ctx, controller))
 			t.Cleanup(stopWatch)
 			bootstrap := watchjournal.BootstrapCursor
@@ -244,34 +241,13 @@ func TestTranslationCanonicalActions(t *testing.T) {
 	require.False(t, legacy)
 }
 
-func TestTranslationRoutesFailClosedBeforeActivation(t *testing.T) {
-	r := &Resolver{}
-	check := func(value any, err error) {
-		t.Helper()
-		require.Nil(t, value)
-		var failure *gqlerror.Error
-		require.ErrorAs(t, err, &failure)
-		require.Equal(t, "FAILED_PRECONDITION", failure.Extensions["code"])
-	}
-	result, err := (&queryResolver{r}).Translation(t.Context(), model.TranslationBy{})
-	check(result, err)
-	page, err := (&queryResolver{r}).Translations(t.Context(), "acme", nil, nil, nil, nil)
-	check(page, err)
-	updated, err := (&mutationResolver{r}).UpdateTranslationStatus(t.Context(), model.UpdateTranslationStatusInput{})
-	check(updated, err)
-	stream, err := (&subscriptionResolver{r}).WatchTranslations(t.Context(), nil, nil, nil)
-	check(stream, err)
-	node, err := (&queryResolver{r}).resolveNode(t.Context(), nodeKindTranslation, "retained-uid")
-	check(node, err)
-}
-
 func TestTranslationControllerEnrollmentWorksWithoutDynamicRBAC(t *testing.T) {
 	fixture, human, source := newTranslationReadFixture(t)
 	controller := translationEnrolledController(t, fixture)
 	provider := translationConfiguredProvider(t, "rbac-local", source)
 	root, err := NewResolver(ResolverDeps{
 		Store: fixture.store, Logger: zap.NewNop(), Registry: auth.NewProviderRegistry(nil, provider, nil),
-		TranslationActivation:        cataloggrpc.TranslationActivation{Enabled: true, DescriptorDigest: translation.CapabilityDigest()},
+		TranslationActivation:        cataloggrpc.TranslationActivation{DescriptorDigest: translation.CapabilityDigest()},
 		TranslationControllerSubject: controller.Subject,
 	})
 	require.NoError(t, err)
@@ -290,7 +266,6 @@ func TestTranslationControllerEnrollmentWorksWithoutDynamicRBAC(t *testing.T) {
 func TestTranslationResolverRequiresPinnedCapability(t *testing.T) {
 	fixture, _, _ := newTranslationReadFixture(t)
 	for _, activation := range []cataloggrpc.TranslationActivation{
-		{Enabled: true},
 		{DescriptorDigest: "unsupported-descriptors"},
 	} {
 		result, err := NewResolver(ResolverDeps{
@@ -299,70 +274,10 @@ func TestTranslationResolverRequiresPinnedCapability(t *testing.T) {
 		require.Nil(t, result)
 		require.Error(t, err, "read activation must require a compatible explicit capability pin")
 	}
-	for _, enabled := range []bool{false, true} {
-		result, err := NewResolver(ResolverDeps{
-			Store: fixture.store, Logger: zap.NewNop(),
-			TranslationActivation: cataloggrpc.TranslationActivation{Enabled: enabled, DescriptorDigest: translation.CapabilityDigest()},
-		})
-		require.NoError(t, err)
-		require.Equal(t, enabled, result.translationActivation.Enabled)
-	}
-}
-
-func TestTranslationRollingReadersRefuseIncapableRollback(t *testing.T) {
-	fixture, ctx, source := newTranslationReadFixture(t)
-	makeReader := func(activation cataloggrpc.TranslationActivation) *Resolver {
-		reader, err := NewResolver(ResolverDeps{
-			Store: fixture.store, Logger: zap.NewNop(),
-			Registry:              auth.NewProviderRegistry(nil, testutil.NewAllowAllAuthZ(), nil),
-			TranslationActivation: activation,
-		})
-		require.NoError(t, err)
-		return reader
-	}
-	by := model.TranslationBy{NamespacePath: &model.TranslationNamespacePath{Namespace: source.Namespace, Name: source.Name}}
-	accepted, err := (&queryResolver{fixture}).Translation(ctx, by)
+	result, err := NewResolver(ResolverDeps{
+		Store: fixture.store, Logger: zap.NewNop(),
+		TranslationActivation: cataloggrpc.TranslationActivation{DescriptorDigest: translation.CapabilityDigest()},
+	})
 	require.NoError(t, err)
-	for _, activation := range []cataloggrpc.TranslationActivation{
-		{}, {DescriptorDigest: translation.CapabilityDigest()},
-	} {
-		reader := makeReader(activation)
-		check := func(value any, err error) {
-			t.Helper()
-			require.Nil(t, value)
-			var failure *gqlerror.Error
-			require.ErrorAs(t, err, &failure)
-			require.Equal(t, "FAILED_PRECONDITION", failure.Extensions["code"],
-				"an incapable reader cannot silently hide an accepted kind during rollback")
-		}
-		value, err := (&queryResolver{reader}).Translation(ctx, by)
-		check(value, err)
-		page, err := (&queryResolver{reader}).Translations(ctx, source.Namespace, nil, nil, nil, nil)
-		check(page, err)
-		node, err := (&queryResolver{reader}).resolveNode(ctx, nodeKindTranslation, source.UID)
-		check(node, err)
-		stream, err := (&subscriptionResolver{reader}).WatchTranslations(ctx, &source.Namespace, nil, nil)
-		check(stream, err)
-	}
-	capable := makeReader(cataloggrpc.TranslationActivation{Enabled: true, DescriptorDigest: translation.CapabilityDigest()})
-	retained, err := (&queryResolver{capable}).Translation(ctx, by)
-	require.NoError(t, err)
-	require.Equal(t, accepted, retained, "capable replacement must retain the exact accepted source and guarded status")
-	stored, err := fixture.store.(datastore.TranslationCapable).TranslationStore().GetTranslation(ctx, source.UID)
-	require.NoError(t, err)
-	require.Equal(t, source, stored, "rejected rollback readers cannot modify retained source or observations")
-}
-
-func TestTranslationGenericBackendsRemainInactive(t *testing.T) {
-	r := &Resolver{}
-	updated, err := (&mutationResolver{r}).UpdateResourceStatus(t.Context(), model.UpdateResourceStatusInput{Kind: "Translation"})
-	require.Nil(t, updated)
-	var failure *gqlerror.Error
-	require.ErrorAs(t, err, &failure)
-	require.Equal(t, "FAILED_PRECONDITION", failure.Extensions["code"])
-
-	stream, err := (&subscriptionResolver{r}).WatchResources(t.Context(), "Translation", nil, nil, nil)
-	require.Nil(t, stream)
-	require.ErrorAs(t, err, &failure)
-	require.Equal(t, "FAILED_PRECONDITION", failure.Extensions["code"])
+	require.NotNil(t, result)
 }

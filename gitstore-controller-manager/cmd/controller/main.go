@@ -331,10 +331,10 @@ func registerDiskControllersWithRBAC(ctx context.Context, runners *sync.WaitGrou
 	if err := cfg.Controller.Translation.Validate(); err != nil {
 		return nil, err
 	}
-	return registerDiskControllersWithFeatures(ctx, runners, mgr, cfg, log, client, enableRBAC, cfg.Controller.Translation.Enabled)
+	return registerDiskControllersWithFeatures(ctx, runners, mgr, cfg, log, client, enableRBAC)
 }
 
-func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.WaitGroup, mgr *manager.Manager, cfg *config.Config, log *zap.Logger, client *graphqlclient.Client, enableRBAC, enableTranslation bool) (func() error, error) {
+func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.WaitGroup, mgr *manager.Manager, cfg *config.Config, log *zap.Logger, client *graphqlclient.Client, enableRBAC bool) (func() error, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	stores := make(map[string]*checkpoint.DiskStore, 4)
 	closeStores := func() error {
@@ -347,9 +347,7 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 		return result
 	}
 	kinds := []string{"Namespace", "Repository", "CategoryTaxonomy", "Product"}
-	if enableTranslation {
-		kinds = append(kinds, "Translation", "ProductVariant", "Collection", "File")
-	}
+	kinds = append(kinds, "Translation", "ProductVariant", "Collection", "File")
 	if enableRBAC {
 		kinds = append(kinds, rbaccontroller.Kinds...)
 		kinds = append(kinds, rbaccontroller.NamespaceCleanupWorkKind)
@@ -388,28 +386,26 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 	var translationRunner *listwatch.Runner[translationcontroller.Resource]
 	var targetRunners []*listwatch.Runner[listwatch.TargetMetadataResource]
 	translationClient := translationcontroller.NewGraphQLClient(client)
-	if enableTranslation {
-		translationRunner = newDiskRunner("Translation", listwatch.NewTranslationListWatcher(client), stores["Translation"], cfg, log,
-			func(source translationcontroller.Resource) types.WorkItemKey {
-				return types.WorkItemKey{Kind: "Translation", Namespace: source.Metadata.Namespace, Name: source.Metadata.Name}
-			}, func(source translationcontroller.Resource) string { return source.Metadata.ResourceVersion })
-		translationRunner.PrepareDiskItem = prepareTranslationSource(translationClient)
-		translationRunner.RequeueUnchanged = true
-		for _, kind := range []string{"ProductVariant", "Collection", "File"} {
-			watcher, err := listwatch.NewTranslationTargetListWatcher(client, kind)
-			if err != nil {
-				return nil, errors.Join(err, closeStores())
-			}
-			runner := newDiskRunner(kind, watcher, stores[kind], cfg, log,
-				func(target listwatch.TargetMetadataResource) types.WorkItemKey {
-					return types.WorkItemKey{Kind: target.Kind, Namespace: target.Metadata.Namespace, Name: target.Metadata.Name}
-				}, func(target listwatch.TargetMetadataResource) string { return target.Metadata.ResourceVersion })
-			runner.DisableReplay = true
-			targetRunners = append(targetRunners, runner)
+	translationRunner = newDiskRunner("Translation", listwatch.NewTranslationListWatcher(client), stores["Translation"], cfg, log,
+		func(source translationcontroller.Resource) types.WorkItemKey {
+			return types.WorkItemKey{Kind: "Translation", Namespace: source.Metadata.Namespace, Name: source.Metadata.Name}
+		}, func(source translationcontroller.Resource) string { return source.Metadata.ResourceVersion })
+	translationRunner.PrepareDiskItem = prepareTranslationSource(translationClient)
+	translationRunner.RequeueUnchanged = true
+	for _, kind := range []string{"ProductVariant", "Collection", "File"} {
+		watcher, err := listwatch.NewTranslationTargetListWatcher(client, kind)
+		if err != nil {
+			return nil, errors.Join(err, closeStores())
 		}
-		wireTranslationTargetHandoffs(translationcontroller.NewTargetHandoff(stores["Translation"], translationClient),
-			stores["Translation"], ns, product, cat, targetRunners)
+		runner := newDiskRunner(kind, watcher, stores[kind], cfg, log,
+			func(target listwatch.TargetMetadataResource) types.WorkItemKey {
+				return types.WorkItemKey{Kind: target.Kind, Namespace: target.Metadata.Namespace, Name: target.Metadata.Name}
+			}, func(target listwatch.TargetMetadataResource) string { return target.Metadata.ResourceVersion })
+		runner.DisableReplay = true
+		targetRunners = append(targetRunners, runner)
 	}
+	wireTranslationTargetHandoffs(translationcontroller.NewTargetHandoff(stores["Translation"], translationClient),
+		stores["Translation"], ns, product, cat, targetRunners)
 	rbacClient := rbaccontroller.NewGraphQLClient(client)
 	rbacRunners := map[string]*listwatch.Runner[rbaccontroller.Resource]{}
 	if enableRBAC {
@@ -508,16 +504,14 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 			return registerDiskRunner(ctx, runners, mgr, product, productcontroller.NewReconcilerWithLookup(product.Lookup, cat.Lookup, status.NewGraphQLProductStatusClient(client), productcontroller.NewGraphQLCompletionClient(client)), cfg, related)
 		},
 	}
-	if enableTranslation {
+	registrations = append(registrations, func() error {
+		return registerDiskRunner(ctx, runners, mgr, translationRunner,
+			translationcontroller.NewReconcilerWithLookup(translationRunner.Lookup, translationClient, translationClient), cfg, related)
+	})
+	for _, runner := range targetRunners {
 		registrations = append(registrations, func() error {
-			return registerDiskRunner(ctx, runners, mgr, translationRunner,
-				translationcontroller.NewReconcilerWithLookup(translationRunner.Lookup, translationClient, translationClient), cfg, related)
+			return registerDiskRunner(ctx, runners, mgr, runner, metadataObserver{}, cfg, related)
 		})
-		for _, runner := range targetRunners {
-			registrations = append(registrations, func() error {
-				return registerDiskRunner(ctx, runners, mgr, runner, metadataObserver{}, cfg, related)
-			})
-		}
 	}
 	for _, register := range registrations {
 		if err := register(); err != nil {

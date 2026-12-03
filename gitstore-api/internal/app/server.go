@@ -180,7 +180,6 @@ func newServer(cfg *config.Config, log *zap.Logger, enableDynamic bool, runtimeO
 		return nil, fmt.Errorf("app: logger is required")
 	}
 	translationActivation := cataloggrpc.TranslationActivation{
-		Enabled:          cfg.Api.Translation.Enabled,
 		DescriptorDigest: cfg.Api.Translation.DescriptorDigest,
 	}
 	if err := translationActivation.Validate(); err != nil {

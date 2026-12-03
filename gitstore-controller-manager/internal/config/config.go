@@ -47,16 +47,12 @@ type APIClientConfig struct {
 }
 
 type TranslationConfig struct {
-	Enabled          bool   `mapstructure:"enabled"`
 	DescriptorDigest string `mapstructure:"descriptor_digest"`
 }
 
 func (c TranslationConfig) Validate() error {
 	if c.DescriptorDigest != "" && c.DescriptorDigest != translation.CapabilityDigest() {
 		return errors.New("controller.translation.descriptor_digest capability mismatch")
-	}
-	if c.Enabled && c.DescriptorDigest == "" {
-		return errors.New("controller.translation.descriptor_digest is required when enabled")
 	}
 	return nil
 }
@@ -124,7 +120,6 @@ var defaults = map[string]any{
 	"controller.checkpoint.flush_interval_events":        100,
 	"controller.watch.max_backoff":                       "30s",
 	"controller.watch.resync_interval":                   "10m",
-	"controller.translation.enabled":                     false,
 	"controller.translation.descriptor_digest":           "",
 	"log.level":  "info",
 	"log.format": "json",

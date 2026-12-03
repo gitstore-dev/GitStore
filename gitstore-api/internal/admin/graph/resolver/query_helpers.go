@@ -83,9 +83,6 @@ func (r *queryResolver) resolveNode(ctx context.Context, kind, rawID string) (mo
 	case nodeKindAdmissionReport:
 		return r.readAdmissionReport(ctx, rawID)
 	case nodeKindTranslation:
-		if !r.translationActivation.Enabled {
-			return nil, translationNotActivated()
-		}
 		id := mustEncodeNodeID(nodeKindTranslation, rawID)
 		return r.readTranslation(ctx, model.TranslationBy{ID: &id})
 	case nodeKindRole, nodeKindClusterRole, nodeKindRoleBinding, nodeKindClusterRoleBinding:

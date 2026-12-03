@@ -27,9 +27,6 @@ func (r *mutationResolver) BindTranslationTarget(ctx context.Context, input mode
 
 // UpdateTranslationStatus is the resolver for the updateTranslationStatus field.
 func (r *mutationResolver) UpdateTranslationStatus(ctx context.Context, input model.UpdateTranslationStatusInput) (*model.UpdateTranslationStatusPayload, error) {
-	if !r.translationActivation.Enabled {
-		return nil, translationNotActivated()
-	}
 	patch := model.UpdateResourceStatusInput{
 		Kind: "Translation", Namespace: input.Namespace, Name: input.Name, UID: &input.UID, ResourceVersion: input.ResourceVersion,
 		ObservedGeneration: &input.ObservedGeneration, LastAppliedRevision: &input.LastAppliedRevision, Conditions: input.Conditions,
@@ -52,17 +49,11 @@ func (r *mutationResolver) UpdateTranslationStatus(ctx context.Context, input mo
 
 // Translation is the resolver for the translation field.
 func (r *queryResolver) Translation(ctx context.Context, by model.TranslationBy) (*model.Translation, error) {
-	if !r.translationActivation.Enabled {
-		return nil, translationNotActivated()
-	}
 	return r.readTranslation(ctx, by)
 }
 
 // Translations is the resolver for the translations field.
 func (r *queryResolver) Translations(ctx context.Context, namespace string, first *int32, after *string, last *int32, before *string) (*model.TranslationConnection, error) {
-	if !r.translationActivation.Enabled {
-		return nil, translationNotActivated()
-	}
 	return r.readTranslations(ctx, namespace, toPageParams(first, after, last, before))
 }
 
@@ -94,9 +85,6 @@ func (r *queryResolver) ScanTranslationDependents(ctx context.Context, target mo
 
 // WatchTranslations is the resolver for the watchTranslations field.
 func (r *subscriptionResolver) WatchTranslations(ctx context.Context, namespace *string, selector *model.LabelSelectorInput, resourceVersion *string) (<-chan *model.TranslationWatchEvent, error) {
-	if !r.translationActivation.Enabled {
-		return nil, translationNotActivated()
-	}
 	return watchTranslationJournal(ctx, r.Resolver, namespace, selector, resourceVersion, "typed",
 		func(event datastore.ResourceWatchEvent, value *model.Translation, historical bool) (*model.TranslationWatchEvent, error) {
 			return &model.TranslationWatchEvent{
