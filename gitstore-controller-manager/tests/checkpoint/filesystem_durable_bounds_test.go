@@ -5,7 +5,6 @@ package checkpoint_test
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -74,7 +73,7 @@ func TestDiskDurableByteBoundRefusesGrowthButAllowsDelete(t *testing.T) {
 	defer store.Close()
 	generation, err := store.BeginSnapshot(t.Context())
 	require.NoError(t, err)
-	err = store.PutSnapshotPage(t.Context(), generation, []checkpoint.DiskItem{boundItem(fmt.Sprint("a"))})
+	err = store.PutSnapshotPage(t.Context(), generation, []checkpoint.DiskItem{boundItem("a")})
 	require.ErrorIs(t, err, checkpoint.ErrDurableBound)
 }
 
