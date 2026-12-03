@@ -336,7 +336,6 @@ func TestTranslationStatusWatchGuardsLiveAndKeepsReplayHistorical(t *testing.T) 
 					deps.Registry = root.registry
 					replica, err := NewResolver(deps)
 					require.NoError(t, err)
-					replica.translationActivation.Enabled = true
 					replica.translationMetrics = readMetrics
 					return replica
 				}

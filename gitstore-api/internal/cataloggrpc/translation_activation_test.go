@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	catalogv1 "github.com/gitstore-dev/gitstore/api/gen/gitstore/catalog/v1"
-	"github.com/gitstore-dev/gitstore/api/internal/admission"
 	"github.com/gitstore-dev/gitstore/api/internal/cataloggrpc"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
@@ -21,96 +20,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
-
-func TestTranslationValidationFailsClosedBeforeActivation(t *testing.T) {
-	corpus := loadTranslationFixtures(t)
-	for _, deletion := range []bool{false, true} {
-		t.Run(map[bool]string{false: "upsert", true: "deletion"}[deletion], func(t *testing.T) {
-			server := newCatalogServer(t, nil, nil)
-			blob := &catalogv1.ResourceBlob{Path: "translations/laptop.md", Content: []byte(corpus.Valid["product-field"])}
-			tree := &catalogv1.ResourceValidationTree{}
-			if deletion {
-				tree.OldBlobs = []*catalogv1.ResourceBlob{blob}
-			} else {
-				tree.ProposedBlobs = []*catalogv1.ResourceBlob{blob}
-			}
-			response, err := server.ValidateResources(t.Context(), &catalogv1.ValidateResourcesRequest{
-				RepositoryId: testRepoID,
-				Trees:        []*catalogv1.ResourceValidationTree{tree},
-			})
-			require.Nil(t, response)
-			require.Equal(t, codes.Unavailable, status.Code(err))
-		})
-	}
-}
-
-func TestTranslationManifestValidationFailsClosedBeforeActivation(t *testing.T) {
-	server := newCatalogServer(t, nil, nil)
-	corpus := loadTranslationFixtures(t)
-	_, err := server.ValidateManifest(t.Context(), admission.ManifestValidationRequest{
-		RepositoryID: testRepoID,
-		Path:         "translations/laptop.md",
-		NewContent:   []byte(corpus.Valid["product-field"]),
-	})
-	require.Equal(t, codes.Unavailable, status.Code(err))
-}
-
-func TestTranslationDeletionValidationFailsClosedBeforeActivation(t *testing.T) {
-	server := newCatalogServer(t, nil, nil)
-	corpus := loadTranslationFixtures(t)
-	response, err := server.ValidateResourceDeletions(t.Context(), &catalogv1.ValidateResourceDeletionsRequest{
-		RepositoryId: testRepoID,
-		Trees: []*catalogv1.ResourceValidationTree{{
-			OldBlobs: []*catalogv1.ResourceBlob{{Path: "translations/laptop.md", Content: []byte(corpus.Valid["product-field"])}},
-		}},
-	})
-	require.Nil(t, response)
-	require.Equal(t, codes.Unavailable, status.Code(err))
-}
-
-func TestTranslationCommittedManifestFailsClosedBeforeActivation(t *testing.T) {
-	corpus := loadTranslationFixtures(t)
-	for _, operation := range []admission.Operation{admission.OperationCreate, admission.OperationUpdate, admission.OperationDelete} {
-		t.Run(string(operation), func(t *testing.T) {
-			server := newCatalogServer(t, nil, nil)
-			var content []byte
-			if operation != admission.OperationDelete {
-				content = []byte(corpus.Valid["product-field"])
-			}
-			result, err := server.AdmitCommittedManifest(t.Context(), admission.CommittedManifestRequest{
-				RepositoryID: testRepoID, ActorSubject: "alice", RefName: "refs/heads/main",
-				CommitSHA: strings.Repeat("a", 40), Path: "translations/laptop.md",
-				Kind: "Translation", Namespace: "gitstore", Name: "laptop-title-de", Content: content, Operation: operation,
-			})
-			require.Nil(t, result)
-			require.Equal(t, codes.Unavailable, status.Code(err))
-		})
-	}
-}
-
-func TestTranslationMixedReplayDoesNotPartiallyWrite(t *testing.T) {
-	corpus := loadTranslationFixtures(t)
-	store := newTestDatastore(t)
-	commit := strings.Repeat("a", 40)
-	server := newCatalogServer(t, store, &mockGitReader{
-		listFilesFunc: func(context.Context, string, string, string) ([]string, error) {
-			return []string{"00-product.md", "zz-translation.md"}, nil
-		},
-		readFileFunc: func(_ context.Context, _, path, _ string) ([]byte, error) {
-			source := corpus.Valid["product-field"]
-			if path == "00-product.md" {
-				source = corpus.Targets["Product"]
-			}
-			return []byte(strings.ReplaceAll(source, "acme-store", "gitstore")), nil
-		},
-		resolveRefFunc: func(context.Context, string, string) (string, error) { return commit, nil },
-	})
-	response, err := server.AdmitResources(t.Context(), &catalogv1.AdmitResourcesRequest{RepositoryId: testRepoID, NewCommitSha: commit})
-	require.Nil(t, response)
-	require.Equal(t, codes.Unavailable, status.Code(err))
-	_, err = store.GetProductByName(t.Context(), "gitstore", "laptop")
-	require.ErrorIs(t, err, datastore.ErrNotFound)
-}
 
 func TestTranslationMixedReplayDoesNotProjectRBAC(t *testing.T) {
 	corpus := loadTranslationFixtures(t)
@@ -153,28 +62,10 @@ func (unsupportedTranslationParser) ParseResource(io.Reader) (*validate.ParsedRe
 	return nil, nil, nil
 }
 
-func TestTranslationGateDoesNotDependOnParserCapability(t *testing.T) {
-	corpus := loadTranslationFixtures(t)
-	for _, parser := range []cataloggrpc.ResourceParser{unsupportedTranslationParser{}, validate.NewParser()} {
-		server := newCatalogServer(t, nil, nil, func(deps *cataloggrpc.ServerDeps) {
-			deps.Parser = parser
-		})
-		response, err := server.ValidateResources(t.Context(), &catalogv1.ValidateResourcesRequest{
-			RepositoryId: testRepoID,
-			Trees: []*catalogv1.ResourceValidationTree{{
-				ProposedBlobs: []*catalogv1.ResourceBlob{{Path: "translations/laptop.md", Content: []byte(corpus.Valid["product-field"])}},
-			}},
-		})
-		require.Nil(t, response)
-		require.Equal(t, codes.Unavailable, status.Code(err))
-	}
-}
-
 func TestTranslationActivationRejectsInconsistentConfiguration(t *testing.T) {
 	for _, activation := range []cataloggrpc.TranslationActivation{
-		{Enabled: true},
 		{DescriptorDigest: "different-binary"},
-		{Enabled: true, DescriptorDigest: "different-binary"},
+		{DescriptorDigest: "different-binary"},
 	} {
 		server, err := cataloggrpc.NewServer(cataloggrpc.ServerDeps{
 			Store: newTestDatastore(t), Logger: zap.NewNop(), TranslationActivation: activation,

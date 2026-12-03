@@ -473,8 +473,6 @@ func TestAllFiveTranslationTargetHooksAndNamespaceLifetimeUseDurableIndexes(t *t
 
 func TestTranslationRegistrationRejectsIncompatibleConfigurationBeforeDiskEffects(t *testing.T) {
 	for _, activation := range []config.TranslationConfig{
-		{Enabled: true},
-		{Enabled: true, DescriptorDigest: "unsupported"},
 		{DescriptorDigest: "unsupported"},
 	} {
 		dir := filepath.Join(t.TempDir(), "checkpoints")
@@ -493,12 +491,12 @@ func TestTranslationRegistrationRejectsIncompatibleConfigurationBeforeDiskEffect
 }
 
 func TestTranslationRegistrationUsesConfiguredCapabilityAndIndependentDiskState(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
+	for range 1 {
 		for replica := range 2 {
-			t.Run(fmt.Sprintf("enabled=%t/replica=%d", enabled, replica), func(t *testing.T) {
+			t.Run(fmt.Sprintf("replica=%d", replica), func(t *testing.T) {
 				dir := t.TempDir()
 				cfg := &config.Config{Controller: config.ControllerConfig{Checkpoint: config.CheckpointConfig{Dir: dir}}}
-				cfg.Controller.Translation = config.TranslationConfig{Enabled: enabled, DescriptorDigest: translation.CapabilityDigest()}
+				cfg.Controller.Translation = config.TranslationConfig{DescriptorDigest: translation.CapabilityDigest()}
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
 				mgr := manager.New()
@@ -508,20 +506,11 @@ func TestTranslationRegistrationUsesConfiguredCapabilityAndIndependentDiskState(
 				require.NoError(t, err)
 				runners.Wait()
 				for _, kind := range []string{"Translation", "ProductVariant", "Collection", "File"} {
-					require.Equal(t, enabled, mgr.KindStats()[kind].Registered)
+					require.True(t, mgr.KindStats()[kind].Registered)
 				}
 				key := types.WorkItemKey{Kind: "Translation", Namespace: "shop", Name: "pending"}
-				if enabled {
-					require.NoError(t, mgr.Enqueue(key))
-				} else {
-					require.ErrorIs(t, mgr.Enqueue(key), types.ErrKindNotRegistered)
-				}
+				require.NoError(t, mgr.Enqueue(key))
 				require.NoError(t, closeStores())
-				if !enabled {
-					_, err := os.Stat(filepath.Join(dir, "Translation.disk-v2"))
-					require.ErrorIs(t, err, os.ErrNotExist)
-					return
-				}
 				store, err := checkpoint.OpenDiskStore(dir, "Translation")
 				require.NoError(t, err)
 				work, err := store.Pending(t.Context(), "", 10)

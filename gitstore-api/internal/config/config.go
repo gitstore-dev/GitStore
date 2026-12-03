@@ -66,7 +66,6 @@ type ApiConfig struct {
 }
 
 type TranslationConfig struct {
-	Enabled          bool   `mapstructure:"enabled"`
 	DescriptorDigest string `mapstructure:"descriptor_digest"`
 }
 
@@ -563,7 +562,6 @@ func load(paths []string) (*Config, error) {
 	setEndpointDefaults(v)
 	v.SetDefault("api.git_port", 9000)
 	v.SetDefault("api.grpc_port", 6000)
-	v.SetDefault("api.translation.enabled", false)
 	v.SetDefault("api.translation.descriptor_digest", "")
 	v.SetDefault("api.rate_limit.per_second", 50)
 	v.SetDefault("api.rate_limit.burst", 100)

@@ -151,9 +151,6 @@ func TestTranslationControllerBindingRequiresEnrollmentAndFencesSourceEpoch(t *t
 		TargetUID: uuid.NewString(),
 	})
 	require.Error(t, err, "a prior epoch cannot bind the replacement reference")
-	root.translationActivation.Enabled = false
-	_, err = (&queryResolver{root}).TranslationBinding(ctx, source.Namespace, source.Name)
-	require.Error(t, err)
 }
 
 func TestTranslationControllerDependentScansRemainNamespaceBounded(t *testing.T) {

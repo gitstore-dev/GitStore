@@ -728,17 +728,15 @@ no-op, and source/status CAS protects concurrent observations. Removal requires
 matching raw source, repository/ref/path, current commit and UID/version proof.
 Projection never rewrites target source or resolved content and does not
 revalidate an accepted document against a subsequently changed target.
-Translation admission, deletion validation, committed replay and generated
-Admin routes remain unavailable. Internal storage components are not a complete
-production capability or a deployment fault-recovery guarantee.
+Translation admission, deletion validation, committed replay and the Admin
+routes are always available; there is no feature flag. The project is in active
+development with no production deployment, so Translation has not been through
+production certification (rolling-upgrade and fault-recovery acceptance).
 
-`api.translation.enabled` defaults to `false`; this build rejects `true` at
-startup for every API role. An optional `api.translation.descriptor_digest`
-must match the binary's target-descriptor digest. Environment overrides use
-`GITSTORE_API__TRANSLATION__ENABLED` and
-`GITSTORE_API__TRANSLATION__DESCRIPTOR_DIGEST`. These checks run before datastore,
-provider or listener construction; a matching digest does not certify rollout
-readiness or enable Translation operations.
+An optional `api.translation.descriptor_digest` must match the binary's
+target-descriptor digest; a mismatch fails startup before datastore, provider or
+listener construction. The environment override is
+`GITSTORE_API__TRANSLATION__DESCRIPTOR_DIGEST`.
 
 The shared Git post-receive callback makes at most three RPC attempts for
 transient failures, with a 30-second limit per attempt and 100/200-ms backoff. Each
