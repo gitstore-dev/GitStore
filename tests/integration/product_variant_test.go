@@ -1085,6 +1085,12 @@ func queryVariantWithResolved(t *testing.T, namespace, name string) *variantQuer
 			}
 		`, map[string]any{"ns": namespace, "name": name})
 		if len(resp.Errors) > 0 {
+			// The variant is created asynchronously after the push, and the API reports
+			// an unpublished one as a NOT_FOUND error rather than a null result.
+			if strings.Contains(fmt.Sprintf("%s", resp.Errors), "not found") && time.Now().Before(deadline) {
+				time.Sleep(interval)
+				continue
+			}
 			t.Fatalf("graphql errors querying variant %q with resolved: %s", name, resp.Errors)
 		}
 		if err := json.Unmarshal(resp.Data, &raw); err != nil {
