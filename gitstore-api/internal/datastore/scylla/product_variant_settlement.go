@@ -112,4 +112,3 @@ func (s *scyllaDatastore) readProductVariantSourceClosureFacts(ctx context.Conte
 	values = append(values, labels, annotations, repositoryID, updated, generation)
 	return " AND " + strings.Join(predicates, " AND "), values, true, nil
 }
-

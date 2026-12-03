@@ -537,3 +537,37 @@ func asUUID(value any) (gocql.UUID, bool) {
 	}
 	return gocql.UUID{}, false
 }
+
+func (e *mutationExecutor) executeDelete(
+	ctx context.Context,
+	authoritative mutationAction,
+	projections ...mutationAction,
+) error {
+	completed := make([]mutationAction, 0, len(projections))
+	for _, action := range projections {
+		if err := e.injector.Inject(action.Step.Action, failureBefore); err != nil {
+			return e.compensate(ctx, completed, action.Step, err)
+		}
+		if action.Apply == nil {
+			return e.compensate(ctx, completed, action.Step, errors.New("mutation action has no apply function"))
+		}
+		if err := action.Apply(ctx); err != nil {
+			return e.compensate(ctx, completed, action.Step, err)
+		}
+		completed = append(completed, action)
+		if err := e.injector.Inject(action.Step.Action, failureAfter); err != nil {
+			return e.compensate(ctx, completed, action.Step, err)
+		}
+	}
+
+	if err := e.injector.Inject(authoritative.Step.Action, failureBefore); err != nil {
+		return e.compensate(ctx, completed, authoritative.Step, err)
+	}
+	if authoritative.Apply == nil {
+		return e.compensate(ctx, completed, authoritative.Step, errors.New("authoritative mutation action has no apply function"))
+	}
+	if err := authoritative.Apply(ctx); err != nil {
+		return e.compensate(ctx, completed, authoritative.Step, err)
+	}
+	return e.injector.Inject(authoritative.Step.Action, failureAfter)
+}
