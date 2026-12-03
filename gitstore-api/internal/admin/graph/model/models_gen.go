@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/shopspring/decimal"
 )
 
@@ -91,6 +92,25 @@ type AdmissionControlDefaults struct {
 	BranchPattern *string `json:"branchPattern,omitempty"`
 }
 
+// A diagnostic value, not a globally addressable resource.
+type AdmissionDiagnostic struct {
+	Reason  string                   `json:"reason"`
+	Message string                   `json:"message"`
+	Level   AdmissionDiagnosticLevel `json:"level"`
+	File    *string                  `json:"file,omitempty"`
+	Field   *string                  `json:"field,omitempty"`
+}
+
+type AdmissionDiagnosticConnection struct {
+	Edges    []*AdmissionDiagnosticEdge `json:"edges"`
+	PageInfo *PageInfo                  `json:"pageInfo"`
+}
+
+type AdmissionDiagnosticEdge struct {
+	Cursor string               `json:"cursor"`
+	Node   *AdmissionDiagnostic `json:"node"`
+}
+
 // A retained observation of one admission attempt. Completion describes admission,
 // not Git ref acceptance or controller readiness. Reports are datastore-only and
 // cannot be authored through Git. Producers are not activated by this read API.
@@ -118,13 +138,17 @@ type AdmissionReportBy struct {
 }
 
 type AdmissionReportCounts struct {
-	Planned    int64 `json:"planned"`
-	Accepted   int64 `json:"accepted"`
-	NoOp       int64 `json:"noOp"`
-	Denied     int64 `json:"denied"`
-	Failed     int64 `json:"failed"`
-	Skipped    int64 `json:"skipped"`
-	Unresolved int64 `json:"unresolved"`
+	Planned               int64 `json:"planned"`
+	Accepted              int64 `json:"accepted"`
+	NoOp                  int64 `json:"noOp"`
+	Denied                int64 `json:"denied"`
+	Failed                int64 `json:"failed"`
+	Skipped               int64 `json:"skipped"`
+	Unresolved            int64 `json:"unresolved"`
+	DiagnosticsKnown      int64 `json:"diagnosticsKnown"`
+	DiagnosticsRetained   int32 `json:"diagnosticsRetained"`
+	DiagnosticsOmitted    int64 `json:"diagnosticsOmitted"`
+	DiagnosticsIncomplete bool  `json:"diagnosticsIncomplete"`
 }
 
 type AdmissionReportNamespacePath struct {
@@ -1815,6 +1839,12 @@ type ResolvedAdmissionReport struct {
 	ExpiresAt   *time.Time                 `json:"expiresAt,omitempty"`
 	Summary     string                     `json:"summary"`
 	Counts      *AdmissionReportCounts     `json:"counts"`
+	// Immutable terminal snapshot, or null when no snapshot was published.
+	DiagnosticsSnapshot *string `json:"diagnosticsSnapshot,omitempty"`
+	// Snapshot-pinned findings. Cursors are not permissions; reads recheck current access.
+	Diagnostics *AdmissionDiagnosticConnection `json:"diagnostics"`
+	// Authorized report snapshot for nested reads; never serialized.
+	ReportSource *datastore.AdmissionReport `json:"-"`
 }
 
 type ResolvedCategoryDefinition struct {
@@ -2804,6 +2834,63 @@ func (e *ActorLifecycleState) UnmarshalJSON(b []byte) error {
 }
 
 func (e ActorLifecycleState) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type AdmissionDiagnosticLevel string
+
+const (
+	AdmissionDiagnosticLevelFailure AdmissionDiagnosticLevel = "FAILURE"
+	AdmissionDiagnosticLevelWarning AdmissionDiagnosticLevel = "WARNING"
+	AdmissionDiagnosticLevelNotice  AdmissionDiagnosticLevel = "NOTICE"
+)
+
+var AllAdmissionDiagnosticLevel = []AdmissionDiagnosticLevel{
+	AdmissionDiagnosticLevelFailure,
+	AdmissionDiagnosticLevelWarning,
+	AdmissionDiagnosticLevelNotice,
+}
+
+func (e AdmissionDiagnosticLevel) IsValid() bool {
+	switch e {
+	case AdmissionDiagnosticLevelFailure, AdmissionDiagnosticLevelWarning, AdmissionDiagnosticLevelNotice:
+		return true
+	}
+	return false
+}
+
+func (e AdmissionDiagnosticLevel) String() string {
+	return string(e)
+}
+
+func (e *AdmissionDiagnosticLevel) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = AdmissionDiagnosticLevel(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid AdmissionDiagnosticLevel", str)
+	}
+	return nil
+}
+
+func (e AdmissionDiagnosticLevel) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *AdmissionDiagnosticLevel) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e AdmissionDiagnosticLevel) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer
 	e.MarshalGQL(&buf)
 	return buf.Bytes(), nil

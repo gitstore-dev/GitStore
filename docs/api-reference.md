@@ -324,7 +324,14 @@ query InspectAdmissionReport($by: AdmissionReportBy!) {
   admissionReport(by: $by) {
     id metadata { name namespace resourceVersion }
     spec { executionId batchId attempt target { ref commit previousCommit } }
-    status { resolved { state conclusion summary expiresAt } }
+    status { resolved {
+      state conclusion summary expiresAt diagnosticsSnapshot
+      counts { diagnosticsKnown diagnosticsRetained diagnosticsOmitted diagnosticsIncomplete }
+      diagnostics(first: 16) {
+        edges { cursor node { reason message level file field } }
+        pageInfo { endCursor hasNextPage }
+      }
+    } }
   }
 }
 ```
@@ -340,7 +347,18 @@ terminal retention of 90 days. Completion describes admission, not Git ref
 acceptance or controller readiness; queued/in-progress reports have no conclusion.
 Report producers are not activated yet, so ordinary pushes and mutations do not
 create these reports. There is no public report write, Git-authored manifest,
-list, watch or diagnostic-snapshot query in the current API.
+list or watch in the current API.
+
+Terminal reports can include one immutable diagnostic snapshot. Diagnostics are
+paginated values, not independently addressable resources; reads recheck both
+permissions. Use `first`/`after` or `last`/`before` (1–100 items, default 50).
+A page can contain fewer items to stay within the 64 KiB finding-content budget.
+Cursors belong to the report, snapshot and caller; an unavailable snapshot returns
+`SNAPSHOT_EXPIRED`. Snapshots retain at most 1,000 findings and 1 MiB of finding
+content; counts distinguish known, retained and omitted findings. Reports without
+a snapshot return `diagnosticsSnapshot: null`, an empty connection and
+`diagnosticsIncomplete: true`; an empty connection alone does not establish that
+admission had no findings.
 
 ### node
 
