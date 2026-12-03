@@ -23,11 +23,6 @@ import (
 	"github.com/vektah/gqlparser/v2/gqlerror"
 )
 
-func translationNotActivated() error {
-	return admission.NewError(admission.CodeFailedPrecondition, "TRANSLATION_NOT_ACTIVATED",
-		"Translation operations are not activated").ToGQLError()
-}
-
 func translationReadUnavailable(cause ...error) error {
 	result := &gqlerror.Error{
 		Message:    "Translation read unavailable",

@@ -12,6 +12,11 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
 )
 
+// Sarif is the resolver for the sarif field.
+func (r *admissionReportResolver) Sarif(ctx context.Context, obj *model.AdmissionReport) (map[string]interface{}, error) {
+	return r.readAdmissionSARIF(ctx, obj)
+}
+
 // AdmissionReport is the resolver for the admissionReport field.
 func (r *queryResolver) AdmissionReport(ctx context.Context, by model.AdmissionReportBy) (*model.AdmissionReport, error) {
 	return r.readAdmissionReportBy(ctx, by)
@@ -22,9 +27,15 @@ func (r *resolvedAdmissionReportResolver) Diagnostics(ctx context.Context, obj *
 	return r.admissionDiagnosticConnection(ctx, obj, first, after, last, before)
 }
 
+// AdmissionReport returns generated.AdmissionReportResolver implementation.
+func (r *Resolver) AdmissionReport() generated.AdmissionReportResolver {
+	return &admissionReportResolver{r}
+}
+
 // ResolvedAdmissionReport returns generated.ResolvedAdmissionReportResolver implementation.
 func (r *Resolver) ResolvedAdmissionReport() generated.ResolvedAdmissionReportResolver {
 	return &resolvedAdmissionReportResolver{r}
 }
 
+type admissionReportResolver struct{ *Resolver }
 type resolvedAdmissionReportResolver struct{ *Resolver }

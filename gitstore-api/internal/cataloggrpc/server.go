@@ -252,9 +252,6 @@ func (s *Server) validateResources(ctx context.Context, req *catalogv1.ValidateR
 	if err := ctx.Err(); err != nil {
 		return nil, grpcstatus.FromContextError(err).Err()
 	}
-	if err := s.validateTranslationActivation(req.GetTrees()); err != nil {
-		return nil, err
-	}
 	filtered, rbacErrors, err := s.validateRBACChanges(ctx, req)
 	if err != nil {
 		return nil, err
@@ -873,9 +870,6 @@ func (s *Server) ValidateResourceDeletions(
 		return nil, grpcstatus.Error(codes.InvalidArgument, "repository_id is required")
 	}
 	s = s.withRepositoryNamespace(ctx, req.GetRepositoryId())
-	if err := s.validateTranslationActivation(req.GetTrees()); err != nil {
-		return nil, err
-	}
 	namespace, err := s.resolveNamespaceIdentifier(ctx, req.GetRepositoryId())
 	if err != nil {
 		s.log.Error("validate_category_taxonomy_deletion: cannot resolve namespace for repository",
@@ -1613,9 +1607,6 @@ func (s *Server) loadParsedEntriesFrom(ctx context.Context, reader GitReader, re
 		}
 		if err != nil {
 			return nil, fmt.Errorf("read %s at %s: %w", path, ref, err)
-		}
-		if err := s.translationInactive(content); err != nil {
-			return nil, err
 		}
 		parsed, body, err := s.parser.ParseResource(bytes.NewReader(content))
 		if err != nil || parsed == nil {

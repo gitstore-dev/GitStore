@@ -23,6 +23,7 @@ func TestAdmissionReportSchemaContract(t *testing.T) {
 	require.Contains(t, schema.Types["AdmissionReport"].Interfaces, "Node")
 	requireGraphQLField(t, schema, "AdmissionReport", "metadata", "ObjectMeta!")
 	requireGraphQLField(t, schema, "AdmissionReport", "spec", "AdmissionReportSpec!")
+	requireGraphQLField(t, schema, "AdmissionReport", "sarif", "JSON")
 	requireGraphQLField(t, schema, "AdmissionReportStatus", "resolved", "ResolvedAdmissionReport!")
 	requireGraphQLField(t, schema, "ResolvedAdmissionReport", "diagnosticsSnapshot", "String")
 	requireGraphQLField(t, schema, "ResolvedAdmissionReport", "diagnostics", "AdmissionDiagnosticConnection!")

@@ -41,7 +41,7 @@ func (s *Server) AdmitCommittedManifest(ctx context.Context, req admission.Commi
 	result, err := s.admitCommittedManifest(ctx, req)
 	// Constructor dependencies and request shape are not post-commit failures;
 	// attempting repair for either can dereference an unavailable Git reader.
-	if err == nil || errors.Is(err, errTranslationInactive) || isCommittedAdmissionDenied(err) || s.git == nil || s.store == nil ||
+	if err == nil || isCommittedAdmissionDenied(err) || s.git == nil || s.store == nil ||
 		req.RepositoryID == "" || req.CommitSHA == "" || req.RefName == "" || req.Path == "" {
 		return result, err
 	}
@@ -82,12 +82,6 @@ func isCommittedAdmissionDenied(err error) bool {
 // admitCommittedManifest performs one admission attempt.  Its public wrapper
 // is responsible for best-effort repair while preserving this attempt's error.
 func (s *Server) admitCommittedManifest(ctx context.Context, req admission.CommittedManifestRequest) (*admission.CommittedManifestResult, error) {
-	if req.Kind == "Translation" && !s.translationActivation.Enabled {
-		return nil, errTranslationInactive
-	}
-	if err := s.translationInactive(req.Content); err != nil {
-		return nil, err
-	}
 	if s.git == nil || s.store == nil {
 		return nil, fmt.Errorf("committed admission is unavailable")
 	}

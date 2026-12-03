@@ -528,8 +528,6 @@ func TestAllFiveTranslationTargetHooksAndNamespaceLifetimeUseDurableIndexes(t *t
 
 func TestTranslationRegistrationRejectsIncompatibleConfigurationBeforeDiskEffects(t *testing.T) {
 	for _, activation := range []config.TranslationConfig{
-		{Enabled: true},
-		{Enabled: true, DescriptorDigest: "unsupported"},
 		{DescriptorDigest: "unsupported"},
 	} {
 		dir := filepath.Join(t.TempDir(), "checkpoints")
@@ -610,7 +608,7 @@ func TestTranslationRegistrationSchedulesRetainedDescriptorRevalidation(t *testi
 
 			cfg := &config.Config{Controller: config.ControllerConfig{
 				Checkpoint:  config.CheckpointConfig{Dir: dir},
-				Translation: config.TranslationConfig{Enabled: true, DescriptorDigest: translation.CapabilityDigest()},
+				Translation: config.TranslationConfig{DescriptorDigest: translation.CapabilityDigest()},
 			}}
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
@@ -647,12 +645,12 @@ func TestTranslationRegistrationSchedulesRetainedDescriptorRevalidation(t *testi
 }
 
 func TestTranslationRegistrationUsesConfiguredCapabilityAndIndependentDiskState(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
+	for range 1 {
 		for replica := range 2 {
-			t.Run(fmt.Sprintf("enabled=%t/replica=%d", enabled, replica), func(t *testing.T) {
+			t.Run(fmt.Sprintf("replica=%d", replica), func(t *testing.T) {
 				dir := t.TempDir()
 				cfg := &config.Config{Controller: config.ControllerConfig{Checkpoint: config.CheckpointConfig{Dir: dir}}}
-				cfg.Controller.Translation = config.TranslationConfig{Enabled: enabled, DescriptorDigest: translation.CapabilityDigest()}
+				cfg.Controller.Translation = config.TranslationConfig{DescriptorDigest: translation.CapabilityDigest()}
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
 				mgr := manager.New()
@@ -661,22 +659,12 @@ func TestTranslationRegistrationUsesConfiguredCapabilityAndIndependentDiskState(
 				closeStores, err := registerDiskControllersWithRBAC(ctx, &runners, mgr, cfg, zap.NewNop(), client, false)
 				require.NoError(t, err)
 				runners.Wait()
-				require.True(t, mgr.KindStats()["ProductVariant"].Registered)
-				for _, kind := range []string{"Translation", "Collection", "File"} {
-					require.Equal(t, enabled, mgr.KindStats()[kind].Registered)
+				for _, kind := range []string{"Translation", "ProductVariant", "Collection", "File"} {
+					require.True(t, mgr.KindStats()[kind].Registered)
 				}
 				key := types.WorkItemKey{Kind: "Translation", Namespace: "shop", Name: "pending"}
-				if enabled {
-					require.NoError(t, mgr.Enqueue(key))
-				} else {
-					require.ErrorIs(t, mgr.Enqueue(key), types.ErrKindNotRegistered)
-				}
+				require.NoError(t, mgr.Enqueue(key))
 				require.NoError(t, closeStores())
-				if !enabled {
-					_, err := os.Stat(filepath.Join(dir, "Translation.disk-v2"))
-					require.ErrorIs(t, err, os.ErrNotExist)
-					return
-				}
 				store, err := checkpoint.OpenDiskStore(dir, "Translation")
 				require.NoError(t, err)
 				work, err := store.Pending(t.Context(), "", 10)
@@ -694,45 +682,41 @@ func TestTranslationRegistrationUsesConfiguredCapabilityAndIndependentDiskState(
 	}
 }
 
-func TestVariantRegistrationIsUnconditionalAndRetainsSweepRetryAcrossRestart(t *testing.T) {
-	for _, translationEnabled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("translation=%t", translationEnabled), func(t *testing.T) {
-			dir := t.TempDir()
-			cfg := &config.Config{Controller: config.ControllerConfig{Checkpoint: config.CheckpointConfig{Dir: dir}}}
-			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
-			client := graphqlclient.New("http://unused.invalid/admin/graphql", graphqlclient.NewStaticToken("enrolled"))
-			register := func(enabled bool) {
-				t.Helper()
-				mgr := manager.New()
-				var runners sync.WaitGroup
-				closeStores, err := registerDiskControllersWithFeatures(ctx, &runners, mgr, cfg, zap.NewNop(), client, false, enabled)
-				require.NoError(t, err)
-				require.True(t, mgr.KindStats()["ProductVariant"].Registered)
-				require.NoError(t, closeStores())
-			}
-			register(translationEnabled)
-			store, err := checkpoint.OpenDiskStore(dir, "ProductVariant")
-			require.NoError(t, err)
-			key := productvariant.PricingSweepWorkKey()
-			schedule, err := store.WorkSchedule(t.Context(), key)
-			require.NoError(t, err)
-			require.NotZero(t, schedule.Token, "startup must durably schedule the bounded pricing sweep")
-			updated, err := store.DeferWork(t.Context(), key, schedule.Token, time.Hour, "", 2)
-			require.NoError(t, err)
-			require.True(t, updated)
-			schedule, err = store.WorkSchedule(t.Context(), key)
-			require.NoError(t, err)
-			require.NoError(t, store.Close())
-			register(!translationEnabled)
-			store, err = checkpoint.OpenDiskStore(dir, "ProductVariant")
-			require.NoError(t, err)
-			defer store.Close()
-			resumed, err := store.WorkSchedule(t.Context(), key)
-			require.NoError(t, err)
-			require.Equal(t, schedule, resumed, "registration reset an existing sweep obligation or deadline")
-		})
+func TestVariantRegistrationRetainsSweepRetryAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{Controller: config.ControllerConfig{Checkpoint: config.CheckpointConfig{Dir: dir}}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	client := graphqlclient.New("http://unused.invalid/admin/graphql", graphqlclient.NewStaticToken("enrolled"))
+	register := func() {
+		t.Helper()
+		mgr := manager.New()
+		var runners sync.WaitGroup
+		closeStores, err := registerDiskControllersWithFeatures(ctx, &runners, mgr, cfg, zap.NewNop(), client, false)
+		require.NoError(t, err)
+		require.True(t, mgr.KindStats()["ProductVariant"].Registered)
+		require.NoError(t, closeStores())
 	}
+	register()
+	store, err := checkpoint.OpenDiskStore(dir, "ProductVariant")
+	require.NoError(t, err)
+	key := productvariant.PricingSweepWorkKey()
+	schedule, err := store.WorkSchedule(t.Context(), key)
+	require.NoError(t, err)
+	require.NotZero(t, schedule.Token, "startup must durably schedule the bounded pricing sweep")
+	updated, err := store.DeferWork(t.Context(), key, schedule.Token, time.Hour, "", 2)
+	require.NoError(t, err)
+	require.True(t, updated)
+	schedule, err = store.WorkSchedule(t.Context(), key)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+	register()
+	store, err = checkpoint.OpenDiskStore(dir, "ProductVariant")
+	require.NoError(t, err)
+	defer store.Close()
+	resumed, err := store.WorkSchedule(t.Context(), key)
+	require.NoError(t, err)
+	require.Equal(t, schedule, resumed, "registration reset an existing sweep obligation or deadline")
 }
 
 func TestProductionRegistrationUsesDiskForEveryKind(t *testing.T) {

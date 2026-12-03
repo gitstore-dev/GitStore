@@ -211,6 +211,10 @@ models:
         resolver: true
       children:
         resolver: true
+  AdmissionReport:
+    fields:
+      sarif:
+        resolver: true
   ResolvedAdmissionReport:
     extraFields:
       ReportSource:

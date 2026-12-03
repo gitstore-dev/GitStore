@@ -205,6 +205,11 @@ func LimitSchema(schema graphql.ExecutableSchema, limit config.GraphQLLimits) gr
 	return limitedSchema{schema, limit}
 }
 func (s limitedSchema) Complexity(ctx context.Context, typeName, fieldName string, child int, args map[string]any) (int, bool) {
+	// This scalar reads a whole bounded snapshot. Keep it outside the free
+	// metadata/spec/status envelopes and charge aliases/node selections too.
+	if typeName == "AdmissionReport" && fieldName == "sarif" {
+		return 500, true
+	}
 	if typeName == "Query" && (fieldName == "__schema" || fieldName == "__type") {
 		return 100, true
 	}

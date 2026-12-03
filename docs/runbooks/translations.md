@@ -1,35 +1,29 @@
 # Translation safety and recovery
 
-## Availability and activation
+## Availability
 
-**Translation admission and reconciliation are disabled by default; an enabled
-deployment is not yet certified.** Leave
-`GITSTORE_API__TRANSLATION__ENABLED=false` and
-`GITSTORE_CONTROLLER__TRANSLATION__ENABLED=false` for production deployments.
-A repaired index, saved Verified result or healthy endpoint is not an
-activation certificate.
+Translation admission and reconciliation are always on; there is no feature
+flag. The project is in active development with no production deployment, so
+Translation has not been through production certification (deployment-wide
+rolling upgrade, target-writer fencing and fault-recovery acceptance). Do not
+treat a repaired index, saved Verified result or healthy endpoint as a
+certificate. Do not insert rows, replay unsigned callbacks, edit status or relax
+authorization to work around a failure.
 
-There is no supported activation command in this release. Do not bypass the
-gate by inserting rows, replaying unsigned callbacks, editing status or
-relaxing authorization. An enabled release must provide deployment-wide
-reader/writer/controller compatibility, compatible descriptors, complete
-target-writer fencing and connected upgrade/recovery acceptance.
+An optional `translation.descriptor_digest` in the API and controller
+configuration must match the binary's descriptor digest; a mismatch fails startup.
+A matching pin establishes only local semantic compatibility.
 
-Enabled API and controller configuration requires an explicit matching
-`translation.descriptor_digest` in each component's configuration. A missing
-pin or any configured mismatching pin fails startup. A matching pin establishes
-only local semantic compatibility, not the deployment-wide prerequisites above.
-
-Use this guide to preserve retained data, diagnose disabled-feature errors and
-perform the already available bounded maintenance operations. It does not
-certify an enabled deployment or a sustainable workload.
+Use this guide to preserve retained data, diagnose errors and perform the
+bounded maintenance operations. It does not certify a deployment or a
+sustainable workload.
 
 ## Diagnose the boundary first
 
 | Symptom | Action |
 | --- | --- |
-| Startup rejects a Translation capability pin | Keep production activation disabled. Check for a missing enabled-component pin or incompatible build/configuration; do not remove a pin merely to make startup pass. |
-| Translation receive, query or replay reports unavailable | Check activation and the requested runtime role first. Do not retry by writing directly to storage. |
+| Startup rejects a Translation capability pin | Check for an incompatible build or configuration; do not remove a pin merely to make startup pass. |
+| Translation receive, query or replay reports unavailable | Check the requested runtime role and datastore health first. Do not retry by writing directly to storage. |
 | Target proof is unavailable or repair-required | Inspect Namespace lifetime, target-writer health and bounded audit results; do not classify the target as missing. |
 | A target-read or status write is forbidden | Repair scoped policy or controller enrollment. Do not grant target material writes to solve a validation failure. |
 | Status is absent or not current | Do not interpret it as Ready. Retain the source and stored observation while investigating authorization, proof and controller progress. |

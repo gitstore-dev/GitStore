@@ -134,6 +134,8 @@ type AdmissionReport struct {
 	Spec       *AdmissionReportSpec   `json:"spec"`
 	Status     *AdmissionReportStatus `json:"status"`
 	Body       *string                `json:"body,omitempty"`
+	// One complete SARIF 2.1.0 document for a retained terminal snapshot. Requires current report/repository read access; unavailable snapshots fail explicitly.
+	Sarif map[string]any `json:"sarif,omitempty"`
 }
 
 func (AdmissionReport) IsNode() {}

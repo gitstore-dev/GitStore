@@ -39,9 +39,6 @@ func (r *mutationResolver) UpdateResourceStatus(ctx context.Context, input model
 	case "File":
 		return r.updateFileStatusGeneric(ctx, input)
 	case "Translation":
-		if !r.translationActivation.Enabled {
-			return nil, translationNotActivated()
-		}
 		return r.updateTranslationStatusGeneric(ctx, input)
 	default:
 		// No generic CRD-kind datastore backend exists yet (research.md
@@ -99,9 +96,6 @@ func (r *subscriptionResolver) WatchResources(ctx context.Context, kind string, 
 		return watchCatalogJournal(ctx, r.Resolver, "CategoryTaxonomy", namespace, selector, resourceVersion, "generic", categoryJournalEventToGeneric)
 	}
 	if kind == "Translation" {
-		if !r.translationActivation.Enabled {
-			return nil, translationNotActivated()
-		}
 		return r.watchTranslationResources(ctx, namespace, selector, resourceVersion)
 	}
 	return nil, &gqlerror.Error{

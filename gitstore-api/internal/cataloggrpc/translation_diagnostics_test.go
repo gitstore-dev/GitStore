@@ -113,10 +113,9 @@ func TestTranslationActivationPreservesOtherResourceValidation(t *testing.T) {
 			require.NoError(t, err)
 			baselineBody := bytes.Clone(body)
 			var baseline *catalogv1.ValidateResourcesResponse
-			for _, enabled := range []bool{false, true} {
+			for range 1 {
 				f := newTranslationCallbackFixture(t)
 				f.server.store = f.store.Datastore
-				f.server.translationActivation.Enabled = enabled
 				content := bytes.Clone(original)
 				response, err := f.server.validateResources(f.ctx, &catalogv1.ValidateResourcesRequest{
 					RepositoryId: f.admCtx.RepositoryID, Trees: []*catalogv1.ResourceValidationTree{{
