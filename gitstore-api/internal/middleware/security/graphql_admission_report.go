@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
@@ -123,27 +124,12 @@ func (a *Authorize) authorizeAdmissionReports(ctx context.Context, fc *graphql.F
 			return ctx, err
 		}
 		if r != nil {
-			ref := r.Spec.RepositoryRef
-			repo, err := a.store.GetRepository(ctx, ref.UID)
-			if errors.Is(err, datastore.ErrNotFound) {
-				r = nil
-			} else if err != nil || repo == nil {
-				return ctx, reportReadUnavailable()
+			present, err := a.authorizeAdmissionReportRepository(ctx, principal, r)
+			if err != nil {
+				return ctx, err
 			}
-			if r != nil {
-				ns, err := a.store.GetNamespace(ctx, ref.NamespaceUID)
-				if errors.Is(err, datastore.ErrNotFound) {
-					r = nil
-				} else if err != nil || ns == nil {
-					return ctx, reportReadUnavailable()
-				}
-				if r != nil {
-					if ns.UID != ref.NamespaceUID || ns.Name != ref.Namespace || repo.UID != ref.UID || repo.Name != ref.Name || repo.Namespace != ref.Namespace || ns.DeletionTimestamp != nil || repo.DeletionTimestamp != nil {
-						r = nil
-					} else if _, err := a.authorizeRepositoryTenant(ctx, principal, "read", repo, ns); err != nil {
-						return ctx, err
-					}
-				}
+			if !present {
+				r = nil
 			}
 		}
 		if ctx.Err() != nil {
@@ -152,4 +138,63 @@ func (a *Authorize) authorizeAdmissionReports(ctx context.Context, fc *graphql.F
 		reads.reports[uid] = datastore.CloneAdmissionReport(r)
 	}
 	return context.WithValue(ctx, authorizedAdmissionReportsKey{}, reads), nil
+}
+
+func (a *Authorize) authorizeAdmissionReportRepository(ctx context.Context, principal *auth.Principal, r *datastore.AdmissionReport) (bool, error) {
+	ref := r.Spec.RepositoryRef
+	repo, err := a.store.GetRepository(ctx, ref.UID)
+	if errors.Is(err, datastore.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil || repo == nil {
+		return false, reportReadUnavailable()
+	}
+	ns, err := a.store.GetNamespace(ctx, ref.NamespaceUID)
+	if errors.Is(err, datastore.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil || ns == nil {
+		return false, reportReadUnavailable()
+	}
+	if ns.UID != ref.NamespaceUID || ns.Name != ref.Namespace || repo.UID != ref.UID || repo.Name != ref.Name || repo.Namespace != ref.Namespace || ns.DeletionTimestamp != nil || repo.DeletionTimestamp != nil {
+		return false, nil
+	}
+	if _, err := a.authorizeRepositoryTenant(ctx, principal, "read", repo, ns); err != nil {
+		var structured *gqlerror.Error
+		if errors.As(err, &structured) {
+			return false, structured
+		}
+		return false, authorizationGraphQLError(err)
+	}
+	return true, nil
+}
+
+// AuthorizeAdmissionDiagnostics rechecks current disclosure using the pinned
+// report, without reloading and substituting a newer result after authorization.
+func AuthorizeAdmissionDiagnostics(ctx context.Context, registry *auth.ProviderRegistry, store datastore.Datastore, r *datastore.AdmissionReport) error {
+	if r == nil || datastore.AdmissionReportExpired(r, time.Now()) {
+		return admission.ResourceNotFound("AdmissionReport", "resource not found")
+	}
+	if registry == nil || registry.AuthZ() == nil || store == nil || ctx.Err() != nil {
+		return reportReadUnavailable()
+	}
+	principal := auth.PrincipalFromContext(ctx)
+	if principal == nil {
+		principal = auth.Anonymous()
+	}
+	if err := authorizeCategoryAction(ctx, registry.AuthZ(), principal, auth.ActionAdmissionReportRead, auth.ResourceContext{Kind: "admissionReport", Name: r.Name, OwnerSub: "system:serviceaccount:" + r.OwnerName, Attrs: map[string]any{"namespace": r.Namespace}}); err != nil {
+		return err
+	}
+	a := &Authorize{registry: registry, store: store}
+	present, err := a.authorizeAdmissionReportRepository(ctx, principal, r)
+	if err != nil {
+		return err
+	}
+	if !present {
+		return admission.ResourceNotFound("AdmissionReport", "resource not found")
+	}
+	if ctx.Err() != nil {
+		return reportReadUnavailable()
+	}
+	return nil
 }

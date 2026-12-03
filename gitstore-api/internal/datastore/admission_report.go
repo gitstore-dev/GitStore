@@ -93,15 +93,16 @@ type AdmissionReportCounts struct {
 	Unresolved int64 `json:"unresolved"`
 }
 type AdmissionReportResolved struct {
-	State       string                `json:"state"`
-	Conclusion  string                `json:"conclusion,omitempty"`
-	AcceptedAt  time.Time             `json:"acceptedAt"`
-	StartedAt   *time.Time            `json:"startedAt,omitempty"`
-	CompletedAt *time.Time            `json:"completedAt,omitempty"`
-	ObservedAt  time.Time             `json:"observedAt"`
-	ExpiresAt   *time.Time            `json:"expiresAt,omitempty"`
-	Summary     string                `json:"summary"`
-	Counts      AdmissionReportCounts `json:"counts"`
+	Diagnostics *AdmissionDiagnosticManifest `json:"diagnostics,omitempty"`
+	State       string                       `json:"state"`
+	Conclusion  string                       `json:"conclusion,omitempty"`
+	AcceptedAt  time.Time                    `json:"acceptedAt"`
+	StartedAt   *time.Time                   `json:"startedAt,omitempty"`
+	CompletedAt *time.Time                   `json:"completedAt,omitempty"`
+	ObservedAt  time.Time                    `json:"observedAt"`
+	ExpiresAt   *time.Time                   `json:"expiresAt,omitempty"`
+	Summary     string                       `json:"summary"`
+	Counts      AdmissionReportCounts        `json:"counts"`
 }
 
 func admissionReportIdentity(execution string, attempt int) (string, string) {
@@ -239,6 +240,12 @@ func ValidateAdmissionReport(r *AdmissionReport) error {
 	default:
 		return invalid()
 	}
+	if status.Diagnostics != nil {
+		m := status.Diagnostics
+		if status.State != "COMPLETED" || ValidateAdmissionDiagnosticManifest(r, m) != nil || m.CompletionDigest != AdmissionDiagnosticCompletionDigest(status) || m.SealedAt.After(*status.CompletedAt) || status.CompletedAt.After(m.SealedAt.Add(AdmissionDiagnosticSealWindow)) || m.ExpiresAt.Before(*status.ExpiresAt) || (status.Conclusion == "SUCCESS" && (m.Failures > 0 || m.Incomplete)) {
+			return invalid()
+		}
+	}
 	encoded, err := json.Marshal(r)
 	if err != nil || len(encoded) > MaxAdmissionReportBytes {
 		return invalid()
@@ -251,6 +258,7 @@ func CloneAdmissionReport(r *AdmissionReport) *AdmissionReport {
 		return nil
 	}
 	copy := *r
+	copy.Status.Diagnostics = CloneAdmissionDiagnosticManifest(r.Status.Diagnostics)
 	if r.Status.StartedAt != nil {
 		v := *r.Status.StartedAt
 		copy.Status.StartedAt = &v
@@ -289,6 +297,9 @@ func AdvanceAdmissionReport(old *AdmissionReport, expected string, status Admiss
 	}
 	if expected == "" || old.ResourceVersion != expected || old.Status.State == "COMPLETED" {
 		return nil, ErrConflict
+	}
+	if status.Diagnostics != nil {
+		return nil, ErrInvalidArgument
 	}
 	if status.AcceptedAt != old.Status.AcceptedAt || status.Counts.Planned != old.Status.Counts.Planned || status.Counts.Accepted < old.Status.Counts.Accepted || status.Counts.NoOp < old.Status.Counts.NoOp || status.Counts.Denied < old.Status.Counts.Denied || status.Counts.Failed < old.Status.Counts.Failed || status.Counts.Skipped < old.Status.Counts.Skipped || status.Counts.Unresolved > old.Status.Counts.Unresolved {
 		return nil, ErrInvalidArgument

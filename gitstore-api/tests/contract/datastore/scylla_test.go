@@ -181,3 +181,8 @@ func TestAdmissionReportScylla(t *testing.T) {
 	a, b := newScyllaDatastores(t)
 	RunAdmissionReportContract(t, a, b)
 }
+
+func TestAdmissionDiagnosticsScylla(t *testing.T) {
+	a, b := newScyllaDatastores(t)
+	RunAdmissionDiagnosticContract(t, a, b)
+}

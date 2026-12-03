@@ -90,9 +90,17 @@ func (s *scyllaDatastore) UpdateAdmissionReportStatus(ctx context.Context, uid, 
 	if err != nil {
 		return nil, err
 	}
+	if err := s.commitAdmissionDiagnosticReport(ctx, next, expected); err != nil {
+		return nil, err
+	}
+	return next, nil
+}
+
+func (s *scyllaDatastore) commitAdmissionDiagnosticReport(ctx context.Context, next *datastore.AdmissionReport, expected string) error {
+	uid := next.UID
 	payload, err := json.Marshal(next)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var applied bool
 	if next.Status.ExpiresAt == nil {
@@ -100,15 +108,15 @@ func (s *scyllaDatastore) UpdateAdmissionReportStatus(ctx context.Context, uid, 
 	} else {
 		ttl := int(math.Ceil(time.Until(*next.Status.ExpiresAt).Seconds()))
 		if ttl <= 0 {
-			return nil, datastore.ErrNotFound
+			return datastore.ErrNotFound
 		}
 		applied, err = s.session.Session.Query(`UPDATE admission_reports_by_uid USING TTL ? SET resource_version = ?, payload = ? WHERE uid = ? AND row_kind = 'summary' IF resource_version = ?`, ttl, next.ResourceVersion, payload, uid, expected).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(map[string]any{})
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !applied {
-		return nil, datastore.ErrConflict
+		return datastore.ErrConflict
 	}
-	return next, nil
+	return nil
 }
