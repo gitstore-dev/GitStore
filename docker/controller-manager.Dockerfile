@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1.7
 
 # Multi-stage build for Controller Manager (Go)
-FROM golang:1.27.2-alpine3.23 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.2-alpine3.23 AS builder
+ARG TARGETOS TARGETARCH
 
 RUN apk add --no-cache git
 
@@ -29,7 +30,7 @@ COPY shared/lifecycle/ /build/shared/lifecycle/
 # Build application
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux go build -o /build/controller-manager ./cmd/controller
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o /build/controller-manager ./cmd/controller
 
 # Runtime stage
 FROM alpine:3.23.3
