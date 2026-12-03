@@ -13,7 +13,9 @@ pub struct ActionDefinition {
     pub reserved: bool,
 }
 
+pub const ADMISSIONREPORT_LIST: &str = "admissionReport.list";
 pub const ADMISSIONREPORT_READ: &str = "admissionReport.read";
+pub const ADMISSIONREPORT_WATCH: &str = "admissionReport.watch";
 pub const CATALOGRELEASE_CREATE: &str = "catalogRelease.create";
 pub const CATEGORYTAXONOMY_CREATE: &str = "categoryTaxonomy.create";
 pub const CATEGORYTAXONOMY_DELETE: &str = "categoryTaxonomy.delete";
@@ -151,7 +153,9 @@ pub const WORKFLOW_RELEASE_APPROVE: &str = "workflow.release.approve";
 
 #[rustfmt::skip]
 pub const AUTHORIZATION_ACTIONS: &[ActionDefinition] = &[
+    ActionDefinition { action: "admissionReport.list", kind: "admissionReport", scope: "namespace", resource: "admissionReport", verb: "list", reserved: false },
     ActionDefinition { action: "admissionReport.read", kind: "admissionReport", scope: "namespace", resource: "admissionReport", verb: "read", reserved: false },
+    ActionDefinition { action: "admissionReport.watch", kind: "admissionReport", scope: "namespace", resource: "admissionReport", verb: "watch", reserved: false },
     ActionDefinition { action: "catalogRelease.create", kind: "catalogRelease", scope: "namespace", resource: "catalogRelease", verb: "create", reserved: true },
     ActionDefinition { action: "categoryTaxonomy.create", kind: "categoryTaxonomy", scope: "namespace", resource: "categoryTaxonomy", verb: "create", reserved: false },
     ActionDefinition { action: "categoryTaxonomy.delete", kind: "categoryTaxonomy", scope: "namespace", resource: "categoryTaxonomy", verb: "delete", reserved: false },

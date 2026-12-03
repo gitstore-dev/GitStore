@@ -11,7 +11,9 @@ type ActionDefinition struct {
 }
 
 const (
+	ActionAdmissionReportList                = "admissionReport.list"
 	ActionAdmissionReportRead                = "admissionReport.read"
+	ActionAdmissionReportWatch               = "admissionReport.watch"
 	ActionCatalogReleaseCreate               = "catalogRelease.create"
 	ActionCategoryTaxonomyCreate             = "categoryTaxonomy.create"
 	ActionCategoryTaxonomyDelete             = "categoryTaxonomy.delete"
@@ -149,7 +151,9 @@ const (
 )
 
 var authorizationActions = [...]ActionDefinition{
+	{"admissionReport.list", "admissionReport", "namespace", "admissionReport", "list", false},
 	{"admissionReport.read", "admissionReport", "namespace", "admissionReport", "read", false},
+	{"admissionReport.watch", "admissionReport", "namespace", "admissionReport", "watch", false},
 	{"catalogRelease.create", "catalogRelease", "namespace", "catalogRelease", "create", true},
 	{"categoryTaxonomy.create", "categoryTaxonomy", "namespace", "categoryTaxonomy", "create", false},
 	{"categoryTaxonomy.delete", "categoryTaxonomy", "namespace", "categoryTaxonomy", "delete", false},

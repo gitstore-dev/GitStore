@@ -415,6 +415,38 @@ func TestMutationUnavailableIsDeferredWithoutReplaying(t *testing.T) {
 	}
 }
 
+func TestUnavailableCooldownIsSharedOnlyForSharedDependencies(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		paused     bool
+	}{
+		{"authorization", "AUTHORIZATION_UNAVAILABLE", true},
+		{"one translation target", "TRANSLATION_UNAVAILABLE", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := true
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				if first {
+					first = false
+					_, _ = writer.Write([]byte(`{"errors":[{"message":"unavailable","extensions":{"code":"` + tc.code + `","retryable":true}}]}`))
+					return
+				}
+				_, _ = writer.Write([]byte(`{"data":{}}`))
+			}))
+			defer server.Close()
+			client := graphqlclient.New(server.URL, graphqlclient.NewStaticToken("test-token"))
+			require.ErrorIs(t, client.Query(t.Context(), `query { ok }`, nil, &struct{}{}), types.ErrAPIUnavailable)
+			started := time.Now()
+			require.NoError(t, client.Query(t.Context(), `query { ok }`, nil, &struct{}{}))
+			if tc.paused {
+				require.GreaterOrEqual(t, time.Since(started), 500*time.Millisecond, "a shared outage must pause every kind")
+			} else {
+				require.Less(t, time.Since(started), 500*time.Millisecond, "one unreadable target must not stall unrelated kinds")
+			}
+		})
+	}
+}
+
 func TestQuery_RateLimitStatusReturnsRetryableSentinel(t *testing.T) {
 	var connections atomic.Int32
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

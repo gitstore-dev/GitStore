@@ -89,7 +89,7 @@ func TestOnlyWatchedAuthoritativeTablesEnableCDC(t *testing.T) {
 		require.NoError(t, err)
 		count += strings.Count(strings.ToLower(string(raw)), "cdc = {")
 	}
-	assert.Equal(t, 11, count, "only active/shadow authoritative tables and the internal ServiceAccount source enable CDC")
+	assert.Equal(t, 12, count, "only active/shadow authoritative tables and the internal ServiceAccount source enable CDC")
 }
 
 func TestRBACMigrationKeepsTransactionsWithinOnePartition(t *testing.T) {
@@ -278,4 +278,15 @@ func TestCategoryAncestorIndexIsKeyedByNamespaceAndAncestor(t *testing.T) {
 		assert.Contains(t, stmt, column)
 	}
 	assert.NotContains(t, stmt, "cdc", "the ancestor index is a derived projection, not a watch source")
+}
+
+func TestAdmissionReportDiscoveryUsesThinIndexesAndSummaryCDC(t *testing.T) {
+	raw, err := migrations.Files.ReadFile("019_admission_discovery.cql")
+	require.NoError(t, err)
+	cql := strings.ToLower(string(raw))
+	require.Contains(t, cql, "alter table admission_reports_by_uid with "+fullImageCDC)
+	require.Equal(t, 1, strings.Count(cql, "cdc = {"))
+	require.NotContains(t, createStatement(t, "019_admission_discovery.cql", "admission_reports_by_discovery"), "payload")
+	require.NotContains(t, cql, "drop ")
+	require.NotContains(t, cql, "truncate")
 }

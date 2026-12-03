@@ -151,6 +151,11 @@ type AdmissionReportBy struct {
 	NamespacePath *AdmissionReportNamespacePath `json:"namespacePath,omitempty"`
 }
 
+type AdmissionReportConnection struct {
+	Edges    []*AdmissionReportEdge `json:"edges"`
+	PageInfo *PageInfo              `json:"pageInfo"`
+}
+
 type AdmissionReportCounts struct {
 	Planned               int64 `json:"planned"`
 	Accepted              int64 `json:"accepted"`
@@ -163,6 +168,11 @@ type AdmissionReportCounts struct {
 	DiagnosticsRetained   int32 `json:"diagnosticsRetained"`
 	DiagnosticsOmitted    int64 `json:"diagnosticsOmitted"`
 	DiagnosticsIncomplete bool  `json:"diagnosticsIncomplete"`
+}
+
+type AdmissionReportEdge struct {
+	Cursor string           `json:"cursor"`
+	Node   *AdmissionReport `json:"node"`
 }
 
 type AdmissionReportNamespacePath struct {
@@ -201,6 +211,14 @@ type AdmissionReportTarget struct {
 	SourceCursor   *string                     `json:"sourceCursor,omitempty"`
 	InputDigest    string                      `json:"inputDigest"`
 	ScopeDigest    string                      `json:"scopeDigest"`
+}
+
+type AdmissionReportWatchEvent struct {
+	Type            WatchEventType   `json:"type"`
+	Namespace       *string          `json:"namespace,omitempty"`
+	Name            string           `json:"name"`
+	ResourceVersion string           `json:"resourceVersion"`
+	Report          *AdmissionReport `json:"report,omitempty"`
 }
 
 type AssignUserGroupInput struct {

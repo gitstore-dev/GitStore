@@ -1780,7 +1780,7 @@ func graphqlFieldRequiresAuthorization(fc *graphql.FieldContext) bool {
 			return true
 		}
 	case "Subscription":
-		return fc.Field.Name == "watchTranslations" || fc.Field.Name == "watchFiles" || fc.Field.Name == "watchProductVariants" || fc.Field.Name == "watchCollections" || fc.Field.Name == "watchNamespaces" || fc.Field.Name == "watchRepositories" || fc.Field.Name == "watchProducts" || fc.Field.Name == "watchCategories" || fc.Field.Name == "watchResources" ||
+		return fc.Field.Name == "watchAdmissionReports" || fc.Field.Name == "watchTranslations" || fc.Field.Name == "watchFiles" || fc.Field.Name == "watchProductVariants" || fc.Field.Name == "watchCollections" || fc.Field.Name == "watchNamespaces" || fc.Field.Name == "watchRepositories" || fc.Field.Name == "watchProducts" || fc.Field.Name == "watchCategories" || fc.Field.Name == "watchResources" ||
 			fc.Field.Name == "watchRoles" || fc.Field.Name == "watchClusterRoles" || fc.Field.Name == "watchRoleBindings" || fc.Field.Name == "watchClusterRoleBindings"
 	}
 	return false
@@ -2200,6 +2200,8 @@ func (a *Authorize) authorizeSubscription(
 		kind = "ProductVariant"
 	case "watchCollections":
 		kind = "Collection"
+	case "watchAdmissionReports":
+		kind = "AdmissionReport"
 	case "watchTranslations":
 		kind = "Translation"
 	case "watchCategories":
@@ -2214,7 +2216,7 @@ func (a *Authorize) authorizeSubscription(
 		kind = "ClusterRoleBinding"
 	case "watchResources":
 		kind, _ = directStringArg(fc.Args, "kind")
-		if kind != "File" && kind != "Namespace" && kind != "Repository" && kind != "Product" && kind != "ProductVariant" && kind != "Collection" && kind != "CategoryTaxonomy" && kind != "Translation" &&
+		if kind != "AdmissionReport" && kind != "File" && kind != "Namespace" && kind != "Repository" && kind != "Product" && kind != "ProductVariant" && kind != "Collection" && kind != "CategoryTaxonomy" && kind != "Translation" &&
 			kind != "Role" && kind != "ClusterRole" && kind != "RoleBinding" && kind != "ClusterRoleBinding" {
 			// No other kind has a durable watch source; the resolver
 			// rejects it with UNSUPPORTED_KIND without opening a stream.
@@ -2234,7 +2236,7 @@ func (a *Authorize) authorizeSubscription(
 		return nil, &gqlerror.Error{Message: "unsupported watch kind", Extensions: map[string]any{"code": "UNSUPPORTED_KIND"}}
 	}
 	resource := auth.ResourceContext{Kind: definition.Kind, Attrs: map[string]any{}}
-	if kind == "Translation" || kind == "File" || kind == "Repository" || kind == "Product" || kind == "ProductVariant" || kind == "Collection" || kind == "CategoryTaxonomy" || kind == "Role" || kind == "RoleBinding" {
+	if kind == "AdmissionReport" || kind == "Translation" || kind == "File" || kind == "Repository" || kind == "Product" || kind == "ProductVariant" || kind == "Collection" || kind == "CategoryTaxonomy" || kind == "Role" || kind == "RoleBinding" {
 		namespace, _ := directStringArg(fc.Args, "namespace")
 		resource.Attrs["namespace"] = namespace
 	}

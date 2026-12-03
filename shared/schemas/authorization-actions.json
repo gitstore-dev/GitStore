@@ -955,6 +955,20 @@
       "scope": "namespace",
       "resource": "admissionReport",
       "verb": "read"
+    },
+    {
+      "action": "admissionReport.list",
+      "kind": "admissionReport",
+      "scope": "namespace",
+      "resource": "admissionReport",
+      "verb": "list"
+    },
+    {
+      "action": "admissionReport.watch",
+      "kind": "admissionReport",
+      "scope": "namespace",
+      "resource": "admissionReport",
+      "verb": "watch"
     }
   ]
 }

@@ -6,6 +6,7 @@ package integration
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/gitstore-dev/gitstore/tests/integration/internal/await"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -304,26 +305,17 @@ func findCondition(conditions []collectionCondition, condType string) *collectio
 // categorytaxonomy_reconciler_test.go for the same pattern.
 func waitForCollectionStatus(t *testing.T, namespace, name string, timeout time.Duration, want func(*collectionQueryResult) bool) *collectionQueryResult {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	var last *collectionQueryResult
-	var lastErrs []json.RawMessage
-	for time.Now().Before(deadline) {
+	type observation struct {
+		Collection *collectionQueryResult
+		Errors     []json.RawMessage
+	}
+	return await.Until(t, fmt.Sprintf("collection %s/%s status", namespace, name), func() (observation, bool, error) {
 		coll, errs := tryQueryCollection(t, namespace, name)
-		if len(errs) == 0 {
-			last, lastErrs = coll, nil
-			if last != nil && last.Status != nil && want(last) {
-				return last
-			}
-		} else {
-			lastErrs = errs
+		if len(errs) != 0 {
+			return observation{Errors: errs}, false, nil
 		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if len(lastErrs) > 0 {
-		t.Fatalf("timed out after %s waiting for collection %q to become queryable; last graphql errors: %s", timeout, name, lastErrs)
-	}
-	t.Fatalf("timed out after %s waiting for collection %q's status to satisfy the expected condition; last observed: %+v", timeout, name, last)
-	return nil
+		return observation{Collection: coll}, coll != nil && coll.Status != nil && want(coll), nil
+	}, await.AtMost(timeout)).Collection
 }
 
 // ── US1: Valid Collection Accepted ───────────────────────────────────────────

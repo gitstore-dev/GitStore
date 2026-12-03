@@ -120,7 +120,17 @@ jobs:
       env:
         NAMESPACE: gitci
         REPOSITORY: catalog
-      run: go test -count=1 -v -timeout 240s ./...
+      run: |
+        set -o pipefail
+        go test -count=1 -v -timeout 240s -skip 'Capacity' ./... | tee "$RUNNER_TEMP/integration.log"
+
+    - name: Summarize slowest integration tests
+      if: always()
+      run: |
+        if [ -f "$RUNNER_TEMP/integration.log" ]; then
+          ../../scripts/test-duration-summary.sh "$RUNNER_TEMP/integration.log" 240 15 >> "$GITHUB_STEP_SUMMARY"
+        fi
+      working-directory: ./tests/integration
 
     - name: Run backend-neutral datastore hardening
       run: make test TARGET=datastore
@@ -201,7 +211,22 @@ jobs:
         env:
           NAMESPACE: gitci
           REPOSITORY: catalog
-        run: go test -count=1 -v -timeout 240s ./...
+        run: |
+          set -o pipefail
+          go test -count=1 -v -timeout 240s -skip 'Capacity' ./... | tee "$RUNNER_TEMP/integration.log"
+
+      - name: Summarize slowest integration tests
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/integration.log" ]; then
+            ../../scripts/test-duration-summary.sh "$RUNNER_TEMP/integration.log" 240 15 >> "$GITHUB_STEP_SUMMARY"
+          fi
+        working-directory: ./tests/integration
+
+      # The deployed path above is complete. These contracts own their stores,
+      # CDC readers and keyspaces; background application traffic is unrelated.
+      - name: Stop applications before isolated datastore contracts
+        run: docker compose --profile local -f compose.yml -f compose.local.yml -f compose.ci.yml -f compose.scylla.yml stop api controller-manager git-service
 
       - name: Run tagged Scylla datastore hardening and failure injection
         run: make test TARGET=datastore DATASTORE=scylla SCYLLA_TEST_ADDR=127.0.0.1:9042

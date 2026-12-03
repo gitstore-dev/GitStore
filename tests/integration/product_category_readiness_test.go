@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gitstore-dev/gitstore/tests/integration/internal/await"
 )
 
 // Package-level tests covering spec 062 (Product Category and Readiness
@@ -37,12 +39,21 @@ type productConditionResult struct {
 }
 
 type productStatusResult struct {
-	Resolved   *productResolvedResult   `json:"resolved"`
-	Conditions []productConditionResult `json:"conditions"`
+	ObservedGeneration int64                    `json:"observedGeneration"`
+	SourceGeneration   int64                    `json:"-"`
+	SourceTitle        string                   `json:"-"`
+	Resolved           *productResolvedResult   `json:"resolved"`
+	Conditions         []productConditionResult `json:"conditions"`
 }
 
 type productWithStatusResult struct {
-	Status *productStatusResult `json:"status"`
+	Status   *productStatusResult `json:"status"`
+	Metadata struct {
+		Generation int64 `json:"generation"`
+	} `json:"metadata"`
+	Spec struct {
+		Title string `json:"title"`
+	} `json:"spec"`
 }
 
 // isNotFoundGraphQLError reports whether every error in errs is shaped like
@@ -78,7 +89,10 @@ func queryProductStatus(t *testing.T, namespace, name string) *productStatusResu
 	resp := gqlQuery(t, `
 		query($namespace: String!, $name: String!) {
 			product(by: {namespacePath: {namespace: $namespace, name: $name}}) {
+				metadata { generation }
+				spec { title }
 				status {
+					observedGeneration
 					resolved { category { name uid } }
 					conditions { type status reason message }
 				}
@@ -100,7 +114,19 @@ func queryProductStatus(t *testing.T, namespace, name string) *productStatusResu
 	if data.Product == nil {
 		return nil
 	}
+	if status := data.Product.Status; status != nil {
+		status.SourceGeneration = data.Product.Metadata.Generation
+		status.SourceTitle = data.Product.Spec.Title
+	}
 	return data.Product.Status
+}
+
+func productReadyAtTitle(status *productStatusResult, title string) bool {
+	if status == nil || status.SourceTitle != title || status.SourceGeneration < 1 || status.ObservedGeneration != status.SourceGeneration {
+		return false
+	}
+	ready := productCondition(status, "Ready")
+	return ready != nil && ready.Status == "TRUE"
 }
 
 // waitForProductStatus polls until namespace/name's status satisfies want, or
@@ -109,17 +135,10 @@ func queryProductStatus(t *testing.T, namespace, name string) *productStatusResu
 // wait on.
 func waitForProductStatus(t *testing.T, namespace, name string, timeout time.Duration, want func(*productStatusResult) bool) *productStatusResult {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	var last *productStatusResult
-	for time.Now().Before(deadline) {
-		last = queryProductStatus(t, namespace, name)
-		if last != nil && want(last) {
-			return last
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	t.Fatalf("timed out after %s waiting for %s/%s's status to satisfy the expected condition; last observed: %+v", timeout, namespace, name, last)
-	return nil
+	return await.Until(t, fmt.Sprintf("product %s/%s status", namespace, name), func() (*productStatusResult, bool, error) {
+		last := queryProductStatus(t, namespace, name)
+		return last, last != nil && want(last), nil
+	}, await.AtMost(timeout))
 }
 
 func queryCategoryID(t *testing.T, namespace, name string) (string, bool) {
@@ -155,15 +174,10 @@ func queryCategoryID(t *testing.T, namespace, name string) (string, bool) {
 // immediately after push is inherently racy.
 func waitForCategoryID(t *testing.T, namespace, name string, timeout time.Duration) string {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if id, ok := queryCategoryID(t, namespace, name); ok {
-			return id
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	t.Fatalf("timed out after %s waiting for category %s/%s to be admitted", timeout, namespace, name)
-	return ""
+	return await.Until(t, fmt.Sprintf("category %s/%s admitted", namespace, name), func() (string, bool, error) {
+		id, ok := queryCategoryID(t, namespace, name)
+		return id, ok, nil
+	}, await.AtMost(timeout))
 }
 
 func deleteCategoryByID(t *testing.T, id string) {
@@ -228,10 +242,9 @@ func TestProductCategoryReadiness_CategoryAlreadyExists(t *testing.T) {
 		t.Errorf("resolved.category.uid: got %q, want the category's own id %q (FR-016)", status.Resolved.Category.UID, categoryID)
 	}
 
-	// SC-003/FR-007: re-push the Product with an unrelated spec change (title)
-	// but the same categoryRef, and confirm CategoryResolved doesn't flap
-	// lastTransitionTime-driven state and stays converged across the second
-	// reconcile (T024). Git requires an actual content change to commit.
+	// Re-push an unrelated title change with the same categoryRef. Observe
+	// that new source generation's reconcile before checking its resolution;
+	// push completion does not imply controller status is already available.
 	h2 := newPushHelper(t)
 	h2.commitProduct(productName+".md", fmt.Sprintf(`---
 apiVersion: catalog.gitstore.dev/v1beta1
@@ -251,8 +264,11 @@ Product in category %s.
 	if out, err := h2.push(); err != nil {
 		t.Fatalf("re-push product failed:\n%s", out)
 	}
-	time.Sleep(2 * time.Second)
-	restatus := queryProductStatus(t, ns, productName)
+	restatus := waitForProductStatus(t, ns, productName, 30*time.Second, func(status *productStatusResult) bool {
+		category := productCondition(status, "CategoryResolved")
+		return productReadyAtTitle(status, productName+" Updated") && category != nil && category.Status == "TRUE" &&
+			status.Resolved != nil && status.Resolved.Category != nil
+	})
 	reready := productCondition(restatus, "Ready")
 	if reready == nil || reready.Status != "TRUE" {
 		t.Errorf("Ready after re-push: got %+v, want status=TRUE (still converged)", reready)
@@ -263,6 +279,9 @@ Product in category %s.
 	}
 	if restatus.Resolved == nil || restatus.Resolved.Category == nil || restatus.Resolved.Category.Name != categoryName {
 		t.Errorf("resolved.category after re-push: got %+v, want unchanged {%s ...}", restatus.Resolved, categoryName)
+	}
+	if restatus.Resolved != nil && restatus.Resolved.Category != nil && restatus.Resolved.Category.UID != categoryID {
+		t.Errorf("resolved category identity changed after title-only update: got %q, want %q", restatus.Resolved.Category.UID, categoryID)
 	}
 }
 

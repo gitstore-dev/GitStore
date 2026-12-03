@@ -143,3 +143,15 @@ func TestConfiguredPageBoundIncludesDatastoreFallback(t *testing.T) {
 		require.Nil(t, ValidateOperation(limitOperation(t, query), limits), query)
 	}
 }
+
+func TestAdmissionDiscoveryChargesCandidateWork(t *testing.T) {
+	schema, err := gqlparser.LoadSchema(&ast.Source{Input: `type Query{admissionReports(first:Int,last:Int): ReportConnection!} type ReportConnection{edges:[String!]!}`})
+	require.NoError(t, err)
+	bounded := LimitSchema(boundedTestSchema{schema}, config.DefaultEndpoint("admin").Limits)
+	cost, known := bounded.Complexity(context.Background(), "Query", "admissionReports", 0, map[string]any{"first": 1})
+	require.True(t, known)
+	require.Equal(t, 257, cost)
+	// The fixed discovery budget must add to, never replace, nested SARIF work.
+	cost, _ = bounded.Complexity(context.Background(), "Query", "admissionReports", 500, map[string]any{"first": 2})
+	require.Greater(t, cost, 1000)
+}

@@ -4167,7 +4167,7 @@ func TestProductVariantStorageMigrationRetainsAuthorityAndHistory(t *testing.T) 
 		require.Equal(t, entry, after[name], "retained migration history must not change")
 	}
 	require.Contains(t, after, "018_product_variant_lifecycle.cql")
-	require.Len(t, after, len(before)+1, "lifecycle, ownership and write-fence DDL append as one migration without rewriting applied history")
+	require.Len(t, after, embeddedMigrationCount(t), "migrations append without rewriting applied history")
 	var retainedNamespaceUID *gocql.UUID
 	var retainedName, retainedOperation, retainedFence *string
 	require.NoError(t, session.Query(`SELECT namespace_uid,initial_name,initial_operation_id,initial_write_fence
