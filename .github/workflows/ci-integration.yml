@@ -203,6 +203,11 @@ jobs:
           REPOSITORY: catalog
         run: go test -count=1 -v -timeout 240s ./...
 
+      # The deployed path above is complete. These contracts own their stores,
+      # CDC readers and keyspaces; background application traffic is unrelated.
+      - name: Stop applications before isolated datastore contracts
+        run: docker compose --profile local -f compose.yml -f compose.local.yml -f compose.ci.yml -f compose.scylla.yml stop api controller-manager git-service
+
       - name: Run tagged Scylla datastore hardening and failure injection
         run: make test TARGET=datastore DATASTORE=scylla SCYLLA_TEST_ADDR=127.0.0.1:9042
 
