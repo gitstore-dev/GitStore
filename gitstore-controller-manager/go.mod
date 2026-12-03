@@ -9,6 +9,7 @@ replace github.com/gitstore-dev/gitstore/observability => ../shared/observabilit
 require (
 	github.com/alitto/pond/v2 v2.7.2
 	github.com/cenkalti/backoff/v5 v5.0.3
+	github.com/gitstore-dev/gitstore/lifecycle v0.0.0
 	github.com/gitstore-dev/gitstore/observability v0.0.0
 	github.com/gitstore-dev/gitstore/secretmaterial v0.0.0
 	github.com/gitstore-dev/gitstore/translation v0.0.0
@@ -72,3 +73,5 @@ require (
 )
 
 replace github.com/gitstore-dev/gitstore/translation => ../shared/translation
+
+replace github.com/gitstore-dev/gitstore/lifecycle => ../shared/lifecycle

@@ -76,6 +76,25 @@ PATH="${test_dir}/bin:${PATH}" \
 
 grep -q -- '-p capacity-test --profile capacity-stack' "${REPOSITORY_CAPACITY_DOCKER_LOG}"
 grep -q -- 'compose.capacity.yml config' "${REPOSITORY_CAPACITY_DOCKER_LOG}"
+if grep -q -- 'capacity-cluster' "${REPOSITORY_CAPACITY_DOCKER_LOG}"; then
+  echo "the default topology must be a single Scylla node" >&2
+  exit 1
+fi
+
+: >"${REPOSITORY_CAPACITY_DOCKER_LOG}"
+PATH="${test_dir}/bin:${PATH}" \
+  CAPACITY_GIT_REVISION=0123456789abcdef0123456789abcdef01234567 \
+  REPOSITORY_CAPACITY_STATE_DIR="${test_dir}/state" \
+  REPOSITORY_CAPACITY_PROJECT=capacity-test \
+  REPOSITORY_CAPACITY_SCYLLA_NODES=3 \
+  "${repo_root}/scripts/repository-capacity-stack.sh" config
+grep -q -- '--profile capacity-cluster' "${REPOSITORY_CAPACITY_DOCKER_LOG}"
+if PATH="${test_dir}/bin:${PATH}" REPOSITORY_CAPACITY_SCYLLA_NODES=2 \
+  REPOSITORY_CAPACITY_STATE_DIR="${test_dir}/state" \
+  "${repo_root}/scripts/repository-capacity-stack.sh" config >/dev/null 2>&1; then
+  echo "an unsupported Scylla node count was accepted" >&2
+  exit 1
+fi
 
 PATH="${test_dir}/bin:${PATH}" CHAOS_CONFIRM=1 REPOSITORY_CAPACITY_SECRET_SCENARIO=1 \
   REPOSITORY_CAPACITY_STATE_DIR="${test_dir}/state" \
@@ -115,7 +134,7 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
     CONFIG_FILE="${repo_root}/config/config.toml" \
     CAPACITY_PROMETHEUS_TARGETS_FILE="${test_dir}/prometheus-targets.json" \
     SCYLLA_CLUSTER_SMP=1 SCYLLA_CLUSTER_MEMORY_LIMIT=1536m \
-    docker compose -p capacity-render-test --profile capacity-stack \
+    docker compose -p capacity-render-test --profile capacity-stack --profile capacity-cluster \
       -f "${repo_root}/compose.yml" \
       -f "${repo_root}/compose.scylla.cluster.yml" \
       -f "${repo_root}/compose.capacity.yml" config --format json >"${rendered}"
@@ -153,7 +172,7 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
     CAPACITY_CONTROLLER_B_CONFIG_FILE="${test_dir}/owned-fixture/controller-b/config.toml" \
     CAPACITY_CONTROLLER_A_SECRET_SOURCE="${test_dir}/owned-fixture/controller-a/provider" \
     CAPACITY_CONTROLLER_B_SECRET_SOURCE="${test_dir}/owned-fixture/controller-b/provider" \
-    docker compose -p capacity-render-test --profile capacity-stack \
+    docker compose -p capacity-render-test --profile capacity-stack --profile capacity-cluster \
       -f "${repo_root}/compose.yml" \
       -f "${repo_root}/compose.scylla.cluster.yml" \
       -f "${repo_root}/compose.capacity.yml" config --format json >"${secret_rendered}"

@@ -19,10 +19,11 @@ services:
       - /run/secrets/serviceaccount-signing-key
     environment: &capacity-api-environment
       REPOSITORY_CAPACITY_SECRET_SCENARIO: ${REPOSITORY_CAPACITY_SECRET_SCENARIO:-0}
+      REPOSITORY_CAPACITY_VARIANT_SCENARIO: ${REPOSITORY_CAPACITY_VARIANT_SCENARIO:-0}
       GITSTORE_API__AUTH__SERVICEACCOUNT__DEFAULT_TTL: ${CAPACITY_SERVICEACCOUNT_DEFAULT_TTL:-10m}
       GITSTORE_API__AUTH__SERVICEACCOUNT__MAX_TTL: ${CAPACITY_SERVICEACCOUNT_MAX_TTL:-1h}
       GITSTORE_API__DATASTORE__BACKEND: scylla
-      GITSTORE_API__DATASTORE__SCYLLA__HOSTS: scylla-1:9042,scylla-2:9042,scylla-3:9042
+      GITSTORE_API__DATASTORE__SCYLLA__HOSTS: ${CAPACITY_SCYLLA_HOSTS:-scylla-1:9042}
       GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE: gitstore
       GITSTORE_API__GIT_SERVICE__URI: dns:///capacity-git-service:50051
       GITSTORE_API__WATCH__JOURNAL__RETENTION: 168h
@@ -60,7 +61,7 @@ services:
       test: ["CMD", "/app/api", "gitctl", "healthcheck"]
       interval: 2s
       timeout: 2s
-      retries: 30
+      retries: ${CAPACITY_API_HEALTH_RETRIES:-30}
       start_period: 5s
 
   api-b:
@@ -198,7 +199,7 @@ services:
       test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:5001/health"]
       interval: 2s
       timeout: 2s
-      retries: 30
+      retries: ${CAPACITY_API_HEALTH_RETRIES:-30}
       start_period: 5s
 
   controller-manager-b:
@@ -218,21 +219,46 @@ services:
     profiles: [capacity-stack]
     image: scylladb/scylla:2026.1
     container_name: gitstore-capacity-scylla-1
+    # One rack per node keeps RF=3 RF-rack-valid, which Scylla requires for views.
+    command: --developer-mode=1 --overprovisioned=1 --smp=${SCYLLA_CLUSTER_SMP:-1} --max-networking-io-control-blocks=${SCYLLA_CLUSTER_MAX_NETWORKING_IO_CONTROL_BLOCKS:-2048} --seeds=scylla-1 --rack=rack1
     ports: !reset []
 
   scylla-2:
-    profiles: [capacity-stack]
+    # Extra nodes start only with the capacity-cluster profile.
+    profiles: !override [capacity-cluster]
     image: scylladb/scylla:2026.1
     container_name: gitstore-capacity-scylla-2
+    # One rack per node keeps RF=3 RF-rack-valid, which Scylla requires for views.
+    command: --developer-mode=1 --overprovisioned=1 --smp=${SCYLLA_CLUSTER_SMP:-1} --max-networking-io-control-blocks=${SCYLLA_CLUSTER_MAX_NETWORKING_IO_CONTROL_BLOCKS:-2048} --seeds=scylla-1 --rack=rack2
 
   scylla-3:
-    profiles: [capacity-stack]
+    # Extra nodes start only with the capacity-cluster profile.
+    profiles: !override [capacity-cluster]
     image: scylladb/scylla:2026.1
     container_name: gitstore-capacity-scylla-3
+    # One rack per node keeps RF=3 RF-rack-valid, which Scylla requires for views.
+    command: --developer-mode=1 --overprovisioned=1 --smp=${SCYLLA_CLUSTER_SMP:-1} --max-networking-io-control-blocks=${SCYLLA_CLUSTER_MAX_NETWORKING_IO_CONTROL_BLOCKS:-2048} --seeds=scylla-1 --rack=rack3
 
   scylla-init:
     profiles: [capacity-stack]
     image: scylladb/scylla:2026.1
+    # One node by default (RF=1, one rack: RF-rack-valid for views). The
+    # capacity-cluster profile adds nodes 2 and 3 and CAPACITY_SCYLLA_RF=3.
+    depends_on: !override
+      scylla-1:
+        condition: service_healthy
+      scylla-2:
+        condition: service_healthy
+        required: false
+      scylla-3:
+        condition: service_healthy
+        required: false
+    command: !override >
+      cqlsh scylla-1 -e "
+        CREATE KEYSPACE IF NOT EXISTS gitstore
+          WITH replication = {'class': 'NetworkTopologyStrategy', 'datacenter1': '${CAPACITY_SCYLLA_RF:-1}'}
+          AND durable_writes = true
+      "
 
   capacity-prometheus:
     profiles: [capacity]

@@ -2058,6 +2058,22 @@ for target_profile in 'namespace watch' 'product lifecycle' 'api readiness' 'scy
   fi
 done
 
+variant_output="$(REPOSITORY_CAPACITY_VARIANT_SCENARIO=1 CAPACITY_DRY_RUN=1 "${dispatcher}" repository lifecycle alpha)"
+[[ "${variant_output}" == *"REPOSITORY_CAPACITY_VARIANT_SCENARIO=1"* ]]
+variant_off="$(REPOSITORY_CAPACITY_VARIANT_SCENARIO=0 CAPACITY_DRY_RUN=1 "${dispatcher}" repository lifecycle alpha)"
+[[ "${variant_off}" != *"REPOSITORY_CAPACITY_VARIANT_SCENARIO=1"* ]]
+for target_profile in 'namespace watch' 'product lifecycle' 'api readiness' 'scylla soak'; do
+  read -r other_target other_profile <<<"${target_profile}"
+  if REPOSITORY_CAPACITY_VARIANT_SCENARIO=1 CAPACITY_DRY_RUN=1 "${dispatcher}" "${other_target}" "${other_profile}" alpha >/dev/null 2>&1; then
+    echo "variant scenario flag accepted on an unrelated capacity profile" >&2
+    exit 1
+  fi
+done
+if REPOSITORY_CAPACITY_VARIANT_SCENARIO=2 CAPACITY_DRY_RUN=1 "${dispatcher}" repository lifecycle alpha >/dev/null 2>&1; then
+  echo "invalid variant scenario value accepted" >&2
+  exit 1
+fi
+
 assert_rejected "invalid target/profile combination unexpectedly succeeded" "${test_dir}/output" \
   env CAPACITY_DRY_RUN=1 "${dispatcher}" namespace unknown alpha
 assert_rejected "legacy gate mode unexpectedly succeeded" "${test_dir}/output" \

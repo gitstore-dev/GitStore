@@ -13,6 +13,7 @@ import (
 
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/status"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/types"
+	contract "github.com/gitstore-dev/gitstore/translation"
 	"github.com/stretchr/testify/require"
 )
 
@@ -150,6 +151,63 @@ func TestReconcilerUsesAuthorizedObservationWhenPublicStatusIsMasked(t *testing.
 			reconciler.Reconcile(t.Context(), reconciliationKey())
 			require.Len(t, fixture.patches, 1, "a read-time mask must not cause another status write")
 			require.Empty(t, fixture.source.Status.Conditions, "reading the snapshot must not rewrite the cache")
+		})
+	}
+}
+
+func TestReconcilerRevalidatesKeyedDescriptorAgainstRetainedReadyObservation(t *testing.T) {
+	for _, field := range []string{"spec.options{size}.inline.title", "spec.options{size}.title"} {
+		t.Run(field, func(t *testing.T) {
+			fixture := newReconciliationFixture()
+			reconciler := fixture.reconciler()
+			require.IsType(t, types.Success{}, reconciler.Reconcile(t.Context(), reconciliationKey()))
+			prior := fixture.patches[0]
+			var resolved map[string]any
+			require.NoError(t, json.Unmarshal(prior.Resolved, &resolved))
+			resolved["descriptorDigest"] = "retained-flat-product-descriptor"
+			resolved["validatedFieldPaths"] = []string{field}
+			oldResolved, err := json.Marshal(resolved)
+			require.NoError(t, err)
+			fixture.snapshot.Observation = &status.ResourceStatus{
+				ResourceVersion: fixture.source.Metadata.ResourceVersion, ObservedGeneration: *prior.ObservedGeneration,
+				LastAppliedRevision: *prior.LastAppliedRevision, Conditions: prior.Conditions, Resolved: oldResolved,
+			}
+			var spec contract.Spec
+			require.NoError(t, json.Unmarshal(fixture.source.Spec, &spec))
+			spec.Patches = []contract.Patch{{FieldPath: field, Translation: "Taille"}}
+			fixture.source.Spec, err = json.Marshal(spec)
+			require.NoError(t, err)
+			uid := "target-uid"
+			fixture.snapshot.Binding.BoundUID = &uid
+			fixture.snapshot.Target.Fields["options"] = []any{
+				map[string]any{"key": "size", "inline": map[string]any{
+					"title": "Size", "dataType": "Choice", "values": []any{map[string]any{"key": "m", "title": "Medium"}},
+				}},
+			}
+			before, err := json.Marshal(fixture.snapshot.Target)
+			require.NoError(t, err)
+			result := reconciler.Reconcile(t.Context(), reconciliationKey())
+			require.Len(t, fixture.patches, 2, "retained Ready and unchanged source metadata must not skip the new descriptor")
+			patch := fixture.patches[1]
+			var current validationResolved
+			require.NoError(t, json.Unmarshal(patch.Resolved, &current))
+			descriptor, err := contract.DescriptorFor("catalog.gitstore.dev/v1beta1", "Product")
+			require.NoError(t, err)
+			require.Equal(t, descriptor.Digest, current.DescriptorDigest)
+			if field == "spec.options{size}.inline.title" {
+				require.IsType(t, types.Success{}, result)
+				require.Equal(t, "TRUE", patch.Conditions[len(patch.Conditions)-1].Status)
+				require.Equal(t, []string{field}, current.ValidatedFieldPaths)
+			} else {
+				require.IsType(t, types.RequeueAfter{}, result)
+				require.Equal(t, "FALSE", patch.Conditions[len(patch.Conditions)-1].Status)
+				require.Empty(t, current.ValidatedFieldPaths, "old paths must not be silently retargeted")
+				require.Nil(t, current.Target)
+			}
+			after, err := json.Marshal(fixture.snapshot.Target)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+			require.Equal(t, 1, fixture.binds, "descriptor activation must not change the retained target binding")
 		})
 	}
 }

@@ -5,6 +5,10 @@ name: CI Integration
 # Core CI (ci.yml) gates merge; these tests provide deeper validation when warranted.
 
 on:
+  schedule:
+    # Nightly full Scylla datastore tier; per-PR runs use the fast tier.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
   push:
     branches: [ main ]
     paths:
@@ -56,6 +60,7 @@ concurrency:
 jobs:
   integration-test:
     name: Integration (memdb)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -146,7 +151,7 @@ jobs:
   integration-test-scylla:
     name: Integration (ScyllaDB)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: ${{ github.event_name == 'schedule' && 90 || 30 }}
     permissions:
       contents: read
     env:
@@ -229,7 +234,7 @@ jobs:
         run: docker compose --profile local -f compose.yml -f compose.local.yml -f compose.ci.yml -f compose.scylla.yml stop api controller-manager git-service
 
       - name: Run tagged Scylla datastore hardening and failure injection
-        run: make test TARGET=datastore DATASTORE=scylla SCYLLA_TEST_ADDR=127.0.0.1:9042
+        run: make test TARGET=datastore DATASTORE=scylla SCYLLA_TEST_ADDR=127.0.0.1:9042 SCYLLA_TEST_TIER=${{ github.event_name == 'schedule' && 'full' || 'fast' }}
 
       - name: Collect logs on failure
         if: failure()
@@ -241,6 +246,7 @@ jobs:
 
   grpc-contract-test:
     name: gRPC Contract Tests (testcontainers)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -266,6 +272,7 @@ jobs:
 
   controller-manager-contract-test:
     name: Controller Manager Contract Tests
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

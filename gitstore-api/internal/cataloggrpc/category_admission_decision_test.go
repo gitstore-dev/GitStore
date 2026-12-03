@@ -84,6 +84,86 @@ func newDecisionServer(t *testing.T, store datastore.Datastore) *Server {
 	return srv
 }
 
+type failedAdmissionPolicy struct {
+	cause error
+	calls int
+}
+
+func (*failedAdmissionPolicy) Name() string { return "test-failed-admission" }
+
+func (p *failedAdmissionPolicy) Validate(context.Context, admission.AdmissionRequest) admission.AdmissionDecision {
+	p.calls++
+	return admission.DecisionError(p.cause)
+}
+
+func TestAdmissionOperationalFailurePreventsEveryProjection(t *testing.T) {
+	for _, kind := range []string{"Product", "Collection", "ProductVariant", "CategoryTaxonomy", "Translation"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newTranslationProjectionFixture(t)
+			cause := errors.New("validator temporarily unavailable")
+			policy := &failedAdmissionPolicy{cause: cause}
+			f.server.chain.RegisterValidatingPolicy(policy)
+			meta := catalog.ObjectMeta{Name: "candidate", Namespace: "gitstore"}
+			var failure, lookup error
+			switch kind {
+			case "Product":
+				decision := f.server.admitProduct(f.ctx, &catalog.ProductResource{
+					Kind: kind, Metadata: meta, Spec: catalog.ProductSpec{Title: "Candidate"},
+				}, nil, f.admCtx, "products/candidate.md", admission.OperationCreate, nil)
+				require.Equal(t, admission.EntryFailed, decision.Outcome)
+				failure = decision.Err
+				_, lookup = f.store.GetProductByName(f.ctx, meta.Namespace, meta.Name)
+			case "Collection":
+				failure = f.server.admitCollection(f.ctx, &catalog.CollectionResource{
+					Kind: kind, Metadata: meta,
+				}, nil, f.admCtx, "collections/candidate.md", admission.OperationCreate, nil)
+				_, lookup = f.store.GetCollectionByName(f.ctx, meta.Namespace, meta.Name)
+			case "ProductVariant":
+				failure = f.server.admitProductVariant(f.ctx, &catalog.ProductVariantResource{
+					Kind: kind, Metadata: meta, Spec: catalog.ProductVariantSpec{
+						SKU: "candidate", ProductRef: &catalog.ObjectReference{Name: "missing-parent"},
+					},
+				}, nil, f.admCtx, "variants/candidate.md", admission.OperationCreate, nil)
+				_, lookup = f.store.GetProductVariantByName(f.ctx, meta.Namespace, meta.Name)
+			case "CategoryTaxonomy":
+				decision := f.server.admitCategoryTaxonomyWithContext(f.ctx, &catalog.CategoryTaxonomyResource{
+					Kind: kind, Metadata: meta, Spec: catalog.CategoryTaxonomySpec{Title: "Candidate"},
+				}, nil, f.admCtx, "categories/candidate.md", admission.OperationCreate, nil, nil, nil)
+				require.Equal(t, admission.EntryFailed, decision.Outcome)
+				failure = decision.Err
+				_, lookup = f.store.GetCategoryTaxonomyByName(f.ctx, meta.Namespace, meta.Name)
+			case "Translation":
+				decision := f.server.admitTranslation(f.ctx, f.entry, f.admCtx, nil)
+				require.Equal(t, admission.EntryFailed, decision.Outcome)
+				failure = decision.Err
+				_, lookup = f.store.GetTranslationByName(f.ctx, f.entry.identity.Namespace, f.entry.identity.Name)
+			}
+			require.Equal(t, 1, policy.calls)
+			require.ErrorIs(t, failure, cause)
+			require.ErrorIs(t, lookup, datastore.ErrNotFound)
+		})
+	}
+}
+
+func TestAdmissionOperationalFailureStopsBatchBeforeLaterEntries(t *testing.T) {
+	for _, kind := range []string{"Product", "CategoryTaxonomy"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newTranslationProjectionFixture(t)
+			policy := &failedAdmissionPolicy{cause: errors.New("validation unavailable")}
+			f.server.chain.RegisterValidatingPolicy(policy)
+			entry := mustParsedEntry(t, "products/candidate.md", productDoc("candidate", "Candidate", ""))
+			if kind == "CategoryTaxonomy" {
+				entry = mustParsedEntry(t, "categories/candidate.md", categoryManifest("candidate", "Candidate"))
+			}
+			decisions, err := f.server.admitParsedEntries(f.ctx, []*parsedEntry{entry, f.entry}, f.admCtx, nil)
+			require.ErrorIs(t, err, policy.cause)
+			require.Len(t, decisions, 1)
+			require.Equal(t, admission.EntryFailed, decisions[0].Outcome)
+			require.Equal(t, 1, policy.calls, "later entries must not hide an operational failure")
+		})
+	}
+}
+
 func admitCategoryForTest(t *testing.T, srv *Server, content string) admission.EntryDecision {
 	t.Helper()
 	ctx := context.Background()

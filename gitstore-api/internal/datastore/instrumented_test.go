@@ -6,6 +6,7 @@ package datastore_test
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,439 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 )
+
+type variantBudgetStore struct {
+	datastore.Datastore
+	datastore.ProductVariantMutationStore
+	datastore.ProductVariantPageStore
+	entered chan struct{}
+	release chan struct{}
+	calls   atomic.Int32
+	check   func(context.Context)
+	budget  datastore.ProductVariantOperationBudget
+}
+
+func (s *variantBudgetStore) ProductVariantOperationBudget() *datastore.ProductVariantOperationBudget {
+	return &s.budget
+}
+
+func TestVariantBudgetSharesRawAndDecoratedAdmission(t *testing.T) {
+	backend := &variantBudgetStore{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	wrapped := datastore.NewInstrumentedDatastoreWithMeter(backend, "test", zap.NewNop(),
+		observabilitytest.Meter(t, prometheus.NewRegistry(), "gitstore/datastore"))
+	other := datastore.NewInstrumentedDatastoreWithMeter(backend, "test", zap.NewNop(),
+		observabilitytest.Meter(t, prometheus.NewRegistry(), "gitstore/datastore"))
+	var releases []func()
+	for range 32 {
+		_, release, err := backend.budget.Begin(t.Context(), time.Second)
+		require.NoError(t, err)
+		releases = append(releases, release)
+	}
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err := wrapped.GetProductVariant(ctx, "overloaded")
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	_, err = other.GetProductVariant(ctx, "also-overloaded")
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	require.Zero(t, backend.calls.Load(), "decorators must not bypass admitted direct native operations")
+}
+
+func TestVariantBudgetNestedAdmissionDoesNotMultiplyCapacity(t *testing.T) {
+	var budget datastore.ProductVariantOperationBudget
+	var releases []func()
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
+	for range 31 {
+		_, release, err := budget.Begin(t.Context(), time.Second)
+		require.NoError(t, err)
+		releases = append(releases, release)
+	}
+	caller, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	parent, finish, err := budget.Begin(caller, 5*time.Second)
+	require.NoError(t, err)
+	defer finish()
+	child, releaseChild, err := budget.Begin(parent, 2*time.Second)
+	require.NoError(t, err, "serial nested native work must reuse its existing admission")
+	leaf, releaseLeaf, err := budget.Begin(child, 2*time.Second)
+	require.NoError(t, err)
+	deadline, ok := leaf.Deadline()
+	require.True(t, ok)
+	require.LessOrEqual(t, time.Until(deadline), 500*time.Millisecond)
+	_, _, err = budget.Begin(parent, 2*time.Second)
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady, "parallel children cannot share the serial child's slot")
+	releaseLeaf()
+	releaseChild()
+	next, releaseNext, err := budget.Begin(parent, 2*time.Second)
+	require.NoError(t, err, "finished nested work returns its parent admission")
+	releaseChild()
+	_, _, err = budget.Begin(parent, 2*time.Second)
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady, "repeated release cannot free another child's admission")
+	releaseNext()
+	_, _, err = budget.Begin(next, 2*time.Second)
+	require.ErrorIs(t, err, context.Canceled, "released contexts cannot retain an admission lease")
+}
+
+func TestVariantBudgetParallelChildrenRequireSeparateCapacity(t *testing.T) {
+	var budget datastore.ProductVariantOperationBudget
+	parent, finish, err := budget.Begin(t.Context(), 5*time.Second)
+	require.NoError(t, err)
+	defer finish()
+	entered := make(chan error, 32)
+	results := make(chan error, 32)
+	unblock := make(chan struct{})
+	for range 32 {
+		go func() {
+			_, release, err := budget.Begin(parent, time.Second)
+			entered <- err
+			if err == nil {
+				<-unblock
+				release()
+			}
+			results <- err
+		}()
+	}
+	defer func() {
+		close(unblock)
+		for range 32 {
+			require.NoError(t, <-results)
+		}
+	}()
+	for range 32 {
+		require.NoError(t, <-entered)
+	}
+	_, _, err = budget.Begin(parent, time.Second)
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady, "a shared parent context cannot admit unbounded parallel native work")
+}
+
+func (s *variantBudgetStore) wait(ctx context.Context) error {
+	s.calls.Add(1)
+	if s.check != nil {
+		s.check(ctx)
+	}
+	s.entered <- struct{}{}
+	select {
+	case <-s.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *variantBudgetStore) GetProductVariant(ctx context.Context, _ string) (*datastore.ProductVariant, error) {
+	return nil, s.wait(ctx)
+}
+
+func (s *variantBudgetStore) BeginProductVariantMutation(ctx context.Context, intent datastore.ProductVariantMutationIntent) (*datastore.ProductVariant, error) {
+	if s.ProductVariantMutationStore != nil {
+		return s.ProductVariantMutationStore.BeginProductVariantMutation(ctx, intent)
+	}
+	return nil, s.wait(ctx)
+}
+
+func (s *variantBudgetStore) ListProductVariantsByProductUID(ctx context.Context, _, _ string, _ datastore.PageParams) (*datastore.ProductVariantPage, error) {
+	return nil, s.wait(ctx)
+}
+
+func (s *variantBudgetStore) ReadProductVariantParentStatus(ctx context.Context, _ datastore.ProductVariantParentReadRequest) (datastore.ProductVariantParentReadResult, error) {
+	return datastore.ProductVariantParentReadResult{}, s.wait(ctx)
+}
+
+func (s *variantBudgetStore) ReadProductVariantParentPageStatus(ctx context.Context, _ []datastore.ProductVariantParentReadRequest) ([]datastore.ProductVariantParentReadResult, error) {
+	return nil, s.wait(ctx)
+}
+
+func (s *variantBudgetStore) TranslationTargetMaintenanceStore() datastore.TranslationTargetMaintenanceStore {
+	return s
+}
+
+func (s *variantBudgetStore) ListTranslationTargetMaintenanceNamespaces(ctx context.Context, _ string, _ int) (datastore.TranslationDependentPage, error) {
+	return datastore.TranslationDependentPage{}, s.wait(ctx)
+}
+
+func (s *variantBudgetStore) RecoverTranslationTargetMaintenance(ctx context.Context, _, _ string, _ int) (datastore.TranslationDependentPage, error) {
+	return datastore.TranslationDependentPage{}, s.wait(ctx)
+}
+
+func (s *variantBudgetStore) RecoverTranslationTargetMaintenanceTurn(ctx context.Context) error {
+	return s.wait(ctx)
+}
+
+func TestInstrumentedProductVariantOperationsShareBoundedCapacity(t *testing.T) {
+	backend := &variantBudgetStore{entered: make(chan struct{}, 64), release: make(chan struct{})}
+	wrapped := datastore.NewInstrumentedDatastoreWithMeter(backend, "test", zap.NewNop(),
+		observabilitytest.Meter(t, prometheus.NewRegistry(), "gitstore/datastore"))
+	expiring, expire := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	err := wrapped.(datastore.TranslationTargetMaintenanceCapable).TranslationTargetMaintenanceStore().RecoverTranslationTargetMaintenanceTurn(expiring)
+	expire()
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	<-backend.entered
+	before := backend.calls.Load()
+	results := make(chan error, 32)
+	for index := range 32 {
+		go func() {
+			var err error
+			switch index % 5 {
+			case 0:
+				_, err = wrapped.GetProductVariant(t.Context(), "uid")
+			case 1:
+				_, err = wrapped.(datastore.ProductVariantMutationStore).BeginProductVariantMutation(t.Context(), datastore.ProductVariantMutationIntent{})
+			case 2:
+				_, err = wrapped.(datastore.ProductVariantPageStore).ListProductVariantsByProductUID(t.Context(), "namespace", "uid", datastore.PageParams{First: 1})
+			case 3:
+				err = wrapped.(datastore.TranslationTargetMaintenanceCapable).TranslationTargetMaintenanceStore().RecoverTranslationTargetMaintenanceTurn(t.Context())
+			case 4:
+				_, err = wrapped.(datastore.ProductVariantParentPageReadStore).ReadProductVariantParentPageStatus(t.Context(), nil)
+			}
+			results <- err
+		}()
+	}
+	defer func() {
+		close(backend.release)
+		for range 32 {
+			require.NoError(t, <-results)
+		}
+		_, err := wrapped.GetProductVariant(t.Context(), "uid")
+		require.NoError(t, err, "finished operations must return their capacity")
+	}()
+	for range 32 {
+		select {
+		case <-backend.entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("ordinary, mutation, page, shared proof and recovery calls must reach storage within the shared capacity")
+		}
+	}
+	bounded, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	err = wrapped.(datastore.TranslationTargetMaintenanceCapable).TranslationTargetMaintenanceStore().RecoverTranslationTargetMaintenanceTurn(bounded)
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	_, err = wrapped.GetProductVariant(bounded, "overload")
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	require.Equal(t, before+32, backend.calls.Load(), "overload must not enter the backend")
+}
+
+func TestInstrumentedProductVariantOverloadPreservesAdmittedMutation(t *testing.T) {
+	store, _, variant, intent := mutationStoreFixture(t)
+	raw := store.(datastore.ProductVariantMutationStore)
+	backend := &variantBudgetStore{
+		Datastore: store, ProductVariantMutationStore: raw,
+		entered: make(chan struct{}, 32), release: make(chan struct{}),
+	}
+	wrapped := datastore.NewInstrumentedDatastoreWithMeter(backend, "memdb", zap.NewNop(),
+		observabilitytest.Meter(t, prometheus.NewRegistry(), "gitstore/datastore"))
+	mutations := wrapped.(datastore.ProductVariantMutationStore)
+	reserved, err := mutations.BeginProductVariantMutation(t.Context(), intent)
+	require.NoError(t, err)
+	results := make(chan error, 32)
+	for range 32 {
+		go func() {
+			_, err := wrapped.GetProductVariant(t.Context(), variant.UID)
+			results <- err
+		}()
+	}
+	defer func() {
+		close(backend.release)
+		for range 32 {
+			require.NoError(t, <-results)
+		}
+		require.NoError(t, mutations.AbortProductVariantMutation(t.Context(), intent.Identity, variant.ResourceVersion, reserved.WriteFence),
+			"admitted work must remain recoverable after capacity returns")
+	}()
+	for range 32 {
+		select {
+		case <-backend.entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("read calls must fill the shared operation capacity")
+		}
+	}
+	err = mutations.CommitProductVariantMutation(t.Context(), variant, variant.ResourceVersion, reserved.WriteFence)
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	retained, err := raw.GetProductVariantMutation(t.Context(), intent.Identity)
+	require.NoError(t, err)
+	require.Equal(t, reserved.WriteFence, retained.WriteFence)
+	require.Equal(t, reserved.MutationIntent, retained.MutationIntent)
+	require.Equal(t, variant.ResourceVersion, retained.ResourceVersion)
+}
+
+func TestInstrumentedProductVariantOperationDeadlines(t *testing.T) {
+	for _, operation := range []string{"read", "parentRead", "parentPage", "recovery"} {
+		t.Run(operation, func(t *testing.T) {
+			release := make(chan struct{})
+			close(release)
+			backend := &variantBudgetStore{entered: make(chan struct{}, 4), release: release}
+			wrapped := datastore.NewInstrumentedDatastoreWithMeter(backend, "test", zap.NewNop(),
+				observabilitytest.Meter(t, prometheus.NewRegistry(), "gitstore/datastore"))
+			invoke := func(ctx context.Context) error {
+				switch operation {
+				case "parentRead":
+					_, err := wrapped.(datastore.ProductVariantParentReadStore).ReadProductVariantParentStatus(ctx, datastore.ProductVariantParentReadRequest{})
+					return err
+				case "parentPage":
+					_, err := wrapped.(datastore.ProductVariantParentPageReadStore).ReadProductVariantParentPageStatus(ctx, nil)
+					return err
+				case "recovery":
+					return wrapped.(datastore.TranslationTargetMaintenanceCapable).TranslationTargetMaintenanceStore().RecoverTranslationTargetMaintenanceTurn(ctx)
+				default:
+					_, err := wrapped.GetProductVariant(ctx, "uid")
+					return err
+				}
+			}
+			for _, earlier := range []bool{false, true} {
+				ctx := t.Context()
+				cancel := func() {}
+				limit := 5 * time.Second
+				if operation == "parentRead" || operation == "parentPage" {
+					limit = 2 * time.Second
+				} else if operation == "recovery" {
+					limit = 10 * time.Second
+				}
+				if earlier {
+					ctx, cancel = context.WithTimeout(ctx, 50*time.Millisecond)
+					limit = 50 * time.Millisecond
+				}
+				start := time.Now()
+				backend.check = func(ctx context.Context) {
+					deadline, ok := ctx.Deadline()
+					require.True(t, ok, "storage must receive a bounded operation context")
+					require.WithinDuration(t, start.Add(limit), deadline, 20*time.Millisecond)
+				}
+				err := invoke(ctx)
+				cancel()
+				require.NoError(t, err)
+			}
+			canceled, cancel := context.WithCancel(t.Context())
+			cancel()
+			err := invoke(canceled)
+			require.ErrorIs(t, err, context.Canceled)
+			require.Equal(t, int32(2), backend.calls.Load(), "canceled work must not enter storage")
+		})
+	}
+}
+
+func TestInstrumentedProductVariantCapabilitiesAndMetrics(t *testing.T) {
+	store, _, variant, intent := mutationStoreFixture(t)
+	registry := prometheus.NewRegistry()
+	wrapped := datastore.NewInstrumentedDatastoreWithMeter(store, "memdb", zap.NewNop(),
+		observabilitytest.Meter(t, registry, "gitstore/datastore"))
+	mutations, ok := wrapped.(datastore.ProductVariantMutationStore)
+	require.True(t, ok, "the service decorator must preserve guarded mutation capabilities")
+	lifecycle, ok := wrapped.(datastore.ProductVariantLifecycleStore)
+	require.True(t, ok)
+	pages, ok := wrapped.(datastore.ProductVariantPageStore)
+	require.True(t, ok)
+	_, ok = wrapped.(datastore.ProductVariantRelationStore)
+	require.True(t, ok)
+	current, err := mutations.GetProductVariantMutation(t.Context(), intent.Identity)
+	require.NoError(t, err)
+	require.Equal(t, variant.ResourceVersion, current.ResourceVersion)
+	reserved, err := mutations.BeginProductVariantMutation(t.Context(), intent)
+	require.NoError(t, err)
+	require.NoError(t, mutations.AbortProductVariantMutation(t.Context(), intent.Identity, variant.ResourceVersion, reserved.WriteFence))
+	_, err = pages.ListProductVariantMetadata(t.Context(), variant.Namespace, datastore.PageParams{First: 1})
+	require.NoError(t, err)
+	_, err = pages.ListProductVariantsByParentName(t.Context(), variant.Namespace, variant.ProductRefName, datastore.PageParams{First: 1})
+	require.NoError(t, err)
+	_, err = lifecycle.UpdateProductVariantStatus(t.Context(), variant.Namespace, variant.Name, variant.UID,
+		datastore.ProductVariantStatusPatch{ResourceVersion: variant.ResourceVersion})
+	require.NoError(t, err)
+	terminating, err := lifecycle.MarkProductVariantTerminating(t.Context(), variant.UID, variant.ResourceVersion, "", time.Now())
+	require.NoError(t, err)
+	require.NoError(t, lifecycle.CompleteProductVariantDeletion(t.Context(), variant.UID, terminating.ResourceVersion))
+	proved, err := wrapped.(datastore.ProductVariantRetirementStore).ReadProductVariantRetirement(t.Context(), variant.Namespace, variant.UID)
+	require.NoError(t, err)
+	require.True(t, proved)
+	families, err := registry.Gather()
+	require.NoError(t, err)
+	counts := map[string]uint64{}
+	for _, family := range families {
+		if family.GetName() != "gitstore_datastore_operation_duration_seconds" {
+			continue
+		}
+		for _, sample := range family.Metric {
+			labels := map[string]string{}
+			for _, label := range sample.Label {
+				labels[label.GetName()] = label.GetValue()
+				require.NotContains(t, label.GetValue(), variant.Namespace)
+				require.NotContains(t, label.GetValue(), variant.UID)
+			}
+			require.Len(t, labels, 2)
+			require.Equal(t, "memdb", labels["backend"])
+			counts[labels["operation"]] += sample.GetHistogram().GetSampleCount()
+		}
+	}
+	require.Equal(t, map[string]uint64{
+		"GetProductVariantMutation": 1, "BeginProductVariantMutation": 1, "AbortProductVariantMutation": 1,
+		"ListProductVariantMetadata": 1, "ListProductVariantsByParentName": 1, "UpdateProductVariantStatus": 1,
+		"MarkProductVariantTerminating": 1, "CompleteProductVariantDeletion": 1, "ReadProductVariantRetirement": 1,
+	}, counts)
+}
+
+func TestInstrumentedUnsupportedProductVariantCapabilitiesFailClosed(t *testing.T) {
+	registry := prometheus.NewRegistry()
+	wrapped := datastore.NewInstrumentedDatastoreWithMeter(&stubDatastore{}, "test", zap.NewNop(),
+		observabilitytest.Meter(t, registry, "gitstore/datastore"))
+	lifecycle, ok := wrapped.(datastore.ProductVariantLifecycleStore)
+	require.True(t, ok)
+	_, err := lifecycle.UpdateProductVariantStatus(t.Context(), "private", "name", "uid", datastore.ProductVariantStatusPatch{})
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	parentRead, ok := wrapped.(datastore.ProductVariantParentReadStore)
+	require.True(t, ok)
+	result, err := parentRead.ReadProductVariantParentStatus(t.Context(), datastore.ProductVariantParentReadRequest{})
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	require.Equal(t, datastore.ProductVariantParentReadResult{}, result)
+	proved, err := wrapped.(datastore.ProductVariantRetirementStore).ReadProductVariantRetirement(t.Context(), "private", "uid")
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	require.False(t, proved)
+	mutations := wrapped.(datastore.ProductVariantMutationStore)
+	_, err = mutations.GetProductVariantMutation(t.Context(), datastore.ProductVariantIdentity{})
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	relations := wrapped.(datastore.ProductVariantRelationStore)
+	_, err = relations.GetProductVariantRelationHead(t.Context(), datastore.ProductVariantRelationKey{})
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	pages := wrapped.(datastore.ProductVariantPageStore)
+	_, err = pages.ListProductVariantMetadata(t.Context(), "private", datastore.PageParams{})
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+}
+
+func TestInstrumentedProductVariantAttachmentForwardsExactCoordination(t *testing.T) {
+	store, _, _, variant, parent, head, intent := attachmentStoreFixture(t)
+	wrapped := datastore.NewInstrumentedDatastoreWithMeter(store, "memdb", zap.NewNop(),
+		observabilitytest.Meter(t, prometheus.NewRegistry(), "gitstore/datastore"))
+	relations := wrapped.(datastore.ProductVariantRelationStore)
+	mutations := wrapped.(datastore.ProductVariantMutationStore)
+	pages := wrapped.(datastore.ProductVariantPageStore)
+	currentHead, err := relations.GetProductVariantRelationHead(t.Context(), head.Key)
+	require.NoError(t, err)
+	require.Equal(t, head, currentHead)
+	pending, err := relations.ReserveProductVariantRelationHead(t.Context(), head.Key, head.Epoch, intent)
+	require.NoError(t, err)
+	reserved, err := mutations.BeginProductVariantMutation(t.Context(), intent.Mutation)
+	require.NoError(t, err)
+	_, err = relations.BindProductVariantRelationHead(t.Context(), head.Key, pending.Epoch, pending.OperationID)
+	require.NoError(t, err)
+	candidate := *variant
+	candidate.ResourceVersion = intent.Mutation.NextResourceVersion
+	require.NoError(t, mutations.CommitProductVariantMutation(t.Context(), &candidate, variant.ResourceVersion, reserved.WriteFence))
+	stable, err := relations.FinishProductVariantRelationHead(t.Context(), head.Key, pending.Epoch, pending.OperationID, true)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), stable.BlockingCount)
+	bound, err := pages.ListProductVariantsByProductUID(t.Context(), variant.Namespace, parent.UID, datastore.PageParams{First: 1})
+	require.NoError(t, err)
+	require.Len(t, bound.Items, 1)
+	require.Equal(t, variant.UID, bound.Items[0].UID)
+	wrong := intent.Mutation.Identity
+	wrong.Name = "wrong"
+	_, err = mutations.GetProductVariantMutation(t.Context(), wrong)
+	require.ErrorIs(t, err, datastore.ErrConflict, "the decorator cannot replace exact identities with cached lookups")
+}
 
 func TestInstrumentedTranslationRepairUsesSharedSDK(t *testing.T) {
 	store, err := memdb.New()

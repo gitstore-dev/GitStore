@@ -70,15 +70,15 @@ func TestTargetContentDigestBoundsAndCancellation(t *testing.T) {
 }
 
 func TestPathsAndConflicts(t *testing.T) {
-	for _, path := range []string{"spec.title", "spec.options{color}.title", "spec.options{size}.inline.values{m}.title", "spec.media{hero-image}.fileRef.name"} {
+	for _, path := range []string{"spec.title", "spec.options{color}.inline.title", "spec.options{size}.inline.values{m}.title", "spec.media{hero-image}.fileRef.name"} {
 		if _, err := ParsePath(path); err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
 	}
 	for _, path := range []string{
 		"", "title", "{body}", "spec", "spec.", "spec..title", "spec.options[0].title",
-		"spec.options{*}.title", "spec.options{}.title", "spec.options{a.b}.title",
-		"spec.options{a\\b}.title", "spec.options{a}{b}.title", "spec.options{a b}.title",
+		"spec.options{*}.inline.title", "spec.options{}.inline.title", "spec.options{a.b}.inline.title",
+		"spec.options{a\\b}.inline.title", "spec.options{a}{b}.title", "spec.options{a b}.inline.title",
 		"spec.title()", "spec.9title", "spec." + strings.Repeat("a.", 16) + "title",
 		"spec." + strings.Repeat("a", 1020),
 	} {
@@ -88,14 +88,14 @@ func TestPathsAndConflicts(t *testing.T) {
 	}
 	for _, paths := range [][]string{
 		{"spec.title", "spec.title"},
-		{"spec.options", "spec.options{color}.title"},
-		{"spec.options{color}", "spec.options{color}.title"},
+		{"spec.options", "spec.options{color}.inline.title"},
+		{"spec.options{color}", "spec.options{color}.inline.title"},
 	} {
 		if err := ValidatePaths(paths); err == nil {
 			t.Errorf("conflicting paths accepted: %v", paths)
 		}
 	}
-	if err := ValidatePaths([]string{"spec.options{color}.title", "spec.options{size}.title"}); err != nil {
+	if err := ValidatePaths([]string{"spec.options{color}.inline.title", "spec.options{size}.inline.title"}); err != nil {
 		t.Fatalf("distinct selected members overlap: %v", err)
 	}
 }
@@ -113,7 +113,7 @@ func TestPathBudgetBoundaries(t *testing.T) {
 	if _, err := ParsePath("spec." + strings.Repeat("a{x}.", 8) + "a{x}"); err == nil {
 		t.Fatal("ninth selector accepted")
 	}
-	if err := ValidatePaths([]string{"spec.options{color}.title", "spec.options"}); err == nil {
+	if err := ValidatePaths([]string{"spec.options{color}.inline.title", "spec.options"}); err == nil {
 		t.Fatal("overlap depends on patch order")
 	}
 }
@@ -128,14 +128,30 @@ func TestDescriptorDecidableTextConstraintsWithoutTarget(t *testing.T) {
 	}
 }
 
+func TestKeyedOwnedTitleConstraintsWithoutTarget(t *testing.T) {
+	for _, path := range []string{"spec.options{size}.inline.title", "spec.options{size}.inline.values{m}.title"} {
+		for _, text := range []string{"", " \u00a0", strings.Repeat("\u754c", 200), strings.Repeat("\u754c", 201)} {
+			spec := Spec{Locale: "de-DE", TargetRef: Reference{
+				APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", Name: "absent",
+			}, Patches: []Patch{{FieldPath: path, Translation: text}}}
+			err := ValidateSpec(spec, "shop", nil)
+			if (err == nil) != (text == strings.Repeat("\u754c", 200)) {
+				t.Fatalf("%s: wrong Unicode/nonblank constraint result: %v", path, err)
+			}
+		}
+	}
+}
+
 func TestEligibleFieldsAndReorder(t *testing.T) {
 	options := []any{
-		map[string]any{"name": "color", "title": "Color", "values": []any{"red"}},
-		map[string]any{"name": "size", "title": "Size"},
+		map[string]any{"key": "color", "inline": map[string]any{"title": "Color", "values": []any{map[string]any{"key": "red", "title": "Red"}}}},
+		map[string]any{"key": "size", "inline": map[string]any{"title": "Size"}},
 	}
 
 	target := map[string]any{"title": "Laptop", "options": options}
-	patches := []Patch{{FieldPath: "spec.options{color}.title", Translation: ""}, {FieldPath: "spec.title", Translation: "Computer"}}
+	patches := []Patch{{FieldPath: "spec.options{color}.inline.title", Translation: "Farbe"},
+		{FieldPath: "spec.options{color}.inline.values{red}.title", Translation: "Rot"},
+		{FieldPath: "spec.title", Translation: "Computer"}}
 	before, err := ValidateFields("catalog.gitstore.dev/v1beta1", "Product", target, patches, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -145,12 +161,14 @@ func TestEligibleFieldsAndReorder(t *testing.T) {
 	if err != nil || strings.Join(before, ",") != strings.Join(after, ",") {
 		t.Fatalf("reorder changed selected fields: %v / %v (%v)", before, after, err)
 	}
-	if options[1].(map[string]any)["title"] != "Color" || target["title"] != "Laptop" {
+	if options[1].(map[string]any)["inline"].(map[string]any)["title"] != "Color" || target["title"] != "Laptop" {
 		t.Fatal("validation mutated the target")
 	}
 	for _, path := range []string{
-		"spec.options{missing}.title", "spec.options{color}", "spec.options{color}.name",
+		"spec.options{missing}.inline.title", "spec.options{color}", "spec.options{color}.name",
 		"spec.options{color}.values", "spec.media{hero}.fileRef.name", "spec.lifecycle.state",
+		"spec.options{color}.title", "spec.options{color}.inline.dataType", "spec.options{color}.inline.values{red}.key",
+		"spec.options{color}.key",
 		"spec.options{size}.definitionRef.values{m}.title", "spec.options{size}.inline.values{m}.title",
 	} {
 		if _, err := ValidateFields("catalog.gitstore.dev/v1beta1", "Product", target, []Patch{{FieldPath: path, Translation: "text"}}, nil); err == nil {
@@ -166,6 +184,11 @@ func TestEligibleFieldsAndReorder(t *testing.T) {
 			t.Fatalf("%s: %v", kind, err)
 		}
 	}
+	if _, err := ValidateFields("catalog.gitstore.dev/v1beta1", "ProductVariant",
+		map[string]any{"selectedOptions": []any{map[string]any{"optionKey": "color", "valueKey": "red"}}},
+		[]Patch{{FieldPath: "spec.selectedOptions{color}.valueKey", Translation: "blue"}}, nil); err == nil {
+		t.Fatal("variant selection keys became translatable text")
+	}
 	if _, err := ValidateFields("storage.gitstore.dev/v1beta1", "File", nil, nil, []byte("description")); err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +202,97 @@ func TestEligibleFieldsAndReorder(t *testing.T) {
 		if _, err := DescriptorFor("catalog.gitstore.dev/v1beta1", kind); err == nil {
 			t.Errorf("unsupported target activated: %s", kind)
 		}
+	}
+}
+
+func TestNestedSelectorIndexesScopeIdentityToOwnedParent(t *testing.T) {
+	choice := func(key, title string) any {
+		return map[string]any{"key": key, "title": title}
+	}
+	binding := func(key string, values ...any) any {
+		return map[string]any{"key": key, "inline": map[string]any{"title": key, "values": values}}
+	}
+	target := map[string]any{"options": []any{
+		binding("size", choice("s", "Small"), choice("m", "Medium")),
+		binding("length", choice("m", "Mid-length")),
+	}}
+	rules := []selectorRule{
+		{Path: "spec.options", IdentityPath: "key"},
+		{Path: "spec.options{}.inline.values", IdentityPath: "key"},
+	}
+	resolve := func(path string) (string, error) {
+		indexes, err := buildSelectorIndexes(t.Context(), target, rules)
+		if err != nil {
+			return "", err
+		}
+		segments, err := ParsePath(path)
+		if err != nil {
+			return "", err
+		}
+		return resolveTextLeaf(target, segments, indexes)
+	}
+	assertLeaf := func(path, want string) {
+		t.Helper()
+		got, err := resolve(path)
+		if err != nil || got != want {
+			t.Fatalf("%s: got %q, %v; want %q", path, got, err, want)
+		}
+	}
+	assertReason := func(path, want string) {
+		t.Helper()
+		_, err := resolve(path)
+		var issue *Error
+		if !errors.As(err, &issue) || issue.Reason != want {
+			t.Fatalf("%s: got %v; want %s", path, err, want)
+		}
+	}
+
+	before, err := json.Marshal(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertLeaf("spec.options{size}.inline.title", "spec.options[0].inline.title")
+	assertLeaf("spec.options{size}.inline.values{m}.title", "spec.options[0].inline.values[1].title")
+	assertLeaf("spec.options{length}.inline.values{m}.title", "spec.options[1].inline.values[0].title")
+	assertReason("spec.options{length}.inline.values{s}.title", "FieldMissing")
+	after, err := json.Marshal(target)
+	if err != nil || string(before) != string(after) {
+		t.Fatalf("selector indexing mutated source: %s / %s (%v)", before, after, err)
+	}
+
+	options := target["options"].([]any)
+	options[0], options[1] = options[1], options[0]
+	size := options[1].(map[string]any)["inline"].(map[string]any)
+	values := size["values"].([]any)
+	values[0], values[1] = values[1], values[0]
+	assertLeaf("spec.options{size}.inline.values{m}.title", "spec.options[1].inline.values[0].title")
+	assertLeaf("spec.options{length}.inline.values{m}.title", "spec.options[0].inline.values[0].title")
+
+	size["values"] = append(values, choice("m", "Duplicate"), choice("m", "Third"))
+	assertReason("spec.options{size}.inline.values{m}.title", "AmbiguousSelector")
+	assertLeaf("spec.options{size}.inline.values{s}.title", "spec.options[1].inline.values[1].title")
+	assertLeaf("spec.options{length}.inline.values{m}.title", "spec.options[0].inline.values[0].title")
+
+	options[0] = binding("size", choice("m", "Other binding"))
+	assertReason("spec.options{size}.inline.values{m}.title", "AmbiguousSelector")
+	assertReason("spec.options{size}.inline.title", "AmbiguousSelector")
+
+	for _, malformed := range []any{
+		nil, "legacy",
+		map[string]any{"name": "size", "inline": map[string]any{"values": []any{choice("m", "Medium")}}},
+		binding("size", nil, map[string]any{"name": "m", "title": "Legacy"}, choice("other", "Other")),
+		binding("size", map[string]any{"key": "m", "title": nil}),
+		map[string]any{"key": "size", "inline": map[string]any{"values": map[string]any{"m": "Medium"}}},
+	} {
+		target["options"] = []any{malformed, binding("length", choice("m", "Mid-length"))}
+		assertReason("spec.options{size}.inline.values{m}.title", "FieldMissing")
+		assertLeaf("spec.options{length}.inline.values{m}.title", "spec.options[1].inline.values[0].title")
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := buildSelectorIndexes(ctx, target, rules); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled nested traversal: %v", err)
 	}
 }
 
@@ -251,6 +365,7 @@ func TestDescriptorDigestsTrackActualPolicy(t *testing.T) {
 	for _, mutate := range []func(*descriptorPolicy){
 		func(p *descriptorPolicy) { p.Fields[0].MaxRunes++ },
 		func(p *descriptorPolicy) { p.Fields[0].MinRunes++ },
+		func(p *descriptorPolicy) { p.Fields[1].Nonblank = !p.Fields[1].Nonblank },
 		func(p *descriptorPolicy) { p.Fields[1].Path = "spec.options{}.other" },
 		func(p *descriptorPolicy) { p.Lists[0].IdentityPath = "name" },
 		func(p *descriptorPolicy) { p.Boundaries[0] = "spec.otherRef" },
@@ -310,14 +425,14 @@ func TestExplicitSelectorIdentitiesAndReferenceBoundaries(t *testing.T) {
 			}
 		})
 	}
-	target := map[string]any{"options": []any{map[string]any{"name": "color", "key": "size", "title": ""}}}
+	target := map[string]any{"options": []any{map[string]any{"name": "color", "key": "size", "inline": map[string]any{"title": "Size"}}}}
 	if _, err := ValidateFields("catalog.gitstore.dev/v1beta1", "Product", target,
-		[]Patch{{FieldPath: "spec.options{color}.title", Translation: ""}}, nil); err != nil {
-		t.Fatalf("optional empty option title rejected: %v", err)
+		[]Patch{{FieldPath: "spec.options{size}.inline.title", Translation: "Groesse"}}, nil); err != nil {
+		t.Fatalf("exact keyed option title rejected: %v", err)
 	}
 	if _, err := ValidateFields("catalog.gitstore.dev/v1beta1", "Product", target,
-		[]Patch{{FieldPath: "spec.options{size}.title", Translation: ""}}, nil); err == nil {
-		t.Fatal("proposal-only key identity was guessed")
+		[]Patch{{FieldPath: "spec.options{color}.inline.title", Translation: "Farbe"}}, nil); err == nil {
+		t.Fatal("legacy name identity was guessed")
 	}
 }
 
@@ -349,13 +464,13 @@ func TestFieldValidationCancelsWithoutPartialResults(t *testing.T) {
 
 func TestMissingAndNonTextLeavesRejectTheWholePatchSet(t *testing.T) {
 	for _, value := range []any{nil, true, float64(1), int64(1), []any{"text"}, map[string]any{"text": "value"}} {
-		target := map[string]any{"title": "Original", "options": []any{map[string]any{"name": "color", "title": value}}}
+		target := map[string]any{"title": "Original", "options": []any{map[string]any{"key": "color", "inline": map[string]any{"title": value}}}}
 		before, err := json.Marshal(target)
 		if err != nil {
 			t.Fatal(err)
 		}
 		paths, err := ValidateFields("catalog.gitstore.dev/v1beta1", "Product", target,
-			[]Patch{{FieldPath: "spec.title", Translation: "Translated"}, {FieldPath: "spec.options{color}.title", Translation: ""}}, nil)
+			[]Patch{{FieldPath: "spec.title", Translation: "Translated"}, {FieldPath: "spec.options{color}.inline.title", Translation: "Farbe"}}, nil)
 		var issue *Error
 		if !errors.As(err, &issue) || issue.Reason != "FieldMissing" || paths != nil {
 			t.Fatalf("non-text leaf or partial patch set accepted: %v / %v", paths, err)

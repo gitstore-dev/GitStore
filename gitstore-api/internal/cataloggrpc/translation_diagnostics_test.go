@@ -196,7 +196,7 @@ func TestTranslationWholeDocumentRejectionPreservesAcceptedRevision(t *testing.T
 			content := []byte(strings.Replace(string(source.RawSource), "Tragbarer Computer", "Anderer Computer", 1))
 			switch mode {
 			case "structural":
-				content = bytes.Replace(content, []byte("spec.options{color}.title"), []byte("spec.price"), 1)
+				content = bytes.Replace(content, []byte("spec.options{color}.inline.title"), []byte("spec.price"), 1)
 			case "invalid-utf8":
 				content = append(content, 0xff)
 			}

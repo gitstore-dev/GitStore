@@ -13,6 +13,7 @@ COPY gitstore-controller-manager/go.mod gitstore-controller-manager/go.sum ./
 COPY shared/secretmaterial/go.mod /build/shared/secretmaterial/go.mod
 COPY shared/observability/go.mod /build/shared/observability/go.mod
 COPY shared/translation/go.mod /build/shared/translation/go.mod
+COPY shared/lifecycle/go.mod /build/shared/lifecycle/go.mod
 
 # Download dependencies
 RUN --mount=type=cache,target=/go/pkg/mod \
@@ -23,6 +24,7 @@ COPY gitstore-controller-manager/ ./
 COPY shared/secretmaterial/ /build/shared/secretmaterial/
 COPY shared/observability/ /build/shared/observability/
 COPY shared/translation/ /build/shared/translation/
+COPY shared/lifecycle/ /build/shared/lifecycle/
 
 # Build application
 RUN --mount=type=cache,target=/go/pkg/mod \

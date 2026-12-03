@@ -77,13 +77,15 @@ func TestTranslationStatusPreservesPatchLimitWithAdditionalBodyPath(t *testing.T
 			root, ctx, source, target := newTranslationStatusRouteFixture(t)
 			ctx = auth.ContextWithPrincipal(ctx, translationEnrolledController(t, root))
 			patches := make([]translation.Patch, translation.MaxPatches)
-			options := make([]any, len(patches))
+			values := make([]any, len(patches))
 			for index := range patches {
 				name := fmt.Sprintf("option-%03d", index)
-				options[index] = map[string]any{"name": name, "title": "Option"}
-				patches[index] = translation.Patch{FieldPath: "spec.options{" + name + "}.title", Translation: "Translated"}
+				values[index] = map[string]any{"key": name, "title": "Option"}
+				patches[index] = translation.Patch{FieldPath: "spec.options{size}.inline.values{" + name + "}.title", Translation: "Translated"}
 			}
-			targetSpec := map[string]any{"title": "Laptop", "options": options}
+			targetSpec := map[string]any{"title": "Laptop", "options": []any{
+				map[string]any{"key": "size", "inline": map[string]any{"title": "Size", "dataType": "Choice", "values": values}},
+			}}
 			targetRaw, err := json.Marshal(targetSpec)
 			require.NoError(t, err)
 			nextTarget := *target

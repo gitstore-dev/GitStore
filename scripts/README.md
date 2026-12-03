@@ -6,6 +6,11 @@ The default `make test` and `make pr-ready` suites run the local Translation
 authoring, read/watch and evidence-oracle regressions alongside existing checks.
 They do not enable native deployment, capacity or fault workloads.
 
+`make build`, `make test` and `make lint` include all shared Go modules,
+including the dependency-free lifecycle evaluator. CI also builds, vets and
+race-tests each shared module independently with `GOWORK=off`, using its own
+declared Go toolchain.
+
 ## run-infrastructure.sh
 
 Runs the DigitalOcean OpenTofu configuration through the root command interface:

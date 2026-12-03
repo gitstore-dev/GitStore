@@ -387,6 +387,7 @@ type namespacesListResponse struct {
 }
 
 const productFields = `
+  id
   metadata { uid name namespace resourceVersion generation revision finalizers deletionTimestamp }
   spec { categoryRef { name } }
   status {
@@ -458,6 +459,7 @@ type productStatusJSON struct {
 }
 
 type productNodeJSON struct {
+	ID       string              `json:"id"`
 	Metadata productMetadataJSON `json:"metadata"`
 	Spec     productSpecJSON     `json:"spec"`
 	Status   *productStatusJSON  `json:"status"`
@@ -465,6 +467,7 @@ type productNodeJSON struct {
 
 func (n productNodeJSON) toProduct() categorytaxonomy.Product {
 	p := categorytaxonomy.Product{
+		ID:                n.ID,
 		UID:               n.Metadata.UID,
 		Namespace:         n.Metadata.Namespace,
 		Name:              n.Metadata.Name,

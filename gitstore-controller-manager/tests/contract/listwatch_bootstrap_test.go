@@ -19,6 +19,7 @@ import (
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/checkpoint"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/listwatch"
 	namespacecontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/namespace"
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/productvariant"
 	repositorycontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/repository"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/types"
 	"github.com/stretchr/testify/require"
@@ -302,6 +303,102 @@ func TestDiskRunnerStreamsThenResumesWithoutRestoringCatalogIntoMemory(t *testin
 	require.True(t, found)
 	require.Equal(t, "2", got.ResourceVersion)
 	require.Empty(t, resumed.Cache.List())
+}
+
+func TestDiskRunnerDoesNotCommitParentCursorBeforeVariantHandoff(t *testing.T) {
+	for _, mode := range []string{"watch", "relist"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			variants, err := checkpoint.OpenDiskStore(dir, "ProductVariant")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = variants.Close() })
+			generation, err := variants.BeginSnapshot(t.Context())
+			require.NoError(t, err)
+			source := productvariant.Variant{ID: "opaque-variant", Namespace: "shop", Name: "blue", ResourceVersion: "1", ProductRefName: "w-00000"}
+			sourceKey := types.WorkItemKey{Kind: "ProductVariant", Namespace: "shop", Name: "blue"}
+			require.NoError(t, variants.PutSnapshotPage(t.Context(), generation, []checkpoint.DiskItem{
+				{Key: sourceKey, Version: "1", Value: json.RawMessage(`{"id":"opaque-variant"}`)},
+			}))
+			require.NoError(t, variants.FinishSnapshot(t.Context(), generation, "variant-cursor"))
+			dependencies := productvariant.NewDependencies(variants)
+			require.NoError(t, dependencies.Record(t.Context(), source))
+			_, _, token, err := variants.Read(t.Context(), sourceKey)
+			require.NoError(t, err)
+			acknowledged, err := variants.Acknowledge(t.Context(), sourceKey, token)
+			require.NoError(t, err)
+			require.True(t, acknowledged)
+			require.NoError(t, variants.Close())
+			var active atomic.Pointer[productvariant.Dependencies]
+			active.Store(dependencies)
+			parents, err := checkpoint.OpenDiskStore(dir, "Widget")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = parents.Close() })
+			generation, err = parents.BeginSnapshot(t.Context())
+			require.NoError(t, err)
+			require.NoError(t, parents.FinishSnapshot(t.Context(), generation, "parent-before"))
+			parent := widget{Namespace: "shop", Name: "w-00000", ResourceVersion: "1"}
+			watcher := newStubWatcher([]listwatch.WatchEvent[widget]{{Type: listwatch.Added, Object: parent, ResourceVersion: "parent-after"}}, nil)
+			lw := &streamedWidgetListWatcher{stubListWatcher: &stubListWatcher[widget]{watchers: []*stubWatcher[widget]{watcher}}}
+			expectedCursor := "parent-after"
+			if mode == "relist" {
+				lw.rows = 1
+				lw.watchErrQueue = []error{listwatch.ErrWatchExpired}
+				lw.watchers = []*stubWatcher[widget]{nil, newStubWatcher[widget](nil, nil)}
+				expectedCursor = "snapshot"
+			}
+			failed := make(chan struct{}, 1)
+			runner := &listwatch.Runner[widget]{
+				Kind: "Widget", Cache: cache.New[widget](), Disk: parents, ListWatcher: lw,
+				KeyFunc: widgetKey, RevisionFunc: widgetRevision, MaxBackoff: time.Millisecond, Log: zap.NewNop(),
+				BeforeDiskChange: func(ctx context.Context, _, current *widget) error {
+					err := active.Load().Change(ctx, nil, &productvariant.Parent{Namespace: current.Namespace, Name: current.Name, ID: "opaque-product"})
+					if err != nil {
+						select {
+						case failed <- struct{}{}:
+						default:
+						}
+					}
+					return err
+				},
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- runner.Run(ctx) }()
+			t.Cleanup(func() { cancel(); <-done })
+			select {
+			case <-failed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("closed Variant checkpoint did not refuse parent handoff")
+			}
+			_, cursor, err := parents.Active(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, "parent-before", cursor)
+			_, found, _, err := parents.Read(t.Context(), widgetKey(parent))
+			require.NoError(t, err)
+			require.False(t, found, "failed dependent persistence published the parent projection")
+			variants, err = checkpoint.OpenDiskStore(dir, "ProductVariant")
+			require.NoError(t, err)
+			active.Store(productvariant.NewDependencies(variants))
+			require.Eventually(t, func() bool {
+				_, cursor, err := parents.Active(t.Context())
+				return err == nil && cursor == expectedCursor
+			}, 5*time.Second, time.Millisecond)
+			for range 6 {
+				progress, err := variants.ProcessFanout(t.Context())
+				require.NoError(t, err)
+				if !progress {
+					break
+				}
+			}
+			work, err := variants.Pending(t.Context(), "", 10)
+			require.NoError(t, err)
+			require.Len(t, work, 1, "committed parent event lost its unresolved Variant obligation")
+			require.Equal(t, sourceKey, work[0].Key)
+			_, cursor, err = variants.Active(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, "variant-cursor", cursor)
+		})
+	}
 }
 
 // stubWatcher is a test double for listwatch.Watcher[T]. Events are

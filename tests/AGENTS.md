@@ -21,6 +21,8 @@
   contracts, using an isolated test-owned keyspace. Tagged packages run
   sequentially to avoid cross-package DDL/snapshot contention on the shared
   fixture; concurrent-writer tests retain their internal concurrency.
+  `SCYLLA_TEST_TIER=fast` (default) skips the slow native-projection suites;
+  `SCYLLA_TEST_TIER=full` runs them and is the nightly CI tier.
 - `make test TARGET=secret-integration` is an explicit opt-in deployed suite.
   Set `SECRET_TEST_OWNED_DEPLOYMENT=1`, `SECRET_TEST_API_A=<base-url>`,
   `SECRET_TEST_API_B=<base-url>` and `SECRET_TEST_TOKEN_FILE=<private-file>`.
@@ -31,6 +33,11 @@
 - Never target an operator deployment. Create and remove only test-owned
   resources, keys, records and checkpoints; preserve unrelated identities,
   repositories, containers and volumes.
+- Native Scylla tests that require exact global work-shard contents or corrupt
+  pending authority use `newIsolatedTestStores`, not the shared suite keyspace.
+  Other shared shards may contain unrelated retained fixtures. Use the existing
+  server-timestamped raw sessions for fault writes after LWTs, and verify injected
+  authority changes are visible before interpreting publication/recovery results.
 - Report skipped deployed scenarios and fault types explicitly. A simulated
   lost response, local allow-all provider or in-process API does not prove a
   physical network outage, deployed RBAC, process replacement or sustained

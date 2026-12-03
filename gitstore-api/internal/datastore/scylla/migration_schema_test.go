@@ -69,6 +69,7 @@ func TestWatchedKindsEnableAuthoritativeFullImageCDC(t *testing.T) {
 		{"008_file.cql", "files_by_namespace"},
 		{"014_rbac.cql", "rbac_resources_by_scope"},
 		{"015_translation.cql", "translations_by_key"},
+		{"018_product_variant_lifecycle.cql", "product_variants_by_key"},
 	} {
 		assert.Containsf(t, createStatement(t, tc.file, tc.table), fullImageCDC, "%s CDC", tc.table)
 	}
@@ -88,7 +89,7 @@ func TestOnlyWatchedAuthoritativeTablesEnableCDC(t *testing.T) {
 		require.NoError(t, err)
 		count += strings.Count(strings.ToLower(string(raw)), "cdc = {")
 	}
-	assert.Equal(t, 11, count, "only authoritative watched tables and the internal ServiceAccount source enable CDC")
+	assert.Equal(t, 12, count, "only active/shadow authoritative tables and the internal ServiceAccount source enable CDC")
 }
 
 func TestRBACMigrationKeepsTransactionsWithinOnePartition(t *testing.T) {

@@ -4,9 +4,10 @@ use (
 	./gitstore-api
 	./gitstore-controller-manager
 	./gitstore-oidc-bridge
-	./shared/secretmaterial
+	./shared/lifecycle
 	./shared/observability
 	./shared/scylla-cdc-go
+	./shared/secretmaterial
 	./shared/translation
 	./tests/integration
 )

@@ -9,11 +9,137 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
+
+func TestProductVariantStatusRetainsTranslationMaterialProofAndRejectsIncarnationDrift(t *testing.T) {
+	for _, drift := range []string{"none", "unknown", "replacement"} {
+		t.Run(drift, func(t *testing.T) {
+			store, source := newTranslationSourceFixture(t)
+			variant := &datastore.ProductVariant{
+				UID: uuid.NewString(), Namespace: source.Namespace, Name: "unresolved",
+				APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "ProductVariant",
+				ResourceVersion: "1", Generation: 1, CreationTimestamp: time.Now().UTC(),
+				ProductRefName: "not-created-yet",
+				Spec:           json.RawMessage(`{"title":"Original","productRef":{"name":"not-created-yet"}}`),
+			}
+			require.NoError(t, store.CreateProductVariant(t.Context(), variant))
+			identity := datastore.ProductVariantIdentity{Namespace: variant.Namespace, Name: variant.Name, UID: variant.UID}
+			private, err := store.GetProductVariantMutation(t.Context(), identity)
+			require.NoError(t, err)
+			require.NotEmpty(t, private.TranslationTargetSource.WriteToken)
+			key := datastore.TranslationTargetKey{
+				NamespaceUID: source.NamespaceID, APIVersion: variant.APIVersion, Kind: variant.Kind, Name: variant.Name,
+			}
+			fence, err := store.GetTranslationTargetFence(t.Context(), key)
+			require.NoError(t, err)
+			if drift != "none" {
+				if drift == "unknown" {
+					private.TranslationTargetSource.NamespaceUID = ""
+				} else {
+					private.TranslationTargetSource.NamespaceUID = uuid.NewString()
+				}
+				txn := store.db.Txn(true)
+				require.NoError(t, txn.Insert("product_variant", private))
+				txn.Commit()
+			}
+			before, err := store.ResourceWatchJournal().Bounds(t.Context())
+			require.NoError(t, err)
+			updated, err := store.UpdateProductVariantStatus(t.Context(), variant.Namespace, variant.Name, variant.UID, datastore.ProductVariantStatusPatch{
+				ResourceVersion: variant.ResourceVersion,
+				Conditions:      []catalog.Condition{{Type: catalog.ConditionReady, Status: catalog.ConditionFalse}},
+			})
+			if drift == "none" {
+				require.NoError(t, err)
+				require.Equal(t, "2", updated.ResourceVersion)
+				require.Zero(t, updated.TranslationTargetSource)
+				stored, err := store.GetProductVariantMutation(t.Context(), identity)
+				require.NoError(t, err)
+				require.Equal(t, private.TranslationTargetSource, stored.TranslationTargetSource)
+			} else {
+				expected := datastore.ErrConflict
+				if drift == "unknown" {
+					expected = datastore.ErrRepairRequired
+				}
+				require.ErrorIs(t, err, expected)
+				require.Nil(t, updated)
+				stored, err := store.GetProductVariant(t.Context(), variant.UID)
+				require.NoError(t, err)
+				require.Equal(t, "1", stored.ResourceVersion)
+				after, err := store.ResourceWatchJournal().Bounds(t.Context())
+				require.NoError(t, err)
+				require.Equal(t, before.HighWater, after.HighWater)
+			}
+			retained, err := store.GetTranslationTargetFence(t.Context(), key)
+			require.NoError(t, err)
+			require.Equal(t, fence, retained)
+		})
+	}
+}
+
+func TestNeverAttachedVariantRetirementHonorsTranslationWriteFence(t *testing.T) {
+	for _, stage := range []string{"termination", "completion", "successful removal"} {
+		t.Run(stage, func(t *testing.T) {
+			store, source := newTranslationSourceFixture(t)
+			variant := &datastore.ProductVariant{
+				UID: uuid.NewString(), Namespace: source.Namespace, Name: "unresolved",
+				APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "ProductVariant",
+				ResourceVersion: "1", Generation: 1, CreationTimestamp: time.Now().UTC(),
+				ProductRefName: "not-created-yet", SKU: "claimed",
+				Spec: json.RawMessage(`{"title":"Original","sku":"claimed","productRef":{"name":"not-created-yet"}}`),
+			}
+			require.NoError(t, store.CreateProductVariant(t.Context(), variant))
+			key := datastore.TranslationTargetKey{
+				NamespaceUID: source.NamespaceID, APIVersion: variant.APIVersion, Kind: variant.Kind, Name: variant.Name,
+			}
+			if stage != "termination" {
+				var err error
+				variant, err = store.MarkProductVariantTerminating(t.Context(), variant.UID, variant.ResourceVersion, "", time.Now())
+				require.NoError(t, err)
+			}
+			fence, err := store.GetTranslationTargetFence(t.Context(), key)
+			require.NoError(t, err)
+			if stage != "successful removal" {
+				_, err = store.BeginTranslationTargetWrite(t.Context(), key, datastore.TranslationTargetWriteIntent{
+					ID: uuid.NewString(), PreviousUID: variant.UID, NextUID: variant.UID,
+					ExpectedResourceVersion: variant.ResourceVersion, SourceDigest: "competing-write",
+				}, fence.Token)
+				require.NoError(t, err)
+				before, err := store.ResourceWatchJournal().Bounds(t.Context())
+				require.NoError(t, err)
+				if stage == "termination" {
+					_, err = store.MarkProductVariantTerminating(t.Context(), variant.UID, variant.ResourceVersion, "", time.Now())
+				} else {
+					err = store.CompleteProductVariantDeletion(t.Context(), variant.UID, variant.ResourceVersion)
+				}
+				require.ErrorIs(t, err, datastore.ErrConflict)
+				retained, err := store.GetProductVariant(t.Context(), variant.UID)
+				require.NoError(t, err)
+				require.Equal(t, variant.ResourceVersion, retained.ResourceVersion)
+				claim, err := store.GetProductVariantBySKU(t.Context(), variant.Namespace, variant.SKU)
+				require.NoError(t, err)
+				require.Equal(t, variant.UID, claim.UID)
+				after, err := store.ResourceWatchJournal().Bounds(t.Context())
+				require.NoError(t, err)
+				require.Equal(t, before.HighWater, after.HighWater)
+				return
+			}
+			require.NoError(t, store.CompleteProductVariantDeletion(t.Context(), variant.UID, variant.ResourceVersion))
+			retired, err := store.GetTranslationTargetFence(t.Context(), key)
+			require.NoError(t, err)
+			require.Equal(t, datastore.TranslationTargetStable, retired.Phase)
+			require.Nil(t, retired.Evidence)
+			require.NotEqual(t, fence.Token, retired.Token)
+			_, err = store.GetProductVariant(t.Context(), variant.UID)
+			require.ErrorIs(t, err, datastore.ErrNotFound)
+			require.ErrorIs(t, store.CreateProductVariant(t.Context(), variant), datastore.ErrAlreadyExists)
+		})
+	}
+}
 
 func TestProductMaterialWritesCommitSourceAndFenceTogether(t *testing.T) {
 	store, source := newTranslationSourceFixture(t)

@@ -41,7 +41,7 @@ type CommittedManifestRequest struct {
 	// exists at CommitSHA. They are used only for OperationDelete.
 	Kind string
 	Name string
-	// ExpectedUID binds infrastructure deletion to the admitted incarnation.
+	// ExpectedUID binds deletion to the admitted incarnation.
 	ExpectedUID string
 }
 

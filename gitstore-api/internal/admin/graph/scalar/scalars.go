@@ -21,6 +21,22 @@ const dateTimeLayout = "2006-01-02T15:04:05.000Z07:00"
 
 var dateTimePattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}\.\d{3}(?:[Zz]|[+-]\d{2}:\d{2})$`)
 
+// AuthoredAmount preserves input representation; admission validates its grammar.
+type AuthoredAmount string
+
+func (amount *AuthoredAmount) UnmarshalGQL(value any) error {
+	text, ok := value.(string)
+	if !ok {
+		return errors.New("amount must be a string")
+	}
+	*amount = AuthoredAmount(text)
+	return nil
+}
+
+func (amount AuthoredAmount) MarshalGQL(w io.Writer) {
+	graphql.MarshalString(string(amount)).MarshalGQL(w)
+}
+
 // MarshalLong serializes a signed 64-bit integer as a GraphQL integer token.
 func MarshalLong(value int64) graphql.Marshaler {
 	return graphql.WriterFunc(func(w io.Writer) {

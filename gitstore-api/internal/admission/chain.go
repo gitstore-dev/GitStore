@@ -19,7 +19,7 @@ import (
 //  3. Validating policies (built-in, registration order)
 //  4. Validating webhooks (external, registration order)
 //
-// A Denied result from any step short-circuits all remaining phases.
+// A Denied or Errored result short-circuits all remaining phases.
 // Policy panics are recovered and treated as Denied{Reason: "InternalError"}.
 type Chain struct {
 	mutatingPolicies   []MutatingAdmissionPolicy
@@ -56,7 +56,7 @@ func (c *Chain) RegisterValidatingWebhook(w ValidatingAdmissionWebhook) {
 
 // Admit runs the full chain against req.
 // Returns Allowed (with accumulated conditions from all validating phases) or
-// the first Denied encountered.
+// the first Denied or Errored encountered.
 func (c *Chain) Admit(ctx context.Context, req AdmissionRequest) AdmissionDecision {
 	var accPatches []json.RawMessage
 	var accConditions []AdmissionCondition
@@ -75,6 +75,8 @@ func (c *Chain) Admit(ctx context.Context, req AdmissionRequest) AdmissionDecisi
 		d = normalise(d)
 		switch v := d.(type) {
 		case Denied:
+			return v
+		case Errored:
 			return v
 		case Allowed:
 			accPatches = append(accPatches, v.Patches...)
@@ -97,6 +99,8 @@ func (c *Chain) Admit(ctx context.Context, req AdmissionRequest) AdmissionDecisi
 		switch v := d.(type) {
 		case Denied:
 			return v
+		case Errored:
+			return v
 		case Allowed:
 			accPatches = append(accPatches, v.Patches...)
 			accConditions = mergeConditions(accConditions, v.Conditions)
@@ -118,6 +122,8 @@ func (c *Chain) Admit(ctx context.Context, req AdmissionRequest) AdmissionDecisi
 		switch v := d.(type) {
 		case Denied:
 			return v
+		case Errored:
+			return v
 		case Allowed:
 			accConditions = mergeConditions(accConditions, v.Conditions)
 		}
@@ -138,6 +144,8 @@ func (c *Chain) Admit(ctx context.Context, req AdmissionRequest) AdmissionDecisi
 		switch v := d.(type) {
 		case Denied:
 			return v
+		case Errored:
+			return v
 		case Allowed:
 			accConditions = mergeConditions(accConditions, v.Conditions)
 		}
@@ -157,10 +165,16 @@ func safeCall(f func() AdmissionDecision) (d AdmissionDecision, err error) {
 	return f(), nil
 }
 
-// normalise converts nil to Allowed{}.
+// normalise preserves explicit operational failures, including typed nils.
 func normalise(d AdmissionDecision) AdmissionDecision {
 	if d == nil {
 		return Allowed{}
+	}
+	if failure, ok := d.(*Errored); ok {
+		if failure == nil {
+			return Errored{}
+		}
+		return *failure
 	}
 	return d
 }

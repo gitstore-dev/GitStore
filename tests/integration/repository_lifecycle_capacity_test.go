@@ -121,6 +121,7 @@ type repositoryCapacitySlowMutation struct {
 func runRepositoryLifecycleCapacity(t *testing.T) {
 	t.Helper()
 	require.NoError(t, validateSecretCapacityAvailability(os.Getenv("REPOSITORY_CAPACITY_SECRET_SCENARIO")))
+	require.NoError(t, validateVariantCapacityAvailability(os.Getenv("REPOSITORY_CAPACITY_VARIANT_SCENARIO")))
 	if os.Getenv("REPOSITORY_LIFECYCLE_CAPACITY_RUN") != "1" {
 		t.Skip("run through make capacity TARGET=repository PROFILE=lifecycle MODE=alpha or MODE=production against a deployed two-API/two-controller stack")
 	}
@@ -161,6 +162,11 @@ func runRepositoryCapacityWorkload(t *testing.T, cfg repositoryCapacityConfig) {
 	createRepositoryCapacityPool(t, client, cfg, poolPrefix)
 	assertRepositoryCrossReplicaRead(t, cfg, poolPrefix+"1")
 	assertRepositoryCapacityDeletionParity(t, client, cfg, "rcd-"+runID)
+	var variantDriver *variantCapacityDriver
+	if variantCapacityRequested() {
+		variantDriver = prepareVariantCapacityDriver(t, cfg, poolPrefix, runID)
+		variantDriver.verify(t)
+	}
 	var fileWorkload *secretCapacityFileWorkload
 	if secretCapacityRequested() {
 		fileWorkload = prepareSecretCapacityFileWorkload(t, cfg, poolPrefix, runID)
@@ -266,7 +272,21 @@ func runRepositoryCapacityWorkload(t *testing.T, cfg repositoryCapacityConfig) {
 	} else {
 		go func() { replacementDone <- runRepositoryCapacityReplacement(cfg, client, soakStarted) }()
 	}
+	variantLoad := make(chan struct{})
+	if variantDriver != nil {
+		go func() {
+			defer close(variantLoad)
+			variantDriver.runLoad(t.Context(), 1, cfg.duration)
+		}()
+	} else {
+		close(variantLoad)
+	}
 	load := runRepositoryCapacityLoad(t, client, cfg, poolPrefix, livePrefix, maxTransitions)
+	<-variantLoad
+	if variantDriver != nil {
+		variantDriver.runLoad(t.Context(), 2, variantDriver.scale.doubleLoadDuration)
+		variantDriver.verify(t)
+	}
 	if fileLoad != nil {
 		result := <-fileLoad
 		assertSecretCapacityFileLoad(t, result)
@@ -665,6 +685,32 @@ func repositoryCapacityToken(t *testing.T) string {
 }
 
 func ensureRepositoryCapacityNamespace(t *testing.T, cfg repositoryCapacityConfig) {
+	t.Helper()
+	ensureRepositoryCapacityNamespaceCreated(t, cfg)
+	waitRepositoryCapacitySystemRepository(t, cfg)
+}
+
+// waitRepositoryCapacitySystemRepository waits for the namespace's system
+// repository, which is created asynchronously after the Namespace; creating a
+// Repository earlier fails with a transient "system repository is unavailable".
+func waitRepositoryCapacitySystemRepository(t *testing.T, cfg repositoryCapacityConfig) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		response := gqlQueryWithURL(t, cfg.apiA, cfg.token,
+			`query($ns: String!) { repository(by: {namespacePath: {namespace: $ns, name: "gitstore-system"}}) { metadata { name } } }`,
+			map[string]any{"ns": cfg.namespace})
+		if len(response.Errors) == 0 && strings.Contains(string(response.Data), `"name":"gitstore-system"`) {
+			return
+		}
+		if time.Now().After(deadline) {
+			require.Fail(t, "namespace system repository did not become available within two minutes")
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func ensureRepositoryCapacityNamespaceCreated(t *testing.T, cfg repositoryCapacityConfig) {
 	t.Helper()
 	response := gqlQueryWithURL(t, cfg.apiA, cfg.token, `query($name: String!) { namespace(by: {name: $name}) { metadata { name } } }`, map[string]any{"name": cfg.namespace})
 	if len(response.Errors) == 0 && strings.Contains(string(response.Data), `"name":"`+cfg.namespace+`"`) {
@@ -1086,6 +1132,14 @@ func repositoryCapacityMutation(ctx context.Context, client *http.Client, endpoi
 		return errors.New("invalid capacity GraphQL response")
 	}
 	if len(result.Errors) != 0 {
+		if os.Getenv("REPOSITORY_CAPACITY_DEBUG_ERRORS") == "1" {
+			// Opt-in diagnostic: the server's first error text, bounded, never the request.
+			var first struct {
+				Message string `json:"message"`
+			}
+			_ = json.Unmarshal(result.Errors[0], &first)
+			return fmt.Errorf("GraphQL returned %d operation errors; first: %.200s", len(result.Errors), first.Message)
+		}
 		return fmt.Errorf("GraphQL returned %d operation errors", len(result.Errors))
 	}
 	return nil

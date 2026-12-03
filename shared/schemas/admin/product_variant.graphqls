@@ -1,6 +1,175 @@
 # ProductVariant Entity GraphQL Types (Kubernetes-style resource envelope)
 # ProductVariant is the purchasable SKU unit; Product is the non-sellable parent.
-# All writes are via git push; query resolvers serve the fully-hydrated datastore view.
+# Authored content is persisted through Git; status is API-managed.
+
+input ProductVariantSpecInput {
+  title: String!
+  """Omission preserves an assigned SKU on update; null requests removal."""
+  sku: String
+  productRef: CatalogObjectReferenceInput!
+  inventory: InventoryDefinitionInput
+  pricing: PricingDefinitionInput
+  selectedOptions: [SelectedOptionDefinitionInput!]
+  media: [MediaDefinitionInput!]
+}
+
+input InventoryDefinitionInput {
+  managed: Boolean! = false
+  policy: InventoryPolicy
+  stockLocationRefs: [CatalogObjectReferenceInput!]
+}
+
+input PricingDefinitionInput {
+  priceSet: PriceSetInput
+}
+
+input PriceSetInput {
+  name: String!
+  prices: [PriceTemplateInput!]
+}
+
+input PriceTemplateInput {
+  name: String!
+  validFromTime: DateTime
+  validUntilTime: DateTime
+  quantity: QuantityDefinitionInput
+  currencyCode: String!
+  """Exact authored decimal text, never a floating-point value."""
+  amount: String!
+  strategy: StrategyDefinitionInput!
+  priority: Int
+  eligibility: EligibilityDefinitionInput
+}
+
+input QuantityDefinitionInput {
+  min: Int! = 0
+  max: Int
+}
+
+input StrategyDefinitionInput {
+  type: String!
+}
+
+input EligibilityDefinitionInput {
+  operator: EligibilityOperator!
+  constraints: [PriceRuleConstraintInput!]
+}
+
+input PriceRuleConstraintInput {
+  name: String
+  expression: String!
+}
+
+input SelectedOptionDefinitionInput {
+  optionKey: String!
+  valueKey: String!
+}
+
+input CreateProductVariantInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "ProductVariant"
+  metadata: ObjectMetaInput!
+  spec: ProductVariantSpecInput!
+  """Null or empty creates an empty Markdown body."""
+  body: String
+}
+
+input UpdateProductVariantInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "ProductVariant"
+  metadata: ObjectMetaInput!
+  spec: ProductVariantSpecInput!
+  """Omission preserves exact Markdown bytes; null or empty clears the body."""
+  body: String
+}
+
+extend type Mutation {
+  """Create a Variant in the namespace's implicit gitstore-system repository."""
+  createProductVariant(input: CreateProductVariantInput!): CreateProductVariantPayload!
+
+  """Update the canonical manifest at the admitted Variant's stored provenance."""
+  updateProductVariant(input: UpdateProductVariantInput!): UpdateProductVariantPayload!
+
+  """Start or observe foreground termination of the exact Variant incarnation."""
+  deleteProductVariant(input: DeleteProductVariantInput!): DeleteProductVariantPayload!
+
+  """
+  Merge controller-owned lifecycle status for an exact Variant incarnation and
+  resource version. Pricing is checked by the API even when no lifecycle fields
+  are supplied. Callers cannot attest pricing acceptance or compilation counts.
+  An unchanged valid result does not advance the resource version.
+  """
+  updateProductVariantStatus(input: UpdateProductVariantStatusInput!): UpdateProductVariantStatusPayload!
+
+  """
+  Complete foreground deletion of an exact terminating Variant incarnation.
+  Requires purge authority and a current resource version. Retained dependents,
+  foreign finalizers or unverified cleanup prevent final removal.
+  """
+  completeProductVariantDeletion(input: CompleteProductVariantDeletionInput!): CompleteProductVariantDeletionPayload!
+}
+
+input DeleteProductVariantInput {
+  """Opaque Admin ProductVariant ID; never a raw UID or source selector."""
+  id: ID!
+}
+
+type CreateProductVariantPayload {
+  productVariant: ProductVariant
+}
+
+type UpdateProductVariantPayload {
+  productVariant: ProductVariant
+}
+
+type DeleteProductVariantPayload {
+  productVariant: ProductVariant
+  outcome: ResourceDeletionOutcome!
+}
+
+input CompleteProductVariantDeletionInput {
+  """Opaque Admin ProductVariant ID identifying the exact incarnation."""
+  id: ID!
+  namespace: String!
+  name: String!
+  resourceVersion: String!
+}
+
+type CompleteProductVariantDeletionPayload {
+  id: ID!
+}
+
+input UpdateProductVariantStatusInput {
+  name: String!
+  namespace: String!
+  """Opaque Admin ProductVariant ID identifying the exact incarnation."""
+  id: ID!
+  resourceVersion: String!
+  observedGeneration: Int
+  lastAppliedRevision: String
+  """Only ProductResolved, OptionsAccepted and Ready are caller-owned."""
+  conditions: [ConditionInput!]
+  """
+  Omitted or null preserves resolution. Within a supplied object, a null product
+  clears lifecycle-owned resolution without removing unrelated summaries.
+  """
+  resolved: ResolvedProductVariantStatusInput
+}
+
+input ResolvedProductVariantStatusInput {
+  product: ResolvedVariantProductInput
+}
+
+input ResolvedVariantProductInput {
+  name: String!
+  """Opaque Admin Product ID, not a raw internal UID."""
+  uid: ID!
+  resourceVersion: String!
+}
+
+type UpdateProductVariantStatusPayload {
+  productVariant: ProductVariant
+}
 
 extend type Query {
   """
@@ -92,9 +261,10 @@ type ProductVariantSpec {
   title: String!
 
   """
-  Stock-keeping unit: globally unique identifier for the variant within the namespace.
+  Optional exact namespace-scoped stock-keeping unit. Unassigned values expose
+  null; a non-empty assignment is unique and immutable.
   """
-  sku: String!
+  sku: String
 
   """
   Reference to the parent Product this variant belongs to.
@@ -177,7 +347,8 @@ type PriceSet {
   name: String!
 
   """
-  Ordered list of price templates. Evaluation order is determined by priority.
+  Authored list of price templates. Priority is retained as data; runtime pricing
+  evaluation is not provided.
   """
   prices: [PriceTemplate!]!
 }
@@ -287,8 +458,8 @@ enum EligibilityOperator {
 }
 
 """
-A single eligibility constraint expressed as a CEL expression.
-Syntax is validated at admission; runtime evaluation is performed by the pricing engine.
+A single Boolean CEL constraint checked against the supported static profile
+at admission. This does not evaluate pricing applicability.
 """
 type PriceRuleConstraint {
   """
@@ -297,8 +468,8 @@ type PriceRuleConstraint {
   name: String
 
   """
-  CEL expression evaluated against runtime cart context.
-  Must be syntactically valid CEL; validated at admission.
+  Boolean CEL expression checked statically at admission.
+  Only the supported region.code path is available; cart/customer context is not.
   """
   expression: String!
 }
@@ -308,14 +479,14 @@ A resolved name/value pair representing one product option selection.
 """
 type SelectedOptionDefinition {
   """
-  Option name, must match a name declared on the parent Product's options list.
+  Exact stable key of an option declared on the parent Product.
   """
-  name: String!
+  optionKey: String!
 
   """
-  Selected value for the named option.
+  Exact stable key of an offered choice under that option.
   """
-  value: String!
+  valueKey: String!
 }
 
 """
@@ -353,7 +524,7 @@ type ResolvedProductVariantDefinition {
   product: ResolvedProductRef
 
   """
-  Stable fingerprint of the selectedOptions combination (sorted name:value pairs).
+  Stable fingerprint of the canonical option-key and value-key pairs.
   """
   selectedOptionsHash: String
 

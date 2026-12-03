@@ -262,6 +262,18 @@ func recoverUnrecordedAddColumns(ctx context.Context, session *gocql.Session, ke
 			}
 			entry.Done++
 		}
+		if statements != nil && entry.Done == len(statements) {
+			// The library skips a fully recorded file without completing its ledger.
+			applied, err := session.Query(`UPDATE gocqlx_migrate SET end_time=? WHERE name=?
+				IF checksum=? AND done=? AND end_time=null`,
+				time.Now().UTC(), entry.Name, entry.Checksum, entry.Done).WithContext(ctx).MapScanCAS(make(map[string]interface{}))
+			if err != nil {
+				return err
+			}
+			if !applied {
+				return fmt.Errorf("migration %s completion changed during recovery", entry.Name)
+			}
+		}
 	}
 	return nil
 }

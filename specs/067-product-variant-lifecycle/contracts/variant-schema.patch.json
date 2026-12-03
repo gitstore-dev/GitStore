@@ -1,0 +1,54 @@
+[
+  {
+    "op": "add",
+    "path": "/$defs/OptionKey",
+    "value": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/$defs/SelectedOptionDefinition",
+    "value": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["optionKey", "valueKey"],
+      "properties": {
+        "optionKey": {"$ref": "#/$defs/OptionKey"},
+        "valueKey": {"$ref": "#/$defs/OptionKey"}
+      }
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/$defs/ProductVariantSpec/properties/selectedOptions",
+    "value": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {"$ref": "#/$defs/SelectedOptionDefinition"},
+      "description": "Selections through the parent Product's stable option and offered choice keys; option keys must be unique."
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/examples",
+    "value": [
+      {
+        "apiVersion": "catalog.gitstore.dev/v1beta1",
+        "kind": "ProductVariant",
+        "metadata": {"name": "personalized-tee-black-m", "namespace": "acme-store"},
+        "spec": {
+          "title": "Personalized T-Shirt - Black, Medium",
+          "sku": "TEE-BLACK-M",
+          "productRef": {"name": "personalized-tee"},
+          "selectedOptions": [
+            {"optionKey": "color", "valueKey": "black"},
+            {"optionKey": "size", "valueKey": "m"}
+          ]
+        }
+      }
+    ]
+  }
+]

@@ -366,7 +366,7 @@ type Collection struct {
 	TranslationTargetSource TranslationTargetSourceIdentity `json:"-" yaml:"-"`
 }
 
-// ProductVariant is the purchasable SKU unit. A Product is the non-sellable
+// ProductVariant is an offering with an optional SKU. A Product is the non-sellable
 // parent descriptor; each ProductVariant carries its own pricing, inventory,
 // and selected option combination.
 //
@@ -417,6 +417,23 @@ type ProductVariant struct {
 	// Status — system-only JSON blob
 	Status                  json.RawMessage
 	TranslationTargetSource TranslationTargetSourceIdentity `json:"-" yaml:"-"`
+	WriteFence              string                          `json:"-" yaml:"-"`
+	MutationIntent          json.RawMessage                 `json:"-" yaml:"-"`
+}
+
+// ProductVariantMetadata supports bounded discovery without authored bodies,
+// monetary projections or related-resource aggregate hydration.
+type ProductVariantMetadata struct {
+	UID                string
+	Namespace          string
+	Name               string
+	RepositoryID       string
+	ResourceVersion    string
+	Generation         int64
+	CreationTimestamp  time.Time
+	DeletionTimestamp  *time.Time
+	ProductRefName     string
+	ResolvedProductUID string
 }
 
 // Repository represents a git repository with a stable internal identity.

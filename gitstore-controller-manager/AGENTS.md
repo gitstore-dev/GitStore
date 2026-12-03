@@ -19,8 +19,28 @@
 - Pending work, retry deadlines, quarantine, relation counts and bounded
   fan-out cursors are durable. Preserve lookup I/O errors instead of treating
   them as resource absence.
+- ProductVariant has one unconditional metadata-only list/watch runner on its
+  own disk checkpoint. Its UID work checks pricing before lifecycle point reads,
+  which exclude authored money. Lifecycle proposals use qualified current
+  status and exact opaque parent IDs/versions, never Product readiness or
+  caller-generated pricing evidence. Translation target handoffs reuse that runner. Pricing sweep
+  startup uses `EnsureEnqueued` to preserve retained retries/quarantine;
+  ordinary new-event `Enqueue` still renews work. An explicit absent source
+  completes observer work like other Kinds; lookup errors retain retry. A
+  missing name lookup cannot acknowledge an already observed UID obligation.
+  Observer acknowledgement never substitutes for guarded storage cleanup.
+- Variant parent-name and opaque Product-ID indexes live on the existing Variant
+  projection. Register them before parent observation; persist Product
+  invalidations before its cursor advances and compose the Translation hook.
+  Preserve derived indexes for byte-identical metadata observations so an
+  unchanged relist does not renew retained retries. The one-time parent-index
+  bootstrap marker follows its durable coalesced fan-out request.
 - Materialize counts, sums and other related-resource aggregates into
   `status.resolved`; GraphQL resolvers must not compute live aggregates.
+- Shared budgets: disk stores cap rows/bytes (`WithDurableBounds`; defaults 1,000,000
+  keys / 128 GiB, `ErrDurableBound` pauses intake without advancing the cursor);
+  the manager shares 16 workers and four maintenance turns across kinds and
+  leases at most 1,024 keys per kind.
 - Reuse the pinned rate limiter, Pond worker pools, Backoff and LevelDB.
   Verify concurrent-replica behavior and supported rolling recovery for
   production-capable contracts. Development-only profiles/providers are exempt

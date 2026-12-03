@@ -16,6 +16,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
 	apiruntime "github.com/gitstore-dev/gitstore/api/internal/runtime"
+	"github.com/gitstore-dev/gitstore/api/internal/validate"
 	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
 	"github.com/gitstore-dev/gitstore/api/internal/wsregistry"
 	"github.com/vektah/gqlparser/v2/gqlerror"
@@ -53,6 +54,7 @@ type Resolver struct {
 	translationActivation        cataloggrpc.TranslationActivation
 	translationControllerSubject string
 	translationMetrics           *translationReadMetrics
+	pricingValidator             validate.PricingStaticValidator
 }
 
 // ResolverDeps contains dependencies for the root GraphQL resolver.
@@ -78,6 +80,7 @@ type ResolverDeps struct {
 	RBACValidator                *admission.RBACValidator
 	TranslationActivation        cataloggrpc.TranslationActivation
 	TranslationControllerSubject string
+	PricingValidator             validate.PricingStaticValidator
 }
 
 // NewResolver creates a new GraphQL resolver.
@@ -131,6 +134,13 @@ func NewResolver(deps ResolverDeps) (*Resolver, error) {
 	if clock == nil {
 		clock = apiruntime.SystemClock{}
 	}
+	pricingValidator := deps.PricingValidator
+	if pricingValidator == nil {
+		pricingValidator, err = validate.NewPricingValidator()
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &Resolver{
 		logger:                       deps.Logger,
 		store:                        deps.Store,
@@ -152,6 +162,7 @@ func NewResolver(deps ResolverDeps) (*Resolver, error) {
 		translationActivation:        deps.TranslationActivation,
 		translationControllerSubject: deps.TranslationControllerSubject,
 		translationMetrics:           defaultTranslationReadMetrics,
+		pricingValidator:             pricingValidator,
 	}, nil
 }
 

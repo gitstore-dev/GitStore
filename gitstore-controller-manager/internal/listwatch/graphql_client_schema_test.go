@@ -26,6 +26,11 @@ func TestGraphQLOperationsMatchSchema(t *testing.T) {
 		{Name: "watchRepositoriesSubscription", Query: watchRepositoriesSubscription},
 		{Name: "translationsListQuery", Query: translationsListQuery},
 		{Name: "watchTranslationsSubscription", Query: watchTranslationsSubscription},
+		{Name: "pricingNamespacesPageQuery", Query: pricingNamespacesPageQuery},
+		{Name: "pricingVariantsPageQuery", Query: pricingVariantsPageQuery},
+		{Name: "pricingVariantLookupQuery", Query: pricingVariantLookupQuery},
+		{Name: "lifecycleVariantLookupQuery", Query: lifecycleVariantLookupQuery},
+		{Name: "lifecycleParentLookupQuery", Query: lifecycleParentLookupQuery},
 	})
 	for kind := range translationTargetQueries {
 		watcher, err := NewTranslationTargetListWatcher(nil, kind)
@@ -37,4 +42,12 @@ func TestGraphQLOperationsMatchSchema(t *testing.T) {
 			{Name: kind + "MetadataWatch", Query: watcher.watchQuery},
 		})
 	}
+	variants, err := NewProductVariantMetadataListWatcher(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemavalidate.Validate(t, []schemavalidate.Operation{
+		{Name: "ProductVariantPricingMetadataList", Query: variants.listQuery},
+		{Name: "ProductVariantPricingMetadataWatch", Query: variants.watchQuery},
+	})
 }

@@ -16,15 +16,29 @@ spec:
     name: personal-computers
   tags: [laptop, apple-silicon, pro]
   options:
-  - name: color
-    title: Colour
-    values: [silver, space-black]
-  - name: ram
-    title: RAM
-    values: [36GB, 64GB, 128GB]
-  - name: storage
-    title: Storage
-    values: [1TB, 2TB, 4TB]
+  - key: color
+    inline:
+      title: Colour
+      dataType: Choice
+      values:
+      - {key: silver, title: Silver}
+      - {key: space-black, title: Space Black}
+  - key: ram
+    inline:
+      title: RAM
+      dataType: Choice
+      values:
+      - {key: ram-36, title: 36GB}
+      - {key: ram-64, title: 64GB}
+      - {key: ram-128, title: 128GB}
+  - key: storage
+    inline:
+      title: Storage
+      dataType: Choice
+      values:
+      - {key: ssd-1tb, title: 1TB}
+      - {key: ssd-2tb, title: 2TB}
+      - {key: ssd-4tb, title: 4TB}
   media:
   - fileRef:
       kind: File
