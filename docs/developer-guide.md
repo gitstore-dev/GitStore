@@ -361,6 +361,10 @@ snapshotting teardown from competing with the other's deadline-sensitive LWT
 tests on the single-shard fixture. Concurrent writers inside each test remain
 concurrent; assertions and deadlines are unchanged.
 
+By default (`SCYLLA_TEST_TIER=fast`) the run skips the slow native-projection
+suites and stops at the first failure. Run them with
+`make test TARGET=datastore DATASTORE=scylla SCYLLA_TEST_TIER=full`.
+
 ### ProductVariant Admin authoring
 
 `createProductVariant` writes to the namespace's implicit system repository;

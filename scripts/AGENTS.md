@@ -39,6 +39,9 @@ container wiring and configuration.
 - `make test TARGET=datastore DATASTORE=scylla` serializes tagged packages
   sharing one Scylla fixture, not the concurrent writers within each test.
   Preserve that scheduling in the command-dispatch regression.
+  `SCYLLA_TEST_TIER=fast` (default, used by PR CI) skips the slow
+  `TestProductVariantNative*` suites and stops at the first failure;
+  `SCYLLA_TEST_TIER=full` runs everything and is the nightly CI tier.
 - Go formatting checks use each module's selected `go env GOROOT` formatter,
   not an unrelated `gofmt` on `PATH`; formatter errors must fail lint.
 - `make git`, `make api` and `make controller` run native services in the

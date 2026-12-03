@@ -82,6 +82,7 @@ NAMESPACE_TIER ?= ORGANIZATION
 REPOSITORY ?= catalog
 DEFAULT_BRANCH ?= main
 SCYLLA_TEST_ADDR ?= 127.0.0.1:9042
+SCYLLA_TEST_TIER ?= fast
 SCYLLA_CAPACITY_PRODUCTS ?= 5000000
 SCYLLA_CAPACITY_CONCURRENCY ?= 32
 SCYLLA_CAPACITY_DURATION ?= 10m
@@ -214,6 +215,7 @@ help: ## Show available targets and common variables.
 	@printf "  ADMIN_USERNAME=%s\n" "$(ADMIN_USERNAME)"
 	@printf "  ADMIN_PASSWORD=<password> Required for login unless BOOTSTRAP_TOKEN or cached token is available\n"
 	@printf "  SCYLLA_TEST_ADDR=%s\n" "$(SCYLLA_TEST_ADDR)"
+	@printf "  SCYLLA_TEST_TIER=%s       fast skips the slow native-projection suites; full runs all\n" "$(SCYLLA_TEST_TIER)"
 	@printf "  SCYLLA_CAPACITY_PRODUCTS=%s\n" "$(SCYLLA_CAPACITY_PRODUCTS)"
 	@printf "  SCYLLA_CAPACITY_CONCURRENCY=%s\n" "$(SCYLLA_CAPACITY_CONCURRENCY)"
 	@printf "  SCYLLA_CAPACITY_DURATION=%s\n" "$(SCYLLA_CAPACITY_DURATION)"
@@ -500,8 +502,10 @@ ifeq ($(DATASTORE),memdb)
 	@cd "$(API_DIR)" && go test -tags memdb -count=1 ./internal/datastore/... ./tests/contract/datastore/...
 else ifeq ($(DATASTORE),scylla)
 	# Both packages share one Scylla instance; keep fixture DDL out of the other package's LWT races.
+	# SCYLLA_TEST_TIER=fast (default) skips the slow native-projection suites and stops at the first failure; full runs everything.
+	@case "$(SCYLLA_TEST_TIER)" in fast|full) ;; *) echo "SCYLLA_TEST_TIER must be 'fast' or 'full'"; exit 2;; esac
 	@cd "$(API_DIR)" && GITSTORE_TEST_SCYLLA_ADDR="$(SCYLLA_TEST_ADDR)" \
-		go test -p 1 -tags scylla -count=1 -timeout 10m ./internal/datastore/scylla/... ./tests/contract/datastore/...
+		go test -p 1 -tags scylla -count=1 $(if $(filter full,$(SCYLLA_TEST_TIER)),-timeout 60m,-failfast -timeout 15m -skip '^TestProductVariantNative') ./internal/datastore/scylla/... ./tests/contract/datastore/...
 else
 	@echo "test TARGET=datastore requires DATASTORE=memdb or DATASTORE=scylla" >&2; exit 2
 endif

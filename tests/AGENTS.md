@@ -21,6 +21,8 @@
   contracts, using an isolated test-owned keyspace. Tagged packages run
   sequentially to avoid cross-package DDL/snapshot contention on the shared
   fixture; concurrent-writer tests retain their internal concurrency.
+  `SCYLLA_TEST_TIER=fast` (default) skips the slow native-projection suites;
+  `SCYLLA_TEST_TIER=full` runs them and is the nightly CI tier.
 - `make test TARGET=secret-integration` is an explicit opt-in deployed suite.
   Set `SECRET_TEST_OWNED_DEPLOYMENT=1`, `SECRET_TEST_API_A=<base-url>`,
   `SECRET_TEST_API_B=<base-url>` and `SECRET_TEST_TOKEN_FILE=<private-file>`.
