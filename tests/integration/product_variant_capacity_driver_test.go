@@ -13,6 +13,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -68,8 +69,32 @@ func (w *variantCapacityWorker) push(ctx context.Context, token string, files ma
 			return err
 		}
 	}
+	if os.Getenv("REPOSITORY_CAPACITY_DEBUG_ERRORS") == "1" {
+		return variantCapacityPushWithDetail(ctx, w.directory, token)
+	}
 	_, err := secretCapacityGit(ctx, w.directory, token, "push", "--quiet", "origin", "HEAD:refs/heads/main")
 	return err
+}
+
+// variantCapacityPushWithDetail is the opt-in diagnostic push: it returns a
+// bounded excerpt of Git's own rejection text, never request content.
+func variantCapacityPushWithDetail(ctx context.Context, directory, token string) error {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, "git", "push", "origin", "HEAD:refs/heads/main")
+	command.Dir = directory
+	command.Env = append(command.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=",
+		"GIT_CONFIG_KEY_1=http.extraHeader", "GIT_CONFIG_VALUE_1=Authorization: Bearer "+token)
+	output, err := command.CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	text := strings.ReplaceAll(string(output), token, "<token>")
+	if len(text) > 1500 {
+		text = text[:1500]
+	}
+	return fmt.Errorf("git push failed: %w: %s", err, text)
 }
 
 type variantCapacityDriver struct {
