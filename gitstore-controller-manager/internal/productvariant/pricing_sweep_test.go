@@ -12,6 +12,7 @@ import (
 
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/budget"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/checkpoint"
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -316,4 +317,52 @@ func TestPricingSweepSharesTurnBudgetWithControllerMaintenance(t *testing.T) {
 	_, err = sweep.Advance(t.Context())
 	require.ErrorIs(t, err, ErrPricingSweepBusy)
 	require.Zero(t, source.namespaceCalls)
+}
+
+func TestPricingSweepBackpressureCountsUnrelatedPendingWork(t *testing.T) {
+	store := openPricingSweepStore(t, t.TempDir())
+	defer store.Close()
+	page := PricingMetadataPage{Items: []PricingMetadata{
+		{ID: "opaque-a", Namespace: "shop", Name: "blue", ResourceVersion: "7"},
+		{ID: "opaque-b", Namespace: "shop", Name: "red", ResourceVersion: "8"},
+	}}
+	source := &pricingSweepSourceFixture{variants: func(context.Context, string, string, int) (PricingMetadataPage, error) {
+		return page, nil
+	}}
+	sweep, err := NewPricingSweep(store, source)
+	require.NoError(t, err)
+	sweep.maximumPending = 3
+	_, err = sweep.Advance(t.Context()) // selects the namespace
+	require.NoError(t, err)
+	before, err := store.ReadHint(t.Context(), pricingSweepHint)
+	require.NoError(t, err)
+
+	unrelated := []types.WorkItemKey{
+		{Kind: "ProductVariant", Namespace: "other", Name: "one"},
+		{Kind: "ProductVariant", Namespace: "other", Name: "two"},
+	}
+	for _, key := range unrelated {
+		require.NoError(t, store.Enqueue(t.Context(), key))
+	}
+	_, err = sweep.Advance(t.Context())
+	require.Error(t, err, "unrelated pending work must count against the shared high-water")
+	after, err := store.ReadHint(t.Context(), pricingSweepHint)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "a refused page must not advance the cursor")
+	pending, err := store.Pending(t.Context(), "", 10)
+	require.NoError(t, err)
+	require.Len(t, pending, len(unrelated), "a refused page must not publish partial work or disturb unrelated work")
+
+	for _, key := range unrelated {
+		schedule, err := store.WorkSchedule(t.Context(), key)
+		require.NoError(t, err)
+		acknowledged, err := store.Acknowledge(t.Context(), key, schedule.Token)
+		require.NoError(t, err)
+		require.True(t, acknowledged)
+	}
+	_, err = sweep.Advance(t.Context())
+	require.NoError(t, err, "draining unrelated work must let the same page publish")
+	pending, err = store.Pending(t.Context(), "", 10)
+	require.NoError(t, err)
+	require.Len(t, pending, len(page.Items))
 }
