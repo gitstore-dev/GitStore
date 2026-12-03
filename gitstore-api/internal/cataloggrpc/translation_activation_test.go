@@ -5,7 +5,6 @@ package cataloggrpc_test
 
 import (
 	"context"
-	"io"
 	"strings"
 	"testing"
 
@@ -13,7 +12,6 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/cataloggrpc"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
-	"github.com/gitstore-dev/gitstore/api/internal/validate"
 	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -56,21 +54,14 @@ func TestTranslationSupersededReplayStillFailsClosed(t *testing.T) {
 	require.Equal(t, codes.Unavailable, status.Code(err))
 }
 
-type unsupportedTranslationParser struct{}
-
-func (unsupportedTranslationParser) ParseResource(io.Reader) (*validate.ParsedResource, []byte, error) {
-	return nil, nil, nil
-}
-
 func TestTranslationActivationRejectsInconsistentConfiguration(t *testing.T) {
 	for _, activation := range []cataloggrpc.TranslationActivation{
-		{DescriptorDigest: "different-binary"},
 		{DescriptorDigest: "different-binary"},
 	} {
 		server, err := cataloggrpc.NewServer(cataloggrpc.ServerDeps{
 			Store: newTestDatastore(t), Logger: zap.NewNop(), TranslationActivation: activation,
 		})
-		require.Error(t, err, "enabled writers require an exact semantic capability pin")
+		require.Error(t, err, "a configured capability pin must match this binary")
 		require.Nil(t, server)
 	}
 	newCatalogServer(t, nil, nil, func(deps *cataloggrpc.ServerDeps) {

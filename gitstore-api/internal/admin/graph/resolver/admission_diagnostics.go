@@ -164,7 +164,7 @@ func (r *resolvedAdmissionReportResolver) admissionDiagnosticConnection(ctx cont
 			break
 		}
 		bytes += descriptor.Bytes
-		edge := &model.AdmissionDiagnosticEdge{Cursor: diagnosticCursor(ctx, source, index), Node: &model.AdmissionDiagnostic{Reason: finding.Reason, Message: finding.Message, Level: model.AdmissionDiagnosticLevel(finding.Level), File: reportOptional(finding.File), Field: reportOptional(finding.Field)}}
+		edge := &model.AdmissionDiagnosticEdge{Cursor: diagnosticCursor(ctx, source, index), Node: admissionDiagnosticToGraphQL(finding)}
 		out.Edges = append(out.Edges, edge)
 		if backward {
 			start--
@@ -189,4 +189,19 @@ func (r *resolvedAdmissionReportResolver) admissionDiagnosticConnection(ctx cont
 		out.PageInfo.EndCursor = &out.Edges[len(out.Edges)-1].Cursor
 	}
 	return out, nil
+}
+
+func admissionDiagnosticToGraphQL(finding diagnostic.Diagnostic) *model.AdmissionDiagnostic {
+	out := &model.AdmissionDiagnostic{Reason: finding.Reason, Message: finding.Message, Level: model.AdmissionDiagnosticLevel(finding.Level), File: reportOptional(finding.File), Field: reportOptional(finding.Field)}
+	if region := finding.Normalized().Region; region != nil {
+		out.Region = &model.AdmissionDiagnosticRegion{StartLine: region.StartLine, StartColumn: optionalDiagnosticCoordinate(region.StartColumn), EndLine: optionalDiagnosticCoordinate(region.EndLine), EndColumn: optionalDiagnosticCoordinate(region.EndColumn)}
+	}
+	return out
+}
+
+func optionalDiagnosticCoordinate(value int32) *int32 {
+	if value == 0 {
+		return nil
+	}
+	return &value
 }

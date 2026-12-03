@@ -130,8 +130,8 @@ they never derive from listener ports or forwarded headers.
 | `api.storefront_port` | `GITSTORE_API__STOREFRONT_PORT` | integer | `4001` | No | No | Storefront listener port, distinct from Admin/Git/catalog |
 | `api.git_port`               | `GITSTORE_API__GIT_PORT`                | integer | `9000`  | No       | No        | Git Smart HTTP port the API server listens on (1–65535)                     |
 | `api.grpc_port`              | `GITSTORE_API__GRPC_PORT`               | integer | `6000`  | No       | No        | CatalogService gRPC port called by gitstore-git-service                     |
-| `api.rate_limit.per_second`  | `GITSTORE_API__RATE_LIMIT__PER_SECOND`  | number  | `50`    | No       | No        | Sustained per-client-IP request rate on the Admin listener                   |
-| `api.rate_limit.burst`       | `GITSTORE_API__RATE_LIMIT__BURST`       | integer | `100`   | No       | No        | Per-client-IP token-bucket burst size on top of `api.rate_limit.per_second` |
+| `api.rate_limit.per_second`  | `GITSTORE_API__RATE_LIMIT__PER_SECOND`  | number  | `500`   | No       | No        | Sustained per-client-IP request rate on the Admin listener                   |
+| `api.rate_limit.burst`       | `GITSTORE_API__RATE_LIMIT__BURST`       | integer | `1000`  | No       | No        | Per-client-IP token-bucket burst size on top of `api.rate_limit.per_second` |
 
 ### Endpoint policies
 
@@ -180,12 +180,12 @@ waiting queue. Admin additionally bounds `ws_connections=1000` and
 `ws_operations=20` per principal. Long-lived subscriptions are outside the
 per-operation deadline.
 
-Admin's `principal_per_second=50` and `principal_burst=1000` charge calculated
+Admin's `principal_per_second=1000` and `principal_burst=20000` charge calculated
 operation cost before execution. Only the authenticated ServiceAccount JWT
 identity matching `api.admin.controller_subject` (default
 `system:serviceaccount:gitstore-controller-manager`) is exempt from that budget.
-Other bounds still apply. `api.rate_limit` is the Admin IP policy (50/s, burst
-100); `api.storefront_rate_limit` is independent (200/s, burst 400). Limits are
+Other bounds still apply. `api.rate_limit` is the Admin IP policy (500/s, burst
+1000); `api.storefront_rate_limit` is independent (200/s, burst 400). Limits are
 finite per replica. `api.trusted_proxies` defaults to empty; forwarded client
 addresses are trusted only through explicitly configured proxies.
 
