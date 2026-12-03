@@ -42,12 +42,18 @@ func (r *Resolver) maskUnprovedVariantParent(ctx context.Context, variant *model
 		if condition == nil || !parentReadCondition(condition.Type) || condition.Status != model.ConditionStatusTrue {
 			continue
 		}
-		condition.Status = model.ConditionStatusFalse
+		// An unproven parent is Unknown, not False: reads are allowed to be
+		// late under load while the control loop converges. Only positive
+		// evidence that the bound Product is terminating reports False.
+		condition.Status = model.ConditionStatusUnknown
 		condition.Reason = stringPointer("ParentResolutionUnverified")
 		condition.Message = stringPointer("Current Product resolution could not be verified.")
-		if result.Terminating && condition.Type == catalog.ConditionProductResolved {
-			condition.Reason = stringPointer("ProductTerminating")
-			condition.Message = stringPointer("The bound Product is terminating.")
+		if result.Terminating {
+			condition.Status = model.ConditionStatusFalse
+			if condition.Type == catalog.ConditionProductResolved {
+				condition.Reason = stringPointer("ProductTerminating")
+				condition.Message = stringPointer("The bound Product is terminating.")
+			}
 		}
 	}
 }

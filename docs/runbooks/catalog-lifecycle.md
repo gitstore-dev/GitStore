@@ -56,6 +56,14 @@ mutations. A variant may be admitted before its Product exists; it reports
 `ProductResolved=False` until the Product appears, and the controller resolves
 it without a new push.
 
+Reads never show a stored `True` for a parent-dependent condition
+(`ProductResolved`, `OptionsAccepted`, `Ready`) unless the API can prove the
+bound Product is still current within a per-page budget. When it cannot, for
+example on a slow datastore or a large page, the condition reads `Unknown` with
+reason `ParentResolutionUnverified`; read again or use a smaller page. Only a
+terminating parent reads `False` (`ProductTerminating`). Stored status is not
+changed by this masking.
+
 Diagnose a variant that is not ready from its conditions:
 
 | Reason | Meaning and action |

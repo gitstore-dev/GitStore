@@ -307,11 +307,12 @@ func TestVariantParentCurrentReadRequiresAuthorizedCurrentProof(t *testing.T) {
 				}
 				require.Equal(t, positive, condition.Status == model.ConditionStatusTrue)
 				if !positive && condition.Type == catalog.ConditionProductResolved {
-					reason := "ParentResolutionUnverified"
+					reason, want := "ParentResolutionUnverified", model.ConditionStatusUnknown
 					if mode == "terminating" {
-						reason = "ProductTerminating"
+						reason, want = "ProductTerminating", model.ConditionStatusFalse
 					}
 					require.Equal(t, stringPointer(reason), condition.Reason)
+					require.Equal(t, want, condition.Status, "only a terminating parent is a definite False; an unproven parent is Unknown")
 				}
 			}
 			if mode == "denied" || mode == "authorization-unavailable" || mode == "historical" || mode == "busy" {
