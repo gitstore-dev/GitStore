@@ -360,6 +360,32 @@ a snapshot return `diagnosticsSnapshot: null`, an empty connection and
 `diagnosticsIncomplete: true`; an empty connection alone does not establish that
 admission had no findings.
 
+A terminal report with a published snapshot also supports a complete SARIF 2.1.0
+representation through the same selector:
+
+```graphql
+query AdmissionSARIF($by: AdmissionReportBy!) {
+  admissionReport(by: $by) { sarif }
+}
+```
+
+`sarif` is a JSON object containing one run for the pinned attempt. It preserves
+retained finding order, severity and valid source regions; artifact paths are
+escaped relative URIs. `runs[0].properties.gitstore` has contract `version: 1`,
+report/execution/attempt identity, snapshot digest, conclusion, exact ref and
+commit/previous commit, deletion state and the report's unit/diagnostic counts.
+Check conclusion, omitted counts and incomplete state even when `results` is
+empty. An absolute repository URI is not retained in reports, so revision facts
+stay in these properties and `versionControlProvenance` is omitted.
+
+The read rechecks current report/repository access before reading and before
+returning findings. It has a five-second deadline, an 8 MiB document ceiling and
+two active reads per API process. The default query work budget permits one
+SARIF representation per operation, including aliases and generic node reads.
+`FAILED_PRECONDITION` diagnostics identify `REPORT_NOT_COMPLETED`,
+`SNAPSHOT_EXPIRED`, `SARIF_BUSY`, `SARIF_TIMEOUT` or `SARIF_TOO_LARGE`.
+Missing or corrupt pages fail explicitly; they never become an empty clean run.
+
 ### node
 
 ```graphql

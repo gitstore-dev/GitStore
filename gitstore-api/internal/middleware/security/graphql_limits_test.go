@@ -62,6 +62,15 @@ func TestPaginationComplexityUsesCardinalityAndSaturates(t *testing.T) {
 	require.Equal(t, 1001, cost)
 }
 
+func TestSARIFReadChargesBoundedWork(t *testing.T) {
+	schema, err := gqlparser.LoadSchema(&ast.Source{Input: `scalar JSON type Query { admissionReport: AdmissionReport } type AdmissionReport { sarif: JSON }`})
+	require.NoError(t, err)
+	bounded := LimitSchema(boundedTestSchema{schema}, config.DefaultEndpoint("admin").Limits)
+	cost, ok := bounded.Complexity(context.Background(), "AdmissionReport", "sarif", 0, nil)
+	require.True(t, ok)
+	require.Equal(t, 500, cost, "a whole snapshot must not be a free scalar read")
+}
+
 func TestEveryStructuralBudgetAtBoundary(t *testing.T) {
 	base := config.DefaultEndpoint("admin").Limits
 	for _, tc := range []struct {
