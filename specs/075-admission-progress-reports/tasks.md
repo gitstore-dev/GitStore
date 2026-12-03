@@ -27,7 +27,7 @@ deployed production qualification is implied.
 ## F3 — Discovery and diagnostics (separate delivery)
 
 - [x] F3.1 Add bounded immutable terminal diagnostic value pages, omission accounting and authorized snapshot-pinned pagination — [#627](https://github.com/gitstore-dev/GitStore/pull/627), merged with CI passing. Legacy reports without a snapshot remain explicitly incomplete; producers are disabled.
-- [ ] F3.2 Extend canonical diagnostics with validated optional source regions across stored snapshots, GraphQL errors/extensions/value reads and native Git RPC/rendering. Preserve legacy bytes, omit invalid/unavailable locations and never infer coordinates from byte offsets; verify shared compatibility fixtures. Current scoped delivery; not merged yet.
+- [ ] F3.2 Extend canonical diagnostics with validated optional source regions across stored snapshots, GraphQL errors/extensions/value reads and native Git RPC/rendering. Preserve legacy bytes, omit invalid/unavailable locations and never infer coordinates from byte offsets; verify shared compatibility fixtures. Implementation: [#628](https://github.com/gitstore-dev/GitStore/pull/628), awaiting merge.
 - [ ] F3.3 Add query-first lists and exact repository/revision discovery with bounded automatic derived-index convergence.
 - [ ] F3.4 Add summary-only journal/CDC integration through the existing watch mechanism, including authorized replay and expiry.
 - [ ] F3.5 Correlate synchronous GraphQL admission, including clean success, without changing mutation outcomes. Requires real accepted-execution/report identity, not fabricated collector IDs.
