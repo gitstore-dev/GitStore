@@ -164,7 +164,6 @@ func newTranslationCallbackFixture(t *testing.T) *translationProjectionFixture {
 	t.Helper()
 	f := newTranslationProjectionFixture(t)
 	// Startup still rejects enabled configurations; exercise the dormant dispatcher.
-	f.server.translationActivation.Enabled = true
 	f.server.serviceSecret = "translation-callback-fixture"
 	f.git.trees = map[string]map[string][]byte{
 		f.admCtx.CommitSHA: {f.entry.path: f.entry.parsed.RawSource},

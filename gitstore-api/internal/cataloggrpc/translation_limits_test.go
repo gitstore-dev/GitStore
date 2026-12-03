@@ -210,7 +210,7 @@ func TestTranslationValidationStopsBetweenBlobsOnCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	parser := &cancelingTranslationParser{cancel: cancel}
-	server := &Server{parser: parser, log: zap.NewNop(), translationActivation: TranslationActivation{Enabled: true}}
+	server := &Server{parser: parser, log: zap.NewNop(), translationActivation: TranslationActivation{}}
 	content := []byte(translationLimitSource(t))
 	response, err := server.validateResources(ctx, &catalogv1.ValidateResourcesRequest{Trees: []*catalogv1.ResourceValidationTree{{
 		ProposedBlobs: []*catalogv1.ResourceBlob{{Path: "one.md", Content: content}, {Path: "two.md", Content: content}},

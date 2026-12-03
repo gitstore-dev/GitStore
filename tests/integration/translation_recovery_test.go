@@ -247,7 +247,6 @@ func TestTranslationNativeCapableRollback(t *testing.T) {
 				}
 			}
 		}
-		require.Contains(t, current.Config.Env, "GITSTORE_"+component+"__TRANSLATION__ENABLED=true")
 		require.NotEmpty(t, manifest.VerifiedTargetRepair.DescriptorDigest)
 		require.Contains(t, current.Config.Env, "GITSTORE_"+component+"__TRANSLATION__DESCRIPTOR_DIGEST="+manifest.VerifiedTargetRepair.DescriptorDigest)
 	}

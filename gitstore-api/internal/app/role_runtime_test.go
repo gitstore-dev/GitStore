@@ -36,7 +36,6 @@ func roleTestConfig(t *testing.T) *config.Config {
 	t.Setenv("GITSTORE_API__AUTH__USERDIR__PROVIDER", "none")
 	t.Setenv("GITSTORE_GRPC_AUTH__HMAC_SECRET", "test-runtime-role-signing-secret")
 	t.Setenv("GITSTORE_API__GIT_SERVICE__URI", "passthrough:///127.0.0.1:1")
-	t.Setenv("GITSTORE_API__TRANSLATION__ENABLED", "false")
 	t.Setenv("GITSTORE_API__TRANSLATION__DESCRIPTOR_DIGEST", "")
 	cfg, err := config.Load()
 	require.NoError(t, err)
@@ -58,16 +57,12 @@ func TestTranslationRolloutRejectsUnsupportedConfigurationBeforeRuntime(t *testi
 	for _, role := range []string{config.RoleCatalog, config.RoleAdmin, config.RoleSmartHTTP, config.RoleStorefront} {
 		for _, invalid := range []struct {
 			name, digest, message string
-			enabled               bool
 		}{
-			{name: "enabled-unpinned", enabled: true, message: "descriptor"},
-			{name: "enabled-mismatched", enabled: true, digest: "unsupported-descriptor", message: "capability mismatch"},
 			{name: "mismatched", digest: "unsupported-descriptor", message: "capability mismatch"},
 		} {
 			t.Run(role+"/"+invalid.name, func(t *testing.T) {
 				cfg := roleTestConfig(t)
 				cfg.Api.Roles = []string{role}
-				cfg.Api.Translation.Enabled = invalid.enabled
 				cfg.Api.Translation.DescriptorDigest = invalid.digest
 				cfg.Api.Datastore.Backend = "must-not-construct"
 				server, err := NewServer(cfg, zap.NewNop())
@@ -83,11 +78,10 @@ func TestTranslationRolloutRejectsUnsupportedConfigurationBeforeRuntime(t *testi
 
 func TestTranslationPinnedCapabilityIsCompatibleWithEveryRole(t *testing.T) {
 	for _, role := range []string{config.RoleCatalog, config.RoleAdmin, config.RoleSmartHTTP, config.RoleStorefront} {
-		for _, enabled := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/enabled=%t", role, enabled), func(t *testing.T) {
+		for range 1 {
+			t.Run(role, func(t *testing.T) {
 				cfg := roleTestConfig(t)
 				cfg.Api.Roles = []string{role}
-				cfg.Api.Translation.Enabled = enabled
 				cfg.Api.Translation.DescriptorDigest = translation.CapabilityDigest()
 				server, err := NewServer(cfg, zap.NewNop())
 				require.NoError(t, err)

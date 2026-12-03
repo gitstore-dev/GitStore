@@ -62,9 +62,6 @@ func (r *Resolver) readTranslationTargetObservation(ctx context.Context, namespa
 }
 
 func (r *Resolver) requireTranslationController(ctx context.Context) error {
-	if !r.translationActivation.Enabled {
-		return translationNotActivated()
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

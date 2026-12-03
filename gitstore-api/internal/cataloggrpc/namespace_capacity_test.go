@@ -812,7 +812,6 @@ func newNamespaceCapacityServer(t *testing.T) *Server {
 	})
 	require.NoError(t, err)
 	// Only the same-package helper exercises dormant validation, not activation.
-	server.translationActivation.Enabled = true
 	return server
 }
 
