@@ -103,6 +103,8 @@ const (
 type variantCapacityObservation struct {
 	Name, Parent, SKU, Price, UID string
 	ParentResolved                bool
+	// Conditions is a bounded diagnostic rendering of the stored conditions.
+	Conditions string
 }
 
 type variantCapacityExpectation struct {

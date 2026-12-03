@@ -490,7 +490,7 @@ func (d *variantCapacityDriver) observe(ctx context.Context, endpoint string) ([
 							}
 						}
 						Status *struct {
-							Conditions []struct{ Type, Status string }
+							Conditions []struct{ Type, Status, Reason string }
 						}
 					}
 				}
@@ -506,7 +506,7 @@ func (d *variantCapacityDriver) observe(ctx context.Context, endpoint string) ([
 		}
 		if err := d.graphql(ctx, endpoint, `query($ns: String!, $after: String) {
 			productVariants(namespace: $ns, first: 50, after: $after) {
-				edges { node { metadata { name uid } spec { sku productRef { name } pricing { priceSet { prices { amount } } } } status { conditions { type status } } } }
+				edges { node { metadata { name uid } spec { sku productRef { name } pricing { priceSet { prices { amount } } } } status { conditions { type status reason } } } }
 				pageInfo { hasNextPage endCursor }
 			}}`, vars, &page); err != nil {
 			return nil, err
@@ -525,6 +525,7 @@ func (d *variantCapacityDriver) observe(ctx context.Context, endpoint string) ([
 					if c.Type == "ProductResolved" && strings.EqualFold(c.Status, "TRUE") {
 						obs.ParentResolved = true
 					}
+					obs.Conditions += c.Type + "=" + c.Status + "/" + c.Reason + " "
 				}
 			}
 			all = append(all, obs)
@@ -575,6 +576,15 @@ func (d *variantCapacityDriver) verify(t *testing.T) {
 			violations = append(violations, fmt.Sprintf("APIs disagree: %d vs %d variants", len(sets[0]), len(sets[1])))
 		}
 		if len(violations) == 0 || time.Now().After(deadline) {
+			if len(violations) != 0 {
+				shown := 0
+				for _, o := range sets[0] {
+					if !o.ParentResolved && shown < 5 {
+						t.Logf("unresolved variant %s (parent %s): %s", o.Name, o.Parent, strings.TrimSpace(o.Conditions))
+						shown++
+					}
+				}
+			}
 			for _, o := range sets[0] {
 				d.mu.Lock()
 				d.uids[o.Name] = o.UID
@@ -600,9 +610,15 @@ func (d *variantCapacityDriver) writeReceipt(t *testing.T, observed int, violati
 	receipt := map[string]any{
 		"component": "product-variant-capacity/v1", "runId": os.Getenv("CAPACITY_RUN_ID"), "mode": d.cfg.mode,
 		"certifiesQ067": variantCapacityCertifies(d.cfg.mode, d.scale) && len(violations) == 0 && d.oracle.unexpectedFailures() == 0,
-		"scale":         d.scale,
-		"dataset":       map[string]any{"expectedLive": len(d.oracle.expected), "observed": observed, "familySize": d.scale.familySize},
-		"topology":      map[string]any{"apis": 2, "controllers": 2, "namespace": d.cfg.namespace, "gitRevision": os.Getenv("CAPACITY_GIT_REVISION")},
+		"scale": map[string]any{
+			"products": d.scale.products, "variants": d.scale.variants, "familySize": d.scale.familySize,
+			"observers": d.scale.observers, "authors": d.scale.authors,
+			"pushesPerSecond": d.scale.pushesPerSecond, "documentsPerPush": d.scale.documentsPerPush,
+			"mutationsPerSecond": d.scale.mutationsPerSecond,
+			"durationSeconds":    d.scale.duration.Seconds(), "doubleLoadSeconds": d.scale.doubleLoadDuration.Seconds(),
+		},
+		"dataset":  map[string]any{"expectedLive": len(d.oracle.expected), "observed": observed, "familySize": d.scale.familySize},
+		"topology": map[string]any{"apis": 2, "controllers": 2, "namespace": d.cfg.namespace, "gitRevision": os.Getenv("CAPACITY_GIT_REVISION")},
 		"offered": map[string]any{
 			"pushes": d.counters.pushOffered.Load(), "pushesAdmitted": d.counters.pushAdmitted.Load(),
 			"pushesMissed": d.counters.pushMissed.Load(), "pushesBackpressured": d.counters.pushBackpressured.Load(),
