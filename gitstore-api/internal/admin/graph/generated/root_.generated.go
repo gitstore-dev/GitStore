@@ -93,6 +93,11 @@ type ComplexityRoot struct {
 		Status     func(childComplexity int) int
 	}
 
+	AdmissionReportConnection struct {
+		Edges    func(childComplexity int) int
+		PageInfo func(childComplexity int) int
+	}
+
 	AdmissionReportCounts struct {
 		Accepted              func(childComplexity int) int
 		Denied                func(childComplexity int) int
@@ -105,6 +110,11 @@ type ComplexityRoot struct {
 		Planned               func(childComplexity int) int
 		Skipped               func(childComplexity int) int
 		Unresolved            func(childComplexity int) int
+	}
+
+	AdmissionReportEdge struct {
+		Cursor func(childComplexity int) int
+		Node   func(childComplexity int) int
 	}
 
 	AdmissionReportProducer struct {
@@ -138,6 +148,14 @@ type ComplexityRoot struct {
 		Ref            func(childComplexity int) int
 		ScopeDigest    func(childComplexity int) int
 		SourceCursor   func(childComplexity int) int
+	}
+
+	AdmissionReportWatchEvent struct {
+		Name            func(childComplexity int) int
+		Namespace       func(childComplexity int) int
+		Report          func(childComplexity int) int
+		ResourceVersion func(childComplexity int) int
+		Type            func(childComplexity int) int
 	}
 
 	AssignUserGroupPayload struct {
@@ -875,6 +893,7 @@ type ComplexityRoot struct {
 		Actor                         func(childComplexity int, by model.ActorBy) int
 		Actors                        func(childComplexity int, first *int32, after *string, last *int32, before *string) int
 		AdmissionReport               func(childComplexity int, by model.AdmissionReportBy) int
+		AdmissionReports              func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string, query *string) int
 		Categories                    func(childComplexity int, namespace string, filter *model.CategoryFilterInput, first *int32, after *string, last *int32, before *string) int
 		Category                      func(childComplexity int, by model.CategoryBy) int
 		ClusterRole                   func(childComplexity int, by model.ClusterRoleBy) int
@@ -1293,6 +1312,7 @@ type ComplexityRoot struct {
 	}
 
 	Subscription struct {
+		WatchAdmissionReports    func(childComplexity int, namespace *string, resourceVersion *string, query *string) int
 		WatchCategories          func(childComplexity int, namespace *string, selector *model.LabelSelectorInput, resourceVersion *string) int
 		WatchClusterRoleBindings func(childComplexity int, selector *model.LabelSelectorInput, resourceVersion *string) int
 		WatchClusterRoles        func(childComplexity int, selector *model.LabelSelectorInput, resourceVersion *string) int
@@ -1744,6 +1764,20 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.AdmissionReport.Status(childComplexity), true
 
+	case "AdmissionReportConnection.edges":
+		if e.ComplexityRoot.AdmissionReportConnection.Edges == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportConnection.Edges(childComplexity), true
+
+	case "AdmissionReportConnection.pageInfo":
+		if e.ComplexityRoot.AdmissionReportConnection.PageInfo == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportConnection.PageInfo(childComplexity), true
+
 	case "AdmissionReportCounts.accepted":
 		if e.ComplexityRoot.AdmissionReportCounts.Accepted == nil {
 			break
@@ -1820,6 +1854,20 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.AdmissionReportCounts.Unresolved(childComplexity), true
+
+	case "AdmissionReportEdge.cursor":
+		if e.ComplexityRoot.AdmissionReportEdge.Cursor == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportEdge.Cursor(childComplexity), true
+
+	case "AdmissionReportEdge.node":
+		if e.ComplexityRoot.AdmissionReportEdge.Node == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportEdge.Node(childComplexity), true
 
 	case "AdmissionReportProducer.name":
 		if e.ComplexityRoot.AdmissionReportProducer.Name == nil {
@@ -1967,6 +2015,41 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.AdmissionReportTarget.SourceCursor(childComplexity), true
+
+	case "AdmissionReportWatchEvent.name":
+		if e.ComplexityRoot.AdmissionReportWatchEvent.Name == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportWatchEvent.Name(childComplexity), true
+
+	case "AdmissionReportWatchEvent.namespace":
+		if e.ComplexityRoot.AdmissionReportWatchEvent.Namespace == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportWatchEvent.Namespace(childComplexity), true
+
+	case "AdmissionReportWatchEvent.report":
+		if e.ComplexityRoot.AdmissionReportWatchEvent.Report == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportWatchEvent.Report(childComplexity), true
+
+	case "AdmissionReportWatchEvent.resourceVersion":
+		if e.ComplexityRoot.AdmissionReportWatchEvent.ResourceVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportWatchEvent.ResourceVersion(childComplexity), true
+
+	case "AdmissionReportWatchEvent.type":
+		if e.ComplexityRoot.AdmissionReportWatchEvent.Type == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportWatchEvent.Type(childComplexity), true
 
 	case "AssignUserGroupPayload.actor":
 		if e.ComplexityRoot.AssignUserGroupPayload.Actor == nil {
@@ -5063,6 +5146,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.Query.AdmissionReport(childComplexity, args["by"].(model.AdmissionReportBy)), true
 
+	case "Query.admissionReports":
+		if e.ComplexityRoot.Query.AdmissionReports == nil {
+			break
+		}
+
+		args, err := ec.field_Query_admissionReports_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.AdmissionReports(childComplexity, args["namespace"].(string), args["first"].(*int32), args["after"].(*string), args["last"].(*int32), args["before"].(*string), args["query"].(*string)), true
+
 	case "Query.categories":
 		if e.ComplexityRoot.Query.Categories == nil {
 			break
@@ -6868,6 +6963,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.SubjectAccessReviewStatus.Revisions(childComplexity), true
 
+	case "Subscription.watchAdmissionReports":
+		if e.ComplexityRoot.Subscription.WatchAdmissionReports == nil {
+			break
+		}
+
+		args, err := ec.field_Subscription_watchAdmissionReports_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Subscription.WatchAdmissionReports(childComplexity, args["namespace"].(*string), args["resourceVersion"].(*string), args["query"].(*string)), true
+
 	case "Subscription.watchCategories":
 		if e.ComplexityRoot.Subscription.WatchCategories == nil {
 			break
@@ -8088,9 +8195,37 @@ extend type Query {
   """
   Read a retained attempt by ID or namespace/name. Requires admissionReport.read and
   current source repository read access. Expired or deleted-scope reports are
-  unavailable. Report list and watch queries are not available.
+  unavailable.
   """
   admissionReport(by: AdmissionReportBy!): AdmissionReport
+  """
+  Discover reports in a fixed recent 24-hour window, or retained history with an
+  exact repository UID and commit/previousCommit conjunction in query. Optional
+  exact ref narrows that indexed route. Results use creation time and UID order.
+  Pages are bounded and may be empty with continuation. Cursors expire after
+  15 minutes and bind the namespace incarnation, caller and predicate.
+  Requires admissionReport.list and current report/repository read access.
+  """
+  admissionReports(namespace: String!, first: Int, after: String, last: Int, before: String, query: String): AdmissionReportConnection!
+}
+
+type AdmissionReportEdge { cursor: String!, node: AdmissionReport! }
+type AdmissionReportConnection { edges: [AdmissionReportEdge!]!, pageInfo: PageInfo! }
+type AdmissionReportWatchEvent {
+  type: WatchEventType!
+  namespace: String
+  name: String!
+  resourceVersion: String!
+  report: AdmissionReport
+}
+extend type Subscription {
+  """
+  Watch report summaries through the shared durable journal. Query is initially
+  blank-only. Omitted namespace requires explicit cluster-wide watch authority.
+  Every event is reauthorized; deleted, expired and bookmark objects are null.
+  Finding pages require their own current disclosure checks.
+  """
+  watchAdmissionReports(namespace: String, resourceVersion: String, query: String): AdmissionReportWatchEvent!
 }
 `, BuiltIn: false},
 	{Name: "../../../../../shared/schemas/admin/auth.graphqls", Input: `# Authentication Types and Mutations
@@ -12175,6 +12310,16 @@ func (ec *executionContext) childFields_AdmissionReport(ctx context.Context, fie
 	return nil, fmt.Errorf("no field named %q was found under type AdmissionReport", field.Name)
 }
 
+func (ec *executionContext) childFields_AdmissionReportConnection(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "edges":
+		return ec.fieldContext_AdmissionReportConnection_edges(ctx, field)
+	case "pageInfo":
+		return ec.fieldContext_AdmissionReportConnection_pageInfo(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportConnection", field.Name)
+}
+
 func (ec *executionContext) childFields_AdmissionReportCounts(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "planned":
@@ -12201,6 +12346,16 @@ func (ec *executionContext) childFields_AdmissionReportCounts(ctx context.Contex
 		return ec.fieldContext_AdmissionReportCounts_diagnosticsIncomplete(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportCounts", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReportEdge(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "cursor":
+		return ec.fieldContext_AdmissionReportEdge_cursor(ctx, field)
+	case "node":
+		return ec.fieldContext_AdmissionReportEdge_node(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportEdge", field.Name)
 }
 
 func (ec *executionContext) childFields_AdmissionReportProducer(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -12267,6 +12422,22 @@ func (ec *executionContext) childFields_AdmissionReportTarget(ctx context.Contex
 		return ec.fieldContext_AdmissionReportTarget_scopeDigest(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportTarget", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReportWatchEvent(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "type":
+		return ec.fieldContext_AdmissionReportWatchEvent_type(ctx, field)
+	case "namespace":
+		return ec.fieldContext_AdmissionReportWatchEvent_namespace(ctx, field)
+	case "name":
+		return ec.fieldContext_AdmissionReportWatchEvent_name(ctx, field)
+	case "resourceVersion":
+		return ec.fieldContext_AdmissionReportWatchEvent_resourceVersion(ctx, field)
+	case "report":
+		return ec.fieldContext_AdmissionReportWatchEvent_report(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportWatchEvent", field.Name)
 }
 
 func (ec *executionContext) childFields_AssignUserGroupPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {

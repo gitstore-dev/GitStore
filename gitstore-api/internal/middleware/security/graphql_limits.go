@@ -247,5 +247,11 @@ func (s limitedSchema) Complexity(ctx context.Context, typeName, fieldName strin
 	if factor > 0 && cost > s.limit.Complexity/factor {
 		return s.limit.Complexity + 1, true
 	}
-	return cost * factor, true
+	cost *= factor
+	// Even an empty or first:1 discovery page may examine the fixed candidate
+	// budget. Add it after cardinality charging so nested SARIF isn't discounted.
+	if typeName == "Query" && fieldName == "admissionReports" {
+		cost += datastore.AdmissionDiscoveryShards * datastore.AdmissionDiscoveryShardRows
+	}
+	return cost, true
 }

@@ -22,9 +22,19 @@ func (r *queryResolver) AdmissionReport(ctx context.Context, by model.AdmissionR
 	return r.readAdmissionReportBy(ctx, by)
 }
 
+// AdmissionReports is the resolver for the admissionReports field.
+func (r *queryResolver) AdmissionReports(ctx context.Context, namespace string, first *int32, after *string, last *int32, before *string, query *string) (*model.AdmissionReportConnection, error) {
+	return r.admissionReportConnection(ctx, namespace, first, after, last, before, query)
+}
+
 // Diagnostics is the resolver for the diagnostics field.
 func (r *resolvedAdmissionReportResolver) Diagnostics(ctx context.Context, obj *model.ResolvedAdmissionReport, first *int32, after *string, last *int32, before *string) (*model.AdmissionDiagnosticConnection, error) {
 	return r.admissionDiagnosticConnection(ctx, obj, first, after, last, before)
+}
+
+// WatchAdmissionReports is the resolver for the watchAdmissionReports field.
+func (r *subscriptionResolver) WatchAdmissionReports(ctx context.Context, namespace *string, resourceVersion *string, query *string) (<-chan *model.AdmissionReportWatchEvent, error) {
+	return r.watchAdmissionReports(ctx, namespace, resourceVersion, query)
 }
 
 // AdmissionReport returns generated.AdmissionReportResolver implementation.

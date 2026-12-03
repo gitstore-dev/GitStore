@@ -35,8 +35,9 @@ type catalogCDCSource struct {
 }
 
 var catalogCDCSources = map[string]catalogCDCSource{
-	"RBAC":        {table: "rbac_resources_by_scope", changes: rbacCDCChanges, maxFrameChanges: rbacCDCMaxFrameChanges},
-	"Translation": {table: "translations_by_key", changes: translationCDCChanges},
+	"AdmissionReport": {table: "admission_reports_by_uid", changes: admissionReportCDCChanges},
+	"RBAC":            {table: "rbac_resources_by_scope", changes: rbacCDCChanges, maxFrameChanges: rbacCDCMaxFrameChanges},
+	"Translation":     {table: "translations_by_key", changes: translationCDCChanges},
 	"ServiceAccount": {table: "service_accounts_by_cluster_name", clusterScoped: true, payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
 		return marshalServiceAccountCDC(serviceAccountCDCRow(rows))
 	}},

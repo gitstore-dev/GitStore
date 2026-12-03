@@ -24,6 +24,11 @@ func (s *scyllaDatastore) CreateAdmissionReport(ctx context.Context, r *datastor
 	if r.ResourceVersion != "1" || r.Status.State != "QUEUED" {
 		return datastore.ErrInvalidArgument
 	}
+	// Publish immutable discovery hints before accepting authority. Orphans
+	// are harmless and swept; an accepted creation cannot miss these writes.
+	if err := s.ensureAdmissionReportIndex(ctx, r); err != nil {
+		return err
+	}
 	payload, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -110,7 +115,20 @@ func (s *scyllaDatastore) commitAdmissionDiagnosticReport(ctx context.Context, n
 		if ttl <= 0 {
 			return datastore.ErrNotFound
 		}
-		applied, err = s.session.Session.Query(`UPDATE admission_reports_by_uid USING TTL ? SET resource_version = ?, payload = ? WHERE uid = ? AND row_kind = 'summary' IF resource_version = ?`, ttl, next.ResourceVersion, payload, uid, expected).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(map[string]any{})
+		// A private seven-day expiry intent survives the visible summary's
+		// physical TTL, so bounded cleanup can emit a real CDC deletion.
+		batch := s.session.Session.Batch(gocql.LoggedBatch).WithContext(ctx)
+		batch.Cons = gocql.Quorum
+		batch.SerialConsistency(gocql.Serial)
+		batch.Query(`UPDATE admission_reports_by_uid USING TTL ? SET resource_version=?,payload=? WHERE uid=? AND row_kind='summary' IF resource_version=?`, ttl, next.ResourceVersion, payload, uid, expected)
+		batch.Query(`UPDATE admission_reports_by_uid USING TTL ? SET resource_version=?,payload=? WHERE uid=? AND row_kind='expiry'`, ttl+7*24*60*60, next.ResourceVersion, payload, uid)
+		var iter *gocql.Iter
+		applied, iter, err = s.session.Session.MapExecuteBatchCAS(batch, map[string]any{})
+		if iter != nil {
+			if closeErr := iter.Close(); err == nil {
+				err = closeErr
+			}
+		}
 	}
 	if err != nil {
 		return err
