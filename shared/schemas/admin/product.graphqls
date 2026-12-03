@@ -138,9 +138,23 @@ input FileReferenceInput {
 }
 
 input ProductOptionDefinitionInput {
-  name: String!
-  title: String
-  values: [String!]!
+  key: String!
+  inline: InlineChoiceDefinitionInput!
+}
+
+enum ProductOptionDataType {
+  CHOICE
+}
+
+input InlineChoiceDefinitionInput {
+  title: String!
+  dataType: ProductOptionDataType!
+  values: [ChoiceValueDefinitionInput!]!
+}
+
+input ChoiceValueDefinitionInput {
+  key: String!
+  title: String!
 }
 
 input CreateProductInput {
@@ -286,9 +300,19 @@ type FileReference {
 }
 
 type ProductOptionDefinition {
-  name: String!
-  title: String
-  values: [String!]!
+  key: String!
+  inline: InlineChoiceDefinition!
+}
+
+type InlineChoiceDefinition {
+  title: String!
+  dataType: ProductOptionDataType!
+  values: [ChoiceValueDefinition!]!
+}
+
+type ChoiceValueDefinition {
+  key: String!
+  title: String!
 }
 
 type ResolvedProductDefinition {

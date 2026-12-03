@@ -5,6 +5,7 @@ package cataloggrpc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -12,7 +13,10 @@ import (
 
 	catalogv1 "github.com/gitstore-dev/gitstore/api/gen/gitstore/catalog/v1"
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
+	admissioncatalog "github.com/gitstore-dev/gitstore/api/internal/admission/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
+	"github.com/gitstore-dev/gitstore/api/internal/catalog"
+	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/validate"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -60,11 +64,12 @@ func (s *Server) validateAuthorizedTrees(ctx context.Context, repositoryID strin
 		if err := s.authorizeOperations(ctx, changes); err != nil {
 			return nil, err
 		}
-		hasTranslation := false
+		hasTargetCheck := false
 		for _, change := range changes {
-			hasTranslation = hasTranslation || (change.newEntry != nil && change.newEntry.parsed.Translation != nil)
+			hasTargetCheck = hasTargetCheck || (change.newEntry != nil &&
+				(change.newEntry.parsed.Translation != nil || change.newEntry.parsed.ProductVariant != nil))
 		}
-		if !hasTranslation {
+		if !hasTargetCheck {
 			continue
 		}
 		operations := make(map[string]resourceAdmissionOperation, len(newEntries)+len(changes))
@@ -80,11 +85,32 @@ func (s *Server) validateAuthorizedTrees(ctx context.Context, repositoryID strin
 	}
 	var findings []*catalogv1.ValidationError
 	for _, candidate := range candidates {
+		variantChecks := 0
+		var changedVariants []*parsedEntry
+		parents := make(map[string]*variantManifestParent)
 		for _, entry := range candidate.entries {
 			if err := ctx.Err(); err != nil {
 				return nil, status.FromContextError(err).Err()
 			}
-			if entry.parsed.Translation == nil || candidate.operations[entry.identity.key()].operation == admission.Operation("READ") {
+			if candidate.operations[entry.identity.key()].operation == admission.Operation("READ") {
+				continue
+			}
+			if entry.parsed.ProductVariant != nil {
+				variantChecks++
+				if variantChecks > validate.PricingCandidateVariantLimit {
+					return []*catalogv1.ValidationError{pricingFieldValidationError(&validate.PricingFieldError{
+						Field: "variants", Reason: "candidate contains more than 64 changed variants",
+					}, nil)}, nil
+				}
+				issues, err := s.validateVariantManifestOptions(ctx, entry, namespace, candidate.operations, parents)
+				if err != nil {
+					return nil, err
+				}
+				findings = append(findings, issues...)
+				changedVariants = append(changedVariants, entry)
+				continue
+			}
+			if entry.parsed.Translation == nil {
 				continue
 			}
 			_, err := validate.ValidateTranslationSnapshot(ctx, entry.parsed.Translation, entry.body, namespace, nil)
@@ -102,8 +128,233 @@ func (s *Server) validateAuthorizedTrees(ctx context.Context, repositoryID strin
 				findings = append(findings, issues...)
 			}
 		}
+		if len(findings) == 0 {
+			issues, err := validateVariantCandidateClaimCollisions(ctx, changedVariants, candidate.entries, parents)
+			if err != nil {
+				return nil, err
+			}
+			if len(issues) == 0 {
+				issues, err = s.validateVariantStoredSKUClaims(ctx, namespace, changedVariants)
+				if err != nil {
+					return nil, err
+				}
+			}
+			findings = append(findings, issues...)
+		}
 	}
 	return findings, nil
+}
+
+func (s *Server) validateVariantManifestOptions(ctx context.Context, entry *parsedEntry, namespace string, operations map[string]resourceAdmissionOperation, parents map[string]*variantManifestParent) ([]*catalogv1.ValidationError, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	reference := entry.parsed.ProductVariant.Spec.ProductRef
+	if reference == nil || reference.Name == "" {
+		return nil, nil
+	}
+	parent, cached := parents[reference.Name]
+	if !cached {
+		var findings []*catalogv1.ValidationError
+		var err error
+		parent, findings, err = s.lookupVariantManifestParentOptions(ctx, entry, namespace, operations)
+		if err != nil || len(findings) != 0 {
+			return findings, err
+		}
+		parents[reference.Name] = parent
+	}
+	return variantManifestOptionFindings(entry, parent), nil
+}
+
+type variantManifestParent struct {
+	options []catalog.ProductOptionKeySet
+}
+
+func (s *Server) lookupVariantManifestParentOptions(ctx context.Context, entry *parsedEntry, namespace string, operations map[string]resourceAdmissionOperation) (*variantManifestParent, []*catalogv1.ValidationError, error) {
+	source := entry.parsed.ProductVariant
+	if source.Spec.ProductRef == nil || source.Spec.ProductRef.Name == "" {
+		return nil, nil, nil
+	}
+	identity := resourceIdentity{
+		APIVersion: source.APIVersion, Kind: "Product", Namespace: namespace, Name: source.Spec.ProductRef.Name,
+	}
+	if err := s.authorizeOperation(ctx, identity, admission.Operation("READ"), nil, nil); err != nil {
+		return nil, nil, err
+	}
+	var spec []byte
+	if operation, supplied := operations[identity.key()]; supplied {
+		if operation.operation == admission.OperationDelete {
+			return nil, variantTerminatingParentFinding(entry.path), nil
+		}
+		if operation.newEntry == nil || operation.newEntry.parsed.Product == nil {
+			return nil, nil, status.Error(codes.Unavailable, "proposed parent options unavailable")
+		}
+		var err error
+		spec, err = json.Marshal(operation.newEntry.parsed.Product.Spec)
+		if err != nil {
+			return nil, nil, status.Error(codes.Unavailable, "proposed parent options unavailable")
+		}
+	} else {
+		parent, err := s.store.GetProductByName(ctx, namespace, identity.Name)
+		if ctx.Err() != nil {
+			return nil, nil, status.FromContextError(ctx.Err()).Err()
+		}
+		if errors.Is(err, datastore.ErrNotFound) {
+			return nil, nil, nil
+		}
+		if err != nil {
+			return nil, nil, admissionOperationalError(err)
+		}
+		if parent == nil || parent.Namespace != namespace || parent.Name != identity.Name {
+			return nil, nil, status.Error(codes.Unavailable, "parent options unavailable")
+		}
+		if parent.DeletionTimestamp != nil {
+			return nil, variantTerminatingParentFinding(entry.path), nil
+		}
+		spec = parent.Spec
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, status.FromContextError(err).Err()
+	}
+	options, err := catalog.DecodeProductOptionKeySets(spec)
+	if err != nil {
+		return nil, nil, status.Error(codes.Unavailable, "parent options unavailable")
+	}
+	return &variantManifestParent{options: options}, nil, nil
+}
+
+func variantManifestOptionFindings(entry *parsedEntry, parent *variantManifestParent) []*catalogv1.ValidationError {
+	if parent == nil {
+		return nil
+	}
+	if accepted, reason := admissioncatalog.ValidateSelectedOptionKeys(entry.parsed.ProductVariant.Spec.SelectedOptions, parent.options); !accepted {
+		return []*catalogv1.ValidationError{{
+			FilePath: entry.path, Field: "spec.selectedOptions", Constraint: "IncompatibleOptions", Message: reason,
+		}}
+	}
+	return nil
+}
+
+func validateVariantCandidateClaimCollisions(ctx context.Context, changed, proposed []*parsedEntry, parents map[string]*variantManifestParent) ([]*catalogv1.ValidationError, error) {
+	if len(changed) == 0 {
+		return nil, nil
+	}
+	type combinationKey struct{ parent, canonical string }
+	// Only bounded changed submissions add keys; retained siblings do not grow these maps.
+	skus := make(map[string]*parsedEntry, len(changed))
+	combinations := make(map[combinationKey]*parsedEntry, len(changed))
+	submissions := make(map[*parsedEntry]bool, len(changed))
+	combination := func(entry *parsedEntry) (combinationKey, bool) {
+		source := entry.parsed.ProductVariant
+		if source.Spec.ProductRef == nil {
+			return combinationKey{}, false
+		}
+		parentName := source.Spec.ProductRef.Name
+		parent := parents[parentName]
+		if parent == nil || len(parent.options) == 0 || len(source.Spec.SelectedOptions) != len(parent.options) {
+			return combinationKey{}, false
+		}
+		pairs := make([]catalog.ProductOptionKeyPair, len(source.Spec.SelectedOptions))
+		for i, pair := range source.Spec.SelectedOptions {
+			pairs[i] = catalog.ProductOptionKeyPair(pair)
+		}
+		canonical, err := catalog.EncodeProductVariantOptions(pairs)
+		if err != nil {
+			return combinationKey{}, false
+		}
+		return combinationKey{parent: parentName, canonical: string(canonical.Bytes)}, true
+	}
+	for _, entry := range changed {
+		submissions[entry] = true
+		if sku := entry.parsed.ProductVariant.Spec.SKU; sku != "" && skus[sku] == nil {
+			skus[sku] = entry
+		}
+		if key, complete := combination(entry); complete && combinations[key] == nil {
+			combinations[key] = entry
+		}
+	}
+	for _, entry := range proposed {
+		if err := ctx.Err(); err != nil {
+			return nil, status.FromContextError(err).Err()
+		}
+		if entry.parsed.ProductVariant == nil {
+			continue
+		}
+		conflict := func(other *parsedEntry, field, reason string) []*catalogv1.ValidationError {
+			if other == nil || other == entry {
+				return nil
+			}
+			submission := entry
+			if !submissions[entry] {
+				submission = other
+			}
+			return []*catalogv1.ValidationError{{
+				FilePath: submission.path, Field: field, Constraint: reason,
+				Message: field + ": candidate contains conflicting ProductVariant claims",
+			}}
+		}
+		if issues := conflict(skus[entry.parsed.ProductVariant.Spec.SKU], "spec.sku", "DuplicateSKU"); len(issues) != 0 {
+			return issues, nil
+		}
+		if key, complete := combination(entry); complete {
+			if issues := conflict(combinations[key], "spec.selectedOptions", "DuplicateCombination"); len(issues) != 0 {
+				return issues, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+func variantTerminatingParentFinding(path string) []*catalogv1.ValidationError {
+	return []*catalogv1.ValidationError{{
+		FilePath: path, Field: "spec.productRef", Constraint: "ProductTerminating",
+		Message: "new submissions cannot target a terminating Product, including one deleted by the candidate",
+	}}
+}
+
+func (s *Server) validateVariantStoredSKUClaims(ctx context.Context, namespace string, changed []*parsedEntry) ([]*catalogv1.ValidationError, error) {
+	unavailable := func() ([]*catalogv1.ValidationError, error) {
+		return nil, status.Error(codes.Unavailable, "SKU claim evidence unavailable")
+	}
+	for _, entry := range changed {
+		if err := ctx.Err(); err != nil {
+			return nil, status.FromContextError(err).Err()
+		}
+		sku := entry.parsed.ProductVariant.Spec.SKU
+		if sku == "" {
+			continue
+		}
+		owner, err := s.store.GetProductVariantBySKU(ctx, namespace, sku)
+		if ctx.Err() != nil {
+			return nil, status.FromContextError(ctx.Err()).Err()
+		}
+		if errors.Is(err, datastore.ErrNotFound) && owner == nil {
+			continue
+		}
+		if err != nil {
+			return nil, admissionOperationalError(err)
+		}
+		if owner == nil || owner.UID == "" || owner.Name == "" || owner.Namespace != namespace || owner.SKU != sku {
+			return unavailable()
+		}
+		if owner.Name != entry.identity.Name {
+			return []*catalogv1.ValidationError{{
+				FilePath: entry.path, Field: "spec.sku", Constraint: "DuplicateSKU",
+				Message: "spec.sku: SKU is assigned to another ProductVariant",
+			}}, nil
+		}
+		current, err := s.store.GetProductVariantByName(ctx, namespace, entry.identity.Name)
+		if ctx.Err() != nil {
+			return nil, status.FromContextError(ctx.Err()).Err()
+		}
+		if err != nil {
+			return nil, admissionOperationalError(err)
+		}
+		if current == nil || current.UID != owner.UID || current.Namespace != namespace || current.Name != owner.Name || current.SKU != sku {
+			return unavailable()
+		}
+	}
+	return nil, nil
 }
 
 // The service credential authenticates transport, not a cached grant. Every
@@ -200,6 +451,7 @@ type AdmissionContext struct {
 	entry        *parsedEntry
 	createOnly   bool
 	superseded   *bool
+	pricingCheck *validate.PricingCheck
 }
 
 func (c AdmissionContext) markSuperseded() {

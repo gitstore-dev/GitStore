@@ -31,3 +31,23 @@ func TestContractMemdb(t *testing.T) {
 func TestPaginationMemdb(t *testing.T) {
 	RunPaginationSuite(t, newMemdbDatastore(t))
 }
+
+func TestProductVariantSKUMemdb(t *testing.T) {
+	RunProductVariantSKUContract(t, newMemdbDatastore(t))
+}
+
+func TestProductVariantMutationSKUMemdb(t *testing.T) {
+	RunProductVariantMutationSKUContract(t, newMemdbDatastore(t))
+}
+
+func TestProductVariantParentResolutionMemdb(t *testing.T) {
+	RunProductVariantParentResolutionContract(t, newMemdbDatastore(t))
+}
+
+func TestProductVariantStatusMemdb(t *testing.T) {
+	RunProductVariantStatusContract(t, newMemdbDatastore(t))
+}
+
+func TestProductVariantPagesMemdb(t *testing.T) {
+	RunProductVariantPagesContract(t, newMemdbDatastore(t))
+}

@@ -335,10 +335,12 @@ func (s *scyllaDatastore) reserveUIDWithMode(
 		if !repairSameOwner {
 			return fmt.Errorf("%w: %s uid %s has stale identity metadata", datastore.ErrConflict, tableName, owner)
 		}
-		applied, err := s.session.Query(
-			fmt.Sprintf("UPDATE %s SET namespace=?,creation_timestamp=? WHERE uid=? IF namespace=? AND creation_timestamp=?", tableName),
-			nil,
-		).WithContext(ctx).Bind(namespace, createdAt, owner, existingNamespace, existingCreated).ExecCASRelease()
+		statement := fmt.Sprintf("UPDATE %s SET namespace=?,creation_timestamp=? WHERE uid=? IF namespace=? AND creation_timestamp=?", tableName)
+		if tableName == "product_variants_by_uid" {
+			statement += productVariantUnownedIdentityCondition
+		}
+		applied, err := s.session.Query(statement, nil).
+			WithContext(ctx).Bind(namespace, createdAt, owner, existingNamespace, existingCreated).ExecCASRelease()
 		if err != nil {
 			return err
 		}
@@ -486,8 +488,12 @@ func (s *scyllaDatastore) releaseUID(
 	owner gocql.UUID,
 	createdAt time.Time,
 ) error {
+	statement := fmt.Sprintf("DELETE FROM %s WHERE uid=? IF namespace=? AND creation_timestamp=?", tableName)
+	if tableName == "product_variants_by_uid" {
+		statement += productVariantUnownedIdentityCondition
+	}
 	return s.releaseOwned(ctx,
-		fmt.Sprintf("DELETE FROM %s WHERE uid=? IF namespace=? AND creation_timestamp=?", tableName),
+		statement,
 		[]any{owner, namespace, createdAt},
 		datastore.ProjectionFinding{
 			ResourceKind: resourceKindForProjection(tableName), ResourceUID: owner.String(), Projection: tableName, LookupKey: owner.String(),

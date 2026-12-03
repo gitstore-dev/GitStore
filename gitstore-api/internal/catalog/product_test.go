@@ -34,11 +34,20 @@ spec:
     name: personal-computers
   tags: [laptop, apple-silicon]
   options:
-  - name: color
-    title: Colour
-    values: [silver, space-black]
-  - name: ram
-    values: [36GB, 64GB]
+  - key: color
+    inline:
+      title: Colour
+      dataType: Choice
+      values:
+      - {key: silver, title: Silver}
+      - {key: space-black, title: Space Black}
+  - key: ram
+    inline:
+      title: RAM
+      dataType: Choice
+      values:
+      - {key: ram-36, title: 36GB}
+      - {key: ram-64, title: 64GB}
   media:
   - fileRef:
       kind: File
@@ -128,9 +137,10 @@ func TestProductSpec_AllFieldsRoundTrip(t *testing.T) {
 	assert.Equal(t, "personal-computers", spec.CategoryRef.Name)
 	assert.Equal(t, []string{"laptop", "apple-silicon"}, spec.Tags)
 	require.Len(t, spec.Options, 2)
-	assert.Equal(t, "color", spec.Options[0].Name)
-	assert.Equal(t, "Colour", spec.Options[0].Title)
-	assert.Equal(t, []string{"silver", "space-black"}, spec.Options[0].Values)
+	assert.Equal(t, "color", spec.Options[0].Key)
+	assert.Equal(t, "Colour", spec.Options[0].Inline.Title)
+	assert.Equal(t, catalog.ProductOptionDataTypeChoice, spec.Options[0].Inline.DataType)
+	assert.Equal(t, []catalog.ChoiceValueDefinition{{Key: "silver", Title: "Silver"}, {Key: "space-black", Title: "Space Black"}}, spec.Options[0].Inline.Values)
 	require.Len(t, spec.Media, 1)
 	assert.Equal(t, "File", spec.Media[0].FileRef.Kind)
 	assert.Equal(t, "hero-image", spec.Media[0].FileRef.Name)

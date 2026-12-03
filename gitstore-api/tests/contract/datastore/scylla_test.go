@@ -177,9 +177,29 @@ func TestPaginationScylla(t *testing.T) {
 	RunPaginationSuite(t, newScyllaDatastore(t))
 }
 
+func TestProductVariantSKUScylla(t *testing.T) {
+	RunProductVariantSKUContract(t, newScyllaDatastore(t))
+}
+
+func TestProductVariantMutationSKUScylla(t *testing.T) {
+	RunProductVariantMutationSKUContract(t, newScyllaDatastore(t))
+}
+
+func TestProductVariantParentResolutionScylla(t *testing.T) {
+	RunProductVariantParentResolutionContract(t, newScyllaDatastore(t))
+}
+
+func TestProductVariantStatusScylla(t *testing.T) {
+	RunProductVariantStatusContract(t, newScyllaDatastore(t))
+}
+
 func TestAdmissionReportScylla(t *testing.T) {
 	a, b := newScyllaDatastores(t)
 	RunAdmissionReportContract(t, a, b)
+}
+
+func TestProductVariantPagesScylla(t *testing.T) {
+	RunProductVariantPagesContract(t, newScyllaDatastore(t))
 }
 
 func TestAdmissionDiagnosticsScylla(t *testing.T) {

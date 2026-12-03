@@ -14,6 +14,7 @@ COPY shared/secretmaterial/go.mod /build/shared/secretmaterial/go.mod
 COPY shared/observability/go.mod /build/shared/observability/go.mod
 COPY shared/scylla-cdc-go/go.mod /build/shared/scylla-cdc-go/go.mod
 COPY shared/translation/go.mod /build/shared/translation/go.mod
+COPY shared/lifecycle/go.mod /build/shared/lifecycle/go.mod
 
 # Download dependencies
 RUN --mount=type=cache,target=/go/pkg/mod \
@@ -25,6 +26,7 @@ COPY shared/secretmaterial/ /build/shared/secretmaterial/
 COPY shared/observability/ /build/shared/observability/
 COPY shared/scylla-cdc-go/ /build/shared/scylla-cdc-go/
 COPY shared/translation/ /build/shared/translation/
+COPY shared/lifecycle/ /build/shared/lifecycle/
 COPY shared/schemas /build/shared/schemas
 
 # Build application

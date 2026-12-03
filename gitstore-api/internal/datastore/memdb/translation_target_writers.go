@@ -104,6 +104,15 @@ func insertTranslationMaterialTarget(ctx context.Context, txn *gomemdb.Txn, tabl
 	if after == nil {
 		return datastore.ErrInvalidArgument
 	}
+	if table == "product" {
+		product, ok := resource.(*datastore.Product)
+		if !ok {
+			return datastore.ErrInvalidArgument
+		}
+		if err := guardProductRelationWrite(txn, product, false); err != nil {
+			return err
+		}
+	}
 	*proof = datastore.TranslationTargetSourceIdentity{}
 	kind := ""
 	switch table {
@@ -260,7 +269,8 @@ func insertTranslationMaterialTarget(ctx context.Context, txn *gomemdb.Txn, tabl
 }
 
 type deletedTranslationTargetUID struct {
-	ID string
+	ID, Namespace, NamespaceUID string
+	GuardedVariant              bool
 }
 
 func checkTranslationTargetUID(txn *gomemdb.Txn, kind, uid string) error {
@@ -275,6 +285,11 @@ func checkTranslationTargetUID(txn *gomemdb.Txn, kind, uid string) error {
 }
 
 func deleteTranslationTarget(txn *gomemdb.Txn, kind, table, uid string, resource any) error {
+	if table == "product" {
+		if err := guardProductRelationWrite(txn, resource.(*datastore.Product), true); err != nil {
+			return err
+		}
+	}
 	source, proof := translationMaterialView(resource)
 	if source != nil {
 		if err := advanceTranslationTargetMutationClock(txn, source.Namespace, false); err != nil {

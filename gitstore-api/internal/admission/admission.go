@@ -46,6 +46,8 @@ type AdmissionCondition struct {
 	Status  bool   // true = condition satisfied
 	Reason  string // optional machine-readable reason code
 	Message string // optional human-readable detail
+	// Evidence is an in-process check result, never caller input or webhook JSON.
+	Evidence any `json:"-"`
 }
 
 // AdmissionRequest is the input to the admission chain.
@@ -61,10 +63,13 @@ type AdmissionRequest struct {
 	GitContext *GitAdmissionContext // nil for non-git triggers
 	PushSet    []AdmissionRequest   // sibling resources in the same push; nil outside git-push
 	Now        time.Time            // admission timestamp set once for the entire batch
+	// Checks hands API-owned candidate results to policies; it is never decoded
+	// from authored resources or external webhook responses.
+	Checks map[string]any `json:"-"`
 }
 
 // AdmissionDecision is the sealed result of the chain or any extension point.
-// Only Allowed and Denied satisfy this interface.
+// Only Allowed, Denied and Errored satisfy this interface.
 type AdmissionDecision interface{ admissionDecision() }
 
 // Allowed signals the resource may proceed.
@@ -81,8 +86,24 @@ type Denied struct {
 	Field  string // optional dotted field path, e.g. "spec.productRef.name"
 }
 
+// Errored is an operational failure, not an author rejection. Its cause remains
+// available for retry/backpressure classification by the calling boundary.
+type Errored struct {
+	Cause error
+}
+
+func (e Errored) Error() string {
+	if e.Cause == nil {
+		return "admission operation failed"
+	}
+	return e.Cause.Error()
+}
+
+func (e Errored) Unwrap() error { return e.Cause }
+
 func (Allowed) admissionDecision() {}
 func (Denied) admissionDecision()  {}
+func (Errored) admissionDecision() {}
 
 // DecisionAllow returns an Allowed decision with the given conditions.
 func DecisionAllow(conditions ...AdmissionCondition) AdmissionDecision {
@@ -92,4 +113,8 @@ func DecisionAllow(conditions ...AdmissionCondition) AdmissionDecision {
 // DecisionDeny returns a Denied decision.
 func DecisionDeny(reason, field string) AdmissionDecision {
 	return Denied{Reason: reason, Field: field}
+}
+
+func DecisionError(cause error) AdmissionDecision {
+	return Errored{Cause: cause}
 }

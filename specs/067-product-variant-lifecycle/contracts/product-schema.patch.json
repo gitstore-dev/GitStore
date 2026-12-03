@@ -1,0 +1,101 @@
+[
+  {
+    "op": "add",
+    "path": "/$defs/OptionKey",
+    "value": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/ChoiceValueDefinition",
+    "value": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "title"],
+      "properties": {
+        "key": {"$ref": "#/$defs/OptionKey"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "[^\u0009-\u000d \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"}
+      }
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/InlineChoiceDefinition",
+    "value": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "dataType", "values"],
+      "properties": {
+        "title": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "[^\u0009-\u000d \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"},
+        "dataType": {"const": "Choice"},
+        "values": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {"$ref": "#/$defs/ChoiceValueDefinition"}
+        }
+      }
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/$defs/ProductOptionDefinition",
+    "value": {
+      "type": "object",
+      "description": "A Product-owned option binding with stable key and inline CHOICE definition.",
+      "additionalProperties": false,
+      "required": ["key", "inline"],
+      "properties": {
+        "key": {"$ref": "#/$defs/OptionKey"},
+        "inline": {"$ref": "#/$defs/InlineChoiceDefinition"}
+      }
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/$defs/ProductSpec/properties/options",
+    "value": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {"$ref": "#/$defs/ProductOptionDefinition"},
+      "description": "Product-local keyed CHOICE axes; keys are unique and total offered choices are bounded by semantic validation."
+    }
+  },
+  {
+    "op": "replace",
+    "path": "/examples",
+    "value": [
+      {
+        "apiVersion": "catalog.gitstore.dev/v1beta1",
+        "kind": "Product",
+        "metadata": {"name": "personalized-tee", "namespace": "acme-store"},
+        "spec": {
+          "title": "Personalized T-Shirt",
+          "options": [
+            {
+              "key": "color",
+              "inline": {
+                "title": "Color",
+                "dataType": "Choice",
+                "values": [
+                  {"key": "white", "title": "White"},
+                  {"key": "black", "title": "Black"}
+                ]
+              }
+            },
+            {
+              "key": "size",
+              "inline": {
+                "title": "Size",
+                "dataType": "Choice",
+                "values": [{"key": "m", "title": "Medium"}]
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

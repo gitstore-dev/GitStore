@@ -28,10 +28,29 @@ func runTranslationTargetMaintenance(ctx context.Context, store datastore.Transl
 			return
 		}
 		delay := 100 * time.Millisecond
-		if err != nil && !errors.Is(err, datastore.ErrConflict) {
+		if err != nil && !onlyMaintenanceConflicts(err) {
 			log.Warn("Translation target maintenance turn failed", zap.Error(err))
 			delay = time.Second
 		}
 		timer.Reset(delay)
 	}
+}
+
+func onlyMaintenanceConflicts(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		causes := joined.Unwrap()
+		if len(causes) == 0 {
+			return false
+		}
+		for _, cause := range causes {
+			if !onlyMaintenanceConflicts(cause) {
+				return false
+			}
+		}
+		return true
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		return onlyMaintenanceConflicts(wrapped.Unwrap())
+	}
+	return errors.Is(err, datastore.ErrConflict)
 }

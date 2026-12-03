@@ -86,6 +86,7 @@ const (
 	ActionProductVariantList                 = "productVariant.list"
 	ActionProductVariantManagementList       = "productVariant.management.list"
 	ActionProductVariantManagementRead       = "productVariant.management.read"
+	ActionProductVariantPurge                = "productVariant.purge"
 	ActionProductVariantRead                 = "productVariant.read"
 	ActionProductVariantStatusWrite          = "productVariant.status.write"
 	ActionProductVariantTransfer             = "productVariant.transfer"
@@ -225,6 +226,7 @@ var authorizationActions = [...]ActionDefinition{
 	{"productVariant.list", "productVariant", "namespace", "productVariant", "list", false},
 	{"productVariant.management.list", "productVariant", "namespace", "productVariant/management", "list", false},
 	{"productVariant.management.read", "productVariant", "namespace", "productVariant/management", "read", false},
+	{"productVariant.purge", "productVariant", "namespace", "productVariant", "purge", false},
 	{"productVariant.read", "productVariant", "namespace", "productVariant", "read", false},
 	{"productVariant.status.write", "productVariant", "namespace", "productVariant/status", "write", false},
 	{"productVariant.transfer", "productVariant", "namespace", "productVariant", "transfer", false},

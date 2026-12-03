@@ -583,7 +583,7 @@ func TestTranslationEffectiveCandidateConnectedValidation(t *testing.T) {
 				oldTarget = target
 			}
 			if mode == "invalid-candidate-field" || mode == "unchanged-translation" {
-				target = strings.Replace(target, "name: color", "name: shade", 1)
+				target = strings.Replace(target, "key: color", "key: shade", 1)
 			}
 			sourceBlob := &catalogv1.ResourceBlob{Path: f.entry.path, Content: slices.Clone(f.entry.parsed.RawSource)}
 			targetBlob := &catalogv1.ResourceBlob{Path: "products/laptop.md", Content: []byte(target)}
@@ -645,7 +645,7 @@ func TestTranslationEffectiveCandidateManifestIsAllOrNothing(t *testing.T) {
 			stored := &datastore.Product{
 				APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", Namespace: "acme-store", Name: "laptop",
 				UID: uuid.NewString(), ResourceVersion: "1",
-				Spec: []byte(`{"Title":"Original","Options":[{"Name":"color","Title":"Color"}]}`),
+				Spec: []byte(`{"Title":"Original","options":[{"key":"color","inline":{"title":"Color"}}]}`),
 			}
 
 			store := &translationCandidateStore{product: stored}
@@ -657,13 +657,13 @@ func TestTranslationEffectiveCandidateManifestIsAllOrNothing(t *testing.T) {
 			case "default-namespace":
 				content = []byte(strings.Replace(base, "  namespace: acme-store", "", 1))
 			case "mixed-fields":
-				stored.Spec = []byte(`{"Title":"Original","Options":[]}`)
+				stored.Spec = []byte(`{"Title":"Original","options":[]}`)
 			case "null-field":
-				stored.Spec = []byte(`{"Title":"Original","Options":[{"Name":"color","Title":null}]}`)
+				stored.Spec = []byte(`{"Title":"Original","options":[{"key":"color","inline":{"title":null}}]}`)
 			case "missing-field":
-				stored.Spec = []byte(`{"Title":"Original","Options":[{"Name":"color"}]}`)
+				stored.Spec = []byte(`{"Title":"Original","options":[{"key":"color","inline":{}}]}`)
 			case "identity-case":
-				stored.Spec = []byte(`{"Title":"Original","Options":[{"Name":"Color","Title":"Color"}]}`)
+				stored.Spec = []byte(`{"Title":"Original","options":[{"key":"Color","inline":{"title":"Color"}}]}`)
 			case "denied":
 				stored.Spec = []byte("private malformed target")
 				server.registry = auth.NewProviderRegistry(nil, testutil.NewDenyAllAuthZ(t), nil)
@@ -672,7 +672,7 @@ func TestTranslationEffectiveCandidateManifestIsAllOrNothing(t *testing.T) {
 				operations = map[string]resourceAdmissionOperation{identity.key(): {operation: admission.OperationDelete, identity: identity}}
 			case "candidate-over-stale-content":
 				targetDocument := strings.Replace(productDoc("laptop", "Proposed", ""), "namespace: gitstore", "namespace: acme-store", 1)
-				targetDocument = strings.Replace(targetDocument, "  title: Proposed", "  title: Proposed\n  options:\n    - name: color\n      title: Color\n      values: [red]", 1)
+				targetDocument = strings.Replace(targetDocument, "  title: Proposed", "  title: Proposed\n  options:\n    - key: color\n      inline:\n        title: Color\n        dataType: Choice\n        values: [{key: red, title: Red}]", 1)
 				proposed := mustParsedEntry(t, "laptop.md", targetDocument)
 				stored.Spec = []byte("private malformed target")
 				operations = map[string]resourceAdmissionOperation{proposed.identity.key(): {
@@ -688,7 +688,7 @@ func TestTranslationEffectiveCandidateManifestIsAllOrNothing(t *testing.T) {
 			case "valid", "default-namespace", "candidate-over-stale-content":
 				require.NoError(t, err)
 				require.True(t, result.TargetResolved)
-				require.Equal(t, []string{"spec.title", "spec.options{color}.title", "{body}"}, result.ValidatedPaths)
+				require.Equal(t, []string{"spec.title", "spec.options{color}.inline.title", "{body}"}, result.ValidatedPaths)
 				_, expected, ok := strings.Cut(base, "\r\n---\r\n")
 				require.True(t, ok)
 				require.Equal(t, []byte(expected), body)

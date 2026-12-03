@@ -211,6 +211,8 @@ func DiagnosticRegionToProto(d Diagnostic) *catalogv1.DiagnosticRegion {
 // Unmapped constraints fall back to VALIDATION_FAILED.
 func ReasonForConstraint(field, constraint string) string {
 	switch constraint {
+	case "DuplicateSKU":
+		return "SKU_CONFLICT"
 	case "translation/MalformedSource":
 		return "TRANSLATION_MALFORMED_SOURCE"
 	case "translation/UnknownField":

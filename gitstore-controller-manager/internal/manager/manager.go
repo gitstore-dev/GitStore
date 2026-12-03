@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/cenkalti/backoff/v5"
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/budget"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/cache"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/checkpoint"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/health"
@@ -33,11 +34,17 @@ import (
 
 const (
 	defaultMaxAttempts     = 5
-	defaultInitialInterval = 500 * time.Millisecond
+	defaultInitialInterval = 100 * time.Millisecond
 	defaultMaxInterval     = 30 * time.Second
 	defaultMultiplier      = 2.0
 	defaultStallThreshold  = 5 * time.Minute
 	defaultWorkerCount     = 4
+
+	// MaxWorkerBudget bounds concurrent disk-backed reconciles across all
+	// kinds; MaxDispatchKeys bounds the keys one kind leases at once.
+	// Maintenance turns are bounded process-wide by budget.Turns.
+	MaxWorkerBudget = 16
+	MaxDispatchKeys = 1024
 )
 
 // kindState holds the per-kind runtime state.
@@ -62,13 +69,16 @@ type Manager struct {
 	mu    sync.RWMutex
 	kinds map[string]*kindState
 	log   *zap.Logger
+
+	workers chan struct{}
 }
 
 // New creates an uninitialised Manager. Call Register for each kind, then Start.
 func New() *Manager {
 	return &Manager{
-		kinds: make(map[string]*kindState),
-		log:   zap.NewNop(),
+		kinds:   make(map[string]*kindState),
+		log:     zap.NewNop(),
+		workers: make(chan struct{}, MaxWorkerBudget),
 	}
 }
 
@@ -742,7 +752,13 @@ func (m *Manager) runDiskDispatchLoop(ctx context.Context, ks *kindState) {
 					ks.mu.Lock()
 					_, reserved := ks.leases[work.Key]
 					if !reserved && len(ks.leases) < ks.reg.WorkerCount {
-						ks.leases[work.Key] = work.Token
+						select {
+						case m.workers <- struct{}{}:
+							ks.leases[work.Key] = work.Token
+						default:
+							// The shared budget is exhausted; the work stays durable.
+							reserved = true
+						}
 					} else {
 						reserved = true
 					}
@@ -754,6 +770,7 @@ func (m *Manager) runDiskDispatchLoop(ctx context.Context, ks *kindState) {
 					ks.pool.Submit(func() {
 						defer workers.Done()
 						defer func() {
+							<-m.workers
 							ks.mu.Lock()
 							delete(ks.leases, work.Key)
 							ks.mu.Unlock()
@@ -805,7 +822,13 @@ func (m *Manager) runDiskMaintenance(ctx context.Context, ks *kindState) {
 			}
 		default:
 		}
+		select {
+		case budget.Turns <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
 		progressed, err := m.maintainDiskPage(ctx, ks)
+		<-budget.Turns
 		if err != nil && !errors.Is(err, checkpoint.ErrSnapshotInProgress) {
 			m.storageError(ks, err)
 		}
@@ -898,5 +921,8 @@ func applyDefaults(reg *ReconcilerRegistration) {
 	}
 	if reg.WorkerCount <= 0 {
 		reg.WorkerCount = defaultWorkerCount
+	}
+	if reg.WorkerCount > MaxDispatchKeys {
+		reg.WorkerCount = MaxDispatchKeys
 	}
 }

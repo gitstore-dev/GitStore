@@ -224,6 +224,13 @@ Namespace (ADR-0002)
               └─► ProductVariant (ADR-0005)  [ownerRef on variant]
 ```
 
+## Amendment (2026-11-30): keyed inline options
+
+Product `spec.options` are keyed `{key, inline}` bindings with keyed choice
+objects, so variants and Translations address members by key rather than by
+position. This is the structural slice of #492; reusable definitions, other
+option types and publication policy remain with that issue.
+
 ## Alternatives considered
 
 ### Allow direct datastore writes for `createProduct` mutation

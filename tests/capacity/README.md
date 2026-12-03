@@ -958,7 +958,10 @@ once, so retries cannot disguise failed offered work; response capture is
 bounded and failure evidence omits response bodies.
 
 The managed alpha topology contains two APIs, one singleton Git service, two
-active-active controllers, and three Scylla nodes. The shared Git volume is not
+active-active controllers, and one Scylla node by default (RF=1, one rack; this
+checks GitStore correctness, not Scylla clustering). Set
+`REPOSITORY_CAPACITY_SCYLLA_NODES=3` for the three-node, RF=3, three-rack
+cluster; evidence for production modes always requires three nodes. The shared Git volume is not
 sharded or replicated, so this is not a Git-service HA test. Controllers do
 not acquire an API lease or fencing token; their concurrency contract is
 level-triggered idempotency plus optimistic resource-version checks. The
@@ -974,6 +977,25 @@ interface rather than assembling those variables manually:
 ```bash
 make capacity TARGET=repository PROFILE=lifecycle MODE=alpha
 ```
+
+`REPOSITORY_CAPACITY_VARIANT_SCENARIO=1` adds the ProductVariant workload to the
+same run: it seeds a Product/Variant dataset (including one option-grid family),
+then offers Git pushes of one Product plus up to nine Variants and Admin
+mutations (create with and without a SKU, a deliberate duplicate-SKU conflict
+and deletion) on absolute schedules, followed by a 2x-load window. After the
+load an independent oracle reads every Variant through both APIs and fails on a
+substituted price, a rebound parent or UID, a duplicate or missing SKU, a
+deleted Variant that is still readable or an unresolved parent. The run writes
+`product-variant/receipt.json` (dataset counts, topology, offered/missed/
+backpressured accounting, outcomes). `certifiesQ067` is true only for
+`MODE=production` at or above the Q-067 floor (5,000,000 Products and
+Variants, a 10,000-Variant family, 1,000 observers, 32 authors, 5 pushes/s of
+up to 10 documents, 10 mutations/s, 60 minutes plus five minutes at 2x);
+diagnostic and alpha scales exercise the driver and never certify. The flag is
+valid only for `repository/lifecycle`, and the stack then waits for the
+`ProductVariant` controller kind to be registered. Per-dimension overrides use
+`REPOSITORY_CAPACITY_VARIANT_{PRODUCTS,VARIANTS,FAMILY,AUTHORS,
+PUSHES_PER_SECOND,DOCUMENTS_PER_PUSH,MUTATIONS_PER_SECOND,DOUBLE_LOAD}`.
 
 The command manages stack startup, readiness, token bootstrap, API-B
 replacement, evidence capture, and cleanup. Production mode does not create a

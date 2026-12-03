@@ -42,7 +42,7 @@ func TestTranslationManifestSourceBudgets(t *testing.T) {
 	var patches strings.Builder
 	patches.WriteString("  patches:\n")
 	for i := range translation.MaxPatches {
-		fmt.Fprintf(&patches, "  - fieldPath: spec.options{option-%d}.title\n    translation: Text\n", i)
+		fmt.Fprintf(&patches, "  - fieldPath: spec.options{option-%d}.inline.title\n    translation: Text\n", i)
 	}
 	old := "  patches:\n  - fieldPath: spec.title\n    translation: Tragbarer Computer\n"
 	atPatchLimit := strings.Replace(base, old, patches.String(), 1)
@@ -120,7 +120,7 @@ func TestTranslationManifestTargetWorkBudgets(t *testing.T) {
 func TestTranslationManifestYAMLWorkBoundaries(t *testing.T) {
 	base := translationLimitSource(t)
 	base = strings.Replace(base, "    translation: Tragbarer Computer\n",
-		"    translation: Tragbarer Computer\n  - fieldPath: spec.options{color}.title\n    translation: Farbe\n", 1)
+		"    translation: Tragbarer Computer\n  - fieldPath: spec.options{color}.inline.title\n    translation: Farbe\n", 1)
 	var document yaml.Node
 	require.NoError(t, yaml.Unmarshal([]byte(strings.Split(base, "---\n")[1]), &document))
 	var nodes func(*yaml.Node) int

@@ -4,11 +4,14 @@ package model
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strconv"
 	"time"
 
+	"github.com/99designs/gqlgen/graphql"
+	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/scalar"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/shopspring/decimal"
 )
@@ -375,6 +378,16 @@ type CategoryWatchEvent struct {
 	Category *Category `json:"category,omitempty"`
 }
 
+type ChoiceValueDefinition struct {
+	Key   string `json:"key"`
+	Title string `json:"title"`
+}
+
+type ChoiceValueDefinitionInput struct {
+	Key   string `json:"key"`
+	Title string `json:"title"`
+}
+
 // A cluster-scoped role, including immutable release-owned built-ins.
 type ClusterRole struct {
 	ID         string           `json:"id"`
@@ -609,6 +622,18 @@ type CompleteProductDeletionPayload struct {
 	ID *string `json:"id,omitempty"`
 }
 
+type CompleteProductVariantDeletionInput struct {
+	// Opaque Admin ProductVariant ID identifying the exact incarnation.
+	ID              string `json:"id"`
+	Namespace       string `json:"namespace"`
+	Name            string `json:"name"`
+	ResourceVersion string `json:"resourceVersion"`
+}
+
+type CompleteProductVariantDeletionPayload struct {
+	ID string `json:"id"`
+}
+
 type CompleteRepositoryDeletionInput struct {
 	// Relay Node ID of the exact repository incarnation being finalized.
 	ID              string `json:"id"`
@@ -729,6 +754,19 @@ type CreateProductInput struct {
 
 type CreateProductPayload struct {
 	Product *Product `json:"product,omitempty"`
+}
+
+type CreateProductVariantInput struct {
+	APIVersion string                   `json:"apiVersion"`
+	Kind       string                   `json:"kind"`
+	Metadata   *ObjectMetaInput         `json:"metadata"`
+	Spec       *ProductVariantSpecInput `json:"spec"`
+	// Null or empty creates an empty Markdown body.
+	Body graphql.Omittable[*string] `json:"body,omitempty"`
+}
+
+type CreateProductVariantPayload struct {
+	ProductVariant *ProductVariant `json:"productVariant,omitempty"`
 }
 
 type CreateRepositoryInput struct {
@@ -927,6 +965,16 @@ type DeleteProductPayload struct {
 	Outcome ResourceDeletionOutcome `json:"outcome"`
 }
 
+type DeleteProductVariantInput struct {
+	// Opaque Admin ProductVariant ID; never a raw UID or source selector.
+	ID string `json:"id"`
+}
+
+type DeleteProductVariantPayload struct {
+	ProductVariant *ProductVariant         `json:"productVariant,omitempty"`
+	Outcome        ResourceDeletionOutcome `json:"outcome"`
+}
+
 type DeleteRepositoryInput struct {
 	ID string `json:"id"`
 }
@@ -985,6 +1033,11 @@ type EligibilityDefinition struct {
 	Operator EligibilityOperator `json:"operator"`
 	// Individual constraint rules.
 	Constraints []*PriceRuleConstraint `json:"constraints"`
+}
+
+type EligibilityDefinitionInput struct {
+	Operator    EligibilityOperator         `json:"operator"`
+	Constraints []*PriceRuleConstraintInput `json:"constraints,omitempty"`
 }
 
 type File struct {
@@ -1088,6 +1141,18 @@ type HookToggle struct {
 	Enabled bool `json:"enabled"`
 }
 
+type InlineChoiceDefinition struct {
+	Title    string                   `json:"title"`
+	DataType ProductOptionDataType    `json:"dataType"`
+	Values   []*ChoiceValueDefinition `json:"values"`
+}
+
+type InlineChoiceDefinitionInput struct {
+	Title    string                        `json:"title"`
+	DataType ProductOptionDataType         `json:"dataType"`
+	Values   []*ChoiceValueDefinitionInput `json:"values"`
+}
+
 // Inventory management configuration for a ProductVariant.
 type InventoryDefinition struct {
 	// Whether inventory levels are tracked. When false, the variant is always
@@ -1099,6 +1164,12 @@ type InventoryDefinition struct {
 	// References to stock location resources. Stored as-is when managed is false;
 	// actively evaluated when managed is true.
 	StockLocationRefs []*CatalogObjectReference `json:"stockLocationRefs"`
+}
+
+type InventoryDefinitionInput struct {
+	Managed           bool                           `json:"managed"`
+	Policy            *InventoryPolicy               `json:"policy,omitempty"`
+	StockLocationRefs []*CatalogObjectReferenceInput `json:"stockLocationRefs,omitempty"`
 }
 
 // issueServiceAccountToken mutation input.
@@ -1343,22 +1414,33 @@ type PriceRangeDefinition struct {
 	Max          decimal.Decimal `json:"max"`
 }
 
-// A single eligibility constraint expressed as a CEL expression.
-// Syntax is validated at admission; runtime evaluation is performed by the pricing engine.
+// A single Boolean CEL constraint checked against the supported static profile
+// at admission. This does not evaluate pricing applicability.
 type PriceRuleConstraint struct {
 	// Optional human-readable name for documentation purposes.
 	Name *string `json:"name,omitempty"`
-	// CEL expression evaluated against runtime cart context.
-	// Must be syntactically valid CEL; validated at admission.
+	// Boolean CEL expression checked statically at admission.
+	// Only the supported region.code path is available; cart/customer context is not.
 	Expression string `json:"expression"`
+}
+
+type PriceRuleConstraintInput struct {
+	Name       *string `json:"name,omitempty"`
+	Expression string  `json:"expression"`
 }
 
 // A named collection of price templates for a variant.
 type PriceSet struct {
 	// Identifier for this price set, unique within the variant spec.
 	Name string `json:"name"`
-	// Ordered list of price templates. Evaluation order is determined by priority.
+	// Authored list of price templates. Priority is retained as data; runtime pricing
+	// evaluation is not provided.
 	Prices []*PriceTemplate `json:"prices"`
+}
+
+type PriceSetInput struct {
+	Name   string                `json:"name"`
+	Prices []*PriceTemplateInput `json:"prices,omitempty"`
 }
 
 // A single price rule within a PriceSet. Carries amount, currency, validity
@@ -1385,10 +1467,27 @@ type PriceTemplate struct {
 	Eligibility *EligibilityDefinition `json:"eligibility,omitempty"`
 }
 
+type PriceTemplateInput struct {
+	Name           string                   `json:"name"`
+	ValidFromTime  *time.Time               `json:"validFromTime,omitempty"`
+	ValidUntilTime *time.Time               `json:"validUntilTime,omitempty"`
+	Quantity       *QuantityDefinitionInput `json:"quantity,omitempty"`
+	CurrencyCode   string                   `json:"currencyCode"`
+	// Exact authored decimal text, never a floating-point value.
+	Amount      scalar.AuthoredAmount       `json:"amount"`
+	Strategy    *StrategyDefinitionInput    `json:"strategy"`
+	Priority    *int32                      `json:"priority,omitempty"`
+	Eligibility *EligibilityDefinitionInput `json:"eligibility,omitempty"`
+}
+
 // Top-level pricing configuration for a ProductVariant.
 type PricingDefinition struct {
 	// Named price set containing one or more price templates.
 	PriceSet *PriceSet `json:"priceSet,omitempty"`
+}
+
+type PricingDefinitionInput struct {
+	PriceSet *PriceSetInput `json:"priceSet,omitempty"`
 }
 
 // Kubernetes-style product resource. All fields are read from the datastore,
@@ -1446,15 +1545,13 @@ type ProductNamespacePath struct {
 }
 
 type ProductOptionDefinition struct {
-	Name   string   `json:"name"`
-	Title  *string  `json:"title,omitempty"`
-	Values []string `json:"values"`
+	Key    string                  `json:"key"`
+	Inline *InlineChoiceDefinition `json:"inline"`
 }
 
 type ProductOptionDefinitionInput struct {
-	Name   string   `json:"name"`
-	Title  *string  `json:"title,omitempty"`
-	Values []string `json:"values"`
+	Key    string                       `json:"key"`
+	Inline *InlineChoiceDefinitionInput `json:"inline"`
 }
 
 type ProductSpec struct {
@@ -1500,7 +1597,11 @@ type ProductVariant struct {
 	// System-computed status written at admission and updated by the controller.
 	Status *ProductVariantStatus `json:"status,omitempty"`
 	// Variant-specific descriptive copy authored in the Markdown body.
-	Body *string `json:"body,omitempty"`
+	Body            *string                        `json:"body,omitempty"`
+	Historical      bool                           `json:"-"`
+	ParentPageProof *ProductVariantParentPageProof `json:"-"`
+	RawSpec         json.RawMessage                `json:"-"`
+	RawStatus       json.RawMessage                `json:"-"`
 }
 
 func (ProductVariant) IsNode() {}
@@ -1538,8 +1639,9 @@ type ProductVariantNamespacePath struct {
 type ProductVariantSpec struct {
 	// Human-readable display title for this variant.
 	Title string `json:"title"`
-	// Stock-keeping unit: globally unique identifier for the variant within the namespace.
-	Sku string `json:"sku"`
+	// Optional exact namespace-scoped stock-keeping unit. Unassigned values expose
+	// null; a non-empty assignment is unique and immutable.
+	Sku *string `json:"sku,omitempty"`
 	// Reference to the parent Product this variant belongs to.
 	ProductRef *CatalogObjectReference `json:"productRef"`
 	// Inventory management settings.
@@ -1551,6 +1653,17 @@ type ProductVariantSpec struct {
 	SelectedOptions []*SelectedOptionDefinition `json:"selectedOptions"`
 	// Media slots referencing File resources.
 	Media []*MediaDefinition `json:"media"`
+}
+
+type ProductVariantSpecInput struct {
+	Title string `json:"title"`
+	// Omission preserves an assigned SKU on update; null requests removal.
+	Sku             graphql.Omittable[*string]       `json:"sku,omitempty"`
+	ProductRef      *CatalogObjectReferenceInput     `json:"productRef"`
+	Inventory       *InventoryDefinitionInput        `json:"inventory,omitempty"`
+	Pricing         *PricingDefinitionInput          `json:"pricing,omitempty"`
+	SelectedOptions []*SelectedOptionDefinitionInput `json:"selectedOptions,omitempty"`
+	Media           []*MediaDefinitionInput          `json:"media,omitempty"`
 }
 
 // System-computed status for a ProductVariant resource.
@@ -1612,6 +1725,11 @@ type QuantityDefinition struct {
 	// Minimum order quantity (inclusive).
 	Min int32 `json:"min"`
 	// Maximum order quantity (inclusive). Null means unbounded.
+	Max *int32 `json:"max,omitempty"`
+}
+
+type QuantityDefinitionInput struct {
+	Min int32  `json:"min"`
 	Max *int32 `json:"max,omitempty"`
 }
 
@@ -1988,7 +2106,7 @@ type ResolvedProductStatusInput struct {
 type ResolvedProductVariantDefinition struct {
 	// Resolved parent product identity.
 	Product *ResolvedProductRef `json:"product,omitempty"`
-	// Stable fingerprint of the selectedOptions combination (sorted name:value pairs).
+	// Stable fingerprint of the canonical option-key and value-key pairs.
 	SelectedOptionsHash *string `json:"selectedOptionsHash,omitempty"`
 	// Resolved pricing summary.
 	PriceSet *ResolvedPriceSetDefinition `json:"priceSet,omitempty"`
@@ -1996,6 +2114,10 @@ type ResolvedProductVariantDefinition struct {
 	Inventory *ResolvedInventoryDefinition `json:"inventory,omitempty"`
 	// Resolved media files.
 	Media []*ResolvedFileDefinition `json:"media"`
+}
+
+type ResolvedProductVariantStatusInput struct {
+	Product *ResolvedVariantProductInput `json:"product,omitempty"`
 }
 
 // System-computed Repository values that authors cannot set directly.
@@ -2016,6 +2138,13 @@ type ResolvedTranslationInput struct {
 	SourceDigest        string                          `json:"sourceDigest"`
 	Target              *TranslationTargetEvidenceInput `json:"target,omitempty"`
 	ValidatedFieldPaths []string                        `json:"validatedFieldPaths"`
+}
+
+type ResolvedVariantProductInput struct {
+	Name string `json:"name"`
+	// Opaque Admin Product ID, not a raw internal UID.
+	UID             string `json:"uid"`
+	ResourceVersion string `json:"resourceVersion"`
 }
 
 // The resource's current authorization owner subject. This is distinct from
@@ -2160,10 +2289,15 @@ type SecretRef struct {
 
 // A resolved name/value pair representing one product option selection.
 type SelectedOptionDefinition struct {
-	// Option name, must match a name declared on the parent Product's options list.
-	Name string `json:"name"`
-	// Selected value for the named option.
-	Value string `json:"value"`
+	// Exact stable key of an option declared on the parent Product.
+	OptionKey string `json:"optionKey"`
+	// Exact stable key of an offered choice under that option.
+	ValueKey string `json:"valueKey"`
+}
+
+type SelectedOptionDefinitionInput struct {
+	OptionKey string `json:"optionKey"`
+	ValueKey  string `json:"valueKey"`
 }
 
 // A cluster-scoped GitStore-issued non-human identity. Its global metadata.name
@@ -2279,6 +2413,10 @@ func (Staff) IsNode() {}
 // Pricing strategy applied when this price template is selected.
 type StrategyDefinition struct {
 	// Strategy identifier (e.g. fixed, percentage_discount, cost_plus).
+	Type string `json:"type"`
+}
+
+type StrategyDefinitionInput struct {
 	Type string `json:"type"`
 }
 
@@ -2683,6 +2821,38 @@ type UpdateProductStatusPayload struct {
 	Product *Product `json:"product,omitempty"`
 }
 
+type UpdateProductVariantInput struct {
+	APIVersion string                   `json:"apiVersion"`
+	Kind       string                   `json:"kind"`
+	Metadata   *ObjectMetaInput         `json:"metadata"`
+	Spec       *ProductVariantSpecInput `json:"spec"`
+	// Omission preserves exact Markdown bytes; null or empty clears the body.
+	Body graphql.Omittable[*string] `json:"body,omitempty"`
+}
+
+type UpdateProductVariantPayload struct {
+	ProductVariant *ProductVariant `json:"productVariant,omitempty"`
+}
+
+type UpdateProductVariantStatusInput struct {
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	// Opaque Admin ProductVariant ID identifying the exact incarnation.
+	ID                  string  `json:"id"`
+	ResourceVersion     string  `json:"resourceVersion"`
+	ObservedGeneration  *int32  `json:"observedGeneration,omitempty"`
+	LastAppliedRevision *string `json:"lastAppliedRevision,omitempty"`
+	// Only ProductResolved, OptionsAccepted and Ready are caller-owned.
+	Conditions []*ConditionInput `json:"conditions,omitempty"`
+	// Omitted or null preserves resolution. Within a supplied object, a null product
+	// clears lifecycle-owned resolution without removing unrelated summaries.
+	Resolved *ResolvedProductVariantStatusInput `json:"resolved,omitempty"`
+}
+
+type UpdateProductVariantStatusPayload struct {
+	ProductVariant *ProductVariant `json:"productVariant,omitempty"`
+}
+
 type UpdateRepositoryInput struct {
 	APIVersion string               `json:"apiVersion"`
 	Kind       string               `json:"kind"`
@@ -2804,7 +2974,8 @@ type WatchEvent struct {
 	// Full resource payload for ADDED/MODIFIED. Null for DELETED/BOOKMARK.
 	// JSON-boxed because the generic watchResources path has no
 	// compile-time-known shape for CRD kinds.
-	Object map[string]any `json:"object,omitempty"`
+	Object         map[string]any   `json:"object,omitempty"`
+	RawVariantSpec *json.RawMessage `json:"-"`
 }
 
 type ActorLifecycleState string
@@ -3552,6 +3723,59 @@ func (e *ProductLifecycleState) UnmarshalJSON(b []byte) error {
 }
 
 func (e ProductLifecycleState) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type ProductOptionDataType string
+
+const (
+	ProductOptionDataTypeChoice ProductOptionDataType = "CHOICE"
+)
+
+var AllProductOptionDataType = []ProductOptionDataType{
+	ProductOptionDataTypeChoice,
+}
+
+func (e ProductOptionDataType) IsValid() bool {
+	switch e {
+	case ProductOptionDataTypeChoice:
+		return true
+	}
+	return false
+}
+
+func (e ProductOptionDataType) String() string {
+	return string(e)
+}
+
+func (e *ProductOptionDataType) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = ProductOptionDataType(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid ProductOptionDataType", str)
+	}
+	return nil
+}
+
+func (e ProductOptionDataType) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *ProductOptionDataType) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e ProductOptionDataType) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer
 	e.MarshalGQL(&buf)
 	return buf.Bytes(), nil

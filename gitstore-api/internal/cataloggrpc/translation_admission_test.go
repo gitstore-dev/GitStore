@@ -199,7 +199,7 @@ func TestTranslationAcceptedCallbackRejectsWholeInvalidDocument(t *testing.T) {
 	other := strings.Replace(string(f.entry.parsed.RawSource), f.entry.identity.Name, "another-translation", 1)
 	f.git.trees[invalidCommit] = map[string][]byte{
 		otherPath:    []byte(other),
-		f.entry.path: []byte(strings.Replace(string(f.entry.parsed.RawSource), "spec.options{color}.title", "spec.price", 1)),
+		f.entry.path: []byte(strings.Replace(string(f.entry.parsed.RawSource), "spec.options{color}.inline.title", "spec.price", 1)),
 	}
 	f.git.tip = invalidCommit
 	require.Equal(t, codes.Unavailable, status.Code(f.callback(t, firstCommit, invalidCommit, otherPath, f.entry.path)))
@@ -534,7 +534,7 @@ func TestTranslationSourceProjectionRejectsPartialOrMismatchedSource(t *testing.
 			f := newTranslationProjectionFixture(t)
 			switch mode {
 			case "invalid-patch":
-				f.entry.parsed.RawSource = []byte(strings.Replace(string(f.entry.parsed.RawSource), "spec.options{color}.title", "spec.price", 1))
+				f.entry.parsed.RawSource = []byte(strings.Replace(string(f.entry.parsed.RawSource), "spec.options{color}.inline.title", "spec.price", 1))
 			case "mismatched-body":
 				f.entry.body = []byte("not the accepted body")
 			case "mismatched-identity":
@@ -747,8 +747,8 @@ func TestTranslationManifestSuppliedSnapshotValidation(t *testing.T) {
 				APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", Namespace: "acme-store", Name: "laptop",
 				UID: "00000000-0000-4000-8000-000000000001", ResourceVersion: "1",
 				Spec: map[string]any{"title": "Original", "options": []any{
-					map[string]any{"name": "color", "title": "Color", "values": []any{"silver", "black"}},
-					map[string]any{"name": "size", "title": "Size", "values": []any{"m", "l"}},
+					map[string]any{"key": "color", "inline": map[string]any{"title": "Color", "values": []any{map[string]any{"key": "silver", "title": "Silver"}, map[string]any{"key": "black", "title": "Black"}}}},
+					map[string]any{"key": "size", "inline": map[string]any{"title": "Size", "values": []any{map[string]any{"key": "m", "title": "Medium"}, map[string]any{"key": "l", "title": "Large"}}}},
 				}},
 			}
 			switch name {
@@ -757,20 +757,20 @@ func TestTranslationManifestSuppliedSnapshotValidation(t *testing.T) {
 			case "missing-target":
 				target = nil
 			case "missing-selector":
-				content = []byte(strings.Replace(base, "spec.options{color}.title", "spec.options{absent}.title", 1))
+				content = []byte(strings.Replace(base, "spec.options{color}.inline.title", "spec.options{absent}.inline.title", 1))
 			case "ambiguous-selector":
 				options := target.Spec["options"].([]any)
-				options[1].(map[string]any)["name"] = "color"
+				options[1].(map[string]any)["key"] = "color"
 			case "overlap":
-				content = []byte(strings.Replace(base, "spec.options{color}.title", "spec.title", 1))
+				content = []byte(strings.Replace(base, "spec.options{color}.inline.title", "spec.title", 1))
 			case "mixed-valid-invalid":
-				target.Spec["options"].([]any)[0].(map[string]any)["title"] = nil
+				target.Spec["options"].([]any)[0].(map[string]any)["inline"].(map[string]any)["title"] = nil
 			case "title-limit":
 				content = []byte(strings.Replace(base, "translation: Tragbarer Computer", "translation: "+strings.Repeat("x", 201), 1))
 			case "deferred-inline":
-				content = []byte(strings.Replace(base, "spec.options{color}.title", "spec.options{size}.inline.values{m}.title", 1))
+				content = []byte(strings.Replace(base, "spec.options{color}.inline.title", "spec.options{size}.definitionRef.values{m}.title", 1))
 			case "reference-boundary":
-				content = []byte(strings.Replace(base, "spec.options{color}.title", "spec.options{size}.definitionRef.values{m}.title", 1))
+				content = []byte(strings.Replace(base, "spec.options{color}.inline.title", "spec.options{size}.definitionRef.values{m}.title", 1))
 			}
 			beforeSource := slices.Clone(content)
 			beforeTarget, err := json.Marshal(target)
@@ -780,7 +780,7 @@ func TestTranslationManifestSuppliedSnapshotValidation(t *testing.T) {
 			case "valid", "reordered":
 				require.NoError(t, err)
 				require.True(t, result.TargetResolved)
-				require.Equal(t, []string{"spec.title", "spec.options{color}.title", "{body}"}, result.ValidatedPaths)
+				require.Equal(t, []string{"spec.title", "spec.options{color}.inline.title", "{body}"}, result.ValidatedPaths)
 				require.Equal(t, "de-DE", parsed.Translation.Spec.Locale)
 				_, expected, ok := strings.Cut(base, "\r\n---\r\n")
 				require.True(t, ok)

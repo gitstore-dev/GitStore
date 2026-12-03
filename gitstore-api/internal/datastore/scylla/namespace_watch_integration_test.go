@@ -1019,7 +1019,7 @@ func TestFileCDCReaderReplaysCommittedWritesAcrossMaterializerReplacement(t *tes
 func TestTranslationAdditionalTargetCDCUsesSharedJournal(t *testing.T) {
 	for _, kind := range []string{"ProductVariant", "Collection"} {
 		t.Run(kind, func(t *testing.T) {
-			store, peer := newTestStores(t)
+			store, peer, session := newIsolatedTestStores(t)
 			journal := store.(datastore.ResourceWatchCapable).ResourceWatchJournal()
 			peerJournal := peer.(datastore.ResourceWatchCapable).ResourceWatchJournal()
 			lease, acquired, err := journal.AcquireLease(t.Context(), "translation-target-"+kind, time.Now().UTC(), 5*time.Minute)
@@ -1027,6 +1027,7 @@ func TestTranslationAdditionalTargetCDCUsesSharedJournal(t *testing.T) {
 			require.True(t, acquired)
 			ctx, cancel := context.WithCancel(t.Context())
 			ready, done := make(chan struct{}, 1), make(chan error, 1)
+			readerStarted := time.Now().UTC().Truncate(time.Millisecond)
 			go func() {
 				done <- store.(catalogCDCTestRunner).RunCatalogCDC(ctx, kind,
 					watchjournal.NewMaterializer(journal, watchjournal.MaterializerConfig{EventTTL: time.Hour}),
@@ -1061,6 +1062,42 @@ func TestTranslationAdditionalTargetCDCUsesSharedJournal(t *testing.T) {
 			}
 			bounds, err := peerJournal.Bounds(t.Context())
 			require.NoError(t, err)
+			assertReadThrough := func(at time.Time) {
+				t.Helper()
+				if kind != "ProductVariant" {
+					return
+				}
+				require.Eventually(t, func() bool {
+					progress, err := peerJournal.LoadProgress(t.Context(), watchjournal.SourceReadFrontierKey(kind))
+					if errors.Is(err, datastore.ErrNotFound) {
+						return false
+					}
+					require.NoError(t, err)
+					require.Equal(t, bounds.Epoch, string(progress.Position))
+					if progress.UpdatedAt.Before(at) {
+						return false
+					}
+					bound, err := peerJournal.LoadProgress(t.Context(), kind+":__variant_table_read_frontier__")
+					if errors.Is(err, datastore.ErrNotFound) {
+						return false
+					}
+					require.NoError(t, err)
+					var evidence map[string]any
+					require.NoError(t, json.Unmarshal(bound.Position, &evidence))
+					require.Equal(t, float64(1), evidence["Version"])
+					require.Equal(t, bounds.Epoch, evidence["Epoch"])
+					require.Equal(t, "product_variants_by_namespace", evidence["Table"])
+					var id, version gocql.UUID
+					require.NoError(t, session.Query(`SELECT id FROM system_schema.tables
+						WHERE keyspace_name=? AND table_name=?`, evidence["Keyspace"], evidence["Table"]).Scan(&id))
+					require.NoError(t, session.Query(`SELECT version FROM system_schema.scylla_tables
+						WHERE keyspace_name=? AND table_name=?`, evidence["Keyspace"], evidence["Table"]).Scan(&version))
+					require.Equal(t, id.String(), evidence["ID"])
+					require.Equal(t, version.String(), evidence["SchemaVersion"])
+					return !bound.UpdatedAt.Before(at)
+				}, 15*time.Second, 100*time.Millisecond, "Variant all-stream read progress must persist through %s", at)
+			}
+			assertReadThrough(readerStarted)
 			cursor := datastore.ResourceWatchCursor{Epoch: bounds.Epoch, Sequence: bounds.HighWater}
 			uid, namespace, name := newID(), "target-"+newID()[:8], "target"
 			now := time.Now().UTC().Truncate(time.Millisecond)
@@ -1098,6 +1135,7 @@ func TestTranslationAdditionalTargetCDCUsesSharedJournal(t *testing.T) {
 				remove = func() error { return store.DeleteCollectionWithResourceVersion(t.Context(), uid, "2") }
 			}
 			for i, write := range []func() error{create, update, remove} {
+				writeStarted := time.Now().UTC().Truncate(time.Millisecond)
 				require.NoError(t, write())
 				want := []datastore.ResourceWatchEventType{datastore.ResourceWatchAdded, datastore.ResourceWatchModified, datastore.ResourceWatchDeleted}[i]
 				require.Eventually(t, func() bool {
@@ -1127,6 +1165,23 @@ func TestTranslationAdditionalTargetCDCUsesSharedJournal(t *testing.T) {
 					}
 					return false
 				}, 75*time.Second, 100*time.Millisecond, "%s %s was not persisted", kind, want)
+				assertReadThrough(writeStarted)
+			}
+			if kind == "ProductVariant" {
+				key := kind + ":__variant_table_read_frontier__"
+				before, err := peerJournal.LoadProgress(t.Context(), key)
+				require.NoError(t, err)
+				require.NoError(t, session.Query(`ALTER TABLE product_variants_by_namespace ADD retained_frontier_probe text`).Exec())
+				select {
+				case err := <-done:
+					require.ErrorIs(t, err, datastore.ErrNamespaceWatchDiscontinuity, "captured CDC evidence cannot adopt a changed schema")
+					done <- context.Canceled
+				case <-time.After(15 * time.Second):
+					t.Fatal("Variant reader continued under changed source schema")
+				}
+				after, err := peerJournal.LoadProgress(t.Context(), key)
+				require.NoError(t, err)
+				require.Equal(t, before.Position, after.Position, "old-schema progress must never be relabeled as current")
 			}
 		})
 	}

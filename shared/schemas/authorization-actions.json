@@ -312,6 +312,13 @@
       "verb": "transfer"
     },
     {
+      "action": "productVariant.purge",
+      "kind": "productVariant",
+      "scope": "namespace",
+      "resource": "productVariant",
+      "verb": "purge"
+    },
+    {
       "action": "collection.create",
       "kind": "collection",
       "scope": "namespace",

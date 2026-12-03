@@ -724,6 +724,7 @@ func (m *memdbDatastore) deleteProduct(uid, expectedResourceVersion string, chec
 		txn.Abort()
 		return datastore.ErrConflict
 	}
+	product := raw.(*datastore.Product)
 	if err := deleteOwnerReferenceProjections(txn, "Product", uid); err != nil {
 		txn.Abort()
 		return err
@@ -731,6 +732,17 @@ func (m *memdbDatastore) deleteProduct(uid, expectedResourceVersion string, chec
 	if err := deleteTranslationTarget(txn, "Product", "product", uid, raw); err != nil {
 		txn.Abort()
 		return fmt.Errorf("memdb: delete product: %w", err)
+	}
+	blocked, err := hasBlockingOwnerDependents(txn, datastore.OwnerReferenceScope{
+		Namespace: product.Namespace, RepositoryID: product.RepositoryID,
+	}, product.UID)
+	if err != nil {
+		txn.Abort()
+		return err
+	}
+	if blocked {
+		txn.Abort()
+		return datastore.ErrConflict
 	}
 	txn.Commit()
 	// Removal is intentionally idempotent; a retry after a partially completed
@@ -772,6 +784,10 @@ func (m *memdbDatastore) CreateProductVariant(ctx context.Context, v *datastore.
 			return fmt.Errorf("%w: product_variant sku %s in namespace %s", datastore.ErrAlreadyExists, v.SKU, v.Namespace)
 		}
 	}
+	if err := guardLegacyVariantRelationWrite(txn, stored); err != nil {
+		txn.Abort()
+		return err
+	}
 	if err := insertTranslationMaterialTarget(ctx, txn, "product_variant", stored); err != nil {
 		txn.Abort()
 		return fmt.Errorf("memdb: insert product_variant: %w", err)
@@ -806,6 +822,9 @@ func (m *memdbDatastore) GetProductVariantByName(_ context.Context, namespace, n
 }
 
 func (m *memdbDatastore) GetProductVariantBySKU(_ context.Context, namespace, sku string) (*datastore.ProductVariant, error) {
+	if sku == "" {
+		return nil, datastore.ErrInvalidArgument
+	}
 	txn := m.db.Txn(false)
 	defer txn.Abort()
 	raw, err := txn.First("product_variant", "sku_namespace", namespace, sku)
@@ -815,32 +834,12 @@ func (m *memdbDatastore) GetProductVariantBySKU(_ context.Context, namespace, sk
 	return cloneProductVariant(raw.(*datastore.ProductVariant)), nil
 }
 
-func (m *memdbDatastore) ListProductVariants(_ context.Context, namespace string, page datastore.PageParams) (*datastore.PageResult[datastore.ProductVariant], error) {
-	page, pageErr := page.BoundedProductPage()
-	if pageErr != nil {
-		return nil, pageErr
-	}
-	txn := m.db.Txn(false)
-	defer txn.Abort()
-
-	var it gomemdb.ResultIterator
-	var err error
-	if namespace != "" {
-		it, err = txn.Get("product_variant", "namespace", namespace)
-	} else {
-		it, err = txn.Get("product_variant", "id")
-	}
+func (m *memdbDatastore) ListProductVariants(ctx context.Context, namespace string, page datastore.PageParams) (*datastore.PageResult[datastore.ProductVariant], error) {
+	result, err := m.variantPage(ctx, namespace, "", "namespace", page, true)
 	if err != nil {
-		return nil, fmt.Errorf("memdb: list product_variants: %w", err)
+		return nil, err
 	}
-
-	var all []*datastore.ProductVariant
-	for obj := it.Next(); obj != nil; obj = it.Next() {
-		all = append(all, cloneProductVariant(obj.(*datastore.ProductVariant)))
-	}
-	return paginateSlice(all, page, func(v *datastore.ProductVariant) (time.Time, string) {
-		return v.CreationTimestamp, v.UID
-	}), nil
+	return &result.PageResult, nil
 }
 
 func (m *memdbDatastore) ListProductVariantsByProductRef(_ context.Context, namespace, productRefName string) ([]*datastore.ProductVariant, error) {
@@ -872,6 +871,22 @@ func (m *memdbDatastore) UpdateProductVariant(ctx context.Context, v *datastore.
 	if raw == nil {
 		txn.Abort()
 		return fmt.Errorf("%w: product_variant uid %s", datastore.ErrNotFound, v.UID)
+	}
+	existing := raw.(*datastore.ProductVariant)
+	if existing.DeletionTimestamp != nil || existing.Namespace != v.Namespace || existing.Name != v.Name ||
+		(existing.SKU != "" && existing.SKU != v.SKU) {
+		txn.Abort()
+		return datastore.ErrConflict
+	}
+	if raw.(*datastore.ProductVariant).WriteFence != "" || len(raw.(*datastore.ProductVariant).MutationIntent) != 0 {
+		txn.Abort()
+		return datastore.ErrConflict
+	}
+	for _, variant := range []*datastore.ProductVariant{raw.(*datastore.ProductVariant), v} {
+		if err := guardLegacyVariantRelationWrite(txn, variant); err != nil {
+			txn.Abort()
+			return err
+		}
 	}
 	if err := datastore.ValidateCatalogUpdateVersion(raw.(*datastore.ProductVariant).ResourceVersion, expectedResourceVersion, v.ResourceVersion); err != nil {
 		txn.Abort()
@@ -916,6 +931,14 @@ func (m *memdbDatastore) deleteProductVariant(uid, expectedResourceVersion strin
 	if raw == nil {
 		txn.Abort()
 		return fmt.Errorf("%w: product_variant uid %s", datastore.ErrNotFound, uid)
+	}
+	if raw.(*datastore.ProductVariant).WriteFence != "" || len(raw.(*datastore.ProductVariant).MutationIntent) != 0 {
+		txn.Abort()
+		return datastore.ErrConflict
+	}
+	if err := guardLegacyVariantRelationWrite(txn, raw.(*datastore.ProductVariant)); err != nil {
+		txn.Abort()
+		return err
 	}
 	if checkResourceVersion && raw.(*datastore.ProductVariant).ResourceVersion != expectedResourceVersion {
 		txn.Abort()
@@ -1837,6 +1860,10 @@ func (m *memdbDatastore) CompleteRepositoryDeletion(_ context.Context, uid, expe
 }
 
 func catalogParentsActive(txn *gomemdb.Txn, namespace, repositoryID string) error {
+	return catalogParentsState(txn, namespace, repositoryID, false)
+}
+
+func catalogParentsState(txn *gomemdb.Txn, namespace, repositoryID string, allowTerminatingRepository bool) error {
 	raw, err := txn.First("namespaces", "name", namespace)
 	if err != nil {
 		return err
@@ -1868,7 +1895,8 @@ func catalogParentsActive(txn *gomemdb.Txn, namespace, repositoryID string) erro
 		return datastore.ErrNotFound
 	}
 	repository := raw.(*datastore.Repository)
-	if repository.Namespace != namespace || repository.DeletionTimestamp != nil || datastore.HasDeletionIntent(repository.Status) {
+	if repository.Namespace != namespace ||
+		!allowTerminatingRepository && (repository.DeletionTimestamp != nil || datastore.HasDeletionIntent(repository.Status)) {
 		return datastore.ErrConflict
 	}
 	return nil
@@ -2038,6 +2066,7 @@ func cloneProductVariant(variant *datastore.ProductVariant) *datastore.ProductVa
 	}
 	clone := *variant
 	clone.TranslationTargetSource = datastore.TranslationTargetSourceIdentity{}
+	clone.WriteFence, clone.MutationIntent = "", nil
 	clone.Labels = cloneStringMap(variant.Labels)
 	clone.Annotations = cloneStringMap(variant.Annotations)
 	clone.OwnerReferences = append([]byte(nil), variant.OwnerReferences...)

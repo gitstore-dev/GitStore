@@ -112,6 +112,40 @@ func TestProductDeletionMetricsRecordIdempotentLifecycleOutcome(t *testing.T) {
 	assert.Equal(t, before+1, observabilitytest.Value(t, sdkTestMetrics, "gitstore_product_deletion_outcomes_total", map[string]string{"outcome": "ALREADY_TERMINATING"}))
 }
 
+func TestDeleteProductStartsTerminationWithGuardedVariantBlocker(t *testing.T) {
+	root, source, parent, _, _ := variantParentStatusFixture(t)
+	writer := &repositoryLifecycleWriter{}
+	admitter := &productLifecycleAdmitter{store: root.store}
+	service, err := NewService(ServiceDeps{Store: root.store, GitWriter: writer, Logger: zap.NewNop(), CommittedManifestAdmitter: admitter})
+	require.NoError(t, err)
+
+	terminating, started, err := service.DeleteProductManifest(t.Context(), parent.UID, "controller:product")
+	require.NoError(t, err)
+	require.True(t, started)
+	require.NotNil(t, terminating.DeletionTimestamp)
+	require.Len(t, admitter.calls, 1)
+	current, err := root.store.GetProductVariant(t.Context(), source.UID)
+	require.NoError(t, err)
+	require.Equal(t, source, current, "visible parent termination must retain child ownership")
+	namespace, err := root.store.GetNamespaceByName(t.Context(), source.Namespace)
+	require.NoError(t, err)
+	head, err := root.store.(datastore.ProductVariantRelationStore).GetProductVariantRelationHead(t.Context(),
+		datastore.ProductVariantRelationKey{NamespaceUID: namespace.UID, ProductUID: parent.UID})
+	require.NoError(t, err)
+	require.Equal(t, datastore.ProductVariantRelationTerminating, head.Phase)
+	require.EqualValues(t, 1, head.BlockingCount)
+	_, err = service.CompleteProductDeletion(t.Context(), parent.Namespace, parent.Name, terminating.ResourceVersion, parent.UID)
+	require.Error(t, err, "linked Variant must still block physical removal")
+	retained, err := root.store.GetProduct(t.Context(), parent.UID)
+	require.NoError(t, err)
+	require.Equal(t, terminating, retained)
+
+	_, started, err = service.DeleteProductManifest(t.Context(), parent.UID, "controller:product")
+	require.NoError(t, err)
+	require.False(t, started)
+	require.Len(t, admitter.calls, 1, "repeated termination must not delete the manifest again")
+}
+
 func TestCompleteProductDeletionRejectsStaleIncarnation(t *testing.T) {
 	ctx := context.Background()
 	store, err := memdb.New()

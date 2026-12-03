@@ -55,7 +55,7 @@ func (s *scyllaDatastore) syncTranslationOwners(ctx context.Context, coordinatio
 			statement = "INSERT INTO " + key.table + " (" + strings.Join(key.columns, ",") + ",name,resource_version) VALUES (?,?,?,?,?,?,?,?)"
 			values = append(values, source.Name, source.ResourceVersion)
 		}
-		if err := s.writeTranslationSourceProjection(ctx, key, coordination, retired, statement, values); err != nil {
+		if err := s.writeFencedSourceProjection(ctx, key, coordination, retired, statement, values); err != nil {
 			return err
 		}
 	}
@@ -64,7 +64,11 @@ func (s *scyllaDatastore) syncTranslationOwners(ctx context.Context, coordinatio
 
 // Empty-kind markers sort before real dependents and share their partition.
 // One conditional batch advances the retained fence and changes the live edge.
-func (s *scyllaDatastore) writeTranslationSourceProjection(ctx context.Context, key translationCellLocation, coordination string, retired bool, statement string, values []any) error {
+func (s *scyllaDatastore) writeFencedSourceProjection(ctx context.Context, key translationCellLocation, coordination string, retired bool, statement string, values []any) error {
+	return s.writeFencedSourceProjectionWithAdmission(ctx, key, coordination, retired, statement, values, nil)
+}
+
+func (s *scyllaDatastore) writeFencedSourceProjectionWithAdmission(ctx context.Context, key translationCellLocation, coordination string, retired bool, statement string, values []any, beforeWrite func(context.Context) error) error {
 	if _, err := datastore.AdvanceTranslationIndexVersion(coordination); err != nil {
 		return err
 	}
@@ -80,7 +84,27 @@ func (s *scyllaDatastore) writeTranslationSourceProjection(ctx context.Context, 
 		}
 		var marker string
 		var args []any
-		if errors.Is(err, gocql.ErrNotFound) {
+		absent := errors.Is(err, gocql.ErrNotFound)
+		if !absent && key.table == repositoryResourcesTable && version == "" && wasRetired == nil {
+			var name, namespace *string
+			if err := s.session.Session.Query("SELECT name,namespace FROM "+key.table+" WHERE "+key.predicate(), key.values...).
+				WithContext(ctx).Consistency(gocql.Serial).Scan(&name, &namespace); err != nil {
+				return err
+			}
+			if name != nil {
+				if _, _, err := decodeProductVariantRepositoryFence(*name); err != nil || namespace == nil || *namespace == "" {
+					return datastore.ErrRepairRequired
+				}
+			} else if namespace != nil {
+				return datastore.ErrRepairRequired
+			}
+			absent = true
+		}
+		if absent && key.table == repositoryResourcesTable {
+			marker = "UPDATE " + key.table + " SET translation_coordination_version=?,translation_projection_retired=? WHERE " +
+				key.predicate() + " IF translation_coordination_version=null AND translation_projection_retired=null"
+			args = append([]any{coordination, retired}, key.values...)
+		} else if absent {
 			columns := append(append([]string(nil), key.columns...), "translation_coordination_version", "translation_projection_retired")
 			marker = "INSERT INTO " + key.table + " (" + strings.Join(columns, ",") + ") VALUES (" +
 				strings.TrimSuffix(strings.Repeat("?,", len(columns)), ",") + ") IF NOT EXISTS"
@@ -107,6 +131,11 @@ func (s *scyllaDatastore) writeTranslationSourceProjection(ctx context.Context, 
 			args = append(args, version, *wasRetired)
 		}
 		args = append(args, values...)
+		if beforeWrite != nil {
+			if err := beforeWrite(ctx); err != nil {
+				return err
+			}
+		}
 		applied, err := s.translationIndexCAS(ctx, "BEGIN BATCH "+marker+"; "+statement+"; APPLY BATCH", args...)
 		if err != nil {
 			return err
@@ -148,5 +177,5 @@ func (s *scyllaDatastore) syncTranslationSourceProjections(ctx context.Context, 
 		statement = "INSERT INTO " + key.table + " (repository_id,shard,kind,uid,namespace,name,creation_timestamp) VALUES (?,?,?,?,?,?,?)"
 		values = append(values, source.Namespace, source.Name, source.CreationTimestamp)
 	}
-	return s.writeTranslationSourceProjection(ctx, key, coordination, current == nil, statement, values)
+	return s.writeFencedSourceProjection(ctx, key, coordination, current == nil, statement, values)
 }

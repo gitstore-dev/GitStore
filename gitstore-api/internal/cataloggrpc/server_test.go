@@ -324,14 +324,25 @@ func TestCallbackSemanticActionsForEveryCatalogKind(t *testing.T) {
 				response, err := srv.Server.ValidateResources(srv.fixtureContext(t.Context(), req), req)
 				require.NoError(t, err)
 				require.True(t, response.Accepted, "%v", response.Errors)
-				require.Len(t, allow.Calls, 1)
-				require.Equal(t, "alice", allow.Calls[0].Subject)
-				require.Equal(t, tc.kind+"."+verb, allow.Action)
-				require.Equal(t, tc.kind, allow.Resource.Kind)
-				require.Equal(t, "widget", allow.Resource.Name)
-				require.Equal(t, "gitstore", allow.Resource.Attrs["namespace"])
+				expectedCalls := 1
+				if tc.kind == "productVariant" && verb != "delete" {
+					expectedCalls++
+				}
+				require.Len(t, allow.Calls, expectedCalls)
+				if tc.kind == "productVariant" && verb != "delete" {
+					require.Equal(t, auth.ActionProductRead, allow.Calls[1].Action)
+					require.Equal(t, "product", allow.Calls[1].Resource.Kind)
+					require.Equal(t, "widget", allow.Calls[1].Resource.Name)
+					require.Equal(t, "gitstore", allow.Calls[1].Resource.Attrs["namespace"])
+				}
+				call := allow.Calls[0]
+				require.Equal(t, "alice", call.Subject)
+				require.Equal(t, tc.kind+"."+verb, call.Action)
+				require.Equal(t, tc.kind, call.Resource.Kind)
+				require.Equal(t, "widget", call.Resource.Name)
+				require.Equal(t, "gitstore", call.Resource.Attrs["namespace"])
 				if verb == "create" {
-					require.Equal(t, "test", allow.Resource.OwnerSub, "create uses the stored namespace owner")
+					require.Equal(t, "test", call.Resource.OwnerSub, "create uses the stored namespace owner")
 				}
 				deny := testutil.NewDenyAllAuthZ(t)
 				registry.Swap(nil, deny, nil)
@@ -2723,7 +2734,7 @@ func TestAdmitResources_DeleteRejectsConcurrentReownership(t *testing.T) {
 	assert.Equal(t, "2", product.ResourceVersion)
 }
 
-func TestAdmitResources_OperationAwareDeleteRemovesProductVariant(t *testing.T) {
+func TestAdmitResources_OperationAwareDeleteTerminatesProductVariant(t *testing.T) {
 	store := newTestDatastore(t)
 	zero := strings.Repeat("0", 40)
 	a := strings.Repeat("a", 40)
@@ -2736,12 +2747,22 @@ func TestAdmitResources_OperationAwareDeleteRemovesProductVariant(t *testing.T) 
 	srv := newCatalogServer(t, store, git)
 
 	admitDelta(t, srv, zero, a)
-	_, err := store.GetProductVariantByName(context.Background(), "gitstore", "red")
+	source, err := store.GetProductVariantByName(context.Background(), "gitstore", "red")
 	require.NoError(t, err)
 
 	current = b
 	admitDelta(t, srv, a, b)
 
+	terminating, err := store.GetProductVariantByName(context.Background(), "gitstore", "red")
+	require.NoError(t, err)
+	require.NotNil(t, terminating.DeletionTimestamp)
+	require.Contains(t, terminating.Finalizers, datastore.ProductVariantForegroundDeletionFinalizer)
+	require.Equal(t, source.UID, terminating.UID)
+	require.Equal(t, source.SKU, terminating.SKU)
+	require.Equal(t, source.Generation, terminating.Generation)
+	require.Equal(t, source.Spec, terminating.Spec)
+	require.NoError(t, store.(datastore.ProductVariantLifecycleStore).CompleteProductVariantDeletion(t.Context(),
+		terminating.UID, terminating.ResourceVersion))
 	_, err = store.GetProductVariantByName(context.Background(), "gitstore", "red")
 	assert.ErrorIs(t, err, datastore.ErrNotFound)
 }
@@ -2772,6 +2793,42 @@ func TestAdmitResources_ProductVariantProjectsBlockingProductOwner(t *testing.T)
 		APIVersion: "gitstore.dev/v1beta1", Kind: "Repository",
 		Name: "catalog", UID: testRepoID, BlockOwnerDeletion: true, RepositoryID: testRepoID,
 	})
+}
+
+func TestAdmitResources_ProductDeletionRetainsBlockingVariantUntilFinalization(t *testing.T) {
+	store := newTestDatastore(t)
+	zero, a, b := strings.Repeat("0", 40), strings.Repeat("a", 40), strings.Repeat("b", 40)
+	current := a
+	variantManifest := makeProductVariant("red", "SKU-1")
+	git := newTreeGitReader(&current, map[string]map[string][]byte{
+		a: {"products/widget.md": makeProduct("widget"), "variants/red.md": variantManifest},
+		b: {"variants/red.md": variantManifest},
+	})
+	srv := newCatalogServer(t, store, git)
+	admitDelta(t, srv, zero, a)
+	product, err := store.GetProductByName(t.Context(), "gitstore", "widget")
+	require.NoError(t, err)
+	variant, err := store.GetProductVariantByName(t.Context(), "gitstore", "red")
+	require.NoError(t, err)
+
+	current = b
+	admitDelta(t, srv, a, b)
+	terminating, err := store.GetProduct(t.Context(), product.UID)
+	require.NoError(t, err)
+	require.NotNil(t, terminating.DeletionTimestamp)
+	require.Contains(t, terminating.Finalizers, "gitstore.dev/foreground-deletion")
+	retained, err := store.GetProductVariant(t.Context(), variant.UID)
+	require.NoError(t, err)
+	require.Equal(t, variant, retained)
+	err = store.(datastore.ProductLifecycleStore).CompleteProductDeletion(t.Context(), product.UID, terminating.ResourceVersion)
+	require.Error(t, err, "manifest deletion must not orphan retained blocking Variants")
+	afterRefusal, err := store.GetProduct(t.Context(), product.UID)
+	require.NoError(t, err)
+	require.Equal(t, terminating, afterRefusal)
+	blocked, err := store.(datastore.OwnerReferenceStore).HasBlockingOwnerDependents(t.Context(),
+		datastore.OwnerReferenceScope{Namespace: product.Namespace, RepositoryID: product.RepositoryID}, product.UID)
+	require.NoError(t, err)
+	require.True(t, blocked, "failed final removal must roll back indexed ownership changes")
 }
 
 func TestAdmitResources_ProjectsRepositoryOwnerForCatalogResources(t *testing.T) {
@@ -2924,11 +2981,17 @@ func TestAdmitResources_ProductVariantUpdateRejectsTerminatingProductTarget(t *t
 	require.NoError(t, err)
 
 	current = b
-	admitDelta(t, srv, a, b)
+	response, err := srv.AdmitResources(t.Context(), &catalogv1.AdmitResourcesRequest{
+		RepositoryId: testRepoID, OldCommitSha: a, NewCommitSha: b, RefName: "refs/heads/main",
+	})
+	require.Nil(t, response)
+	require.Equal(t, codes.FailedPrecondition, grpcstatus.Code(err))
+	require.ErrorContains(t, err, "terminating Product")
 
 	variant, err := store.GetProductVariantByName(context.Background(), "gitstore", "red")
 	require.NoError(t, err)
 	assert.Equal(t, "other", variant.ProductRefName)
+	assert.Equal(t, a, variant.GitCommitSHA)
 }
 
 func TestAdmitResources_ReparentChildBeforeDeletingFormerParent(t *testing.T) {
@@ -3042,6 +3105,11 @@ func TestAdmitResources_DeleteReaddAllocatesNewUID(t *testing.T) {
 
 	current = b
 	admitDelta(t, srv, a, b)
+	terminating, err := store.GetProductVariant(t.Context(), v1.UID)
+	require.NoError(t, err)
+	require.NotNil(t, terminating.DeletionTimestamp)
+	require.NoError(t, store.(datastore.ProductVariantLifecycleStore).CompleteProductVariantDeletion(t.Context(),
+		terminating.UID, terminating.ResourceVersion))
 	current = c
 	admitDelta(t, srv, b, c)
 
@@ -3052,7 +3120,57 @@ func TestAdmitResources_DeleteReaddAllocatesNewUID(t *testing.T) {
 	assert.Equal(t, "1", v2.ResourceVersion)
 }
 
-func TestAdmitResources_DuplicateSKUCreateSkipped(t *testing.T) {
+func TestAdmitResources_IdenticalReaddCannotReviveTerminatingVariant(t *testing.T) {
+	store := newTestDatastore(t)
+	zero, a, b, c := strings.Repeat("0", 40), strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	current := a
+	blob := makeProductVariant("red", "SKU-1")
+	git := newTreeGitReader(&current, map[string]map[string][]byte{
+		a: {"variants/red.md": blob}, b: {}, c: {"variants/red.md": blob},
+	})
+	srv := newCatalogServer(t, store, git)
+	admitDelta(t, srv, zero, a)
+	current = b
+	admitDelta(t, srv, a, b)
+	terminating, err := store.GetProductVariantByName(t.Context(), "gitstore", "red")
+	require.NoError(t, err)
+	require.NotNil(t, terminating.DeletionTimestamp)
+	current = c
+	_, err = srv.AdmitResources(t.Context(), &catalogv1.AdmitResourcesRequest{
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		RepositoryId:  testRepoID, OldCommitSha: b, NewCommitSha: c, RefName: "refs/heads/main",
+	})
+	require.ErrorContains(t, err, "terminating")
+	retained, err := store.GetProductVariant(t.Context(), terminating.UID)
+	require.NoError(t, err)
+	require.Equal(t, terminating, retained, "identical authoring must not bypass termination")
+}
+
+func TestAdmitResources_UnassignedVariantsAdmitted(t *testing.T) {
+	store := newTestDatastore(t)
+	commit := strings.Repeat("a", 40)
+	current := commit
+	files := map[string][]byte{}
+	for i, field := range []string{"", "  sku: null\n", "  sku: \"\"\n"} {
+		name := fmt.Sprintf("unassigned-%d", i)
+		files["variants/"+name+".md"] = []byte(fmt.Sprintf("---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: ProductVariant\nmetadata: {name: %s, namespace: gitstore}\nspec:\n  title: Variant\n  productRef: {name: absent-parent}\n%s---\nBody\n", name, field))
+	}
+	srv := newCatalogServer(t, store, newTreeGitReader(&current, map[string]map[string][]byte{commit: files}))
+	admitDelta(t, srv, strings.Repeat("0", 40), commit)
+	uids := map[string]bool{}
+	for i := range 3 {
+		variant, err := store.GetProductVariantByName(t.Context(), "gitstore", fmt.Sprintf("unassigned-%d", i))
+		require.NoError(t, err)
+		require.Empty(t, variant.SKU)
+		require.Equal(t, commit, variant.GitCommitSHA)
+		require.False(t, uids[variant.UID])
+		uids[variant.UID] = true
+	}
+	_, err := store.GetProductVariantBySKU(t.Context(), "gitstore", "")
+	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
+}
+
+func TestAdmitResources_DuplicateSKUCreateRejected(t *testing.T) {
 	store := newTestDatastore(t)
 	zero := strings.Repeat("0", 40)
 	a := strings.Repeat("a", 40)
@@ -3071,9 +3189,14 @@ func TestAdmitResources_DuplicateSKUCreateSkipped(t *testing.T) {
 
 	admitDelta(t, srv, zero, a)
 	current = b
-	admitDelta(t, srv, a, b)
+	response, err := srv.AdmitResources(t.Context(), &catalogv1.AdmitResourcesRequest{
+		RepositoryId: testRepoID, OldCommitSha: a, NewCommitSha: b, RefName: "refs/heads/main",
+	})
+	require.Equal(t, codes.FailedPrecondition, grpcstatus.Code(err))
+	require.Nil(t, response)
+	require.ErrorContains(t, err, "SKU")
 
-	_, err := store.GetProductVariantByName(context.Background(), "gitstore", "red")
+	_, err = store.GetProductVariantByName(context.Background(), "gitstore", "red")
 	require.NoError(t, err)
 	_, err = store.GetProductVariantByName(context.Background(), "gitstore", "blue")
 	assert.ErrorIs(t, err, datastore.ErrNotFound)

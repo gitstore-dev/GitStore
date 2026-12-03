@@ -287,8 +287,9 @@ func OpenProjectionRepairService(cfg config.ScyllaConfig) (*ProjectionRepairServ
 		return nil, fmt.Errorf("scylla projection repair: open session: %w", err)
 	}
 	return &ProjectionRepairService{store: &scyllaProjectionRepairStore{
-		session: gocqlx.NewSession(raw),
-		raw:     raw,
+		session:  gocqlx.NewSession(raw),
+		raw:      raw,
+		keyspace: cfg.Keyspace,
 	}}, nil
 }
 
@@ -1113,38 +1114,46 @@ func projectionDeleteRepairable(table string) bool {
 }
 
 type scyllaProjectionRepairStore struct {
-	session gocqlx.Session
-	raw     *gocql.Session
+	session  gocqlx.Session
+	raw      *gocql.Session
+	keyspace string
 }
 
 func (s *scyllaProjectionRepairStore) Close() {
 	s.raw.Close()
 }
 
+const productVariantUnownedIdentityCondition = " AND namespace_uid=null AND initial_name=null AND initial_operation_id=null AND initial_write_fence=null"
+
 type auditRow struct {
-	TranslationRetired             *bool      `db:"translation_retired"`
-	TranslationCoordinationVersion string     `db:"translation_coordination_version"`
-	TranslationProjectionRetired   *bool      `db:"translation_projection_retired"`
-	EnrollmentComplete             bool       `db:"enrollment_complete"`
-	Kind                           string     `db:"kind"`
-	UID                            gocql.UUID `db:"uid"`
-	RepositoryID                   gocql.UUID `db:"repository_id"`
-	Namespace                      string     `db:"namespace"`
-	Name                           string     `db:"name"`
-	ResourceVersion                string     `db:"resource_version"`
-	CreationTimestamp              time.Time  `db:"creation_timestamp"`
-	Bucket                         string     `db:"bucket"`
-	SKU                            string     `db:"sku"`
-	ProductRefName                 string     `db:"product_ref_name"`
-	Status                         string     `db:"status"`
-	Ancestor                       string     `db:"ancestor"`
-	Depth                          int8       `db:"depth"`
-	Descendant                     string     `db:"descendant"`
-	DescendantUID                  gocql.UUID `db:"descendant_uid"`
-	CategoryUID                    string     `db:"category_uid"`
-	Shard                          int8       `db:"shard"`
-	RepositoryCreationEpoch        *int64     `db:"repository_creation_epoch"`
-	PendingRepositoryCreations     *int64     `db:"pending_repository_creations"`
+	InitialNamespaceUID            *gocql.UUID `db:"namespace_uid"`
+	InitialName                    *string     `db:"initial_name"`
+	InitialOperationID             *string     `db:"initial_operation_id"`
+	InitialWriteFence              *string     `db:"initial_write_fence"`
+	TranslationRetired             *bool       `db:"translation_retired"`
+	TranslationCoordinationVersion string      `db:"translation_coordination_version"`
+	TranslationProjectionRetired   *bool       `db:"translation_projection_retired"`
+	EnrollmentComplete             bool        `db:"enrollment_complete"`
+	Kind                           string      `db:"kind"`
+	UID                            gocql.UUID  `db:"uid"`
+	RepositoryID                   gocql.UUID  `db:"repository_id"`
+	Namespace                      string      `db:"namespace"`
+	Name                           string      `db:"name"`
+	ResourceVersion                string      `db:"resource_version"`
+	CreationTimestamp              time.Time   `db:"creation_timestamp"`
+	Bucket                         string      `db:"bucket"`
+	SKU                            string      `db:"sku"`
+	ProductRefName                 string      `db:"product_ref_name"`
+	Status                         string      `db:"status"`
+	Ancestor                       string      `db:"ancestor"`
+	Depth                          int8        `db:"depth"`
+	Descendant                     string      `db:"descendant"`
+	DescendantUID                  gocql.UUID  `db:"descendant_uid"`
+	CategoryUID                    string      `db:"category_uid"`
+	Shard                          int8        `db:"shard"`
+	RepositoryCreationEpoch        *int64      `db:"repository_creation_epoch"`
+	PendingRepositoryCreations     *int64      `db:"pending_repository_creations"`
+	CatalogOwnerOperation          *string     `db:"owner_operation"`
 }
 
 func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionSnapshot, error) {
@@ -1268,7 +1277,7 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 		}
 	}
 	catalogFences, err := s.scanAuditRows(ctx,
-		"SELECT uid,epoch AS repository_creation_epoch,pending AS pending_repository_creations FROM "+namespaceCatalogFencesTable)
+		"SELECT uid,epoch AS repository_creation_epoch,pending AS pending_repository_creations,owner_operation FROM "+namespaceCatalogFencesTable)
 	if err != nil {
 		return ProjectionSnapshot{}, fmt.Errorf("audit namespace catalog fences: %w", err)
 	}
@@ -1285,7 +1294,7 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 		if *row.RepositoryCreationEpoch < 0 || *row.PendingRepositoryCreations < 0 || *row.PendingRepositoryCreations > 1 {
 			return ProjectionSnapshot{}, fmt.Errorf("audit namespace catalog fence %s: invalid state", row.UID)
 		}
-		if *row.PendingRepositoryCreations == 0 {
+		if row.CatalogOwnerOperation != nil || *row.PendingRepositoryCreations == 0 {
 			continue
 		}
 		name := namespaces[row.UID.String()]
@@ -1339,7 +1348,7 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 		{"collections_by_name", "namespace,name,uid,creation_timestamp", rowUID},
 		{"collections_by_uid", "uid,namespace,creation_timestamp", rowUID},
 		{"product_variants_by_name", "namespace,name,uid,creation_timestamp", rowUID},
-		{"product_variants_by_uid", "uid,namespace,creation_timestamp", rowUID},
+		{"product_variants_by_uid", "uid,namespace,creation_timestamp,namespace_uid,initial_name,initial_operation_id,initial_write_fence", rowUID},
 		{"product_variants_by_sku", "namespace,sku,uid,creation_timestamp", rowUID},
 		{"product_variants_by_product_ref", "namespace,product_ref_name,creation_timestamp,uid", rowUID},
 		{"category_ancestor_index", "namespace,ancestor,depth,descendant,descendant_uid,resource_version", func(row auditRow) gocql.UUID { return row.DescendantUID }},
@@ -1351,12 +1360,39 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 		if err != nil {
 			return ProjectionSnapshot{}, fmt.Errorf("audit projection table %s: %w", source.table, err)
 		}
+		type nativeMembershipKey struct {
+			repository, uid gocql.UUID
+			shard           int8
+		}
+		nativeMemberships := make(map[nativeMembershipKey]struct{})
+		if source.table == repositoryResourcesTable {
+			for _, row := range rows {
+				if row.Kind != "" || row.Name == "" {
+					continue
+				}
+				if _, _, err := decodeProductVariantRepositoryFence(row.Name); err != nil || row.Namespace == "" {
+					return ProjectionSnapshot{}, datastore.ErrRepairRequired
+				}
+				nativeMemberships[nativeMembershipKey{row.RepositoryID, row.UID, row.Shard}] = struct{}{}
+			}
+		}
 		for _, row := range rows {
+			if source.table == "product_variants_by_uid" && (row.InitialNamespaceUID != nil || row.InitialName != nil ||
+				row.InitialOperationID != nil || row.InitialWriteFence != nil) {
+				continue
+			}
 			if source.table == repositoryResourcesTable {
+				_, native := nativeMemberships[nativeMembershipKey{row.RepositoryID, row.UID, row.Shard}]
+				if native && row.Kind == "ProductVariant" {
+					continue
+				}
 				if row.Kind == "" && row.TranslationCoordinationVersion != "" {
 					if _, err := datastore.AdvanceTranslationIndexVersion(row.TranslationCoordinationVersion); err != nil || row.TranslationProjectionRetired == nil {
 						return ProjectionSnapshot{}, datastore.ErrRepairRequired
 					}
+					continue
+				}
+				if row.Kind == "" && native {
 					continue
 				}
 				if row.Kind == "Translation" {
@@ -1624,8 +1660,10 @@ func repairDeleteResourceMatches(action RepairAction, resource *AuthoritativeRes
 func (s *scyllaProjectionRepairStore) insertProjection(ctx context.Context, row ProjectionRecord) (bool, error) {
 	uid := mustRepairUUID(row.UID)
 	if row.Table == repositoryResourcesTable {
-		return s.session.Query("INSERT INTO "+row.Table+" (repository_id,shard,kind,uid,namespace,name,creation_timestamp) VALUES (?,?,?,?,?,?,?) IF NOT EXISTS", nil).
-			WithContext(ctx).Bind(mustRepairUUID(row.RepositoryID), row.Shard, row.Kind, uid, row.Namespace, row.Name, row.CreationTimestamp).ExecCASRelease()
+		statement, args := guardLegacyProductVariantRepositoryWrite(row,
+			"INSERT INTO "+row.Table+" (repository_id,shard,kind,uid,namespace,name,creation_timestamp) VALUES (?,?,?,?,?,?,?) IF NOT EXISTS",
+			[]any{mustRepairUUID(row.RepositoryID), row.Shard, row.Kind, uid, row.Namespace, row.Name, row.CreationTimestamp})
+		return s.session.Query(statement, nil).WithContext(ctx).Bind(args...).ExecCASRelease()
 	}
 	var statement string
 	var args []any
@@ -1672,8 +1710,10 @@ func (s *scyllaProjectionRepairStore) insertProjection(ctx context.Context, row 
 func (s *scyllaProjectionRepairStore) updateProjection(ctx context.Context, before, after ProjectionRecord) (bool, error) {
 	uid := mustRepairUUID(after.UID)
 	if after.Table == repositoryResourcesTable {
-		return s.session.Query("UPDATE "+after.Table+" SET namespace=?,name=?,creation_timestamp=? WHERE repository_id=? AND shard=? AND kind=? AND uid=? IF namespace=? AND name=? AND creation_timestamp=?", nil).
-			WithContext(ctx).Bind(after.Namespace, after.Name, after.CreationTimestamp, mustRepairUUID(after.RepositoryID), after.Shard, after.Kind, uid, before.Namespace, before.Name, before.CreationTimestamp).ExecCASRelease()
+		statement, args := guardLegacyProductVariantRepositoryWrite(after,
+			"UPDATE "+after.Table+" SET namespace=?,name=?,creation_timestamp=? WHERE repository_id=? AND shard=? AND kind=? AND uid=? IF namespace=? AND name=? AND creation_timestamp=?",
+			[]any{after.Namespace, after.Name, after.CreationTimestamp, mustRepairUUID(after.RepositoryID), after.Shard, after.Kind, uid, before.Namespace, before.Name, before.CreationTimestamp})
+		return s.session.Query(statement, nil).WithContext(ctx).Bind(args...).ExecCASRelease()
 	}
 	var statement string
 	var args []any
@@ -1700,13 +1740,18 @@ func (s *scyllaProjectionRepairStore) updateProjection(ctx context.Context, befo
 	default:
 		return false, fmt.Errorf("projection %s cannot be updated in place", after.Table)
 	}
+	if after.Table == "product_variants_by_uid" {
+		statement += productVariantUnownedIdentityCondition
+	}
 	return s.session.Query(statement, nil).WithContext(ctx).Bind(args...).ExecCASRelease()
 }
 
 func (s *scyllaProjectionRepairStore) deleteProjection(ctx context.Context, row ProjectionRecord) (bool, error) {
 	if row.Table == repositoryResourcesTable {
-		return s.session.Query("DELETE FROM "+row.Table+" WHERE repository_id=? AND shard=? AND kind=? AND uid=? IF EXISTS", nil).
-			WithContext(ctx).Bind(mustRepairUUID(row.RepositoryID), row.Shard, row.Kind, mustRepairUUID(row.UID)).ExecCASRelease()
+		statement, args := guardLegacyProductVariantRepositoryWrite(row,
+			"DELETE FROM "+row.Table+" WHERE repository_id=? AND shard=? AND kind=? AND uid=? IF EXISTS",
+			[]any{mustRepairUUID(row.RepositoryID), row.Shard, row.Kind, mustRepairUUID(row.UID)})
+		return s.session.Query(statement, nil).WithContext(ctx).Bind(args...).ExecCASRelease()
 	}
 	uid := mustRepairUUID(row.UID)
 	var statement string
@@ -1746,6 +1791,9 @@ func (s *scyllaProjectionRepairStore) deleteProjection(ctx context.Context, row 
 		statement, args = "DELETE FROM category_products_by_product WHERE namespace=? AND product_uid=? AND category_uid=? IF EXISTS", []any{row.Namespace, uid, row.CategoryUID}
 	default:
 		return false, fmt.Errorf("unsupported projection table %q", row.Table)
+	}
+	if row.Table == "product_variants_by_uid" {
+		statement += productVariantUnownedIdentityCondition
 	}
 	return s.session.Query(statement, nil).WithContext(ctx).Bind(args...).ExecCASRelease()
 }

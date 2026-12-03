@@ -232,6 +232,49 @@ models:
     fields:
       productVariants:
         resolver: true
+  ProductVariant:
+    extraFields:
+      RawSpec:
+        type: encoding/json.RawMessage
+        overrideTags: 'json:"-"'
+      RawStatus:
+        type: encoding/json.RawMessage
+        overrideTags: 'json:"-"'
+      Historical:
+        type: bool
+        overrideTags: 'json:"-"'
+      ParentPageProof:
+        type: '*github.com/gitstore-dev/gitstore/api/internal/admin/graph/model.ProductVariantParentPageProof'
+        overrideTags: 'json:"-"'
+    fields:
+      spec:
+        resolver: true
+      status:
+        resolver: true
+  ProductVariantSpecInput:
+    fields:
+      sku:
+        omittable: true
+  PriceTemplateInput:
+    fields:
+      amount:
+        type: github.com/gitstore-dev/gitstore/api/internal/admin/graph/scalar.AuthoredAmount
+  CreateProductVariantInput:
+    fields:
+      body:
+        omittable: true
+  UpdateProductVariantInput:
+    fields:
+      body:
+        omittable: true
+  WatchEvent:
+    extraFields:
+      RawVariantSpec:
+        type: '*encoding/json.RawMessage'
+        overrideTags: 'json:"-"'
+    fields:
+      object:
+        resolver: true
   ServiceAccount:
     fields:
       groups:

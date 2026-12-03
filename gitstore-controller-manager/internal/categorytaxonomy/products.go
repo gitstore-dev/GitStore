@@ -48,6 +48,7 @@ type productsListResponse struct {
 // spec 062 to also carry Generation/Status for the Product reconciler's
 // category-resolution reconcile).
 type Product struct {
+	ID                string
 	UID               string
 	Namespace         string
 	Name              string
