@@ -107,6 +107,19 @@ message ValidationError {
 
   // message is a human-readable explanation of the violation.
   string message = 4;
+
+  // Optional producer-supplied source coordinates; absent/invalid locations
+  // are omitted by renderers. No coordinates are inferred from byte offsets.
+  DiagnosticRegion region = 5;
+}
+
+// DiagnosticRegion uses 1-based lines and Unicode-code-point columns.
+// end_column is exclusive. Zero optional coordinates mean unknown.
+message DiagnosticRegion {
+  int32 start_line = 1;
+  int32 start_column = 2;
+  int32 end_line = 3;
+  int32 end_column = 4;
 }
 
 // ValidateResourcesRequest carries resource blobs to validate.

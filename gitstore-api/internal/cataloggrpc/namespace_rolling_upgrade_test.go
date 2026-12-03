@@ -171,6 +171,7 @@ func TestValidationProtobufFieldNumbersAndKindsRemainStable(t *testing.T) {
 	assertProtoField(t, errorDescriptor, "field", 2, protoreflect.StringKind, false)
 	assertProtoField(t, errorDescriptor, "constraint", 3, protoreflect.StringKind, false)
 	assertProtoField(t, errorDescriptor, "message", 4, protoreflect.StringKind, false)
+	assertProtoField(t, errorDescriptor, "region", 5, protoreflect.MessageKind, false)
 
 	file := (&catalogv1.ValidateResourcesRequest{}).ProtoReflect().Descriptor().ParentFile()
 	service := file.Services().ByName("CatalogService")

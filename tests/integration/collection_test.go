@@ -424,9 +424,9 @@ Collection with optional media.
 	if err != nil {
 		t.Fatalf("expected push to succeed with optional missing media, got error:\n%s", out)
 	}
-	time.Sleep(500 * time.Millisecond)
-
-	coll := queryCollection(t, ns, name)
+	coll := waitForCollectionStatus(t, ns, name, 10*time.Second, func(c *collectionQueryResult) bool {
+		return findCondition(c.Status.Conditions, "AdmissionAccepted") != nil
+	})
 	if coll == nil {
 		t.Fatalf("collection %q not found after push", name)
 	}

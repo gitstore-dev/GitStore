@@ -186,6 +186,38 @@ func (ec *executionContext) fieldContext_AdmissionDiagnostic_field(_ context.Con
 	return graphql.NewScalarFieldContext("AdmissionDiagnostic", field, false, false, errors.New("field of type String does not have child fields"))
 }
 
+func (ec *executionContext) _AdmissionDiagnostic_region(ctx context.Context, field graphql.CollectedField, obj *model.AdmissionDiagnostic) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_AdmissionDiagnostic_region(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Region, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.AdmissionDiagnosticRegion) graphql.Marshaler {
+			return ec.marshalOAdmissionDiagnosticRegion2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐAdmissionDiagnosticRegion(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_AdmissionDiagnostic_region(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AdmissionDiagnostic",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_AdmissionDiagnosticRegion(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _AdmissionDiagnosticConnection_edges(ctx context.Context, field graphql.CollectedField, obj *model.AdmissionDiagnosticConnection) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -303,6 +335,98 @@ func (ec *executionContext) fieldContext_AdmissionDiagnosticEdge_node(_ context.
 		},
 	}
 	return fc, nil
+}
+
+func (ec *executionContext) _AdmissionDiagnosticRegion_startLine(ctx context.Context, field graphql.CollectedField, obj *model.AdmissionDiagnosticRegion) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_AdmissionDiagnosticRegion_startLine(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.StartLine, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v int32) graphql.Marshaler {
+			return ec.marshalNInt2int32(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_AdmissionDiagnosticRegion_startLine(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("AdmissionDiagnosticRegion", field, false, false, errors.New("field of type Int does not have child fields"))
+}
+
+func (ec *executionContext) _AdmissionDiagnosticRegion_startColumn(ctx context.Context, field graphql.CollectedField, obj *model.AdmissionDiagnosticRegion) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_AdmissionDiagnosticRegion_startColumn(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.StartColumn, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *int32) graphql.Marshaler {
+			return ec.marshalOInt2ᚖint32(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_AdmissionDiagnosticRegion_startColumn(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("AdmissionDiagnosticRegion", field, false, false, errors.New("field of type Int does not have child fields"))
+}
+
+func (ec *executionContext) _AdmissionDiagnosticRegion_endLine(ctx context.Context, field graphql.CollectedField, obj *model.AdmissionDiagnosticRegion) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_AdmissionDiagnosticRegion_endLine(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.EndLine, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *int32) graphql.Marshaler {
+			return ec.marshalOInt2ᚖint32(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_AdmissionDiagnosticRegion_endLine(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("AdmissionDiagnosticRegion", field, false, false, errors.New("field of type Int does not have child fields"))
+}
+
+func (ec *executionContext) _AdmissionDiagnosticRegion_endColumn(ctx context.Context, field graphql.CollectedField, obj *model.AdmissionDiagnosticRegion) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_AdmissionDiagnosticRegion_endColumn(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.EndColumn, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *int32) graphql.Marshaler {
+			return ec.marshalOInt2ᚖint32(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_AdmissionDiagnosticRegion_endColumn(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("AdmissionDiagnosticRegion", field, false, false, errors.New("field of type Int does not have child fields"))
 }
 
 func (ec *executionContext) _AdmissionReport_id(ctx context.Context, field graphql.CollectedField, obj *model.AdmissionReport) (ret graphql.Marshaler) {
@@ -1682,6 +1806,8 @@ func (ec *executionContext) _AdmissionDiagnostic(ctx context.Context, sel ast.Se
 			out.Values[i] = ec._AdmissionDiagnostic_file(ctx, field, obj)
 		case "field":
 			out.Values[i] = ec._AdmissionDiagnostic_field(ctx, field, obj)
+		case "region":
+			out.Values[i] = ec._AdmissionDiagnostic_region(ctx, field, obj)
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}
@@ -1770,6 +1896,51 @@ func (ec *executionContext) _AdmissionDiagnosticEdge(ctx context.Context, sel as
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.Deferred, int32(min(len(deferred), math.MaxInt32)))
+
+	for label, dfs := range deferred {
+		ec.ProcessDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var admissionDiagnosticRegionImplementors = []string{"AdmissionDiagnosticRegion"}
+
+func (ec *executionContext) _AdmissionDiagnosticRegion(ctx context.Context, sel ast.SelectionSet, obj *model.AdmissionDiagnosticRegion) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, admissionDiagnosticRegionImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("AdmissionDiagnosticRegion")
+		case "startLine":
+			out.Values[i] = ec._AdmissionDiagnosticRegion_startLine(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "startColumn":
+			out.Values[i] = ec._AdmissionDiagnosticRegion_startColumn(ctx, field, obj)
+		case "endLine":
+			out.Values[i] = ec._AdmissionDiagnosticRegion_endLine(ctx, field, obj)
+		case "endColumn":
+			out.Values[i] = ec._AdmissionDiagnosticRegion_endColumn(ctx, field, obj)
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}
@@ -2433,6 +2604,13 @@ func (ec *executionContext) marshalNResolvedAdmissionReport2ᚖgithubᚗcomᚋgi
 		return graphql.Null
 	}
 	return ec._ResolvedAdmissionReport(ctx, sel, v)
+}
+
+func (ec *executionContext) marshalOAdmissionDiagnosticRegion2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐAdmissionDiagnosticRegion(ctx context.Context, sel ast.SelectionSet, v *model.AdmissionDiagnosticRegion) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return ec._AdmissionDiagnosticRegion(ctx, sel, v)
 }
 
 func (ec *executionContext) marshalOAdmissionReport2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐAdmissionReport(ctx context.Context, sel ast.SelectionSet, v *model.AdmissionReport) graphql.Marshaler {
