@@ -76,11 +76,15 @@ func (r *queryResolver) admissionReportConnection(ctx context.Context, namespace
 	}
 	now := time.Now().UTC()
 	digest := sha256.Sum256([]byte(plan.Fingerprint()))
-	window := 24 * time.Hour
+	low := now.Add(-24 * time.Hour)
+	// Exact repository/revision queries must cover every report that can still
+	// be read. Terminal retention starts at completion, while queued and
+	// in-progress reports do not expire, so a creation-time retention window
+	// would omit valid older reports.
 	if plan.RepositoryUID != "" {
-		window = datastore.AdmissionReportRetention
+		low = time.Time{}
 	}
-	c := reportListCursor{NamespaceUID: ns.UID, Principal: diagnosticCursorScope(ctx), Predicate: hex.EncodeToString(digest[:]), High: now, Low: now.Add(-window), Expires: now.Add(15 * time.Minute)}
+	c := reportListCursor{NamespaceUID: ns.UID, Principal: diagnosticCursorScope(ctx), Predicate: hex.EncodeToString(digest[:]), High: now, Low: low, Expires: now.Add(15 * time.Minute)}
 	c.Day = c.High.Truncate(24 * time.Hour)
 	if backward {
 		c.Day = c.Low.Truncate(24 * time.Hour)
@@ -93,7 +97,14 @@ func (r *queryResolver) admissionReportConnection(ctx context.Context, namespace
 	}
 	if cursor != nil {
 		var supplied reportListCursor
-		if query.OpenCursor(key, reportListCursorPurpose, *cursor, &supplied) != nil || supplied.NamespaceUID != c.NamespaceUID || supplied.Principal != c.Principal || supplied.Predicate != c.Predicate || !now.Before(supplied.Expires) || supplied.High.After(now) || !supplied.Low.Equal(supplied.High.Add(-window)) || supplied.Day.Before(supplied.Low.Truncate(24*time.Hour)) || supplied.Day.After(supplied.High.Truncate(24*time.Hour)) {
+		if query.OpenCursor(key, reportListCursorPurpose, *cursor, &supplied) != nil {
+			return nil, reportQueryError("QUERY_CURSOR_INVALID", field)
+		}
+		expectedLow := supplied.High.Add(-24 * time.Hour)
+		if plan.RepositoryUID != "" {
+			expectedLow = time.Time{}
+		}
+		if supplied.NamespaceUID != c.NamespaceUID || supplied.Principal != c.Principal || supplied.Predicate != c.Predicate || !now.Before(supplied.Expires) || supplied.High.After(now) || !supplied.Low.Equal(expectedLow) || supplied.Day.Before(supplied.Low.Truncate(24*time.Hour)) || supplied.Day.After(supplied.High.Truncate(24*time.Hour)) {
 			return nil, reportQueryError("QUERY_CURSOR_INVALID", field)
 		}
 		c = supplied

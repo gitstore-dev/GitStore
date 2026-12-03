@@ -388,8 +388,9 @@ Missing or corrupt pages fail explicitly; they never become an empty clean run.
 
 Report discovery uses `admissionReports(namespace:, first:, after:, last:, before:, query:)`
 with default 50/max 100 results and creation-time/UID order. A blank query covers
-a fixed 24-hour window. To find an exact revision across retained 90-day history,
-use quoted exact terms:
+a fixed 24-hour window. An exact repository/revision query covers all
+still-readable reports: terminal retention begins at completion, and queued or
+in-progress reports remain readable. Use quoted exact terms:
 
 ```graphql
 query FindAdmission($namespace: String!, $query: String!, $after: String) {

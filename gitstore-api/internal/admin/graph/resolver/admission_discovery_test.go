@@ -83,9 +83,21 @@ func TestAdmissionDiscoveryHistoryDeletionAndAuthorization(t *testing.T) {
 			spec.ExecutionID = uuid.NewString()
 			spec.Target.PreviousCommit = spec.Target.Commit
 			spec.Target.Commit = ""
-			old, err := datastore.NewAdmissionReport(spec, prototype.OwnerName, prototype.OwnerUID, time.Now().Add(-30*24*time.Hour), 0)
+			old, err := datastore.NewAdmissionReport(spec, prototype.OwnerName, prototype.OwnerUID, time.Now().Add(-datastore.AdmissionReportRetention-time.Hour-time.Hour), 0)
 			require.NoError(t, err)
-			require.NoError(t, h.store.(datastore.AdmissionReportCapable).AdmissionReportStore().CreateAdmissionReport(t.Context(), old))
+			store := h.store.(datastore.AdmissionReportCapable).AdmissionReportStore()
+			require.NoError(t, store.CreateAdmissionReport(t.Context(), old))
+			status := old.Status
+			status.State = "IN_PROGRESS"
+			started := time.Now().UTC().Add(-time.Second)
+			status.StartedAt = &started
+			old, err = store.UpdateAdmissionReportStatus(t.Context(), old.UID, old.ResourceVersion, status)
+			require.NoError(t, err)
+			status = old.Status
+			status.State = "COMPLETED"
+			status.Conclusion = "SUCCESS"
+			old, err = store.UpdateAdmissionReportStatus(t.Context(), old.UID, old.ResourceVersion, status)
+			require.NoError(t, err)
 			root, err := resolver.NewResolver(resolver.ResolverDeps{Store: h.store, Registry: auth.NewProviderRegistry(nil, &reportAuthZ{deny: deny}, nil), Logger: zap.NewNop()})
 			require.NoError(t, err)
 			q := fmt.Sprintf(`spec.repositoryRef.uid:"%s" spec.target.previousCommit:"%s" spec.target.ref:"refs/heads/main"`, h.repository.UID, old.Spec.Target.PreviousCommit)
