@@ -6,6 +6,7 @@ package integration
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/gitstore-dev/gitstore/tests/integration/internal/await"
 	"strings"
 	"testing"
 	"time"
@@ -109,17 +110,10 @@ func queryProductStatus(t *testing.T, namespace, name string) *productStatusResu
 // wait on.
 func waitForProductStatus(t *testing.T, namespace, name string, timeout time.Duration, want func(*productStatusResult) bool) *productStatusResult {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	var last *productStatusResult
-	for time.Now().Before(deadline) {
-		last = queryProductStatus(t, namespace, name)
-		if last != nil && want(last) {
-			return last
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	t.Fatalf("timed out after %s waiting for %s/%s's status to satisfy the expected condition; last observed: %+v", timeout, namespace, name, last)
-	return nil
+	return await.Until(t, fmt.Sprintf("product %s/%s status", namespace, name), func() (*productStatusResult, bool, error) {
+		last := queryProductStatus(t, namespace, name)
+		return last, last != nil && want(last), nil
+	}, await.AtMost(timeout))
 }
 
 func queryCategoryID(t *testing.T, namespace, name string) (string, bool) {
@@ -155,15 +149,10 @@ func queryCategoryID(t *testing.T, namespace, name string) (string, bool) {
 // immediately after push is inherently racy.
 func waitForCategoryID(t *testing.T, namespace, name string, timeout time.Duration) string {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if id, ok := queryCategoryID(t, namespace, name); ok {
-			return id
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	t.Fatalf("timed out after %s waiting for category %s/%s to be admitted", timeout, namespace, name)
-	return ""
+	return await.Until(t, fmt.Sprintf("category %s/%s admitted", namespace, name), func() (string, bool, error) {
+		id, ok := queryCategoryID(t, namespace, name)
+		return id, ok, nil
+	}, await.AtMost(timeout))
 }
 
 func deleteCategoryByID(t *testing.T, id string) {

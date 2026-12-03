@@ -120,7 +120,17 @@ jobs:
       env:
         NAMESPACE: gitci
         REPOSITORY: catalog
-      run: go test -count=1 -v -timeout 240s ./...
+      run: |
+        set -o pipefail
+        go test -count=1 -v -timeout 240s ./... | tee "$RUNNER_TEMP/integration.log"
+
+    - name: Summarize slowest integration tests
+      if: always()
+      run: |
+        if [ -f "$RUNNER_TEMP/integration.log" ]; then
+          ../../scripts/test-duration-summary.sh "$RUNNER_TEMP/integration.log" 240 15 >> "$GITHUB_STEP_SUMMARY"
+        fi
+      working-directory: ./tests/integration
 
     - name: Run backend-neutral datastore hardening
       run: make test TARGET=datastore
@@ -201,7 +211,17 @@ jobs:
         env:
           NAMESPACE: gitci
           REPOSITORY: catalog
-        run: go test -count=1 -v -timeout 240s ./...
+        run: |
+          set -o pipefail
+          go test -count=1 -v -timeout 240s ./... | tee "$RUNNER_TEMP/integration.log"
+
+      - name: Summarize slowest integration tests
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/integration.log" ]; then
+            ../../scripts/test-duration-summary.sh "$RUNNER_TEMP/integration.log" 240 15 >> "$GITHUB_STEP_SUMMARY"
+          fi
+        working-directory: ./tests/integration
 
       - name: Run tagged Scylla datastore hardening and failure injection
         run: make test TARGET=datastore DATASTORE=scylla SCYLLA_TEST_ADDR=127.0.0.1:9042
