@@ -47,3 +47,7 @@ func TestProductVariantParentResolutionMemdb(t *testing.T) {
 func TestProductVariantStatusMemdb(t *testing.T) {
 	RunProductVariantStatusContract(t, newMemdbDatastore(t))
 }
+
+func TestProductVariantPagesMemdb(t *testing.T) {
+	RunProductVariantPagesContract(t, newMemdbDatastore(t))
+}
