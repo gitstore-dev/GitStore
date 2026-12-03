@@ -183,13 +183,29 @@ func WithProjectionLimit(maximum int) DiskOption {
 	return func(s *DiskStore) { s.projectionLimit = maximum }
 }
 
+// Durable bounds cap the rows and on-disk bytes one kind may retain. Intake
+// that would grow past either bound fails with ErrDurableBound so callers
+// pause without advancing the watch cursor; deletions are always accepted.
+const (
+	DefaultMaxDurableKeys  = 1_000_000
+	DefaultMaxDurableBytes = int64(128) << 30
+	durableSizeTTL         = time.Second
+)
+
+// WithDurableBounds overrides the retained-key and on-disk byte bounds; zero
+// disables a bound.
+func WithDurableBounds(keys uint64, bytes int64) DiskOption {
+	return func(s *DiskStore) { s.maxKeys, s.maxBytes = keys, bytes }
+}
+
 type diskBatch struct {
 	leveldb.Batch
 	counts map[string]int64
+	keys   map[uint64]int64
 }
 
 func newDiskBatch() *diskBatch {
-	return &diskBatch{counts: make(map[string]int64)}
+	return &diskBatch{counts: make(map[string]int64), keys: make(map[uint64]int64)}
 }
 
 func (b *diskBatch) count(generation uint64, name string, delta int64) {
@@ -209,12 +225,24 @@ type DiskStore struct {
 	longOperations  atomic.Int64
 	lastWrite       atomic.Int64
 	writeFailures   atomic.Uint64
+
+	dir      string
+	maxKeys  uint64
+	maxBytes int64
+	keyMu    sync.Mutex
+	keyRows  map[uint64]uint64
+	sizeAt   time.Time
+	sizeLast int64
 }
 
 var diskSync = &opt.WriteOptions{Sync: true}
 var diskScan = &opt.ReadOptions{DontFillCache: true}
 var ErrSnapshotInProgress = errors.New("checkpoint: snapshot recovery is in progress")
 var ErrWorkBackpressure = errors.New("checkpoint: pending work high-water bound reached")
+
+// ErrDurableBound reports that accepting a new row would exceed the retained
+// key or on-disk byte bound. Nothing was written.
+var ErrDurableBound = errors.New("checkpoint: durable key or byte bound reached")
 
 func OpenDiskStore(dir, kind string, options ...DiskOption) (*DiskStore, error) {
 	if kind == "" {
@@ -237,7 +265,8 @@ func OpenDiskStore(dir, kind string, options ...DiskOption) (*DiskStore, error) 
 	if err != nil {
 		return nil, fmt.Errorf("checkpoint: open disk store: %w", err)
 	}
-	s := &DiskStore{db: db, kind: kind, projectionLimit: DiskItemBytes}
+	s := &DiskStore{db: db, kind: kind, dir: path, projectionLimit: DiskItemBytes,
+		maxKeys: DefaultMaxDurableKeys, maxBytes: DefaultMaxDurableBytes, keyRows: make(map[uint64]uint64)}
 	for _, option := range options {
 		option(s)
 	}
@@ -296,7 +325,103 @@ func OpenDiskStore(dir, kind string, options ...DiskOption) (*DiskStore, error) 
 	if err := s.refreshCounts(); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
+	if err := s.recountKeys(); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
 	return s, nil
+}
+
+// recountKeys rebuilds the in-memory row counts of the active and staging
+// generations; they are derived from the rows, so no schema change is needed.
+func (s *DiskStore) recountKeys() error {
+	for _, name := range []string{"active", "staging"} {
+		generation, err := s.number(name)
+		if err != nil {
+			return err
+		}
+		if generation == 0 {
+			continue
+		}
+		var rows uint64
+		it := s.db.NewIterator(util.BytesPrefix(diskPrefix(generation, "d/")), diskScan)
+		for it.Next() {
+			rows++
+		}
+		err = it.Error()
+		it.Release()
+		if err != nil {
+			return err
+		}
+		s.keyMu.Lock()
+		s.keyRows[generation] = rows
+		s.keyMu.Unlock()
+	}
+	return nil
+}
+
+// admitWrite refuses a non-delete write that would exceed a durable bound. A
+// new row counts against the key bound; any write counts against the byte
+// bound, so existing projections cannot keep growing once the disk is full.
+func (s *DiskStore) admitWrite(batch *diskBatch, generation uint64, newKey bool) error {
+	if newKey && s.maxKeys != 0 {
+		s.keyMu.Lock()
+		rows := s.keyRows[generation]
+		s.keyMu.Unlock()
+		if rows+uint64(max(batch.keys[generation], 0))+1 > s.maxKeys {
+			return ErrDurableBound
+		}
+	}
+	if s.maxBytes > 0 {
+		size, err := s.diskBytes()
+		if err != nil {
+			return err
+		}
+		if size >= s.maxBytes {
+			return ErrDurableBound
+		}
+	}
+	return nil
+}
+
+// diskBytes sums the store directory, cached briefly so intake stays cheap.
+func (s *DiskStore) diskBytes() (int64, error) {
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+	if !s.sizeAt.IsZero() && time.Since(s.sizeAt) < durableSizeTTL {
+		return s.sizeLast, nil
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		total += info.Size()
+	}
+	s.sizeAt, s.sizeLast = time.Now(), total
+	return total, nil
+}
+
+func (s *DiskStore) applyKeyDeltas(batch *diskBatch) {
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+	for generation, delta := range batch.keys {
+		switch {
+		case delta >= 0:
+			s.keyRows[generation] += uint64(delta)
+		case s.keyRows[generation] > uint64(-delta):
+			s.keyRows[generation] -= uint64(-delta)
+		default:
+			s.keyRows[generation] = 0
+		}
+	}
 }
 
 func (s *DiskStore) Close() error {
@@ -484,6 +609,7 @@ func (s *DiskStore) write(ctx context.Context, batch *diskBatch) (writeErr error
 	if err := s.db.Write(&batch.Batch, diskSync); err != nil {
 		return fmt.Errorf("checkpoint: durable disk write: %w", err)
 	}
+	s.applyKeyDeltas(batch)
 	return s.refreshCounts()
 }
 
@@ -574,8 +700,17 @@ func (s *DiskStore) put(batch *diskBatch, generation uint64, item DiskItem, data
 	}
 	if deleted {
 		batch.Delete(append(diskPrefix(generation, "d/"), logical...))
+		if exists {
+			batch.keys[generation]--
+		}
 		diskRelated(batch, generation, old.Related, token)
 	} else {
+		if err := s.admitWrite(batch, generation, !exists); err != nil {
+			return err
+		}
+		if !exists {
+			batch.keys[generation]++
+		}
 		batch.Put(append(diskPrefix(generation, "d/"), logical...), data)
 		for _, index := range item.Indexes {
 			batch.Put(append(diskIndexPrefix(generation, index), logical...), nil)
@@ -669,6 +804,31 @@ func (s *DiskStore) forgetWork(batch *diskBatch, generation uint64, logical stri
 	return nil
 }
 
+// admitWork bounds retained work obligations by the same key limit as stored
+// rows. UID work, deleted-resource obligations and quarantined work can exist
+// without a projection row, so counting rows alone would not bound them.
+// Replacing an existing obligation is not growth and is always admitted.
+func (s *DiskStore) admitWork(batch *diskBatch, generation uint64, logical string) error {
+	if s.maxKeys == 0 {
+		return nil
+	}
+	pending, err := s.number(string(diskPrefix(generation, "pending-count")))
+	if err != nil {
+		return err
+	}
+	if int64(pending)+batch.counts[string(diskPrefix(generation, "pending-count"))] < int64(s.maxKeys) {
+		return nil
+	}
+	token, err := s.token(diskPrefix(generation, "w/"), logical)
+	if err != nil {
+		return err
+	}
+	if token != 0 {
+		return nil
+	}
+	return ErrDurableBound
+}
+
 func (s *DiskStore) queueWork(batch *diskBatch, generation uint64, logical string, state DiskSchedule) error {
 	if s.pendingAge {
 		token, err := s.token(diskPrefix(generation, "w/"), logical)
@@ -687,6 +847,9 @@ func (s *DiskStore) queueWork(batch *diskBatch, generation uint64, logical strin
 	}
 	if state.Priority == 0 && state.Due == 0 {
 		state.Due = time.Now().UnixMilli()
+	}
+	if err := s.admitWork(batch, generation, logical); err != nil {
+		return err
 	}
 	if err := s.forgetWork(batch, generation, logical); err != nil {
 		return err
@@ -1961,6 +2124,9 @@ func (s *DiskStore) readLock(ctx context.Context) error {
 
 func (s *DiskStore) deleteGeneration(ctx context.Context, generation uint64, observe ...func(int64)) error {
 	prefix := diskPrefix(generation, "")
+	s.keyMu.Lock()
+	delete(s.keyRows, generation)
+	s.keyMu.Unlock()
 	var pages int64
 	after := ""
 	for {
