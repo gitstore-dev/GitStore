@@ -138,7 +138,7 @@ func (r *Resolver) writeProductVariantStatus(ctx context.Context, input model.Up
 	if updated == nil || updated.Namespace != input.Namespace || updated.Name != input.Name ||
 		updated.UID != uid || updated.Generation != source.Generation || updated.Body != source.Body ||
 		updated.Revision != source.Revision || updated.RepositoryID != source.RepositoryID ||
-		!bytes.Equal(updated.Spec, source.Spec) || !bytes.Equal(updated.OwnerReferences, source.OwnerReferences) {
+		!bytes.Equal(updated.Spec, source.Spec) || !variantOwnersAfterStatusWrite(source.OwnerReferences, updated.OwnerReferences, patch.Parent) {
 		return nil, variantStatusWriteError(datastore.ErrRepairRequired)
 	}
 	if updated.ResourceVersion == source.ResourceVersion {
@@ -227,4 +227,30 @@ func variantStatusWriteError(err error) error {
 		code, message = "PRICING_VALIDATION_UNAVAILABLE", "pricing validation is temporarily unavailable"
 	}
 	return &gqlerror.Error{Message: message, Extensions: map[string]any{"code": code, "retryable": true}}
+}
+
+// variantOwnersAfterStatusWrite accepts unchanged owner references, or the one
+// change a status write may make: the first positive parent observation appends
+// the blocking owner for that exact Product. Any other ownership change is
+// rejected.
+func variantOwnersAfterStatusWrite(before, after json.RawMessage, parent *datastore.ProductVariantParentObservation) bool {
+	if bytes.Equal(before, after) {
+		return true
+	}
+	if parent == nil {
+		return false
+	}
+	var previous, current []json.RawMessage
+	if len(before) != 0 && json.Unmarshal(before, &previous) != nil || json.Unmarshal(after, &current) != nil ||
+		len(current) != len(previous)+1 {
+		return false
+	}
+	for i := range previous {
+		if !bytes.Equal(previous[i], current[i]) {
+			return false
+		}
+	}
+	var added catalog.OwnerReference
+	return json.Unmarshal(current[len(previous)], &added) == nil && added.Kind == "Product" &&
+		added.UID == parent.UID && added.Name == parent.Name && added.BlockOwnerDeletion
 }

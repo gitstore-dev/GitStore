@@ -351,3 +351,30 @@ func TestVariantStatusExplicitNullProductClearsOnlyLifecycleResolution(t *testin
 	require.Contains(t, string(status["conditions"]), `"type":"AdmissionAccepted"`)
 	require.Equal(t, source.Spec, current.Spec)
 }
+
+func TestVariantOwnersAfterStatusWriteAllowsOnlyTheQualifiedParentBinding(t *testing.T) {
+	parent := &datastore.ProductVariantParentObservation{Name: "tee", UID: "product-uid"}
+	other := `{"apiVersion":"v1","kind":"Other","name":"x","uid":"other-uid"}`
+	product := `{"apiVersion":"catalog.gitstore.dev/v1beta1","kind":"Product","name":"tee","uid":"product-uid","blockOwnerDeletion":true}`
+	for _, tc := range []struct {
+		name          string
+		before, after string
+		parent        *datastore.ProductVariantParentObservation
+		want          bool
+	}{
+		{"unchanged", `[` + other + `]`, `[` + other + `]`, nil, true},
+		{"first binding", ``, `[` + product + `]`, parent, true},
+		{"first binding keeps other owners", `[` + other + `]`, `[` + other + `,` + product + `]`, parent, true},
+		{"addition without a parent observation", ``, `[` + product + `]`, nil, false},
+		{"different product uid", ``, `[` + strings.Replace(product, "product-uid", "replaced-uid", 1) + `]`, parent, false},
+		{"non-blocking owner", ``, `[` + strings.Replace(product, `"blockOwnerDeletion":true`, `"blockOwnerDeletion":false`, 1) + `]`, parent, false},
+		{"wrong kind", ``, `[` + other + `]`, parent, false},
+		{"rewrites an existing owner", `[` + other + `]`, `[` + strings.Replace(other, "other-uid", "changed", 1) + `,` + product + `]`, parent, false},
+		{"two additions", ``, `[` + product + `,` + other + `]`, parent, false},
+		{"removal", `[` + other + `]`, ``, parent, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, variantOwnersAfterStatusWrite(json.RawMessage(tc.before), json.RawMessage(tc.after), tc.parent))
+		})
+	}
+}
