@@ -75,7 +75,7 @@ type ResolvedAdmissionReport {
   expiresAt: DateTime
   summary: String!
   counts: AdmissionReportCounts!
-  diagnosticsSnapshot: String!
+  diagnosticsSnapshot: String
   diagnostics(first: Int, after: String, last: Int, before: String, query: String): AdmissionDiagnosticConnection!
 }
 

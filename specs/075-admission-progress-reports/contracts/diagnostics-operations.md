@@ -1,5 +1,15 @@
 # Diagnostics, Queries and Authorization (Proposed)
 
+## Scoped F3 delivery
+
+PR #634 implements the independent list/discovery and summary-watch slice; it does not activate producers. The first shared `internal/query` capability accepts blank lists or quoted exact positive repository UID plus commit/previousCommit conjunctions, with optional ref and explicit/implicit AND. Broader spec 073 syntax/providers remain proposed; unsupported plans fail explicitly. Cursors authenticate and conceal candidate positions using a persisted shared random key, with caller/namespace-incarnation/query/time-window binding and 15-minute expiry. Fixed candidate work is charged in addition to nested representation work.
+
+The implemented thin index uses UTC day/four-shard partitions: one page reads at most 64 hints per shard, 256 total, with conservative merge cutoffs preserving creation-time/UID order. Empty pages carry continuation. Explicit thin hints avoid mutable payload duplication and the point table's materialized-view ordering restrictions. Accepted creates publish hints before authority; resumable 100-row source/index sweep turns backfill retained reports and repair missing, stale or dangling hints. Startup list reads fail `QUERY_INDEX_NOT_READY` until the initial sweep completes. Later drift converges automatically without claiming a deployed convergence deadline or retained-volume sizing qualification.
+
+Only summary transitions enter the existing catalog CDC runner/journal. Terminal writes atomically retain a private expiry intent for seven days beyond the summary's visible 90-day lifetime; bounded cleanup conditionally deletes it to publish the expiry tombstone. Backfill installs intents for retained pre-feature terminal reports. Intent and CDC/journal copies do not extend public visibility. Typed and generic deleted/expired/bookmark objects are null, with current report/repository disclosure on replay. Preserve retained state and coordinate initial-alpha activation on compatible writers; older writers do not maintain the new hint/intent contract.
+
+F3.5 remains blocked on F2's real accepted-execution/report identity. Legacy `Report(ctx, commit, nil)` remains a no-op; no synthetic correlation or unconsumed success collector is presented as integration. ADRs remain Proposed, and complete deployed/capacity qualification remains F5.
+
 ## Resource/query contract
 
 admin.graphqls is an additive overlay against canonical common/Admin SDL. AdmissionReport uses Node/ObjectMeta/spec/status and optional body; metadata/status/reference definitions are never copied. Internal command/effect/observer DTOs are not public resources or worker mutations. POST_RECEIVE is the only initial persisted report phase; rejected pre-receive diagnostics retain their existing error path. Later phases extend the owner contract explicitly.
