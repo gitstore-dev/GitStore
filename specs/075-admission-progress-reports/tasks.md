@@ -27,7 +27,7 @@ deployed production qualification is implied.
 ## F3 — Discovery and diagnostics (separate delivery)
 
 - [x] F3.1 Add bounded immutable terminal diagnostic value pages, omission accounting and authorized snapshot-pinned pagination — [#627](https://github.com/gitstore-dev/GitStore/pull/627), merged with CI passing. Legacy reports without a snapshot remain explicitly incomplete; producers are disabled.
-- [ ] F3.2 Extend canonical diagnostics with validated optional source regions across stored snapshots, GraphQL errors/extensions/value reads and native Git RPC/rendering. Preserve legacy bytes, omit invalid/unavailable locations and never infer coordinates from byte offsets; verify shared compatibility fixtures. Implementation: [#628](https://github.com/gitstore-dev/GitStore/pull/628), awaiting merge.
+- [x] F3.2 Extend canonical diagnostics with validated optional source regions across stored snapshots, GraphQL errors/extensions/value reads and native Git RPC/rendering. Preserve legacy bytes, omit invalid/unavailable locations and never infer coordinates from byte offsets; verify shared compatibility fixtures — [#628](https://github.com/gitstore-dev/GitStore/pull/628), merged with CI passing.
 - [ ] F3.3 Add query-first lists and exact repository/revision discovery with bounded automatic derived-index convergence.
 - [ ] F3.4 Add summary-only journal/CDC integration through the existing watch mechanism, including authorized replay and expiry.
 - [ ] F3.5 Correlate synchronous GraphQL admission, including clean success, without changing mutation outcomes. Requires real accepted-execution/report identity, not fabricated collector IDs.
@@ -37,7 +37,8 @@ deployed production qualification is implied.
 - [ ] Implement signed typed Git streaming and default attached admission waits for ordinary, quiet and non-sideband clients.
 - [ ] Prove disconnect ends observation while accepted work continues.
 - [ ] Add bounded authorized reruns using existing create authority and verified original-source/effect prerequisites.
-- [ ] Add bounded snapshot-pinned SARIF using existing read authority and current diagnostic disclosure.
+- [ ] F4.S1 Add a bounded single-report `AdmissionReport.sarif` read for one immutable terminal snapshot, with current disclosure checks, deterministic schema-valid output, byte/deadline/concurrency/query-cost limits and explicit unavailable states. Implementation: [#631](https://github.com/gitstore-dev/GitStore/pull/631), awaiting merge.
+- [ ] F4.S2 Add the batch/idempotent SARIF export operation, ordered snapshot bindings, audit integration and expiring continuations using existing read authority. A single-report representation does not implement this operation.
 - [ ] Add protected rebuildable notes with target-checked projection ordering and repository-wide safe-summary disclosure.
 
 ## F5 — Production qualification (separate gate)

@@ -2,6 +2,30 @@
 
 ## Bounded SARIF 2.1.0
 
+### Single-report representation slice
+
+An independent read-only slice exposes `AdmissionReport.sarif: JSON` under the
+established `admissionReport(by:)` and generic node reads. It renders one pinned
+terminal snapshot, with current report/repository authorization before reading
+and immediately before disclosure, a five-second deadline, two active reads per
+API process and an 8 MiB complete-document ceiling. Its nonzero query-work cost
+also bounds aliases and generic-node selections. Legacy reports without a
+published snapshot fail explicitly; known empty snapshots remain distinct.
+
+`runs[0].properties.gitstore.version = 1` binds public report identity, execution,
+attempt, conclusion, exact ref/revisions, deletion and unit/diagnostic counts to
+the snapshot digest. Existing reports retain no authoritative absolute repository
+URI. The OASIS schema requires one for `versionControlProvenance`, so this slice
+keeps revision facts in GitStore properties rather than inventing a URL. Source
+regions and repository-relative artifact URIs retain their canonical semantics.
+
+This representation creates no export job, idempotency record or continuation.
+The batch operation and its audit/retention obligations below remain a separate,
+unimplemented delivery; this slice does not establish producer/execution recovery
+or accept the lifecycle ADRs.
+
+### Batch export operation (future delivery)
+
 exportAdmissionReports accepts 1–16 unique terminal report IDs and a caller idempotency key<=128 bytes. It reuses admissionReport.read and current diagnostic disclosure on every requested report and is audited under the owning coverage policy. Compare the full ordered request hash on duplicate keys; return the same export identity/immutable snapshot refs. Each page returns exactly one complete SARIF document/run for one terminal report, max 8 MiB encoded document. Max 16 pages/128 MiB per export, <=2 concurrent exports/API and<=8 queued, per-page request deadline 5 s, cursor lifetime<=15 min and no later than earliest report/snapshot expiry. No asynchronous public download URL, JSON fragment stream or unbounded archive. Each continuation repeats current scope/report-read/diagnostic disclosure checks; cursor does not confer authority. Repeated key+cursor reads the same document or explicit expiry; it does not create another export operation/audit chain.
 
 Bind export to immutable terminal finding snapshot digests. Running reports return REPORT_NOT_COMPLETED; unknown/expired input fails under normal disclosure policy. Validate encoded SARIF size separately from the1-MiB diagnostic storage limit because JSON escaping/structure can expand bytes. Oversize/unavailable data is explicit failure; never silently truncate again or fabricate findings. This8-MiB output ceiling is a producer conformance bound tested with maximum-size escaped findings; an unsupported input cannot reach successful export readiness.
