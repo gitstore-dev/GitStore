@@ -27,9 +27,6 @@ func (s *scyllaDatastore) legacyProductVariantWrite(ctx context.Context, write f
 		return err
 	}
 	defer release()
-	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-		return err
-	}
 	return write(ctx)
 }
 
@@ -126,80 +123,6 @@ func decodeProductVariantRetainedCopyControl(raw, keyspace string) (*productVari
 		return nil, datastore.ErrRepairRequired
 	}
 	return &control, nil
-}
-
-func (s *scyllaDatastore) beginProductVariantRetainedQuiescence(ctx context.Context, raw string) error {
-	ctx, release, err := s.beginProductVariantClaim(ctx)
-	if err != nil {
-		return err
-	}
-	defer release()
-	control, err := decodeProductVariantRetainedCopyControl(raw, s.keyspace)
-	if err != nil || control.Phase != "QUIESCING" {
-		return datastore.ErrInvalidArgument
-	}
-	generationRaw, err := s.readTranslationTargetMaintenanceCursorBound(ctx, "ProductVariantProjection", translationTargetMaintenanceRoot, 64<<10)
-	if err != nil {
-		return err
-	}
-	if generationRaw == nil {
-		return datastore.ErrProjectionNotReady
-	}
-	generation, err := decodeProductVariantProjectionControl(*generationRaw, s.keyspace)
-	if err != nil {
-		return err
-	}
-	if generation.Phase != "VERIFYING" || control.Generation != generation.Generation || control.Coverage != generation.Coverage {
-		return datastore.ErrConflict
-	}
-	frame := &productVariantRetainedSourceCopy{Control: *control, ControlRaw: raw, Generation: generation}
-	previous, err := s.readTranslationTargetMaintenanceCursorBound(ctx, productVariantRetainedCopyScope, translationTargetMaintenanceRoot, 64<<10)
-	if err != nil {
-		return err
-	}
-	if previous != nil {
-		stored, err := decodeProductVariantRetainedCopyControl(*previous, s.keyspace)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(*control, *stored) {
-			return datastore.ErrConflict
-		}
-		frame.ControlRaw = *previous
-		return s.checkProductVariantRetainedControlWindow(ctx, frame)
-	}
-	guard := func() error {
-		if err := s.checkProductVariantProjectionGeneration(ctx, generation); err != nil {
-			return err
-		}
-		if err := s.checkProductVariantRetainedCopySchema(ctx, control); err != nil {
-			return err
-		}
-		current, err := s.readTranslationTargetMaintenanceCursorBound(ctx, productVariantRetainedCopyScope, translationTargetMaintenanceRoot, 64<<10)
-		if err != nil {
-			return err
-		}
-		if current != nil {
-			return datastore.ErrConflict
-		}
-		return nil
-	}
-	if err := guard(); err != nil {
-		return err
-	}
-	if err := s.mutations.injector.Inject("begin-retained-variant-quiescence", failureBefore); err != nil {
-		return err
-	}
-	if err := guard(); err != nil {
-		return err
-	}
-	if err := s.advanceTranslationTargetMaintenanceCursor(ctx, productVariantRetainedCopyScope, translationTargetMaintenanceRoot, nil, raw); err != nil {
-		return err
-	}
-	if err := s.mutations.injector.Inject("begin-retained-variant-quiescence", failureAfter); err != nil {
-		return err
-	}
-	return s.checkProductVariantRetainedControlWindow(ctx, frame)
 }
 
 func (s *scyllaDatastore) checkProductVariantRetainedCopySchema(ctx context.Context, control *productVariantRetainedCopyControl) error {
@@ -836,12 +759,6 @@ type productVariantRetainedReceiptEvidence struct {
 type productVariantRetainedClaimProof struct {
 	Copy  *productVariantRetainedSourceCopy
 	Check func(context.Context) error
-}
-
-// Reservations remain provisional; this does not adopt source or UID authority.
-func (s *scyllaDatastore) stageProductVariantRetainedClaims(ctx context.Context, namespaceUID string, source productVariantProjectionCandidate) error {
-	_, err := s.stageProductVariantRetainedClaimsWithProof(ctx, namespaceUID, source, "")
-	return err
 }
 
 func (s *scyllaDatastore) stageProductVariantRetainedClaimsWithProof(ctx context.Context, namespaceUID string,

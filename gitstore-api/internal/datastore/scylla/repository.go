@@ -115,9 +115,6 @@ func (s *scyllaDatastore) CreateRepositoryInActiveNamespace(ctx context.Context,
 	if namespace.DeletionTimestamp != nil || datastore.HasDeletionIntent(namespace.Status) {
 		return datastore.ErrNamespaceNotActive
 	}
-	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-		return err
-	}
 	return executeNamespaceRepositoryReservation(
 		ctx,
 		func() error { return s.reserveNamespaceRepository(ctx, namespace.UID) },
@@ -249,9 +246,6 @@ func (s *scyllaDatastore) reserveNamespaceRepository(ctx context.Context, namesp
 			return datastore.ErrNamespaceNotActive
 		}
 		if err := s.mutations.injector.Inject("reserve-retained-repository-domain", failureBefore); err != nil {
-			return err
-		}
-		if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
 			return err
 		}
 		applied, err := s.session.Query(
@@ -409,9 +403,6 @@ func (s *scyllaDatastore) CreateRepository(ctx context.Context, repository *data
 	if repository == nil {
 		return datastore.ErrInvalidArgument
 	}
-	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-		return err
-	}
 	_, err := s.GetNamespaceByName(ctx, repository.Namespace)
 	if err == nil {
 		return s.CreateRepositoryInActiveNamespace(ctx, repository)
@@ -431,9 +422,6 @@ func (s *scyllaDatastore) createRepository(ctx context.Context, repository *data
 	}
 	if _, err := gocql.ParseUUID(repository.UID); err != nil {
 		return fmt.Errorf("%w: invalid repository uid %s", datastore.ErrInvalidArgument, repository.UID)
-	}
-	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-		return &repositoryCreateAdmissionRefusal{cause: err}
 	}
 	var lifecycle struct {
 		Deleted bool `db:"deleted"`
@@ -457,10 +445,6 @@ func (s *scyllaDatastore) createRepository(ctx context.Context, repository *data
 	insert, names := s.repositoryByUIDTable.Insert()
 	err = s.mutations.injector.Inject("create-retained-repository-domain", failureBefore)
 	admissionRefused := false
-	if err == nil {
-		err = s.checkProductVariantRetainedWriteAdmission(ctx)
-		admissionRefused = err != nil
-	}
 	var applied bool
 	if err == nil {
 		applied, err = s.session.Query(insert+" IF NOT EXISTS", names).WithContext(ctx).
@@ -745,9 +729,6 @@ func (s *scyllaDatastore) UpdateRepository(ctx context.Context, repository *data
 	if repository.Namespace != existing.Namespace && (existing.DeletionTimestamp != nil || datastore.HasDeletionIntent(existing.Status)) {
 		return datastore.ErrConflict
 	}
-	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-		return err
-	}
 	return s.withNamespaceCatalogFence(ctx, existing.Namespace, true, func() error {
 		return s.updateRepository(ctx, repository, expectedResourceVersion)
 	})
@@ -819,9 +800,6 @@ func (s *scyllaDatastore) updateRepositoryAuthoritative(
 	if err := s.mutations.injector.Inject("publish-retained-repository-domain", failureBefore); err != nil {
 		return err
 	}
-	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-		return err
-	}
 	applied, err := s.session.Query(statement, nil).WithContext(ctx).Bind(
 		row.APIVersion, row.Kind, row.Namespace, row.Name, row.Generation, row.ResourceVersion, row.Revision,
 		row.CreationTimestamp, row.CreationActor, row.UpdateTimestamp, row.UpdateActor, row.Labels, row.Annotations, row.OwnerReferences, row.Finalizers,
@@ -849,9 +827,6 @@ func (s *scyllaDatastore) syncRepositoryNamespaceProjection(
 	if err := s.mutations.injector.Inject("publish-retained-repository-namespace", failureBefore); err != nil {
 		return err
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return err
-	}
 	if err := s.session.Query(
 		"INSERT INTO repositories_by_namespace (namespace, bucket, creation_timestamp, uid) VALUES (?, ?, ?, ?)",
 		nil,
@@ -859,9 +834,6 @@ func (s *scyllaDatastore) syncRepositoryNamespaceProjection(
 		return fmt.Errorf("scylla: insert repository namespace projection: %w", err)
 	}
 	if err := s.mutations.injector.Inject("cleanup-retained-repository-namespace", failureBefore); err != nil {
-		return err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 		return err
 	}
 	if err := s.session.Query(
@@ -876,9 +848,6 @@ func (s *scyllaDatastore) syncRepositoryNamespaceProjection(
 func (s *scyllaDatastore) DeleteRepository(ctx context.Context, uidString string) error {
 	repository, err := s.GetRepository(ctx, uidString)
 	if err != nil {
-		return err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 		return err
 	}
 	return s.withNamespaceCatalogFence(ctx, repository.Namespace, true, func() error {
@@ -904,18 +873,12 @@ func (s *scyllaDatastore) deleteRepository(ctx context.Context, uidString, names
 	if err := s.mutations.injector.Inject("delete-retained-repository-domain", failureBefore); err != nil {
 		return err
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return err
-	}
 	uid := mustParseUUID(uidString)
 	bucket := namespaceBucket(repository.CreationTimestamp)
 	if err := s.deleteRepositoryProjections(ctx, repository.Namespace, bucket, repository.CreationTimestamp, uid); err != nil {
 		return err
 	}
 	err = s.mutations.injector.Inject("delete-retained-repository-authority", failureBefore)
-	if err == nil {
-		err = s.checkProductVariantRetainedRecoveryAdmission(ctx)
-	}
 	if err == nil {
 		err = s.session.Query("DELETE FROM repositories_by_uid WHERE uid=?", nil).WithContext(ctx).DefaultTimestamp(false).Bind(uid).ExecRelease()
 	}
@@ -952,9 +915,6 @@ func (s *scyllaDatastore) CompleteRepositoryDeletion(ctx context.Context, uidStr
 	if err != nil {
 		return err
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return err
-	}
 	return s.withNamespaceCatalogFence(ctx, repository.Namespace, true, func() error {
 		return s.completeRepositoryDeletion(ctx, uidString, expectedResourceVersion)
 	})
@@ -979,9 +939,6 @@ func (s *scyllaDatastore) completeRepositoryDeletion(ctx context.Context, uidStr
 		return datastore.ErrConflict
 	}
 	if err := s.mutations.injector.Inject("cleanup-retained-repository-domain", failureBefore); err != nil {
-		return err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 		return err
 	}
 	uid := mustParseUUID(uidString)
@@ -1013,9 +970,6 @@ func (s *scyllaDatastore) completeRepositoryDeletion(ctx context.Context, uidStr
 		return nil
 	}, func() error {
 		if err := s.mutations.injector.Inject("complete-repository-authoritative", failureBefore); err != nil {
-			return err
-		}
-		if err := s.checkProductVariantRetainedRecoveryAdmission(cleanupCtx); err != nil {
 			return err
 		}
 		applied, err := s.session.Query("DELETE FROM repositories_by_uid WHERE uid=? IF resource_version=?", nil).

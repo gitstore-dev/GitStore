@@ -531,74 +531,6 @@ func (s *scyllaDatastore) prepareProductVariantParentStatus(ctx context.Context,
 	return s.prepareProductVariantParentMutation(ctx, previous, candidate, productVariantRelationParentStatus)
 }
 
-func (s *scyllaDatastore) prepareProductVariantParentUpdate(ctx context.Context, previous, candidate *datastore.Product) (*datastore.ProductVariantRelationHead, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if previous == nil || candidate == nil {
-		return nil, datastore.ErrInvalidArgument
-	}
-	// Authored publication cannot smuggle system/lifecycle or domain membership changes.
-	protected := *candidate
-	protected.ResourceVersion, protected.Generation = previous.ResourceVersion, previous.Generation
-	protected.Revision, protected.UpdateTimestamp, protected.UpdateActor = previous.Revision, previous.UpdateTimestamp, previous.UpdateActor
-	protected.Labels, protected.Annotations = previous.Labels, previous.Annotations
-	protected.SourcePath, protected.GitCommitSHA, protected.GitRef = previous.SourcePath, previous.GitCommitSHA, previous.GitRef
-	protected.Spec, protected.Body = previous.Spec, previous.Body
-	digest, err := productVariantParentStatusDigest(&protected)
-	before, beforeErr := productVariantParentStatusDigest(previous)
-	generation := previous.Generation
-	if !bytes.Equal(previous.Spec, candidate.Spec) || previous.Body != candidate.Body {
-		if generation == math.MaxInt64 {
-			return nil, datastore.ErrRepairRequired
-		}
-		generation++
-	}
-	if err != nil || beforeErr != nil || digest != before || previous.DeletionTimestamp != nil ||
-		previous.Generation < 1 || candidate.Generation != generation {
-		return nil, datastore.ErrProjectionNotReady
-	}
-	if _, err := catalog.DecodeProductOptionKeySets(previous.Spec); err != nil {
-		return nil, datastore.ErrProjectionNotReady
-	}
-	if _, err := catalog.DecodeProductOptionKeySets(candidate.Spec); err != nil {
-		return nil, datastore.ErrProjectionNotReady
-	}
-	return s.prepareProductVariantParentMutation(ctx, previous, candidate, productVariantRelationParentUpdate)
-}
-
-func (s *scyllaDatastore) prepareProductVariantParentTermination(ctx context.Context, previous, candidate *datastore.Product) (*datastore.ProductVariantRelationHead, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if previous == nil || candidate == nil {
-		return nil, datastore.ErrInvalidArgument
-	}
-	if candidate.DeletionTimestamp == nil || candidate.DeletionTimestamp.IsZero() {
-		return nil, datastore.ErrConflict
-	}
-	if previous.DeletionTimestamp != nil {
-		if !previous.DeletionTimestamp.Equal(*candidate.DeletionTimestamp) {
-			return nil, datastore.ErrConflict
-		}
-	} else {
-		for _, finalizer := range previous.Finalizers {
-			if !containsFinalizer(candidate.Finalizers, finalizer) {
-				return nil, datastore.ErrConflict
-			}
-		}
-	}
-	protected := *candidate
-	protected.ResourceVersion, protected.UpdateTimestamp, protected.UpdateActor = previous.ResourceVersion, previous.UpdateTimestamp, previous.UpdateActor
-	protected.Finalizers, protected.DeletionTimestamp = previous.Finalizers, previous.DeletionTimestamp
-	digest, err := productVariantParentStatusDigest(&protected)
-	before, beforeErr := productVariantParentStatusDigest(previous)
-	if err != nil || beforeErr != nil || digest != before {
-		return nil, datastore.ErrConflict
-	}
-	return s.prepareProductVariantParentMutation(ctx, previous, candidate, productVariantRelationParentLifecycle)
-}
-
 func (s *scyllaDatastore) prepareProductVariantParentMutation(ctx context.Context, previous, candidate *datastore.Product, phase datastore.ProductVariantRelationPhase) (*datastore.ProductVariantRelationHead, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -640,9 +572,6 @@ func (s *scyllaDatastore) prepareProductVariantParentMutation(ctx context.Contex
 	}
 	if head.Epoch >= math.MaxInt64-1 {
 		return nil, datastore.ErrRepairRequired
-	}
-	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-		return nil, err
 	}
 	var identity *string
 	var retired *bool
@@ -719,14 +648,6 @@ func (s *scyllaDatastore) compareProductVariantParentStatus(ctx context.Context,
 	return s.compareProductVariantParentMutation(ctx, head, candidate, productVariantRelationParentStatus)
 }
 
-func (s *scyllaDatastore) compareProductVariantParentUpdate(ctx context.Context, head *datastore.ProductVariantRelationHead, candidate *datastore.Product) (bool, error) {
-	return s.compareProductVariantParentMutation(ctx, head, candidate, productVariantRelationParentUpdate)
-}
-
-func (s *scyllaDatastore) compareProductVariantParentTermination(ctx context.Context, head *datastore.ProductVariantRelationHead, candidate *datastore.Product) (bool, error) {
-	return s.compareProductVariantParentMutation(ctx, head, candidate, productVariantRelationParentLifecycle)
-}
-
 func (s *scyllaDatastore) compareProductVariantParentMutation(ctx context.Context, head *datastore.ProductVariantRelationHead, candidate *datastore.Product, phase datastore.ProductVariantRelationPhase) (bool, error) {
 	ctx, cancel, err := s.variantOperationBudget.Begin(ctx, namespaceCatalogReservationTimeout)
 	if err != nil {
@@ -797,9 +718,6 @@ func (s *scyllaDatastore) publishProductVariantParentStatus(ctx context.Context,
 		return false, err
 	}
 	defer release()
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return false, err
-	}
 	return s.session.Query(
 		"UPDATE products_by_key SET resource_version=?,status=?,owner_references=? WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=? AND translation_retired=null AND translation_source_identity=?", nil,
 	).WithContext(ctx).Bind(candidate.ResourceVersion, candidate.Status, candidate.OwnerReferences,
@@ -824,9 +742,6 @@ func (s *scyllaDatastore) publishProductVariantParentUpdate(ctx context.Context,
 		return false, datastore.ErrProjectionNotReady
 	}
 	row := toProductRow(candidate)
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return false, err
-	}
 	return s.session.Query(
 		"UPDATE products_by_key SET generation=?,resource_version=?,revision=?,update_timestamp=?,update_actor=?,labels=?,annotations=?,"+
 			"source_path=?,git_commit_sha=?,git_ref=?,spec=?,body=?,translation_source_identity=? "+
@@ -866,9 +781,6 @@ func (s *scyllaDatastore) publishProductVariantParentTermination(ctx context.Con
 	defer release()
 	current, err := s.qualifyProductVariantParentPreimage(ctx, intent)
 	if err != nil || current == nil {
-		return false, err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 		return false, err
 	}
 	return s.session.Query(
@@ -972,9 +884,6 @@ func (s *scyllaDatastore) advanceProductVariantParentOwnerReferences(ctx context
 			} else if !errors.Is(err, gocql.ErrNotFound) {
 				return err
 			}
-			if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-				return err
-			}
 			applied, err := s.translationIndexCAS(ctx, statement, args...)
 			if err != nil {
 				return err
@@ -1004,9 +913,6 @@ func (s *scyllaDatastore) recoverProductVariantParentMutation(ctx context.Contex
 	}
 	if head.Phase == productVariantRelationParentRemove {
 		if _, err := s.readProductVariantParentRemovalSource(ctx, intent); err != nil {
-			return false, err
-		}
-		if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 			return false, err
 		}
 		if err := s.prepareTranslationTargetRetirement(ctx, "Product", intent.Namespace, intent.CreationTimestamp, intent.Key.ProductUID); err != nil {
@@ -1043,9 +949,6 @@ func (s *scyllaDatastore) closeProductVariantParentMutationClock(ctx context.Con
 		return err
 	}
 	defer release()
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return err
-	}
 	clock, err := s.readTranslationTargetMutationClock(ctx, intent.Namespace)
 	if err != nil {
 		return err
@@ -1096,25 +999,6 @@ func (s *scyllaDatastore) guardProductVariantParentMutation(ctx context.Context,
 	return nil
 }
 
-// Domain and external target/dependent qualification remain caller obligations.
-// This private primitive retains authority and routing for subsequent guarded cleanup.
-func (s *scyllaDatastore) prepareProductVariantParentRemoval(ctx context.Context, source *datastore.Product) (*datastore.ProductVariantRelationHead, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if source == nil {
-		return nil, datastore.ErrInvalidArgument
-	}
-	if source.DeletionTimestamp == nil || source.DeletionTimestamp.IsZero() || len(source.Finalizers) != 0 {
-		return nil, datastore.ErrConflict
-	}
-	return s.prepareProductVariantParentMutation(ctx, source, source, productVariantRelationParentRemove)
-}
-
-func (s *scyllaDatastore) compareProductVariantParentRemoval(ctx context.Context, head *datastore.ProductVariantRelationHead, source *datastore.Product) (bool, error) {
-	return s.compareProductVariantParentMutation(ctx, head, source, productVariantRelationParentRemove)
-}
-
 func (s *scyllaDatastore) publishProductVariantParentRemoval(ctx context.Context, intent productVariantParentMutationIntent) (bool, error) {
 	ctx, release, err := s.variantOperationBudget.Begin(ctx, namespaceCatalogReservationTimeout)
 	if err != nil {
@@ -1144,13 +1028,7 @@ func (s *scyllaDatastore) publishProductVariantParentRemoval(ctx context.Context
 	if !errors.Is(err, gocql.ErrNotFound) {
 		return false, err
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return false, err
-	}
 	if err := s.prepareTranslationTargetRetirement(ctx, "Product", intent.Namespace, intent.CreationTimestamp, intent.Key.ProductUID); err != nil {
-		return false, err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 		return false, err
 	}
 	return s.session.Query(
@@ -1213,13 +1091,7 @@ func (s *scyllaDatastore) finishProductVariantParentRemoval(ctx context.Context,
 	next.Phase, next.OperationID, next.Intent = intent.PreviousPhase, "", nil
 	committed := row.TranslationRetired != nil
 	if committed {
-		if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-			return false, err
-		}
 		if err := s.prepareTranslationTargetRetirement(ctx, "Product", intent.Namespace, intent.CreationTimestamp, intent.Key.ProductUID); err != nil {
-			return false, err
-		}
-		if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 			return false, err
 		}
 		if err := s.retireTranslationTargetUID(ctx, "Product", intent.Key.ProductUID); err != nil {

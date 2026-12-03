@@ -2417,9 +2417,6 @@ func validateResourceVersionTransition(current, desired string) error {
 
 func (s *scyllaDatastore) insertAuthoritative(ctx context.Context, target *table.Table, row any) (bool, error) {
 	if _, variant := row.(*productVariantRow); variant {
-		if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-			return false, err
-		}
 	}
 	if err := s.checkTranslationTargetInsert(ctx, row); err != nil {
 		return false, err
@@ -2449,9 +2446,6 @@ func (s *scyllaDatastore) insertAuthoritative(ctx context.Context, target *table
 	statement, names := target.Insert()
 	applied, err := s.executeTranslationTargetCAS(ctx, translationTargetRowMutation(row, nil, true, pending), func() (bool, error) {
 		if _, variant := row.(*productVariantRow); variant {
-			if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-				return false, err
-			}
 		}
 		return s.session.Query(statement+" IF NOT EXISTS", names).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).
 			BindStruct(row).ExecCASRelease()
@@ -2554,9 +2548,6 @@ func (s *scyllaDatastore) updateProductVariantAuthoritative(ctx context.Context,
 // fence it additionally requires that exact fence and intent, then installs
 // nextFence and clears the intent in the same conditional write.
 func (s *scyllaDatastore) updateProductVariantAuthoritativeFenced(ctx context.Context, row *productVariantRow, expectedResourceVersion string, nextFence *string, savedFence, savedIntent string) error {
-	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-		return err
-	}
 	previousIdentity, err := s.prepareTranslationTargetSourceIdentity(ctx, row, false)
 	if err != nil {
 		return err
@@ -2578,9 +2569,6 @@ func (s *scyllaDatastore) updateProductVariantAuthoritativeFenced(ctx context.Co
 	}
 	statement := set + condition + "translation_source_identity=?"
 	applied, err := s.executeTranslationTargetCAS(ctx, translationTargetRowMutation(row, previousIdentity, false, pending), func() (bool, error) {
-		if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-			return false, err
-		}
 		args := []any{
 			row.Name, row.APIVersion, row.Kind, row.Generation, row.ResourceVersion, row.Revision,
 			row.CreationActor, row.UpdateTimestamp, row.UpdateActor, row.Labels, row.Annotations,
@@ -2649,9 +2637,6 @@ func (s *scyllaDatastore) CreateNamespace(ctx context.Context, ns *datastore.Nam
 	if _, err := gocql.ParseUUID(ns.UID); err != nil {
 		return fmt.Errorf("%w: invalid namespace uid %s", datastore.ErrInvalidArgument, ns.UID)
 	}
-	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-		return err
-	}
 	datastore.NormalizeNamespaceContract(ns)
 	row := toNamespaceRow(ns)
 
@@ -2676,9 +2661,6 @@ func (s *scyllaDatastore) CreateNamespace(ctx context.Context, ns *datastore.Nam
 	if err := s.mutations.injector.Inject("create-retained-namespace-domain", failureBefore); err != nil {
 		return s.rollbackNamespaceCreate(ctx, row, err, false, false)
 	}
-	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-		return s.rollbackNamespaceCreate(ctx, row, err, false, false)
-	}
 	insertByUID, names := s.namespaceByUIDTable.Insert()
 	applied, err = s.session.Query(insertByUID+" IF NOT EXISTS", names).WithContext(ctx).
 		BindStruct(row).ExecCASRelease()
@@ -2698,9 +2680,6 @@ func (s *scyllaDatastore) CreateNamespace(ctx context.Context, ns *datastore.Nam
 	if err := s.mutations.injector.Inject("initialize-retained-namespace-create-fence", failureBefore); err != nil {
 		return s.rollbackNamespaceCreate(ctx, row, err, true, false)
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return s.rollbackNamespaceCreate(ctx, row, err, true, false)
-	}
 	if _, err := s.loadNamespaceCatalogFence(ctx, row.UID); err != nil {
 		return s.rollbackNamespaceCreate(ctx, row, fmt.Errorf("scylla: initialize namespace catalog fence: %w", err), true, false)
 	}
@@ -2709,17 +2688,11 @@ func (s *scyllaDatastore) CreateNamespace(ctx context.Context, ns *datastore.Nam
 	if err := s.mutations.injector.Inject("publish-retained-namespace-create-listing", failureBefore); err != nil {
 		return s.rollbackNamespaceCreate(ctx, row, err, true, false)
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return s.rollbackNamespaceCreate(ctx, row, err, true, false)
-	}
 	if err := s.session.Query(insertIndex, nil).WithContext(ctx).
 		Bind(namespaceBucket(row.CreationTimestamp), row.CreationTimestamp, row.UID).ExecRelease(); err != nil {
 		return s.rollbackNamespaceCreate(ctx, row, fmt.Errorf("scylla: create namespace listing index: %w", err), true, true)
 	}
 	if err := s.mutations.injector.Inject("commit-retained-namespace-create", failureBefore); err != nil {
-		return s.rollbackNamespaceCreate(ctx, row, err, true, true)
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 		return s.rollbackNamespaceCreate(ctx, row, err, true, true)
 	}
 	applied, err = s.session.Query("UPDATE namespaces_by_uid SET watch_committed=? WHERE uid=? IF EXISTS", nil).
@@ -3070,9 +3043,6 @@ func (s *scyllaDatastore) UpdateNamespace(ctx context.Context, ns *datastore.Nam
 		(current.DeletionTimestamp != nil && ns.DeletionTimestamp == nil) {
 		return datastore.ErrConflict
 	}
-	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-		return err
-	}
 	ns.Status, err = datastore.MergeNamespaceInfrastructureStatus(current, ns)
 	if err != nil {
 		return err
@@ -3087,9 +3057,6 @@ func (s *scyllaDatastore) UpdateNamespace(ctx context.Context, ns *datastore.Nam
 		"finalizers=?, deletion_timestamp=?, source_path=?, git_commit_sha=?, git_ref=?, spec=?, body=?, status=? " +
 		"WHERE uid=? IF resource_version=?"
 	if err := s.mutations.injector.Inject("publish-retained-namespace-domain", failureBefore); err != nil {
-		return err
-	}
-	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
 		return err
 	}
 	applied, err := s.session.Query(statement, nil).WithContext(ctx).Bind(
@@ -3117,9 +3084,6 @@ func (s *scyllaDatastore) MarkNamespaceDeletion(ctx context.Context, ns *datasto
 func (s *scyllaDatastore) markNamespaceLifecycle(ctx context.Context, ns *datastore.Namespace, expectedResourceVersion string) error {
 	if ns == nil {
 		return fmt.Errorf("%w: namespace is nil", datastore.ErrInvalidArgument)
-	}
-	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-		return err
 	}
 	fence, err := s.loadNamespaceRepositoryFence(ctx, ns.UID)
 	if err != nil {
@@ -3185,9 +3149,6 @@ func (s *scyllaDatastore) markNamespaceLifecycleFenced(ctx context.Context, ns *
 	if err := s.mutations.injector.Inject("publish-retained-namespace-lifecycle", failureBefore); err != nil {
 		return err
 	}
-	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-		return err
-	}
 	applied, err := s.session.Query(statement, nil).WithContext(ctx).Bind(
 		row.APIVersion, row.Kind, row.Name, row.Title, row.Tier, row.Generation, row.ResourceVersion, row.Revision,
 		row.CreationTimestamp, row.CreationActor, row.UpdateTimestamp, row.UpdateActor, row.Labels, row.Annotations, row.OwnerReferences,
@@ -3231,9 +3192,6 @@ func (s *scyllaDatastore) DeleteNamespace(ctx context.Context, uidString string)
 	if err := s.mutations.injector.Inject("remove-retained-namespace-domain", failureBefore); err != nil {
 		return err
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return err
-	}
 	return s.withNamespaceCatalogFence(ctx, ns.Name, true, func() error {
 		return s.deleteNamespace(ctx, ns)
 	})
@@ -3245,9 +3203,6 @@ func (s *scyllaDatastore) deleteNamespace(ctx context.Context, ns *datastore.Nam
 	}
 	if err := s.mutations.injector.Inject("remove-retained-namespace-authority", failureBefore); err != nil {
 		return err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return &namespaceRemovalAdmissionRefusal{cause: err}
 	}
 	uidString := ns.UID
 	uid := mustParseUUID(uidString)
@@ -3295,9 +3250,6 @@ func (s *scyllaDatastore) DeleteNamespaceWithResourceVersion(ctx context.Context
 	if err := s.mutations.injector.Inject("remove-retained-namespace-domain", failureBefore); err != nil {
 		return err
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return err
-	}
 	return s.withNamespaceCatalogFence(ctx, ns.Name, true, func() error {
 		return s.deleteNamespaceWithResourceVersion(ctx, uidString, expectedResourceVersion)
 	})
@@ -3326,9 +3278,6 @@ func (s *scyllaDatastore) deleteNamespaceWithResourceVersion(ctx context.Context
 	}
 	if err := s.mutations.injector.Inject("remove-retained-namespace-authority", failureBefore); err != nil {
 		return err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return &namespaceRemovalAdmissionRefusal{cause: err}
 	}
 	// A losing controller must never restore indexes after a peer commits the
 	// delete. Commit the UID CAS first; CDC resumes interrupted index cleanup.
@@ -3425,9 +3374,6 @@ func (s *scyllaDatastore) deleteNamespaceIndexesAndConfirm(ctx context.Context, 
 	if err := s.mutations.injector.Inject("cleanup-retained-namespace-listing", failureBefore); err != nil {
 		return err
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return err
-	}
 	if err := s.session.Query(
 		"DELETE FROM namespaces_by_bucket WHERE bucket=? AND creation_timestamp=? AND uid=?",
 		nil,
@@ -3435,9 +3381,6 @@ func (s *scyllaDatastore) deleteNamespaceIndexesAndConfirm(ctx context.Context, 
 		cleanupErrors = append(cleanupErrors, fmt.Errorf("delete namespace listing index: %w", err))
 	}
 	if err := s.mutations.injector.Inject("cleanup-retained-namespace-name", failureBefore); err != nil {
-		return err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 		return err
 	}
 	const releaseName = "DELETE FROM namespaces_by_name WHERE name=? IF uid=?"

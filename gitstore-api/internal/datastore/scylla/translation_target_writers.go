@@ -275,9 +275,6 @@ func (s *scyllaDatastore) reserveTranslationTargetMutation(ctx context.Context, 
 			return translationTargetMutationClock{}, err
 		}
 		if mutation.Kind == "ProductVariant" || (mutation.Kind == "Product" && mutation.productVariantParentOperation() != "") {
-			if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-				return translationTargetMutationClock{}, err
-			}
 		}
 		current, err := s.readTranslationTargetMutationClock(ctx, mutation.Namespace)
 		if err != nil {
@@ -288,9 +285,6 @@ func (s *scyllaDatastore) reserveTranslationTargetMutation(ctx context.Context, 
 				return translationTargetMutationClock{}, err
 			}
 			if mutation.Kind == "ProductVariant" || (mutation.Kind == "Product" && mutation.productVariantParentOperation() != "") {
-				if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-					return translationTargetMutationClock{}, err
-				}
 			}
 			id, err := gocql.RandomUUID()
 			if err != nil {
@@ -482,9 +476,6 @@ func (s *scyllaDatastore) recoverTranslationTargetMutationKind(ctx context.Conte
 			}
 		}
 		if mutation.Kind == "ProductVariant" || (mutation.Kind == "Product" && mutation.productVariantParentOperation() != "") {
-			if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-				return err
-			}
 		}
 		if mutation.VariantNamespaceOperation != "" {
 			return datastore.ErrProjectionNotReady
@@ -684,9 +675,6 @@ func (s *scyllaDatastore) RecoverTranslationTargetWrite(ctx context.Context, tar
 			return nil
 		}
 		if target.Kind == "ProductVariant" {
-			if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-				return err
-			}
 		}
 		if err := s.holdNamespaceProductVariantTarget(ctx, target); err != nil {
 			return err
@@ -1316,9 +1304,6 @@ func (s *scyllaDatastore) retireTranslationTargetAuthoritative(ctx context.Conte
 		return datastore.ErrInvalidArgument
 	}
 	if kind == "ProductVariant" {
-		if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-			return err
-		}
 	}
 	pending, previousIdentity, err := s.beginProvenTranslationTargetDeletion(ctx, kind, namespace, created, uid, expected, sourceIdentity)
 	if err != nil {
@@ -1342,9 +1327,6 @@ func (s *scyllaDatastore) retireTranslationTargetAuthoritative(ctx context.Conte
 	}
 	applied, err := s.executeTranslationTargetCAS(ctx, mutation, func() (bool, error) {
 		if kind == "ProductVariant" {
-			if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-				return false, err
-			}
 		}
 		return s.session.Query(
 			"UPDATE "+table+" SET translation_retired=true WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=? AND translation_retired=null AND translation_source_identity=?", nil,
@@ -1527,9 +1509,6 @@ func (s *scyllaProjectionRepairStore) CleanupRetiredTargetRows(ctx context.Conte
 		if table == "" || err != nil || row.Namespace == "" || row.CreationTimestamp.IsZero() {
 			return datastore.ErrInvalidArgument
 		}
-		if err := native.checkProductVariantRetiredTargetCleanupAdmission(ctx, row); err != nil {
-			return err
-		}
 		retired, err := translationTargetUIDRetired(ctx, s.session.Session, row.Kind, uid)
 		if err != nil {
 			return err
@@ -1543,16 +1522,10 @@ func (s *scyllaProjectionRepairStore) CleanupRetiredTargetRows(ctx context.Conte
 				return datastore.ErrRepairRequired
 			}
 		}
-		if err := native.checkProductVariantRetiredTargetCleanupAdmission(ctx, row); err != nil {
-			return err
-		}
 		if _, err := s.session.Query(
 			"INSERT INTO translation_target_tombstones_by_uid (kind,uid,retired) VALUES (?,?,true) IF NOT EXISTS", nil,
 		).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).
 			Bind(row.Kind, uid).ExecCASRelease(); err != nil {
-			return err
-		}
-		if err := native.checkProductVariantRetiredTargetCleanupAdmission(ctx, row); err != nil {
 			return err
 		}
 		published, err := s.session.Query(
@@ -1565,13 +1538,7 @@ func (s *scyllaProjectionRepairStore) CleanupRetiredTargetRows(ctx context.Conte
 		if !published {
 			return datastore.ErrRepairRequired
 		}
-		if err := native.checkProductVariantRetiredTargetCleanupAdmission(ctx, row); err != nil {
-			return err
-		}
 		if err := native.settleRetiredTranslationTargetHead(ctx, row); err != nil {
-			return err
-		}
-		if err := native.checkProductVariantRetiredTargetCleanupAdmission(ctx, row); err != nil {
 			return err
 		}
 		_, err = s.session.Query(
@@ -1583,42 +1550,6 @@ func (s *scyllaProjectionRepairStore) CleanupRetiredTargetRows(ctx context.Conte
 		}
 	}
 	return nil
-}
-
-func (s *scyllaDatastore) checkProductVariantRetiredTargetCleanupAdmission(ctx context.Context, row AuthoritativeResource) error {
-	if row.Kind == "ProductVariant" {
-		return s.checkProductVariantRetainedRecoveryAdmission(ctx)
-	}
-	if row.Kind != "Product" {
-		return nil
-	}
-	var identity *string
-	err := s.session.Session.Query(`SELECT translation_source_identity FROM products_by_key
-		WHERE namespace=? AND creation_timestamp=? AND uid=?`,
-		row.Namespace, row.CreationTimestamp, mustParseUUID(row.UID)).WithContext(ctx).Consistency(gocql.Serial).Scan(&identity)
-	if errors.Is(err, gocql.ErrNotFound) || (err == nil && (identity == nil || *identity == "")) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var source datastore.TranslationTargetSourceIdentity
-	if len(*identity) > 512 || json.Unmarshal([]byte(*identity), &source) != nil {
-		return datastore.ErrRepairRequired
-	}
-	if source.NamespaceUID == "" {
-		return nil
-	}
-	_, _, err = s.readProductVariantRelationHead(ctx, datastore.ProductVariantRelationKey{
-		NamespaceUID: source.NamespaceUID, ProductUID: row.UID,
-	})
-	if errors.Is(err, datastore.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return s.checkProductVariantRetainedRecoveryAdmission(ctx)
 }
 
 func (s *scyllaDatastore) settleRetiredTranslationTargetHead(ctx context.Context, row AuthoritativeResource) error {

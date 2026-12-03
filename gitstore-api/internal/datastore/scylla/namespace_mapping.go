@@ -254,27 +254,7 @@ func (s *scyllaDatastore) reserveRepositoryMappingPath(ctx context.Context, path
 }
 
 func (s *scyllaDatastore) reserveRepositoryMappingPathOwned(ctx context.Context, path repositoryPath, repositoryID string) (bool, error) {
-	return s.reserveRepositoryPathOwnedWithAdmission(ctx, path, repositoryID, func(admissionCtx context.Context) error {
-		return s.checkRepositoryMappingPathAdmission(admissionCtx, path, repositoryID)
-	})
-}
-
-func (s *scyllaDatastore) checkRepositoryMappingPathAdmission(ctx context.Context, path repositoryPath, repositoryID string) error {
-	reverse, err := s.lookupRepositoryReverseMapping(ctx, repositoryID)
-	if err != nil && !errors.Is(err, datastore.ErrNotFound) {
-		return err
-	}
-	if reverse != nil && reverse.Namespace == path.namespace && reverse.Name == path.name {
-		return s.checkProductVariantRetainedRecoveryAdmission(ctx)
-	}
-	repository, err := s.GetRepository(ctx, repositoryID)
-	if err != nil && !errors.Is(err, datastore.ErrNotFound) {
-		return err
-	}
-	if repositoryHasPath(repository, path) {
-		return s.checkProductVariantRetainedRecoveryAdmission(ctx)
-	}
-	return s.checkProductVariantRetainedWriteAdmission(ctx)
+	return s.reserveRepositoryPathOwnedWithAdmission(ctx, path, repositoryID, nil)
 }
 
 func (s *scyllaDatastore) LookupRepository(ctx context.Context, namespace, name string) (*datastore.NamespaceMapping, error) {
@@ -652,7 +632,7 @@ func (s *scyllaDatastore) reserveRepositoryPathOwned(
 	path repositoryPath,
 	repositoryID string,
 ) (bool, error) {
-	return s.reserveRepositoryPathOwnedWithAdmission(ctx, path, repositoryID, s.checkProductVariantRetainedRecoveryAdmission)
+	return s.reserveRepositoryPathOwnedWithAdmission(ctx, path, repositoryID, nil)
 }
 
 func (s *scyllaDatastore) reserveRepositoryPathOwnedWithAdmission(
@@ -726,9 +706,6 @@ func (s *scyllaDatastore) reserveRepositoryReverseMappingOwned(
 	if err := s.mutations.injector.Inject("reserve-retained-repository-reverse", failureBefore); err != nil {
 		return false, err
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return false, err
-	}
 	const statement = "INSERT INTO namespace_mappings_by_repository (repository_id, namespace, name) VALUES (?, ?, ?) IF NOT EXISTS"
 	applied, err := s.session.Query(statement, nil).WithContext(ctx).
 		Bind(uid, path.namespace, path.name).ExecCASRelease()
@@ -786,9 +763,6 @@ func (s *scyllaDatastore) setRepositoryReverseMapping(
 	if err := s.mutations.injector.Inject("retarget-retained-repository-reverse", failureBefore); err != nil {
 		return err
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return err
-	}
 	applied, err := s.session.Query(statement, nil).WithContext(ctx).
 		Bind(target.namespace, target.name, mustParseUUID(repositoryID), source.namespace, source.name).ExecCASRelease()
 	if err != nil {
@@ -822,9 +796,6 @@ func (s *scyllaDatastore) deleteRepositoryPath(ctx context.Context, path reposit
 		return err
 	}
 	if err := s.mutations.injector.Inject("delete-retained-repository-forward", failureBefore); err != nil {
-		return err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 		return err
 	}
 	return s.deleteRepositoryPathCAS(ctx, path, repositoryID)
@@ -864,9 +835,6 @@ func (s *scyllaDatastore) deleteRepositoryReverseMapping(
 		return err
 	}
 	if err := s.mutations.injector.Inject("delete-retained-repository-reverse", failureBefore); err != nil {
-		return err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 		return err
 	}
 	return s.releaseRepositoryReverseMapping(ctx, path, repositoryID)
