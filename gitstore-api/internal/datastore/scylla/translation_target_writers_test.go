@@ -945,11 +945,6 @@ func TestTranslationNativeLegacyWritersDoNotInferNamespaceOwnership(t *testing.T
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backend.Close() })
 	raw := newRawSessionForKeyspace(t, cfg.Keyspace)
-	namespace := &datastore.Namespace{
-		UID: newID(), Name: "legacy-" + newID(), Tier: datastore.NamespaceTierOrganization,
-		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
-	}
-	require.NoError(t, backend.CreateNamespace(t.Context(), namespace))
 	fences := backend.(datastore.TranslationTargetWriteFenceStore)
 	for _, target := range []struct{ kind, table, uidTable, nameTable string }{
 		{"Product", "products_by_key", "products_by_uid", "products_by_identity"},
@@ -960,6 +955,13 @@ func TestTranslationNativeLegacyWritersDoNotInferNamespaceOwnership(t *testing.T
 	} {
 		for _, state := range []string{"missing", "empty", "corrupt"} {
 			t.Run(target.kind+"/"+state, func(t *testing.T) {
+				// A refused corrupt write leaves the catalog fence held for repair,
+				// so every case needs its own namespace.
+				namespace := &datastore.Namespace{
+					UID: newID(), Name: "legacy-" + newID(), Tier: datastore.NamespaceTierOrganization,
+					CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
+				}
+				require.NoError(t, backend.CreateNamespace(t.Context(), namespace))
 				product := newProduct(namespace.Name, "legacy-"+state)
 				product.APIVersion, product.Kind = "catalog.gitstore.dev/v1beta1", target.kind
 				if target.kind == "File" {
