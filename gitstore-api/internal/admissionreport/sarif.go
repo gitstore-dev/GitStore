@@ -54,7 +54,8 @@ func RenderSARIF(ctx context.Context, report *datastore.AdmissionReport, publicI
 	if reader == nil || publicID == "" || len(publicID) > 128 || !utf8.ValidString(publicID) {
 		return nil, datastore.ErrInvalidArgument
 	}
-	results := make([]any, 0, m.Retained)
+	// Allocate from the fixed contract bound, never a persisted capacity hint.
+	results := make([]any, 0, datastore.MaxAdmissionDiagnostics)
 	reasons := map[string]struct{}{}
 	for number := range m.Pages {
 		if err := ctx.Err(); err != nil {
