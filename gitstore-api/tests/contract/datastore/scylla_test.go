@@ -90,7 +90,8 @@ func provisionKeyspace(addr, keyspace string) {
 			`AND durable_writes = true`,
 		keyspace,
 	)
-	if err := session.Query(stmt).Exec(); err != nil {
+	// Keyspace DDL on a loaded single node can exceed the 5 s session timeout.
+	if err := session.Query(stmt).SetRequestTimeout(30 * time.Second).Exec(); err != nil {
 		panic("provisionKeyspace: create keyspace: " + err.Error())
 	}
 	if err := session.AwaitSchemaAgreement(context.Background()); err != nil {
