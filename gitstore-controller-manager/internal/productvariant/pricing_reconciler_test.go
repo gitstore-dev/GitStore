@@ -749,3 +749,32 @@ func TestPricingControllersRetainIndependentRetriesAcrossRestartAndRediscovery(t
 		})
 	}
 }
+
+func TestPricingReconcilerReplacedUIDWorkNeverReachesTheReplacement(t *testing.T) {
+	store := openPricingSweepStore(t, t.TempDir())
+	defer store.Close()
+	original := PricingMetadata{ID: "opaque-original", Namespace: "shop", Name: "blue", ResourceVersion: "7"}
+	replacement := PricingMetadata{ID: "opaque-replacement", Namespace: "shop", Name: "blue", ResourceVersion: "8"}
+	reader := &pricingMetadataReaderFixture{byID: func(_ context.Context, _, id string) (*PricingMetadata, error) {
+		if id == replacement.ID {
+			return &replacement, nil
+		}
+		return nil, nil // the original incarnation is gone
+	}}
+	writer := &pricingStatusClientFixture{}
+	reconciler, err := NewPricingReconciler(store, reader, writer, nil)
+	require.NoError(t, err)
+	originalKey, err := pricingWorkKey(original)
+	require.NoError(t, err)
+	replacementKey, err := pricingWorkKey(replacement)
+	require.NoError(t, err)
+	require.NotEqual(t, originalKey, replacementKey)
+
+	require.IsType(t, types.Success{}, reconciler.Reconcile(t.Context(), originalKey))
+	require.Zero(t, writer.calls, "work for a replaced UID must not write to the same-name replacement")
+
+	require.IsType(t, types.Success{}, reconciler.Reconcile(t.Context(), replacementKey))
+	require.Equal(t, 1, writer.calls)
+	require.Equal(t, replacement.ID, writer.patch.UID)
+	require.Equal(t, replacement.ResourceVersion, writer.patch.ResourceVersion)
+}
