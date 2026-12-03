@@ -359,9 +359,11 @@ func (s *DiskStore) recountKeys() error {
 	return nil
 }
 
-// admitKey refuses a new row when it would exceed a durable bound.
-func (s *DiskStore) admitKey(batch *diskBatch, generation uint64) error {
-	if s.maxKeys != 0 {
+// admitWrite refuses a non-delete write that would exceed a durable bound. A
+// new row counts against the key bound; any write counts against the byte
+// bound, so existing projections cannot keep growing once the disk is full.
+func (s *DiskStore) admitWrite(batch *diskBatch, generation uint64, newKey bool) error {
+	if newKey && s.maxKeys != 0 {
 		s.keyMu.Lock()
 		rows := s.keyRows[generation]
 		s.keyMu.Unlock()
@@ -703,10 +705,10 @@ func (s *DiskStore) put(batch *diskBatch, generation uint64, item DiskItem, data
 		}
 		diskRelated(batch, generation, old.Related, token)
 	} else {
+		if err := s.admitWrite(batch, generation, !exists); err != nil {
+			return err
+		}
 		if !exists {
-			if err := s.admitKey(batch, generation); err != nil {
-				return err
-			}
 			batch.keys[generation]++
 		}
 		batch.Put(append(diskPrefix(generation, "d/"), logical...), data)
@@ -802,6 +804,31 @@ func (s *DiskStore) forgetWork(batch *diskBatch, generation uint64, logical stri
 	return nil
 }
 
+// admitWork bounds retained work obligations by the same key limit as stored
+// rows. UID work, deleted-resource obligations and quarantined work can exist
+// without a projection row, so counting rows alone would not bound them.
+// Replacing an existing obligation is not growth and is always admitted.
+func (s *DiskStore) admitWork(batch *diskBatch, generation uint64, logical string) error {
+	if s.maxKeys == 0 {
+		return nil
+	}
+	pending, err := s.number(string(diskPrefix(generation, "pending-count")))
+	if err != nil {
+		return err
+	}
+	if int64(pending)+batch.counts[string(diskPrefix(generation, "pending-count"))] < int64(s.maxKeys) {
+		return nil
+	}
+	token, err := s.token(diskPrefix(generation, "w/"), logical)
+	if err != nil {
+		return err
+	}
+	if token != 0 {
+		return nil
+	}
+	return ErrDurableBound
+}
+
 func (s *DiskStore) queueWork(batch *diskBatch, generation uint64, logical string, state DiskSchedule) error {
 	if s.pendingAge {
 		token, err := s.token(diskPrefix(generation, "w/"), logical)
@@ -820,6 +847,9 @@ func (s *DiskStore) queueWork(batch *diskBatch, generation uint64, logical strin
 	}
 	if state.Priority == 0 && state.Due == 0 {
 		state.Due = time.Now().UnixMilli()
+	}
+	if err := s.admitWork(batch, generation, logical); err != nil {
+		return err
 	}
 	if err := s.forgetWork(batch, generation, logical); err != nil {
 		return err

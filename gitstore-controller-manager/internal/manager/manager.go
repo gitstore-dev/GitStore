@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/cenkalti/backoff/v5"
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/budget"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/cache"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/checkpoint"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/health"
@@ -40,11 +41,10 @@ const (
 	defaultWorkerCount     = 4
 
 	// MaxWorkerBudget bounds concurrent disk-backed reconciles across all
-	// kinds; MaxDispatchKeys bounds the keys one kind leases at once;
-	// MaxMaintenanceTurns bounds concurrent fan-out/sweep turns.
-	MaxWorkerBudget     = 16
-	MaxDispatchKeys     = 1024
-	MaxMaintenanceTurns = 4
+	// kinds; MaxDispatchKeys bounds the keys one kind leases at once.
+	// Maintenance turns are bounded process-wide by budget.Turns.
+	MaxWorkerBudget = 16
+	MaxDispatchKeys = 1024
 )
 
 // kindState holds the per-kind runtime state.
@@ -71,7 +71,6 @@ type Manager struct {
 	log   *zap.Logger
 
 	workers chan struct{}
-	turns   chan struct{}
 }
 
 // New creates an uninitialised Manager. Call Register for each kind, then Start.
@@ -80,7 +79,6 @@ func New() *Manager {
 		kinds:   make(map[string]*kindState),
 		log:     zap.NewNop(),
 		workers: make(chan struct{}, MaxWorkerBudget),
-		turns:   make(chan struct{}, MaxMaintenanceTurns),
 	}
 }
 
@@ -825,12 +823,12 @@ func (m *Manager) runDiskMaintenance(ctx context.Context, ks *kindState) {
 		default:
 		}
 		select {
-		case m.turns <- struct{}{}:
+		case budget.Turns <- struct{}{}:
 		case <-ctx.Done():
 			return
 		}
 		progressed, err := m.maintainDiskPage(ctx, ks)
-		<-m.turns
+		<-budget.Turns
 		if err != nil && !errors.Is(err, checkpoint.ErrSnapshotInProgress) {
 			m.storageError(ks, err)
 		}
