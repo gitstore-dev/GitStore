@@ -505,7 +505,7 @@ else ifeq ($(TEST_TARGET),all)
 	@bash ./scripts/test-test-duration-summary.sh
 	@cd "$(ROOT)/tests/integration" && GOWORK=off go test -count=1 ./internal/await
 	@bash ./scripts/test-secret-capacity-evidence.sh
-	@cd "$(ROOT)/tests/integration" && GOWORK=off go test -count=1 -race -run '^TestSecretCapacity|^Test(CapacityPush|CapacityPreflight|PushHelper|EndpointSplit|EndpointLoad|RepositoryController|RBACCapacity|TranslationCapacity|TranslationAuthoring|TranslationIntegration)' .
+	@cd "$(ROOT)/tests/integration" && GOWORK=off go test -count=1 -race -run 'Capacity|^Test(PushHelper|EndpointSplit|EndpointLoad|RepositoryController|TranslationAuthoring|TranslationIntegration)' .
 	@./scripts/test-make-workflow-dispatch.sh
 	@./scripts/test-capacity-dispatch.sh
 	@./scripts/test-capacity-prometheus-export.sh

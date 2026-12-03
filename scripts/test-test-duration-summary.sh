@@ -12,11 +12,12 @@ printf '%s\n' \
   '    --- PASS: TestSlow/sub (11.00s)' \
   '--- PASS: TestFast (0.20s)' \
   '--- FAIL: TestMid (3.10s)' \
-  'ok  	example.com/x	180.5s' >"${log}"
+  'ok  	example.com/x	180.5s' \
+  'ok  	example.com/x/helper	0.2s' >"${log}"
 
 output="$("${repo_root}/scripts/test-duration-summary.sh" "${log}" 240 2)"
 [[ "${output}" == *"3 top-level tests"* ]] || { echo "subtests must not be counted" >&2; exit 1; }
-[[ "${output}" == *"75% of the budget"* ]] || { echo "package time must be shown against the budget" >&2; exit 1; }
+[[ "${output}" == *"example.com/x: 180 s"* && "${output}" == *"75% of the budget"* ]] || { echo "the slowest package, not the last, must be shown against the budget" >&2; exit 1; }
 slowest="$(grep -n 'TestSlow' <<<"${output}" | head -1 | cut -d: -f1)"
 mid="$(grep -n 'TestMid' <<<"${output}" | head -1 | cut -d: -f1)"
 (( slowest < mid )) || { echo "tests must be ordered slowest first" >&2; exit 1; }

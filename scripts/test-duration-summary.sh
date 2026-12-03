@@ -18,11 +18,17 @@ awk -v budget="${budget}" -v top="${top}" '
     gsub(/[()s]/, "", time)
     if (index(name, "/") == 0) { count++; total += time; seconds[count] = time; names[count] = name }
   }
-  /^(ok|FAIL)[[:space:]]+[^[:space:]]+[[:space:]]+[0-9.]+s/ { package_time = $3; gsub(/s/, "", package_time) }
+  # With several packages the one closest to the timeout is what matters, so
+  # keep the slowest package rather than the last one printed.
+  /^(ok|FAIL)[[:space:]]+[^[:space:]]+[[:space:]]+[0-9.]+s/ {
+    seconds_text = $3
+    gsub(/s/, "", seconds_text)
+    if (seconds_text + 0 >= package_time + 0) { package_time = seconds_text; package_name = $2 }
+  }
   END {
     printf "### Slowest tests (%d top-level tests, %.0f s of test time)\n\n", count, total
     if (package_time != "" && budget > 0) {
-      printf "Package time %.0f s of a %.0f s timeout (%.0f%% of the budget).\n\n", package_time, budget, 100 * package_time / budget
+      printf "Slowest package %s: %.0f s of a %.0f s timeout (%.0f%% of the budget).\n\n", package_name, package_time, budget, 100 * package_time / budget
     }
     print "| Seconds | Test |\n| ---: | --- |"
     for (n = 0; n < top && n < count; n++) {

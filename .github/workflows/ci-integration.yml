@@ -122,7 +122,7 @@ jobs:
         REPOSITORY: catalog
       run: |
         set -o pipefail
-        go test -count=1 -v -timeout 240s ./... | tee "$RUNNER_TEMP/integration.log"
+        go test -count=1 -v -timeout 240s -skip 'Capacity' ./... | tee "$RUNNER_TEMP/integration.log"
 
     - name: Summarize slowest integration tests
       if: always()
@@ -213,7 +213,7 @@ jobs:
           REPOSITORY: catalog
         run: |
           set -o pipefail
-          go test -count=1 -v -timeout 240s ./... | tee "$RUNNER_TEMP/integration.log"
+          go test -count=1 -v -timeout 240s -skip 'Capacity' ./... | tee "$RUNNER_TEMP/integration.log"
 
       - name: Summarize slowest integration tests
         if: always()
