@@ -12,13 +12,13 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/budget"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/checkpoint"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/types"
 )
 
 const pricingSweepHint = "product-variant-pricing-sweep-v1"
 
-var pricingSweepTurns = make(chan struct{}, 4)
 var ErrPricingSweepBusy = errors.New("productvariant: pricing sweep turn budget exhausted")
 
 type PricingMetadata struct {
@@ -76,8 +76,8 @@ func (s *PricingSweep) Advance(ctx context.Context) (time.Duration, error) {
 		return 0, err
 	}
 	select {
-	case pricingSweepTurns <- struct{}{}:
-		defer func() { <-pricingSweepTurns }()
+	case budget.Turns <- struct{}{}:
+		defer func() { <-budget.Turns }()
 	default:
 		return 0, ErrPricingSweepBusy
 	}

@@ -37,6 +37,10 @@
   bootstrap marker follows its durable coalesced fan-out request.
 - Materialize counts, sums and other related-resource aggregates into
   `status.resolved`; GraphQL resolvers must not compute live aggregates.
+- Shared budgets: disk stores cap rows/bytes (`WithDurableBounds`; defaults 1,000,000
+  keys / 128 GiB, `ErrDurableBound` pauses intake without advancing the cursor);
+  the manager shares 16 workers and four maintenance turns across kinds and
+  leases at most 1,024 keys per kind.
 - Reuse the pinned rate limiter, Pond worker pools, Backoff and LevelDB.
   Verify concurrent-replica behavior and supported rolling recovery for
   production-capable contracts. Development-only profiles/providers are exempt

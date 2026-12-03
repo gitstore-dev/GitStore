@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/budget"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/checkpoint"
 	"github.com/stretchr/testify/require"
 )
@@ -296,4 +297,23 @@ func TestPricingSweepDoesNotResetIncompatibleRetainedState(t *testing.T) {
 			require.Equal(t, retained, string(saved))
 		})
 	}
+}
+
+func TestPricingSweepSharesTurnBudgetWithControllerMaintenance(t *testing.T) {
+	for range cap(budget.Turns) {
+		budget.Turns <- struct{}{}
+	}
+	defer func() {
+		for range cap(budget.Turns) {
+			<-budget.Turns
+		}
+	}()
+	store := openPricingSweepStore(t, t.TempDir())
+	defer store.Close()
+	source := &pricingSweepSourceFixture{}
+	sweep, err := NewPricingSweep(store, source)
+	require.NoError(t, err)
+	_, err = sweep.Advance(t.Context())
+	require.ErrorIs(t, err, ErrPricingSweepBusy)
+	require.Zero(t, source.namespaceCalls)
 }
