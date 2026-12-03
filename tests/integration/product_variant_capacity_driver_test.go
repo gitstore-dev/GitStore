@@ -505,7 +505,7 @@ func (d *variantCapacityDriver) observe(ctx context.Context, endpoint string) ([
 			vars["after"] = after
 		}
 		if err := d.graphql(ctx, endpoint, `query($ns: String!, $after: String) {
-			productVariants(namespace: $ns, first: 50, after: $after) {
+			productVariants(namespace: $ns, first: 5, after: $after) {
 				edges { node { metadata { name uid } spec { sku productRef { name } pricing { priceSet { prices { amount } } } } status { conditions { type status reason } } } }
 				pageInfo { hasNextPage endCursor }
 			}}`, vars, &page); err != nil {
