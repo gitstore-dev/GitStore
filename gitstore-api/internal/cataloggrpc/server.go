@@ -3758,7 +3758,7 @@ func (s *Server) admitProductVariant(
 		existing.OwnerReferences = ownerReferences
 		existing.Spec = specJSON
 		existing.Body = string(body)
-		existing.Status = variantAdmissionStatus(gen, admCtx.Revision, admCtx.Now, admitResult)
+		existing.Status = preserveVariantClaimHash(existing.Status, variantAdmissionStatus(gen, admCtx.Revision, admCtx.Now, admitResult))
 		if uerr := s.store.UpdateProductVariant(ctx, existing, expectedResourceVersion); uerr != nil {
 			s.log.Error("admit_resources: update product_variant failed",
 				zap.String("name", resource.Metadata.Name), zap.Error(uerr))
@@ -4212,6 +4212,30 @@ func variantAdmissionStatus(generation int64, revision string, now time.Time, r 
 	}
 	b, _ := json.Marshal(status)
 	return b
+}
+
+// preserveVariantClaimHash keeps the previous resolved selection hash on an
+// authored update. Admission rebuilds the status without it, but the hash names
+// the combination claim this variant still owns; reconciliation needs it to
+// release that claim once the new selection is reserved.
+func preserveVariantClaimHash(previous, admitted []byte) []byte {
+	var before, after catalog.ProductVariantStatus
+	if json.Unmarshal(previous, &before) != nil || before.Resolved == nil || before.Resolved.SelectedOptionsHash == "" ||
+		json.Unmarshal(admitted, &after) != nil {
+		return admitted
+	}
+	if after.Resolved == nil {
+		after.Resolved = &catalog.ResolvedProductVariantDefinition{}
+	}
+	if after.Resolved.SelectedOptionsHash != "" {
+		return admitted
+	}
+	after.Resolved.SelectedOptionsHash = before.Resolved.SelectedOptionsHash
+	merged, err := json.Marshal(after)
+	if err != nil {
+		return admitted
+	}
+	return merged
 }
 
 // ResolvedPriceSetSummary builds a ResolvedPriceSetDefinition summary from the spec.
