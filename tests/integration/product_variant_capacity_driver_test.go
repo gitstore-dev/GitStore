@@ -277,6 +277,9 @@ func (d *variantCapacityDriver) graphql(ctx context.Context, endpoint, query str
 	if err != nil {
 		return err
 	}
+	if response.StatusCode == http.StatusTooManyRequests {
+		return errVariantCapacityThrottled
+	}
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %s", response.Status)
 	}
@@ -295,6 +298,10 @@ func (d *variantCapacityDriver) graphql(ctx context.Context, endpoint, query str
 	}
 	return nil
 }
+
+// errVariantCapacityThrottled is the server's operation admission refusing a
+// read; polling callers wait and retry rather than count it as a failure.
+var errVariantCapacityThrottled = errors.New("operation admission throttled the request")
 
 // errExpectedRejection marks an Admin write the scenario deliberately sends
 // to prove conflict handling; it is counted separately from failures.
@@ -498,7 +505,7 @@ func (d *variantCapacityDriver) observe(ctx context.Context, endpoint string) ([
 			vars["after"] = after
 		}
 		if err := d.graphql(ctx, endpoint, `query($ns: String!, $after: String) {
-			productVariants(namespace: $ns, first: 100, after: $after) {
+			productVariants(namespace: $ns, first: 50, after: $after) {
 				edges { node { metadata { name uid } spec { sku productRef { name } pricing { priceSet { prices { amount } } } } status { conditions { type status } } } }
 				pageInfo { hasNextPage endCursor }
 			}}`, vars, &page); err != nil {
@@ -529,6 +536,24 @@ func (d *variantCapacityDriver) observe(ctx context.Context, endpoint string) ([
 	}
 }
 
+// observeWithBackoff retries a throttled read with a growing pause, bounded so
+// a genuinely refusing server still fails the run.
+func (d *variantCapacityDriver) observeWithBackoff(ctx context.Context, endpoint string) ([]variantCapacityObservation, error) {
+	pause := 2 * time.Second
+	for attempt := 0; ; attempt++ {
+		observed, err := d.observe(ctx, endpoint)
+		if !errors.Is(err, errVariantCapacityThrottled) || attempt >= 30 {
+			return observed, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(pause):
+		}
+		pause = min(pause*3/2, 15*time.Second)
+	}
+}
+
 // verify waits for convergence, then requires both APIs to expose exactly the
 // oracle's expected domain state, and writes the receipt.
 func (d *variantCapacityDriver) verify(t *testing.T) {
@@ -539,7 +564,7 @@ func (d *variantCapacityDriver) verify(t *testing.T) {
 		violations = violations[:0]
 		var sets [2][]variantCapacityObservation
 		for i, endpoint := range []string{d.cfg.apiA, d.cfg.apiB} {
-			observed, err := d.observe(t.Context(), endpoint)
+			observed, err := d.observeWithBackoff(t.Context(), endpoint)
 			require.NoError(t, err)
 			sets[i] = observed
 			d.mu.Lock()
@@ -558,7 +583,7 @@ func (d *variantCapacityDriver) verify(t *testing.T) {
 			d.writeReceipt(t, len(sets[0]), violations)
 			break
 		}
-		time.Sleep(5 * time.Second)
+		time.Sleep(10 * time.Second)
 	}
 	require.Empty(t, violations, "variant domain oracle violations")
 	require.Zero(t, d.oracle.unexpectedFailures(), "unexpected variant workload failures")
