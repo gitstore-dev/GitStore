@@ -196,17 +196,19 @@ func queryCollection(t *testing.T, namespace, name string) *collectionQueryResul
 		if len(errs) == 0 {
 			return collection
 		}
-		throttled := true
+		// THROTTLED is transient, and NOT_FOUND is expected until the pushed
+		// collection has been admitted and published.
+		retryable := true
 		for _, raw := range errs {
 			var problem struct {
 				Extensions struct{ Code string }
 			}
-			if json.Unmarshal(raw, &problem) != nil || problem.Extensions.Code != "THROTTLED" {
-				throttled = false
+			if json.Unmarshal(raw, &problem) != nil || (problem.Extensions.Code != "THROTTLED" && problem.Extensions.Code != "NOT_FOUND") {
+				retryable = false
 				break
 			}
 		}
-		if !throttled || !time.Now().Before(deadline) {
+		if !retryable || !time.Now().Before(deadline) {
 			t.Fatalf("graphql errors querying collection %q: %s", name, errs)
 		}
 		time.Sleep(min(200*time.Millisecond, time.Until(deadline)))
