@@ -2087,7 +2087,7 @@ API or retained-intent format is changed by this source-revocation primitive.
 
 The private native Namespace preparation capability now persists that permission
 in the existing `namespace_catalog_fences_by_uid` row. The unreleased
-`017_product_variant_lifecycle.cql` migration also adds nullable
+`018_product_variant_lifecycle.cql` migration also adds nullable
 `owner_operation` without rewriting applied `016` or earlier history. Existing epoch/pending values and
 all prior ledger checksums/progress/write timestamps survive forward upgrade;
 null legacy ownership is not synthesized. Exact unfinished ledger progress and

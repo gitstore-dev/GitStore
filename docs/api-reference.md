@@ -325,7 +325,14 @@ query InspectAdmissionReport($by: AdmissionReportBy!) {
   admissionReport(by: $by) {
     id metadata { name namespace resourceVersion }
     spec { executionId batchId attempt target { ref commit previousCommit } }
-    status { resolved { state conclusion summary expiresAt } }
+    status { resolved {
+      state conclusion summary expiresAt diagnosticsSnapshot
+      counts { diagnosticsKnown diagnosticsRetained diagnosticsOmitted diagnosticsIncomplete }
+      diagnostics(first: 16) {
+        edges { cursor node { reason message level file field region { startLine startColumn endLine endColumn } } }
+        pageInfo { endCursor hasNextPage }
+      }
+    } }
   }
 }
 ```
@@ -341,7 +348,18 @@ terminal retention of 90 days. Completion describes admission, not Git ref
 acceptance or controller readiness; queued/in-progress reports have no conclusion.
 Report producers are not activated yet, so ordinary pushes and mutations do not
 create these reports. There is no public report write, Git-authored manifest,
-list, watch or diagnostic-snapshot query in the current API.
+list or watch in the current API.
+
+Terminal reports can include one immutable diagnostic snapshot. Diagnostics are
+paginated values, not independently addressable resources; reads recheck both
+permissions. Use `first`/`after` or `last`/`before` (1–100 items, default 50).
+A page can contain fewer items to stay within the 64 KiB finding-content budget.
+Cursors belong to the report, snapshot and caller; an unavailable snapshot returns
+`SNAPSHOT_EXPIRED`. Snapshots retain at most 1,000 findings and 1 MiB of finding
+content; counts distinguish known, retained and omitted findings. Reports without
+a snapshot return `diagnosticsSnapshot: null`, an empty connection and
+`diagnosticsIncomplete: true`; an empty connection alone does not establish that
+admission had no findings.
 
 ### node
 
@@ -1820,7 +1838,14 @@ conflicts share at most four domain `extensions` keys:
 | `phase`       | only `ADMISSION_REJECTED`                                             | `PRE_RECEIVE`: nothing was committed. `POST_RECEIVE`: the commit exists, the last accepted generation is kept and `AdmissionAccepted` becomes `False` |
 | `commit`      | only `phase = POST_RECEIVE`                                           | Commit SHA |
 
-A diagnostic is `{ reason, message, level, file?, field? }`. `reason` is a stable SCREAMING_SNAKE string clients should branch on; `message` is for humans; `level` is `FAILURE`, `WARNING` or `NOTICE`; `file` and `field` are set for manifest problems. Clients must ignore unknown keys.
+A diagnostic is `{ reason, message, level, file?, field?, region? }`. `reason` is a stable SCREAMING_SNAKE string clients should branch on; `message` is for humans; `level` is `FAILURE`, `WARNING` or `NOTICE`; `file` and `field` are set for manifest problems. Clients must ignore unknown keys.
+
+When a producer supplies a valid source location, `region` contains `startLine`
+and optional `startColumn`, `endLine`, `endColumn`. Lines and Unicode-code-point
+columns are 1-based; `endColumn` is exclusive. Unknown coordinates stay absent.
+Regions without a valid repository-relative file or with invalid/reversed
+coordinates are omitted (null in diagnostic value reads); no positions are
+inferred from byte offsets.
 
 ```json
 {
@@ -1839,7 +1864,7 @@ A diagnostic is `{ reason, message, level, file?, field? }`. `reason` is a stabl
 }
 ```
 
-For `ADMISSION_REJECTED`, `message` is the `file: message` entries joined by `"; "`, byte-identical to the text a Git push prints for the same manifest. For other codes, `message` is free text.
+For `ADMISSION_REJECTED`, `message` is the `file: message` entries joined by `"; "`, byte-identical to the text a Git push prints for the same manifest. A valid region adds the known start line and optional column (`file:line:column: message`); diagnostics without regions retain the original text. For other codes, `message` is free text.
 
 | Code                  | Meaning |
 |-----------------------|---------|

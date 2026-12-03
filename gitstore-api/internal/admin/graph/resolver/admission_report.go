@@ -77,6 +77,15 @@ func admissionReportToGraphQL(r *datastore.AdmissionReport) *model.AdmissionRepo
 	c := status.Counts
 	resolved := &model.ResolvedAdmissionReport{State: model.AdmissionReportState(status.State), AcceptedAt: status.AcceptedAt, StartedAt: status.StartedAt, CompletedAt: status.CompletedAt, ObservedAt: status.ObservedAt, ExpiresAt: status.ExpiresAt, Summary: status.Summary,
 		Counts: &model.AdmissionReportCounts{Planned: c.Planned, Accepted: c.Accepted, NoOp: c.NoOp, Denied: c.Denied, Failed: c.Failed, Skipped: c.Skipped, Unresolved: c.Unresolved}}
+	resolved.ReportSource = datastore.CloneAdmissionReport(r)
+	resolved.Counts.DiagnosticsIncomplete = true
+	if m := status.Diagnostics; m != nil {
+		resolved.DiagnosticsSnapshot = &m.Digest
+		resolved.Counts.DiagnosticsKnown = m.Known
+		resolved.Counts.DiagnosticsRetained = int32(m.Retained)
+		resolved.Counts.DiagnosticsOmitted = m.Omitted
+		resolved.Counts.DiagnosticsIncomplete = m.Incomplete
+	}
 	if status.Conclusion != "" {
 		conclusion := model.AdmissionReportConclusion(status.Conclusion)
 		resolved.Conclusion = &conclusion

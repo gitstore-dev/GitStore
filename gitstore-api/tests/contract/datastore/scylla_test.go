@@ -201,3 +201,8 @@ func TestAdmissionReportScylla(t *testing.T) {
 func TestProductVariantPagesScylla(t *testing.T) {
 	RunProductVariantPagesContract(t, newScyllaDatastore(t))
 }
+
+func TestAdmissionDiagnosticsScylla(t *testing.T) {
+	a, b := newScyllaDatastores(t)
+	RunAdmissionDiagnosticContract(t, a, b)
+}

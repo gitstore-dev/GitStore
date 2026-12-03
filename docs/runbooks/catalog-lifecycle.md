@@ -89,7 +89,7 @@ findings that automatic recovery has not resolved.
 
 ## ProductVariant schema prerequisite: RF-rack-valid Scylla topology
 
-Migration `017_product_variant_lifecycle.cql` creates materialized views.
+Migration `018_product_variant_lifecycle.cql` creates materialized views.
 On a tablet-enabled keyspace, ScyllaDB 2026.1 refuses views unless the keyspace
 is RF-rack-valid (replication factor 1, or equal to the number of racks), and
 the `rf_rack_valid_keyspaces` option does not lift that rule. Verify the

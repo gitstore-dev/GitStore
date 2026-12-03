@@ -435,7 +435,7 @@ func TestServiceAccountCDCUpgradePreservesDataAndMigrationHistory(t *testing.T) 
 
 	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
 	after := readHistory()
-	require.Len(t, after, 17)
+	require.Len(t, after, 18)
 	for name, entry := range before {
 		require.Equal(t, entry, after[name], "upgrade must preserve the applied ledger for %s", name)
 	}
@@ -611,7 +611,7 @@ func TestRBACMigrationRetainsLegacyAuditPayloadAndLedger(t *testing.T) {
 		tier, "", int64(1), 1, 0, int64(len(payload)), []byte(`{}`)).Exec())
 	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
 	after := readLedger()
-	require.Len(t, after, 17)
+	require.Len(t, after, 18)
 	for name, entry := range before {
 		require.Equal(t, entry, after[name], "applied migration ledger must remain untouched")
 	}
@@ -660,7 +660,7 @@ func TestNamespaceCatalogOwnershipUpgradePreservesLegacyFencesAndLedger(t *testi
 		assert.NoError(t, root.Query("DROP KEYSPACE "+keyspace).WithContext(ctx).SetRequestTimeout(30*time.Second).Exec())
 	})
 	session := newRawSessionForKeyspace(t, keyspace)
-	baseline := migrationSetThrough(t, "016_admission_report.cql")
+	baseline := migrationSetThrough(t, "017_admission_diagnostics.cql")
 	require.NoError(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop(), baseline))
 	type ledgerEntry struct {
 		checksum string
@@ -679,7 +679,7 @@ func TestNamespaceCatalogOwnershipUpgradePreservesLegacyFencesAndLedger(t *testi
 		return history
 	}
 	before := readHistory()
-	require.Len(t, before, 16)
+	require.Len(t, before, 17)
 	uid := gocql.UUID(uuid.New())
 	require.NoError(t, session.Query("INSERT INTO namespace_catalog_fences_by_uid (uid,epoch,pending) VALUES (?,?,?)",
 		uid, int64(41), int64(1)).Exec())
@@ -687,7 +687,7 @@ func TestNamespaceCatalogOwnershipUpgradePreservesLegacyFencesAndLedger(t *testi
 	require.Equal(t, before, readHistory())
 	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
 	after := readHistory()
-	require.Len(t, after, 17)
+	require.Len(t, after, 18)
 	for name, entry := range before {
 		require.Equal(t, entry, after[name], "adding ownership cannot rewrite the retained migration %s", name)
 	}

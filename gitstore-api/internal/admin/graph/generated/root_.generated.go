@@ -28,6 +28,7 @@ type ResolverRoot interface {
 	Product() ProductResolver
 	ProductVariant() ProductVariantResolver
 	Query() QueryResolver
+	ResolvedAdmissionReport() ResolvedAdmissionReportResolver
 	ServiceAccount() ServiceAccountResolver
 	Subscription() SubscriptionResolver
 	WatchEvent() WatchEventResolver
@@ -56,6 +57,32 @@ type ComplexityRoot struct {
 		Phase         func(childComplexity int) int
 	}
 
+	AdmissionDiagnostic struct {
+		Field   func(childComplexity int) int
+		File    func(childComplexity int) int
+		Level   func(childComplexity int) int
+		Message func(childComplexity int) int
+		Reason  func(childComplexity int) int
+		Region  func(childComplexity int) int
+	}
+
+	AdmissionDiagnosticConnection struct {
+		Edges    func(childComplexity int) int
+		PageInfo func(childComplexity int) int
+	}
+
+	AdmissionDiagnosticEdge struct {
+		Cursor func(childComplexity int) int
+		Node   func(childComplexity int) int
+	}
+
+	AdmissionDiagnosticRegion struct {
+		EndColumn   func(childComplexity int) int
+		EndLine     func(childComplexity int) int
+		StartColumn func(childComplexity int) int
+		StartLine   func(childComplexity int) int
+	}
+
 	AdmissionReport struct {
 		APIVersion func(childComplexity int) int
 		Body       func(childComplexity int) int
@@ -67,13 +94,17 @@ type ComplexityRoot struct {
 	}
 
 	AdmissionReportCounts struct {
-		Accepted   func(childComplexity int) int
-		Denied     func(childComplexity int) int
-		Failed     func(childComplexity int) int
-		NoOp       func(childComplexity int) int
-		Planned    func(childComplexity int) int
-		Skipped    func(childComplexity int) int
-		Unresolved func(childComplexity int) int
+		Accepted              func(childComplexity int) int
+		Denied                func(childComplexity int) int
+		DiagnosticsIncomplete func(childComplexity int) int
+		DiagnosticsKnown      func(childComplexity int) int
+		DiagnosticsOmitted    func(childComplexity int) int
+		DiagnosticsRetained   func(childComplexity int) int
+		Failed                func(childComplexity int) int
+		NoOp                  func(childComplexity int) int
+		Planned               func(childComplexity int) int
+		Skipped               func(childComplexity int) int
+		Unresolved            func(childComplexity int) int
 	}
 
 	AdmissionReportProducer struct {
@@ -1027,15 +1058,17 @@ type ComplexityRoot struct {
 	}
 
 	ResolvedAdmissionReport struct {
-		AcceptedAt  func(childComplexity int) int
-		CompletedAt func(childComplexity int) int
-		Conclusion  func(childComplexity int) int
-		Counts      func(childComplexity int) int
-		ExpiresAt   func(childComplexity int) int
-		ObservedAt  func(childComplexity int) int
-		StartedAt   func(childComplexity int) int
-		State       func(childComplexity int) int
-		Summary     func(childComplexity int) int
+		AcceptedAt          func(childComplexity int) int
+		CompletedAt         func(childComplexity int) int
+		Conclusion          func(childComplexity int) int
+		Counts              func(childComplexity int) int
+		Diagnostics         func(childComplexity int, first *int32, after *string, last *int32, before *string) int
+		DiagnosticsSnapshot func(childComplexity int) int
+		ExpiresAt           func(childComplexity int) int
+		ObservedAt          func(childComplexity int) int
+		StartedAt           func(childComplexity int) int
+		State               func(childComplexity int) int
+		Summary             func(childComplexity int) int
 	}
 
 	ResolvedCategoryDefinition struct {
@@ -1593,6 +1626,104 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.AdmissionControlDefaults.Phase(childComplexity), true
 
+	case "AdmissionDiagnostic.field":
+		if e.ComplexityRoot.AdmissionDiagnostic.Field == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnostic.Field(childComplexity), true
+
+	case "AdmissionDiagnostic.file":
+		if e.ComplexityRoot.AdmissionDiagnostic.File == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnostic.File(childComplexity), true
+
+	case "AdmissionDiagnostic.level":
+		if e.ComplexityRoot.AdmissionDiagnostic.Level == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnostic.Level(childComplexity), true
+
+	case "AdmissionDiagnostic.message":
+		if e.ComplexityRoot.AdmissionDiagnostic.Message == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnostic.Message(childComplexity), true
+
+	case "AdmissionDiagnostic.reason":
+		if e.ComplexityRoot.AdmissionDiagnostic.Reason == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnostic.Reason(childComplexity), true
+
+	case "AdmissionDiagnostic.region":
+		if e.ComplexityRoot.AdmissionDiagnostic.Region == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnostic.Region(childComplexity), true
+
+	case "AdmissionDiagnosticConnection.edges":
+		if e.ComplexityRoot.AdmissionDiagnosticConnection.Edges == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticConnection.Edges(childComplexity), true
+
+	case "AdmissionDiagnosticConnection.pageInfo":
+		if e.ComplexityRoot.AdmissionDiagnosticConnection.PageInfo == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticConnection.PageInfo(childComplexity), true
+
+	case "AdmissionDiagnosticEdge.cursor":
+		if e.ComplexityRoot.AdmissionDiagnosticEdge.Cursor == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticEdge.Cursor(childComplexity), true
+
+	case "AdmissionDiagnosticEdge.node":
+		if e.ComplexityRoot.AdmissionDiagnosticEdge.Node == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticEdge.Node(childComplexity), true
+
+	case "AdmissionDiagnosticRegion.endColumn":
+		if e.ComplexityRoot.AdmissionDiagnosticRegion.EndColumn == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticRegion.EndColumn(childComplexity), true
+
+	case "AdmissionDiagnosticRegion.endLine":
+		if e.ComplexityRoot.AdmissionDiagnosticRegion.EndLine == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticRegion.EndLine(childComplexity), true
+
+	case "AdmissionDiagnosticRegion.startColumn":
+		if e.ComplexityRoot.AdmissionDiagnosticRegion.StartColumn == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticRegion.StartColumn(childComplexity), true
+
+	case "AdmissionDiagnosticRegion.startLine":
+		if e.ComplexityRoot.AdmissionDiagnosticRegion.StartLine == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticRegion.StartLine(childComplexity), true
+
 	case "AdmissionReport.apiVersion":
 		if e.ComplexityRoot.AdmissionReport.APIVersion == nil {
 			break
@@ -1655,6 +1786,34 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.AdmissionReportCounts.Denied(childComplexity), true
+
+	case "AdmissionReportCounts.diagnosticsIncomplete":
+		if e.ComplexityRoot.AdmissionReportCounts.DiagnosticsIncomplete == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.DiagnosticsIncomplete(childComplexity), true
+
+	case "AdmissionReportCounts.diagnosticsKnown":
+		if e.ComplexityRoot.AdmissionReportCounts.DiagnosticsKnown == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.DiagnosticsKnown(childComplexity), true
+
+	case "AdmissionReportCounts.diagnosticsOmitted":
+		if e.ComplexityRoot.AdmissionReportCounts.DiagnosticsOmitted == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.DiagnosticsOmitted(childComplexity), true
+
+	case "AdmissionReportCounts.diagnosticsRetained":
+		if e.ComplexityRoot.AdmissionReportCounts.DiagnosticsRetained == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.DiagnosticsRetained(childComplexity), true
 
 	case "AdmissionReportCounts.failed":
 		if e.ComplexityRoot.AdmissionReportCounts.Failed == nil {
@@ -5876,6 +6035,25 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.ResolvedAdmissionReport.Counts(childComplexity), true
 
+	case "ResolvedAdmissionReport.diagnostics":
+		if e.ComplexityRoot.ResolvedAdmissionReport.Diagnostics == nil {
+			break
+		}
+
+		args, err := ec.field_ResolvedAdmissionReport_diagnostics_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.Diagnostics(childComplexity, args["first"].(*int32), args["after"].(*string), args["last"].(*int32), args["before"].(*string)), true
+
+	case "ResolvedAdmissionReport.diagnosticsSnapshot":
+		if e.ComplexityRoot.ResolvedAdmissionReport.DiagnosticsSnapshot == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.DiagnosticsSnapshot(childComplexity), true
+
 	case "ResolvedAdmissionReport.expiresAt":
 		if e.ComplexityRoot.ResolvedAdmissionReport.ExpiresAt == nil {
 			break
@@ -8029,6 +8207,10 @@ type ResolvedAdmissionReport {
   expiresAt: DateTime
   summary: String!
   counts: AdmissionReportCounts!
+  """Immutable terminal snapshot, or null when no snapshot was published."""
+  diagnosticsSnapshot: String
+  """Snapshot-pinned findings. Cursors are not permissions; reads recheck current access."""
+  diagnostics(first: Int, after: String, last: Int, before: String): AdmissionDiagnosticConnection!
 }
 type AdmissionReportCounts {
   planned: Long!
@@ -8038,7 +8220,32 @@ type AdmissionReportCounts {
   failed: Long!
   skipped: Long!
   unresolved: Long!
+  diagnosticsKnown: Long!
+  diagnosticsRetained: Int!
+  diagnosticsOmitted: Long!
+  diagnosticsIncomplete: Boolean!
 }
+
+enum AdmissionDiagnosticLevel { FAILURE WARNING NOTICE }
+"""A diagnostic value, not a globally addressable resource."""
+type AdmissionDiagnostic {
+  reason: String!
+  message: String!
+  level: AdmissionDiagnosticLevel!
+  file: String
+  field: String
+  region: AdmissionDiagnosticRegion
+}
+
+"""Producer-supplied 1-based lines and Unicode-code-point columns; endColumn is exclusive. Unknown coordinates are omitted."""
+type AdmissionDiagnosticRegion {
+  startLine: Int!
+  startColumn: Int
+  endLine: Int
+  endColumn: Int
+}
+type AdmissionDiagnosticEdge { cursor: String!, node: AdmissionDiagnostic! }
+type AdmissionDiagnosticConnection { edges: [AdmissionDiagnosticEdge!]!, pageInfo: PageInfo! }
 
 """Selector for one AdmissionReport. Exactly one field must be set."""
 input AdmissionReportBy @oneOf {
@@ -8057,7 +8264,7 @@ extend type Query {
   """
   Read a retained attempt by ID or namespace/name. Requires admissionReport.read and
   current source repository read access. Expired or deleted-scope reports are
-  unavailable. This initial API has no list, watch or diagnostic snapshot query.
+  unavailable. Report list and watch queries are not available.
   """
   admissionReport(by: AdmissionReportBy!): AdmissionReport
 }
@@ -12265,6 +12472,58 @@ func (ec *executionContext) childFields_AdmissionControlDefaults(ctx context.Con
 	return nil, fmt.Errorf("no field named %q was found under type AdmissionControlDefaults", field.Name)
 }
 
+func (ec *executionContext) childFields_AdmissionDiagnostic(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "reason":
+		return ec.fieldContext_AdmissionDiagnostic_reason(ctx, field)
+	case "message":
+		return ec.fieldContext_AdmissionDiagnostic_message(ctx, field)
+	case "level":
+		return ec.fieldContext_AdmissionDiagnostic_level(ctx, field)
+	case "file":
+		return ec.fieldContext_AdmissionDiagnostic_file(ctx, field)
+	case "field":
+		return ec.fieldContext_AdmissionDiagnostic_field(ctx, field)
+	case "region":
+		return ec.fieldContext_AdmissionDiagnostic_region(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionDiagnostic", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionDiagnosticConnection(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "edges":
+		return ec.fieldContext_AdmissionDiagnosticConnection_edges(ctx, field)
+	case "pageInfo":
+		return ec.fieldContext_AdmissionDiagnosticConnection_pageInfo(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionDiagnosticConnection", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionDiagnosticEdge(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "cursor":
+		return ec.fieldContext_AdmissionDiagnosticEdge_cursor(ctx, field)
+	case "node":
+		return ec.fieldContext_AdmissionDiagnosticEdge_node(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionDiagnosticEdge", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionDiagnosticRegion(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "startLine":
+		return ec.fieldContext_AdmissionDiagnosticRegion_startLine(ctx, field)
+	case "startColumn":
+		return ec.fieldContext_AdmissionDiagnosticRegion_startColumn(ctx, field)
+	case "endLine":
+		return ec.fieldContext_AdmissionDiagnosticRegion_endLine(ctx, field)
+	case "endColumn":
+		return ec.fieldContext_AdmissionDiagnosticRegion_endColumn(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionDiagnosticRegion", field.Name)
+}
+
 func (ec *executionContext) childFields_AdmissionReport(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "id":
@@ -12301,6 +12560,14 @@ func (ec *executionContext) childFields_AdmissionReportCounts(ctx context.Contex
 		return ec.fieldContext_AdmissionReportCounts_skipped(ctx, field)
 	case "unresolved":
 		return ec.fieldContext_AdmissionReportCounts_unresolved(ctx, field)
+	case "diagnosticsKnown":
+		return ec.fieldContext_AdmissionReportCounts_diagnosticsKnown(ctx, field)
+	case "diagnosticsRetained":
+		return ec.fieldContext_AdmissionReportCounts_diagnosticsRetained(ctx, field)
+	case "diagnosticsOmitted":
+		return ec.fieldContext_AdmissionReportCounts_diagnosticsOmitted(ctx, field)
+	case "diagnosticsIncomplete":
+		return ec.fieldContext_AdmissionReportCounts_diagnosticsIncomplete(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportCounts", field.Name)
 }
@@ -13983,6 +14250,10 @@ func (ec *executionContext) childFields_ResolvedAdmissionReport(ctx context.Cont
 		return ec.fieldContext_ResolvedAdmissionReport_summary(ctx, field)
 	case "counts":
 		return ec.fieldContext_ResolvedAdmissionReport_counts(ctx, field)
+	case "diagnosticsSnapshot":
+		return ec.fieldContext_ResolvedAdmissionReport_diagnosticsSnapshot(ctx, field)
+	case "diagnostics":
+		return ec.fieldContext_ResolvedAdmissionReport_diagnostics(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type ResolvedAdmissionReport", field.Name)
 }

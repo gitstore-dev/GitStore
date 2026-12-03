@@ -69,7 +69,7 @@ func TestWatchedKindsEnableAuthoritativeFullImageCDC(t *testing.T) {
 		{"008_file.cql", "files_by_namespace"},
 		{"014_rbac.cql", "rbac_resources_by_scope"},
 		{"015_translation.cql", "translations_by_key"},
-		{"017_product_variant_lifecycle.cql", "product_variants_by_key"},
+		{"018_product_variant_lifecycle.cql", "product_variants_by_key"},
 	} {
 		assert.Containsf(t, createStatement(t, tc.file, tc.table), fullImageCDC, "%s CDC", tc.table)
 	}

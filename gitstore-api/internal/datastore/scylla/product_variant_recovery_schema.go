@@ -60,7 +60,7 @@ func productVariantProjectionPredicates(clause string) ([]string, bool) {
 }
 
 var productVariantProjectionViewDefinitions = sync.OnceValues(func() (map[string]productVariantProjectionViewDefinition, error) {
-	raw, err := migrations.Files.ReadFile("017_product_variant_lifecycle.cql")
+	raw, err := migrations.Files.ReadFile("018_product_variant_lifecycle.cql")
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +210,7 @@ func productVariantProjectionViewStatement(view string) (string, error) {
 	if !allowed {
 		return "", datastore.ErrRepairRequired
 	}
-	raw, err := migrations.Files.ReadFile("017_product_variant_lifecycle.cql")
+	raw, err := migrations.Files.ReadFile("018_product_variant_lifecycle.cql")
 	if err != nil {
 		return "", err
 	}

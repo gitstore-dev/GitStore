@@ -49,6 +49,7 @@ func (index repositoryNamespaceOrderIndex) PrefixFromArgs(args ...interface{}) (
 
 var schema = &memdb.DBSchema{
 	Tables: map[string]*memdb.TableSchema{
+		"admission_diagnostics": {Name: "admission_diagnostics", Indexes: map[string]*memdb.IndexSchema{"id": {Name: "id", Unique: true, Indexer: &memdb.StringFieldIndex{Field: "UID"}}}},
 		"admission_reports": {
 			Name:    "admission_reports",
 			Indexes: map[string]*memdb.IndexSchema{"id": {Name: "id", Unique: true, Indexer: &memdb.StringFieldIndex{Field: "UID"}}},
