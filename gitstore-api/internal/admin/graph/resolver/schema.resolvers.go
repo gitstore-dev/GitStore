@@ -67,6 +67,9 @@ func (r *queryResolver) Nodes(ctx context.Context, ids []string) ([]model.Node, 
 
 // WatchResources is the resolver for the watchResources field.
 func (r *subscriptionResolver) WatchResources(ctx context.Context, kind string, namespace *string, selector *model.LabelSelectorInput, resourceVersion *string) (<-chan *model.WatchEvent, error) {
+	if kind == "AdmissionReport" {
+		return r.watchAdmissionResources(ctx, namespace, selector, resourceVersion)
+	}
 	switch kind {
 	case "Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding":
 		return r.watchRBACResources(ctx, rbac.Kind(kind), namespace, selector, resourceVersion)

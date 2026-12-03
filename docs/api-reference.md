@@ -346,8 +346,7 @@ Reports are datastore-only `admission.gitstore.dev/v1beta1` observations, with
 terminal retention of 90 days. Completion describes admission, not Git ref
 acceptance or controller readiness; queued/in-progress reports have no conclusion.
 Report producers are not activated yet, so ordinary pushes and mutations do not
-create these reports. There is no public report write, Git-authored manifest,
-list or watch in the current API.
+create these reports. There is no public report write or Git-authored manifest.
 
 Terminal reports can include one immutable diagnostic snapshot. Diagnostics are
 paginated values, not independently addressable resources; reads recheck both
@@ -359,6 +358,7 @@ content; counts distinguish known, retained and omitted findings. Reports withou
 a snapshot return `diagnosticsSnapshot: null`, an empty connection and
 `diagnosticsIncomplete: true`; an empty connection alone does not establish that
 admission had no findings.
+
 
 A terminal report with a published snapshot also supports a complete SARIF 2.1.0
 representation through the same selector:
@@ -385,6 +385,56 @@ SARIF representation per operation, including aliases and generic node reads.
 `FAILED_PRECONDITION` diagnostics identify `REPORT_NOT_COMPLETED`,
 `SNAPSHOT_EXPIRED`, `SARIF_BUSY`, `SARIF_TIMEOUT` or `SARIF_TOO_LARGE`.
 Missing or corrupt pages fail explicitly; they never become an empty clean run.
+
+Report discovery uses `admissionReports(namespace:, first:, after:, last:, before:, query:)`
+with default 50/max 100 results and creation-time/UID order. A blank query covers
+a fixed 24-hour window. An exact repository/revision query covers all
+still-readable reports: terminal retention begins at completion, and queued or
+in-progress reports remain readable. Use quoted exact terms:
+
+```graphql
+query FindAdmission($namespace: String!, $query: String!, $after: String) {
+  admissionReports(namespace: $namespace, query: $query, first: 20, after: $after) {
+    edges { cursor node { id status { resolved { state conclusion summary } } } }
+    pageInfo { hasNextPage endCursor }
+  }
+}
+```
+
+For example, `spec.repositoryRef.uid:"<repository-uid>" spec.target.commit:"<full-oid>"`.
+Use `spec.target.previousCommit` for a deleted revision; an optional exact
+`spec.target.ref` narrows either route. Explicit `AND` is also accepted. Other
+terms/combinations fail explicitly. Discovery requires `admissionReport.list`;
+each result also requires current report and repository read access. Pages read
+at most 256 index candidates in four day/shard partitions within five seconds.
+A page may be empty with continuation: follow the page-info cursor while its
+continuation flag is true. Authenticated opaque cursors expire after 15 minutes
+and bind the caller, namespace incarnation, query and original time window.
+Newly created rows with a creation time above that window are excluded.
+
+`watchAdmissionReports(namespace:, resourceVersion:, query:)` and
+`watchResources(kind: "AdmissionReport", ...)` share the durable summary journal.
+The typed watch currently accepts only blank query; report generic watches do
+not accept selectors. Both require `admissionReport.watch`, plus current report
+and repository disclosure for data events. Omitted namespace needs explicit
+cluster-wide watch authority. Save resourceVersion after applying an event;
+existing journal expiry/gap errors require relisting. Deleted/expired and
+bookmark events have null report/object values. Historical snapshots do not
+revive expired reports; nested diagnostics and SARIF repeat disclosure checks.
+Finding pages never enter the journal.
+
+Scylla discovery starts unavailable with `QUERY_INDEX_NOT_READY` while automatic,
+resumable backfill verifies retained data. Bounded recurring sweeps repair missed,
+stale and dangling hints without operator repair. Terminal summaries remain
+visible for 90 days; a private cleanup intent can remain seven days longer to
+publish the expiry deletion through CDC. Intent retention is not extra public
+report retention. CDC and journal copies have independent retention.
+Prepare the forward migration and coordinate initial-alpha
+activation on compatible API binaries; preserve report/index/checkpoint/cursor-key
+state. Older writers do not maintain the new index or expiry intent. These reads
+do not activate producers or establish full-taxonomy ingestion or deployed load
+qualification.
+
 
 ### node
 

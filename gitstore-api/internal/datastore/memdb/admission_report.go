@@ -12,6 +12,8 @@ import (
 func (m *memdbDatastore) AdmissionReportStore() datastore.AdmissionReportStore { return m }
 
 func (m *memdbDatastore) CreateAdmissionReport(ctx context.Context, r *datastore.AdmissionReport) error {
+	m.targetWatchMutationMu.Lock()
+	defer m.targetWatchMutationMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -36,7 +38,13 @@ func (m *memdbDatastore) CreateAdmissionReport(ctx context.Context, r *datastore
 	if err := tx.Insert("admission_reports", datastore.CloneAdmissionReport(r)); err != nil {
 		return err
 	}
+	for _, entry := range datastore.AdmissionReportIndexEntries(r) {
+		if err := tx.Insert("admission_discovery", &admissionDiscoveryRow{ID: entry.Partition + "/" + entry.Order, Entry: entry}); err != nil {
+			return err
+		}
+	}
 	tx.Commit()
+	m.recordCommittedTarget(r, r.UID, datastore.ResourceWatchEvent{Type: datastore.ResourceWatchAdded, Kind: r.Kind, Namespace: r.Namespace, Name: r.Name})
 	return nil
 }
 
@@ -64,6 +72,8 @@ func (m *memdbDatastore) GetAdmissionReport(ctx context.Context, uid string) (*d
 }
 
 func (m *memdbDatastore) UpdateAdmissionReportStatus(ctx context.Context, uid, expected string, status datastore.AdmissionReportResolved) (*datastore.AdmissionReport, error) {
+	m.targetWatchMutationMu.Lock()
+	defer m.targetWatchMutationMu.Unlock()
 	if err := datastore.ValidateAdmissionReportUID(uid); err != nil {
 		return nil, err
 	}
@@ -91,5 +101,6 @@ func (m *memdbDatastore) UpdateAdmissionReportStatus(ctx context.Context, uid, e
 		return nil, err
 	}
 	tx.Commit()
+	m.recordCommittedTarget(next, next.UID, datastore.ResourceWatchEvent{Type: datastore.ResourceWatchModified, Kind: next.Kind, Namespace: next.Namespace, Name: next.Name})
 	return datastore.CloneAdmissionReport(next), nil
 }
