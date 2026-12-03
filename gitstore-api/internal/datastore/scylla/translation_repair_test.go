@@ -263,9 +263,8 @@ func TestTranslationTargetAuditOperatorPreviewsWithoutBackfillAndResumes(t *test
 	require.Zero(t, inspection.Scanned)
 }
 
-func TestTranslationTargetCoverageEpochRejectsPriorNamespaceBirth(t *testing.T) {
+func TestTranslationTargetWriteHoldsCatalogFenceAgainstNamespaceReplacement(t *testing.T) {
 	first, second := newTestStores(t)
-	raw := newRawSession(t)
 	for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
 		t.Run(kind, func(t *testing.T) {
 			namespace := &datastore.Namespace{
@@ -279,25 +278,26 @@ func TestTranslationTargetCoverageEpochRejectsPriorNamespaceBirth(t *testing.T) 
 				target.APIVersion = "storage.gitstore.dev/v1beta1"
 			}
 			require.NoError(t, writeNativeTranslationTarget(t.Context(), first, target, true, ""))
-			readClock := func() string {
-				var epoch string
-				require.NoError(t, raw.Query(
-					"SELECT translation_coverage_epoch FROM translation_target_mutations_by_namespace WHERE namespace=?",
-					namespace.Name).Scan(&epoch))
-				return epoch
-			}
-			before := readClock()
 			replacement := *namespace
 			replacement.UID = newID()
+			// The write holds the namespace catalog fence, so a replacement cannot
+			// overtake it: the delete waits and gives up at its own deadline.
 			restore := scylla.RunMutationBeforeForTest(first, "commit-target-source", func() {
-				require.NoError(t, second.DeleteNamespace(t.Context(), namespace.UID))
-				require.NoError(t, second.CreateNamespace(t.Context(), &replacement))
+				ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+				defer cancel()
+				require.ErrorIs(t, second.DeleteNamespace(ctx, namespace.UID), context.DeadlineExceeded)
 			})
 			target.Generation, target.ResourceVersion, target.Body = 2, "2", "old-lifetime material"
 			err := writeNativeTranslationTarget(t.Context(), first, target, false, "1")
 			restore()
 			require.NoError(t, err)
-			require.NotEqual(t, before, readClock(), "a fenced writer for an old birth cannot preserve current namespace coverage")
+
+			// Once the write has released the fence the namespace can be replaced,
+			// and a late writer for the old birth must not touch the replacement.
+			require.NoError(t, second.DeleteNamespace(t.Context(), namespace.UID))
+			require.NoError(t, second.CreateNamespace(t.Context(), &replacement))
+			target.Generation, target.ResourceVersion, target.Body = 3, "3", "late old-lifetime material"
+			require.Error(t, writeNativeTranslationTarget(t.Context(), first, target, false, "2"))
 		})
 	}
 }
