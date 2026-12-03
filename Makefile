@@ -175,8 +175,10 @@ REPOSITORY_CAPACITY_PROJECT ?= gitstore-repository-capacity
 REPOSITORY_CAPACITY_STATE_DIR ?= $(ROOT)/.gitstore/repository-capacity
 PRODUCT_CAPACITY_PROJECT ?= gitstore-product-capacity
 PRODUCT_CAPACITY_STATE_DIR ?= $(ROOT)/.gitstore/product-capacity
-REPOSITORY_CAPACITY_SCYLLA_MEMORY_LIMIT ?= 1536m
-REPOSITORY_CAPACITY_SCYLLA_MEMORY_BYTES ?= 1610612736
+REPOSITORY_CAPACITY_SCYLLA_NODES ?= 1
+REPOSITORY_CAPACITY_SCYLLA_MEMORY_LIMIT ?= $(if $(filter 3,$(REPOSITORY_CAPACITY_SCYLLA_NODES)),1536m,4g)
+REPOSITORY_CAPACITY_SCYLLA_MEMORY_BYTES ?= $(if $(filter 3,$(REPOSITORY_CAPACITY_SCYLLA_NODES)),1610612736,4294967296)
+export REPOSITORY_CAPACITY_SCYLLA_NODES
 
 export API_URL ADMIN_USERNAME ADMIN_PASSWORD BOOTSTRAP_TOKEN BOOTSTRAP_TOKEN_CACHE
 export NAMESPACE NAMESPACE_DISPLAY_NAME NAMESPACE_TIER REPOSITORY DEFAULT_BRANCH
@@ -239,6 +241,7 @@ help: ## Show available targets and common variables.
 	@printf "  REPOSITORY_GIT_URL=%s  Git smart-HTTP endpoint used by the deployed raw-push probe\n" "$(REPOSITORY_GIT_URL)"
 	@printf "  REPOSITORY_REPLACEMENT_TRIGGER_FILE=<path> Required for Repository lifecycle rolling-replacement evidence\n"
 	@printf "  REPOSITORY_CAPACITY_PROJECT=%s  Isolated laptop alpha Compose project\n" "$(REPOSITORY_CAPACITY_PROJECT)"
+	@printf "  REPOSITORY_CAPACITY_SCYLLA_NODES=%s  Local alpha Scylla nodes (1, or 3 for the cluster)\n" "$(REPOSITORY_CAPACITY_SCYLLA_NODES)"
 	@printf "  REPOSITORY_CAPACITY_SCYLLA_MEMORY_LIMIT=%s  Per-node laptop alpha Scylla limit\n" "$(REPOSITORY_CAPACITY_SCYLLA_MEMORY_LIMIT)"
 	@printf "  BOOTSTRAP_TOKEN=<token>   Use an existing bearer token for bootstrap\n"
 	@printf "  TARGET=<value>            Required selector for check, clean, bootstrap, secret, and capacity\n"

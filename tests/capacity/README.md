@@ -958,7 +958,10 @@ once, so retries cannot disguise failed offered work; response capture is
 bounded and failure evidence omits response bodies.
 
 The managed alpha topology contains two APIs, one singleton Git service, two
-active-active controllers, and three Scylla nodes. The shared Git volume is not
+active-active controllers, and one Scylla node by default (RF=1, one rack; this
+checks GitStore correctness, not Scylla clustering). Set
+`REPOSITORY_CAPACITY_SCYLLA_NODES=3` for the three-node, RF=3, three-rack
+cluster; evidence for production modes always requires three nodes. The shared Git volume is not
 sharded or replicated, so this is not a Git-service HA test. Controllers do
 not acquire an API lease or fencing token; their concurrency contract is
 level-triggered idempotency plus optimistic resource-version checks. The

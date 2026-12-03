@@ -42,10 +42,27 @@ capacity_runner="${REPOSITORY_CAPACITY_RUNNER:-${repo_root}/scripts/run-capacity
 watcher_pid=""
 owned_stack_started=0
 
+# The local alpha runs one Scylla node (RF=1); three nodes keep the clustered
+# topology for production-shaped runs.
+scylla_nodes="${REPOSITORY_CAPACITY_SCYLLA_NODES:-1}"
+case "${scylla_nodes}" in
+  1 | 3) ;;
+  *)
+    echo "REPOSITORY_CAPACITY_SCYLLA_NODES must be 1 or 3" >&2
+    exit 2
+    ;;
+esac
+datastore_containers=gitstore-capacity-scylla-1
+[[ "${scylla_nodes}" != 3 ]] || datastore_containers+=,gitstore-capacity-scylla-2,gitstore-capacity-scylla-3
+
 compose=(docker compose -p "${project}" --profile capacity-stack
   -f "${repo_root}/compose.yml"
   -f "${repo_root}/compose.scylla.cluster.yml"
   -f "${repo_root}/compose.capacity.yml")
+if [[ "${scylla_nodes}" == 3 ]]; then
+  compose+=(--profile capacity-cluster)
+  export CAPACITY_SCYLLA_RF=3 CAPACITY_SCYLLA_HOSTS=scylla-1:9042,scylla-2:9042,scylla-3:9042
+fi
 
 export CAPACITY_GIT_REVISION="${revision}"
 # The nested dispatcher uses this identity for its evidence directory. Keep it
@@ -206,10 +223,10 @@ host_memory_bytes() {
 
 write_manifests() {
   mkdir -p "${state_dir}"
-  jq -n --argjson smp "${SCYLLA_CLUSTER_SMP}" '{schemaVersion:1,services:{api:{build:"release",replicas:2,watch:{pollInterval:"100ms",idleBackoffMax:"2s",readBatch:256,liveRing:512,subscriberBuffer:64}},gitService:{build:"release",replicas:1},scylla:{nodes:3,smpPerNode:$smp}}}' >"${state_dir}/config-manifest.json"
-  jq -n --arg architecture "$(host_architecture)" --argjson cpus "$(getconf _NPROCESSORS_ONLN)" \
+  jq -n --argjson nodes "${scylla_nodes}" --argjson smp "${SCYLLA_CLUSTER_SMP}" '{schemaVersion:1,services:{api:{build:"release",replicas:2,watch:{pollInterval:"100ms",idleBackoffMax:"2s",readBatch:256,liveRing:512,subscriberBuffer:64}},gitService:{build:"release",replicas:1},scylla:{nodes:$nodes,smpPerNode:$smp}}}' >"${state_dir}/config-manifest.json"
+  jq -n --argjson nodes "${scylla_nodes}" --arg architecture "$(host_architecture)" --argjson cpus "$(getconf _NPROCESSORS_ONLN)" \
     --argjson memory "$(host_memory_bytes)" --argjson datastore_memory "${REPOSITORY_CAPACITY_SCYLLA_MEMORY_BYTES:-1610612736}" \
-    '{schemaVersion:1,runtime:"docker",architecture:$architecture,host:{logicalCPUs:$cpus,memoryBytes:$memory},datastore:{authenticationMode:"local-unauthenticated",memoryBytesPerNode:$datastore_memory,requireNoUnexpectedRestarts:true,requireNoOOMKills:true},topology:{apiReplicas:2,gitServiceReplicas:1,scyllaNodes:3}}' >"${state_dir}/environment-manifest.json"
+    '{schemaVersion:1,runtime:"docker",architecture:$architecture,host:{logicalCPUs:$cpus,memoryBytes:$memory},datastore:{authenticationMode:"local-unauthenticated",memoryBytesPerNode:$datastore_memory,requireNoUnexpectedRestarts:true,requireNoOOMKills:true},topology:{apiReplicas:2,gitServiceReplicas:1,scyllaNodes:$nodes}}' >"${state_dir}/environment-manifest.json"
 }
 
 run_alpha() {
@@ -237,11 +254,11 @@ run_alpha() {
   CAPACITY_API_ENDPOINTS=http://127.0.0.1:4000,http://127.0.0.1:4001 \
   CAPACITY_API_CONTAINERS=gitstore-capacity-api-a,gitstore-capacity-api-b \
   CAPACITY_GIT_SERVICE_CONTAINER=gitstore-capacity-git-service \
-  CAPACITY_SCYLLA_NODES=3 \
+  CAPACITY_SCYLLA_NODES="${scylla_nodes}" \
   CAPACITY_SCYLLA_SMP="${SCYLLA_CLUSTER_SMP}" \
   CAPACITY_SCYLLA_MEMORY_BYTES_PER_NODE="${REPOSITORY_CAPACITY_SCYLLA_MEMORY_BYTES:-1610612736}" \
   CAPACITY_SCYLLA_AUTH_MODE=local-unauthenticated \
-  CAPACITY_DATASTORE_CONTAINERS=gitstore-capacity-scylla-1,gitstore-capacity-scylla-2,gitstore-capacity-scylla-3 \
+  CAPACITY_DATASTORE_CONTAINERS="${datastore_containers}" \
   CAPACITY_CONFIG_MANIFEST="${state_dir}/config-manifest.json" \
   CAPACITY_ENVIRONMENT_MANIFEST="${state_dir}/environment-manifest.json" \
   CAPACITY_API_A=http://127.0.0.1:4000 \
