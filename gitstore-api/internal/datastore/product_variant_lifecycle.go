@@ -1085,7 +1085,7 @@ func mergeVariantConditions(before json.RawMessage, proposed []catalog.Condition
 			return nil, ErrRepairRequired
 		}
 	}
-	merged := make([]json.RawMessage, 0, len(existing)+len(proposed))
+	merged := make([]json.RawMessage, 0, len(existing))
 	seen := make(map[string]bool, len(existing))
 	for _, raw := range existing {
 		var previous catalog.Condition
