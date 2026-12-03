@@ -75,7 +75,7 @@ func DefaultEndpoint(kind string) EndpointConfig {
 	return EndpointConfig{
 		ControllerSubject: "system:serviceaccount:gitstore-controller-manager",
 		CORS:              CORSConfig{AllowedOrigins: []string{}, AllowedHeaders: []string{"Authorization", "Content-Type"}, ExposedHeaders: []string{"X-Request-Id"}, MaxAge: 10 * time.Minute},
-		Limits:            GraphQLLimits{PrincipalPerSecond: 50, PrincipalBurst: 1000, BodyBytes: 1 << 20, DocumentBytes: 64 << 10, ParserTokens: 15000, Depth: 15, Aliases: 30, RootFields: 20, Directives: 100, FragmentVisits: 1000, ValidationErrors: 50, PageSize: 250, NodeIDs: 50, Complexity: 1000, InFlight: concurrency, LimiterKeys: 10000, WSConnections: 1000, WSOperations: 20, Deadline: 10 * time.Second, IdleTTL: 10 * time.Minute},
+		Limits:            GraphQLLimits{PrincipalPerSecond: 1000, PrincipalBurst: 20000, BodyBytes: 1 << 20, DocumentBytes: 64 << 10, ParserTokens: 15000, Depth: 15, Aliases: 30, RootFields: 20, Directives: 100, FragmentVisits: 1000, ValidationErrors: 50, PageSize: 250, NodeIDs: 50, Complexity: 1000, InFlight: concurrency, LimiterKeys: 10000, WSConnections: 1000, WSOperations: 20, Deadline: 10 * time.Second, IdleTTL: 10 * time.Minute},
 	}
 }
 
