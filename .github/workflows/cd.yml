@@ -135,7 +135,7 @@ jobs:
         retention-days: 1
 
   merge-git-service-image:
-    name: Build and Push Git Service Image
+    name: Publish Git Service Image
     runs-on: ubuntu-latest
     needs: [compute-latest-eligibility, build-git-service-image]
     permissions:
