@@ -54,7 +54,6 @@ func newTranslationReadFixture(t *testing.T) (*Resolver, context.Context, *datas
 		Store: store, Logger: zap.NewNop(), Registry: auth.NewProviderRegistry(nil, testutil.NewAllowAllAuthZ(), nil),
 	})
 	require.NoError(t, err)
-	resolver.translationActivation.Enabled = true
 	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
 	return resolver, ctx, source
 }
@@ -381,7 +380,6 @@ func TestTranslationWatchesReplaySharedJournalAcrossReplicas(t *testing.T) {
 		deps.Registry = r.registry
 		replica, err := NewResolver(deps)
 		require.NoError(t, err)
-		replica.translationActivation.Enabled = true
 		return replica
 	}
 	a, b := newReplica(), newReplica()
@@ -467,7 +465,6 @@ func TestTranslationWatchGrantCannotExposeDeniedSource(t *testing.T) {
 	deps.Registry = auth.NewProviderRegistry(nil, provider, nil)
 	replica, err := NewResolver(deps)
 	require.NoError(t, err)
-	replica.translationActivation.Enabled = true
 	ctx, cancel := context.WithCancel(ctx)
 	t.Cleanup(cancel)
 	bootstrap := watchjournal.BootstrapCursor
