@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -537,13 +539,26 @@ func (d *variantCapacityDriver) observe(ctx context.Context, endpoint string) ([
 	}
 }
 
+// variantCapacityRetryable reports whether a read may be retried: the server
+// throttled it, or the replica it reached is restarting (the lifecycle run
+// replaces one API on purpose).
+func variantCapacityRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var netErr net.Error
+	return errors.Is(err, errVariantCapacityThrottled) || errors.Is(err, io.EOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.As(err, &netErr) || strings.HasPrefix(err.Error(), "HTTP 50")
+}
+
 // observeWithBackoff retries a throttled read with a growing pause, bounded so
 // a genuinely refusing server still fails the run.
 func (d *variantCapacityDriver) observeWithBackoff(ctx context.Context, endpoint string) ([]variantCapacityObservation, error) {
 	pause := 2 * time.Second
 	for attempt := 0; ; attempt++ {
 		observed, err := d.observe(ctx, endpoint)
-		if !errors.Is(err, errVariantCapacityThrottled) || attempt >= 30 {
+		if !variantCapacityRetryable(err) || attempt >= 30 {
 			return observed, err
 		}
 		select {
