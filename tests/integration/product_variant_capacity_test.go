@@ -128,6 +128,9 @@ func (o *variantCapacityOracle) expectCreate(name, parent, sku, price string) {
 	o.expected[name] = &variantCapacityExpectation{parent: parent, sku: sku, price: price}
 }
 
+// forget drops an expectation whose write never reached the store.
+func (o *variantCapacityOracle) forget(name string) { delete(o.expected, name) }
+
 func (o *variantCapacityOracle) expectDelete(name string) {
 	if e, ok := o.expected[name]; ok {
 		e.deleted = true

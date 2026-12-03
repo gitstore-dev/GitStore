@@ -83,3 +83,12 @@ func TestVariantCapacityOracleCountsOnlyUnexpectedFailures(t *testing.T) {
 	require.Equal(t, 1, o.unexpectedFailures())
 	require.Equal(t, map[string]int{"accepted": 1, "expected_rejection": 1, "backpressure": 1, "unexpected_failure": 1}, o.outcomes())
 }
+
+func TestVariantCapacityOracleForgetsWritesThatNeverReachedTheStore(t *testing.T) {
+	o := newVariantCapacityOracle()
+	o.expectCreate("v1", "p1", "SKU-1", "10.00")
+	o.expectCreate("v2", "p1", "SKU-2", "11.00")
+	o.forget("v2")
+	observed := []variantCapacityObservation{{Name: "v1", Parent: "p1", SKU: "SKU-1", Price: "10.00", UID: "u1", ParentResolved: true}}
+	require.Empty(t, o.verify(observed, nil), "a failed push must not leave a missing-variant violation")
+}

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -109,6 +110,7 @@ type variantCapacityDriver struct {
 	oracle   *variantCapacityOracle
 	uids     map[string]string
 	created  []string // Admin-created variants eligible for deletion
+	samples  map[string]bool
 	skuSeq   atomic.Int64
 	counters struct{ pushOffered, pushAdmitted, pushMissed, pushBackpressured, mutOffered, mutMissed atomic.Int64 }
 }
@@ -179,6 +181,24 @@ func (d *variantCapacityDriver) batchDocuments(prefix string, sequence int64, do
 		d.mu.Unlock()
 	}
 	return files
+}
+
+// fail counts an unexpected failure and keeps a few distinct sample messages so
+// a receipt can say why, without recording request content.
+func (d *variantCapacityDriver) fail(kind string, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.oracle.recordOutcome(variantOutcomeUnexpectedFailure)
+	text := kind + ": " + err.Error()
+	if len(text) > 240 {
+		text = text[:240]
+	}
+	if d.samples == nil {
+		d.samples = map[string]bool{}
+	}
+	if len(d.samples) < 8 {
+		d.samples[text] = true
+	}
 }
 
 func (d *variantCapacityDriver) record(outcome variantCapacityOutcome) {
@@ -321,18 +341,18 @@ func (d *variantCapacityDriver) mutate(ctx context.Context, sequence int64) {
 		product := fmt.Sprintf("adm-%s-p%d", d.runID, n)
 		files := map[string]string{"products/" + product + ".md": scenarioProduct(product, d.cfg.namespace, []scenarioOption{{"size", variantCapacitySizes()}})}
 		if err := d.workers[int(n)%len(d.workers)].push(ctx, d.cfg.token, files, "admin parent"); err != nil {
-			d.record(variantOutcomeUnexpectedFailure)
+			d.fail("admin parent push", err)
 			return
 		}
 		name, sku := fmt.Sprintf("%s-av%d", product, n), variantCapacitySKU(d.runID, n)
 		err := d.createVariant(ctx, endpoint, name, product, sku, "s1")
 		d.finish(err, name, product, sku, "")
 	case 1: // duplicate SKU: a deliberate conflict that must be rejected
-		n := d.skuSeq.Load()
-		sku := variantCapacitySKU(d.runID, max(n, 1))
+		// The first seeded family variant owns SKU 1, so the conflict is certain.
+		sku := variantCapacitySKU(d.runID, 1)
 		err := d.createVariant(ctx, endpoint, fmt.Sprintf("dup-%s-%d", d.runID, sequence), family, sku, "z1")
 		if err == nil {
-			d.record(variantOutcomeUnexpectedFailure) // the conflict was not detected
+			d.fail("duplicate sku", errors.New("a duplicate SKU was accepted"))
 			return
 		}
 		d.record(variantOutcomeExpectedRejection)
@@ -348,7 +368,7 @@ func (d *variantCapacityDriver) mutate(ctx context.Context, sequence int64) {
 			return
 		}
 		if err := d.deleteVariant(ctx, endpoint, name); err != nil {
-			d.record(variantOutcomeUnexpectedFailure)
+			d.fail("admin delete", err)
 			return
 		}
 		d.mu.Lock()
@@ -360,7 +380,7 @@ func (d *variantCapacityDriver) mutate(ctx context.Context, sequence int64) {
 		product := fmt.Sprintf("adm-%s-p%d", d.runID, n)
 		files := map[string]string{"products/" + product + ".md": scenarioProduct(product, d.cfg.namespace, []scenarioOption{{"size", variantCapacitySizes()}})}
 		if err := d.workers[int(n)%len(d.workers)].push(ctx, d.cfg.token, files, "admin parent"); err != nil {
-			d.record(variantOutcomeUnexpectedFailure)
+			d.fail("admin parent push", err)
 			return
 		}
 		name := fmt.Sprintf("%s-nv%d", product, n)
@@ -372,7 +392,7 @@ func (d *variantCapacityDriver) mutate(ctx context.Context, sequence int64) {
 // finish records an Admin create that, when accepted, carries no authored price.
 func (d *variantCapacityDriver) finish(err error, name, product, sku, price string) {
 	if err != nil {
-		d.record(variantOutcomeUnexpectedFailure)
+		d.fail("admin create", err)
 		return
 	}
 	d.mu.Lock()
@@ -451,7 +471,15 @@ func (d *variantCapacityDriver) runLoad(ctx context.Context, multiplier int, win
 				defer busy[worker].Store(false)
 				files := d.batchDocuments(fmt.Sprintf("ld%d-%s", multiplier, d.runID), sequence, d.scale.documentsPerPush)
 				if err := d.workers[worker].push(ctx, d.cfg.token, files, "load"); err != nil {
-					d.record(variantOutcomeUnexpectedFailure)
+					d.fail("load push", err)
+					// The documents never reached the store, so do not expect them.
+					d.mu.Lock()
+					for path := range files {
+						if name, ok := strings.CutPrefix(path, "variants/"); ok {
+							d.oracle.forget(strings.TrimSuffix(name, ".md"))
+						}
+					}
+					d.mu.Unlock()
 					return
 				}
 				d.counters.pushAdmitted.Add(1)
@@ -614,6 +642,17 @@ func (d *variantCapacityDriver) verify(t *testing.T) {
 	require.Zero(t, d.oracle.unexpectedFailures(), "unexpected variant workload failures")
 }
 
+func (d *variantCapacityDriver) sampleList() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	list := make([]string, 0, len(d.samples))
+	for text := range d.samples {
+		list = append(list, text)
+	}
+	sort.Strings(list)
+	return list
+}
+
 func (d *variantCapacityDriver) writeReceipt(t *testing.T, observed int, violations []string) {
 	t.Helper()
 	dir := os.Getenv("CAPACITY_EVIDENCE_DIR")
@@ -640,6 +679,7 @@ func (d *variantCapacityDriver) writeReceipt(t *testing.T, observed int, violati
 			"mutations": d.counters.mutOffered.Load(), "mutationsMissed": d.counters.mutMissed.Load(),
 		},
 		"outcomes": d.oracle.outcomes(), "violations": len(violations),
+		"failureSamples": d.sampleList(),
 	}
 	payload, err := json.MarshalIndent(receipt, "", "  ")
 	require.NoError(t, err)
