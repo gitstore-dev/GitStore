@@ -48,6 +48,8 @@ func (m *memdbDatastore) sealAdmissionDiagnostics(ctx context.Context, snapshot 
 	return datastore.CloneAdmissionDiagnosticManifest(&snapshot.Manifest), nil
 }
 func (m *memdbDatastore) commitAdmissionDiagnosticReport(ctx context.Context, next *datastore.AdmissionReport, expected string) error {
+	m.targetWatchMutationMu.Lock()
+	defer m.targetWatchMutationMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -71,6 +73,7 @@ func (m *memdbDatastore) commitAdmissionDiagnosticReport(ctx context.Context, ne
 		return err
 	}
 	tx.Commit()
+	m.recordCommittedTarget(next, next.UID, datastore.ResourceWatchEvent{Type: datastore.ResourceWatchModified, Kind: next.Kind, Namespace: next.Namespace, Name: next.Name})
 	return nil
 }
 func (m *memdbDatastore) GetAdmissionDiagnosticPage(ctx context.Context, uid, digest string, number int) (*datastore.AdmissionDiagnosticPage, error) {

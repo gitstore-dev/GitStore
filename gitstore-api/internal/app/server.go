@@ -88,6 +88,7 @@ type Server struct {
 	roleReady             *roleReadiness
 	runtimeCancel         context.CancelFunc
 	targetMaintenanceDone chan struct{}
+	reportMaintenanceDone chan struct{}
 	rbacEvidence          *rbacRuntimeEvidence
 }
 
@@ -893,6 +894,13 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 func (s *Server) Start() {
 	runCtx, runCancel := context.WithCancel(context.Background())
 	s.runtimeCancel = runCancel
+	if maintenance, ok := s.store.(datastore.AdmissionReportMaintenanceCapable); ok {
+		s.reportMaintenanceDone = make(chan struct{})
+		go func() {
+			defer close(s.reportMaintenanceDone)
+			runAdmissionReportMaintenance(runCtx, maintenance, s.log)
+		}()
+	}
 	if capable, ok := s.store.(datastore.TranslationTargetMaintenanceCapable); ok {
 		if maintenance := capable.TranslationTargetMaintenanceStore(); maintenance != nil {
 			s.targetMaintenanceDone = make(chan struct{})
@@ -987,6 +995,15 @@ func (s *Server) Shutdown(ctx context.Context) {
 func (s *Server) Close() {
 	if s.runtimeCancel != nil {
 		s.runtimeCancel()
+	}
+	if s.reportMaintenanceDone != nil {
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-s.reportMaintenanceDone:
+		case <-timer.C:
+			s.log.Warn("AdmissionReport maintenance shutdown timed out")
+		}
+		timer.Stop()
 	}
 	if s.targetMaintenanceDone != nil {
 		timer := time.NewTimer(namespaceWatchStopTimeout)

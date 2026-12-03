@@ -56,7 +56,7 @@ func TestAdmissionReportTerminalTTLAndExpiredReads(t *testing.T) {
 	require.NoError(t, session.Query(`UPDATE admission_reports_by_uid USING TTL 1 SET resource_version=?, payload=? WHERE uid=? AND row_kind='summary'`, "3", terminalPayload, r.UID).Exec())
 	require.Eventually(t, func() bool {
 		var count int
-		err := session.Query(`SELECT count(*) FROM admission_reports_by_uid WHERE uid=?`, r.UID).Scan(&count)
+		err := session.Query(`SELECT count(*) FROM admission_reports_by_uid WHERE uid=? AND row_kind='summary'`, r.UID).Scan(&count)
 		return err == nil && count == 0
 	}, 5*time.Second, 100*time.Millisecond, "terminal expiry must remove row liveness, not only its payload")
 

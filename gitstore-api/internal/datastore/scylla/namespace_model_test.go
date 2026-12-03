@@ -189,6 +189,7 @@ func TestScyllaSchemaIsPerResourceBaseline(t *testing.T) {
 		"015_translation.cql",
 		"016_admission_report.cql",
 		"017_admission_diagnostics.cql",
+		"019_admission_discovery.cql",
 	}, names)
 }
 

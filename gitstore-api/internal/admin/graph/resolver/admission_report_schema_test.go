@@ -36,6 +36,6 @@ func TestAdmissionReportSchemaContract(t *testing.T) {
 	requireGraphQLField(t, schema, "AdmissionDiagnosticConnection", "edges", "[AdmissionDiagnosticEdge!]!")
 	requireGraphQLField(t, schema, "AdmissionDiagnosticConnection", "pageInfo", "PageInfo!")
 	require.Nil(t, schema.Mutation.Fields.ForName("createAdmissionReport"))
-	require.Nil(t, schema.Subscription.Fields.ForName("watchAdmissionReports"))
-	require.Nil(t, schema.Query.Fields.ForName("admissionReports"))
+	requireGraphQLField(t, schema, "Subscription", "watchAdmissionReports", "AdmissionReportWatchEvent!")
+	requireGraphQLField(t, schema, "Query", "admissionReports", "AdmissionReportConnection!")
 }

@@ -35,7 +35,7 @@ func AuthorizedAdmissionReport(ctx context.Context, uid string) (*datastore.Admi
 }
 
 func isAdmissionReportQueryField(fc *graphql.FieldContext) bool {
-	return fc != nil && fc.Object == "Query" && fc.Field.Name == "admissionReport"
+	return fc != nil && fc.Object == "Query" && (fc.Field.Name == "admissionReport" || fc.Field.Name == "admissionReports")
 }
 
 func reportReadUnavailable() error {
@@ -174,6 +174,15 @@ func (a *Authorize) authorizeAdmissionReportRepository(ctx context.Context, prin
 func AuthorizeAdmissionDiagnostics(ctx context.Context, registry *auth.ProviderRegistry, store datastore.Datastore, r *datastore.AdmissionReport) error {
 	if r == nil || datastore.AdmissionReportExpired(r, time.Now()) {
 		return admission.ResourceNotFound("AdmissionReport", "resource not found")
+	}
+	return AuthorizeAdmissionReportDisclosure(ctx, registry, store, r)
+}
+
+// AuthorizeAdmissionReportDisclosure checks current report/repository authority
+// for a journal preimage, including deletion/expiry envelopes with no object.
+func AuthorizeAdmissionReportDisclosure(ctx context.Context, registry *auth.ProviderRegistry, store datastore.Datastore, r *datastore.AdmissionReport) error {
+	if r == nil {
+		return reportReadUnavailable()
 	}
 	if registry == nil || registry.AuthZ() == nil || store == nil || ctx.Err() != nil {
 		return reportReadUnavailable()

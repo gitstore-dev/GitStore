@@ -8,6 +8,45 @@ import (
 	"time"
 )
 
+func (d *InstrumentedDatastore) AdmissionReportDiscovery() AdmissionReportDiscoveryStore {
+	c, ok := d.next.(AdmissionReportDiscoveryCapable)
+	if !ok {
+		return nil
+	}
+	if next := c.AdmissionReportDiscovery(); next != nil {
+		return &instrumentedAdmissionDiscovery{next: next, parent: d}
+	}
+	return nil
+}
+
+type instrumentedAdmissionDiscovery struct {
+	next   AdmissionReportDiscoveryStore
+	parent *InstrumentedDatastore
+}
+
+func (s *instrumentedAdmissionDiscovery) AdmissionReportCursorKey(ctx context.Context) ([]byte, error) {
+	start := time.Now()
+	key, err := s.next.AdmissionReportCursorKey(ctx)
+	s.parent.observe("AdmissionReportCursorKey", start, err)
+	return key, err
+}
+func (s *instrumentedAdmissionDiscovery) ReadAdmissionReportIndex(ctx context.Context, partition, position string, backward bool, limit int) ([]AdmissionReportIndexEntry, error) {
+	start := time.Now()
+	rows, err := s.next.ReadAdmissionReportIndex(ctx, partition, position, backward, limit)
+	s.parent.observe("ReadAdmissionReportIndex", start, err)
+	return rows, err
+}
+func (d *InstrumentedDatastore) MaintainAdmissionReportDiscovery(ctx context.Context) (bool, error) {
+	c, ok := d.next.(AdmissionReportMaintenanceCapable)
+	if !ok {
+		return true, nil
+	}
+	start := time.Now()
+	done, err := c.MaintainAdmissionReportDiscovery(ctx)
+	d.observe("MaintainAdmissionReportDiscovery", start, err)
+	return done, err
+}
+
 func (d *InstrumentedDatastore) AdmissionReportStore() AdmissionReportStore {
 	capable, ok := d.next.(AdmissionReportCapable)
 	if !ok {

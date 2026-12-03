@@ -113,7 +113,35 @@ extend type Query {
   """
   Read a retained attempt by ID or namespace/name. Requires admissionReport.read and
   current source repository read access. Expired or deleted-scope reports are
-  unavailable. Report list and watch queries are not available.
+  unavailable.
   """
   admissionReport(by: AdmissionReportBy!): AdmissionReport
+  """
+  Discover reports in a fixed recent 24-hour window, or retained history with an
+  exact repository UID and commit/previousCommit conjunction in query. Optional
+  exact ref narrows that indexed route. Results use creation time and UID order.
+  Pages are bounded and may be empty with continuation. Cursors expire after
+  15 minutes and bind the namespace incarnation, caller and predicate.
+  Requires admissionReport.list and current report/repository read access.
+  """
+  admissionReports(namespace: String!, first: Int, after: String, last: Int, before: String, query: String): AdmissionReportConnection!
+}
+
+type AdmissionReportEdge { cursor: String!, node: AdmissionReport! }
+type AdmissionReportConnection { edges: [AdmissionReportEdge!]!, pageInfo: PageInfo! }
+type AdmissionReportWatchEvent {
+  type: WatchEventType!
+  namespace: String
+  name: String!
+  resourceVersion: String!
+  report: AdmissionReport
+}
+extend type Subscription {
+  """
+  Watch report summaries through the shared durable journal. Query is initially
+  blank-only. Omitted namespace requires explicit cluster-wide watch authority.
+  Every event is reauthorized; deleted, expired and bookmark objects are null.
+  Finding pages require their own current disclosure checks.
+  """
+  watchAdmissionReports(namespace: String, resourceVersion: String, query: String): AdmissionReportWatchEvent!
 }
