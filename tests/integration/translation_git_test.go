@@ -190,3 +190,93 @@ func TestTranslationIntegrationGitTransportRejectsEscapingPaths(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte("unchanged"), body)
 }
+
+// Git transport only: this proves authored bytes, ordering and object identity
+// survive commits and pushes. Translation delivery, claims and merges belong to
+// the owned-deployment tests.
+func TestTranslationIntegrationGitTransportKeepsTranslationBeforeVariantBeforeProduct(t *testing.T) {
+	for _, objectFormat := range []string{"sha1", "sha256"} {
+		t.Run(objectFormat, func(t *testing.T) {
+			root := t.TempDir()
+			remote := filepath.Join(root, "remote.git")
+			_, err := secretCapacityGit(t.Context(), root, "", "init", "--bare", "--initial-branch=main", "--object-format="+objectFormat, remote)
+			require.NoError(t, err)
+			worker, err := newCapacityPushWorker(t.Context(), capacityPushConfig{remote: remote}, root, "", 0)
+			require.NoError(t, err)
+			product, variant, optionTranslation, variantTranslation := translationOrderingSources(t, "translation-owned")
+			const (
+				optionPath             = "translations/laptop-options-de-de.md"
+				variantTranslationPath = "translations/laptop-silver-de-de.md"
+				variantPath            = "targets/variants/laptop-silver.md"
+				productPath            = "targets/products/laptop.md"
+			)
+			push := func(sources map[string][]byte) string {
+				commit, err := commitTranslationIntegrationSources(t.Context(), worker, sources)
+				require.NoError(t, err)
+				_, err = secretCapacityGit(t.Context(), worker.directory, "", "push", "--quiet", "origin", "HEAD:refs/heads/main")
+				require.NoError(t, err)
+				return commit
+			}
+			object := func(commit, name string) string {
+				id, err := secretCapacityGit(t.Context(), worker.directory, "", "rev-parse", commit+":"+name)
+				require.NoError(t, err)
+				return strings.TrimSpace(string(id))
+			}
+			translationCommit := push(map[string][]byte{optionPath: optionTranslation, variantTranslationPath: variantTranslation})
+			variantCommit := push(map[string][]byte{variantPath: variant})
+			productCommit := push(map[string][]byte{productPath: product})
+			// A same-name Variant replacement and Product label, choice-order and
+			// material edits arrive after the Product; neither touches a Translation.
+			relabelled := bytes.Replace(product, []byte("title: Color\n"), []byte("title: Colour\n"), 1)
+			relabelled = bytes.Replace(relabelled,
+				[]byte("      - {key: silver, title: Silver}\n      - {key: black, title: Black}\n"),
+				[]byte("      - {key: black, title: Black}\n      - {key: silver, title: Silver}\n"), 1)
+			replacement := bytes.Replace(variant, []byte("sku: LAPTOP-SILVER\n"), []byte("sku: LAPTOP-SILVER-2\n"), 1)
+			require.NotEqual(t, product, relabelled)
+			require.NotEqual(t, variant, replacement)
+			changeCommit := push(map[string][]byte{productPath: relabelled, variantPath: replacement})
+
+			// Commit order: Translation, then Variant, then Product, then changes.
+			history, err := secretCapacityGit(t.Context(), worker.directory, "", "rev-list", "--reverse", "HEAD")
+			require.NoError(t, err)
+			require.Equal(t, []string{translationCommit, variantCommit, productCommit, changeCommit}, strings.Fields(string(history)))
+			for name, added := range map[string]string{
+				optionPath: translationCommit, variantTranslationPath: translationCommit, variantPath: variantCommit, productPath: productCommit,
+			} {
+				first, err := secretCapacityGit(t.Context(), worker.directory, "", "log", "--diff-filter=A", "--format=%H", "--", name)
+				require.NoError(t, err)
+				require.Equal(t, added, strings.TrimSpace(string(first)), name)
+			}
+
+			reader, err := newCapacityPushWorker(t.Context(), capacityPushConfig{remote: remote}, root, "", 1)
+			require.NoError(t, err)
+			blob := func(commit, name string) []byte {
+				body, err := secretCapacityGit(t.Context(), reader.directory, "", "cat-file", "blob", commit+":"+name)
+				require.NoError(t, err)
+				return body
+			}
+			for _, commit := range []string{translationCommit, variantCommit, productCommit, changeCommit} {
+				require.Equal(t, optionTranslation, blob(commit, optionPath), "no authored rewrite of the keyed Product Translation")
+				require.Equal(t, variantTranslation, blob(commit, variantTranslationPath), "no authored rewrite of the Variant Translation")
+				require.Equal(t, object(translationCommit, optionPath), object(commit, optionPath))
+				require.Equal(t, object(translationCommit, variantTranslationPath), object(commit, variantTranslationPath))
+			}
+			require.Equal(t, variant, blob(variantCommit, variantPath))
+			require.Equal(t, product, blob(productCommit, productPath))
+			require.Equal(t, relabelled, blob(changeCommit, productPath))
+			require.Equal(t, replacement, blob(changeCommit, variantPath))
+			require.NotEqual(t, object(variantCommit, variantPath), object(changeCommit, variantPath), "the replacement is a new authored object")
+			// Targets never carry translated text and Translations never carry target fields.
+			for _, translated := range []string{"Farbe", "Silber", "Silberner Laptop"} {
+				for _, authored := range [][]byte{product, relabelled, variant, replacement} {
+					require.NotContains(t, string(authored), translated, "no localized merge into authored targets")
+				}
+			}
+			for _, source := range [][]byte{optionTranslation, variantTranslation} {
+				for _, targetText := range []string{"Portable computer", "Silver laptop", "Original Product body.", "Original variant body."} {
+					require.NotContains(t, string(source), targetText)
+				}
+			}
+		})
+	}
+}
