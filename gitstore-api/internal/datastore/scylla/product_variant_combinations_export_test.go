@@ -12,8 +12,6 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 )
 
-type ProductVariantCombinationCursorForTest = productVariantCombinationCursor
-
 func ReadProductVariantCombinationSlotForTest(ctx context.Context, store datastore.Datastore, namespaceUID, productUID, hash string) (*productVariantCombinationClaim, error) {
 	return store.(*scyllaDatastore).readProductVariantCombinationSlot(ctx, namespaceUID, productUID, hash)
 }

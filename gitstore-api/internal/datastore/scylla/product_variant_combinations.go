@@ -23,25 +23,6 @@ type productVariantCombinationClaim struct {
 	Owner          productVariantClaimOwner
 }
 
-type productVariantCombinationCursor struct {
-	Shard        int
-	NamespaceUID string
-	ProductUID   string
-	Hash         string
-}
-
-type productVariantCombinationEntry struct {
-	NamespaceUID string
-	ProductUID   string
-	Hash         string
-	Claim        *productVariantCombinationClaim
-}
-
-type productVariantCombinationPage struct {
-	Items []productVariantCombinationEntry
-	Next  *productVariantCombinationCursor
-}
-
 func validateProductVariantCombinationClaimPermission(permission datastore.ProductVariantCombinationClaimEvidence) error {
 	key := datastore.ProductVariantRelationKey{NamespaceUID: permission.NamespaceUID, ProductUID: permission.ProductUID}
 	if err := validateProductVariantRelationKey(key); err != nil {

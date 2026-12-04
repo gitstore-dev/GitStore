@@ -132,15 +132,6 @@ func (s *scyllaDatastore) advanceProductVariantParentMaintenanceCursor(ctx conte
 	return s.mutations.injector.Inject("advance-variant-parent-mutations", failureAfter)
 }
 
-const productVariantRetainedRelationDrainScope = "ProductVariantRetainedRelationDrain"
-
-type productVariantRetainedRelationCheckpoint struct {
-	productVariantRetainedCopyCheckpoint
-	productVariantRetainedScanObservation
-	HeadID, HeadVersion string
-	Key                 *datastore.ProductVariantRelationKey `json:",omitempty"`
-}
-
 func decodeProductVariantParentRetirement(head *datastore.ProductVariantRelationHead) (*productVariantParentRetirement, error) {
 	var retired productVariantParentRetirement
 	if head == nil || head.Phase != datastore.ProductVariantRelationRemoved || head.OperationID != "" ||

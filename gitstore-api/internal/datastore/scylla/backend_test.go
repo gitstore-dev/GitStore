@@ -1621,9 +1621,19 @@ func TestScylla_CatalogAdmissionsWaitForNamespaceFence(t *testing.T) {
 
 	canceledCtx, cancel := context.WithTimeout(ctx, 60*time.Millisecond)
 	defer cancel()
-	require.ErrorIs(t, storeB.CreateProduct(canceledCtx, &datastore.Product{
+	canceledErr := storeB.CreateProduct(canceledCtx, &datastore.Product{
 		UID: newID(), Namespace: ns.Name, Name: "canceled", RepositoryID: repo.UID,
-	}), context.DeadlineExceeded)
+	})
+	require.ErrorIs(t, canceledErr, context.DeadlineExceeded)
+	if errors.Is(canceledErr, datastore.ErrRepairRequired) {
+		// The deadline landed inside the fence reservation CAS, so the client cannot tell
+		// whether it applied. The store keeps the fence for operator repair by design (a
+		// release by epoch could free another writer's reservation). Repair it here, or the
+		// writers below would wait on the leaked reservation until their own timeout.
+		t.Log("repaired a fence reservation left ambiguous by the canceled admission")
+		require.NoError(t, session.Query("UPDATE "+scyllaKeyspace+".namespace_catalog_fences_by_uid SET pending=? WHERE uid=? IF pending=? AND owner_operation=?",
+			int64(0), nsUID, int64(1), nil).Exec())
+	}
 	_, err = storeA.GetProductByName(ctx, ns.Name, "canceled")
 	require.ErrorIs(t, err, datastore.ErrNotFound)
 

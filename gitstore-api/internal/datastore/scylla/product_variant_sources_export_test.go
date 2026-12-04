@@ -17,18 +17,6 @@ import (
 	"github.com/google/uuid"
 )
 
-type ProductVariantRetainedCopyForTest struct {
-	frame *productVariantRetainedSourceCopy
-}
-
-type ProductVariantRetainedIdentityForTest struct {
-	frame *productVariantRetainedIdentityEvidence
-}
-
-type ProductVariantRetainedLifecycleForTest struct {
-	frame *productVariantRetainedLifecycleEvidence
-}
-
 func SnapshotProductVariantNamespaceDependentForTest(ctx context.Context, store datastore.Datastore, epoch int64, source datastore.ProductVariant, reference catalog.OwnerReference, retired bool) func() error {
 	return func() error {
 		return store.(*scyllaDatastore).writeProductVariantNamespaceDependent(ctx, epoch, &source, reference, retired)

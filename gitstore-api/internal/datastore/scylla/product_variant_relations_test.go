@@ -449,17 +449,6 @@ func TestProductVariantNativeCooperatingProductStatus(t *testing.T) {
 	}
 }
 
-func nativeProductVariantParentMaintenanceCursor(t *testing.T, session *gocql.Session, key datastore.ProductVariantRelationKey) {
-	t.Helper()
-	cursor, err := json.Marshal(struct{ Version, Shard int }{
-		Version: 1, Shard: scylla.PendingProductVariantRelationShardForTest(key),
-	})
-	require.NoError(t, err)
-	root := gocql.UUID(uuid.NewSHA1(uuid.NameSpaceOID, []byte("gitstore/translation/target-maintenance")))
-	require.NoError(t, session.Query(`INSERT INTO translation_target_maintenance_cursors_by_namespace
-		(scope,namespace_uid,cursor) VALUES ('VariantParentMutations',?,?)`, root, string(cursor)).Exec())
-}
-
 func TestProductVariantNativeParentStatusInterleaving(t *testing.T) {
 	first, second := newTestStores(t)
 	namespace := &datastore.Namespace{UID: uuid.NewString(), Name: "parent-interleave-" + uuid.NewString(), ResourceVersion: "1"}
@@ -581,63 +570,6 @@ func TestProductVariantNativeParentStatusChangedSource(t *testing.T) {
 	retained, err := scylla.ReadProductVariantRelationHeadForTest(t.Context(), first, key)
 	require.NoError(t, err)
 	require.Equal(t, pending, retained, "an authoritative conflict must not be guessed away")
-}
-
-func nativeProductVariantParentUpdateFixture(t *testing.T, store datastore.Datastore, customize ...func(*datastore.Product)) (*datastore.Product, *datastore.ProductVariantRelationHead, *datastore.Product) {
-	t.Helper()
-	namespace := &datastore.Namespace{UID: uuid.NewString(), Name: "parent-update-" + uuid.NewString(), ResourceVersion: "1"}
-	require.NoError(t, store.CreateNamespace(t.Context(), namespace))
-	parent := &datastore.Product{UID: uuid.NewString(), Namespace: namespace.Name, Name: "parent",
-		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", ResourceVersion: "7", Generation: 3,
-		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond), Spec: json.RawMessage(`{"title":"Parent"}`),
-		Body: "Original", Status: json.RawMessage(`{"conditions":[]}`)}
-	for _, customize := range customize {
-		customize(parent)
-	}
-	require.NoError(t, store.CreateProduct(t.Context(), parent))
-	parent, err := store.GetProduct(t.Context(), parent.UID)
-	require.NoError(t, err)
-	head := &datastore.ProductVariantRelationHead{
-		Key:   datastore.ProductVariantRelationKey{NamespaceUID: namespace.UID, ProductUID: parent.UID},
-		Epoch: 1, Phase: datastore.ProductVariantRelationStable, ResourceVersion: "7",
-	}
-	require.NoError(t, scylla.CompareProductVariantRelationHeadForTest(t.Context(), store, nil, head))
-	serving := *head
-	serving.Epoch, serving.BlockingCount = 2, 1
-	serving.CoverageEpoch, serving.CoveragePhase = uuid.NewString(), datastore.ProductVariantRelationServing
-	if parent.DeletionTimestamp != nil {
-		serving.Phase = datastore.ProductVariantRelationTerminating
-	}
-	require.NoError(t, scylla.CompareProductVariantRelationHeadForTest(t.Context(), store, head, &serving))
-	saved, err := scylla.ReadProductVariantRelationHeadForTest(t.Context(), store, head.Key)
-	require.NoError(t, err)
-	candidate := *parent
-	candidate.ResourceVersion, candidate.Generation = "8", 4
-	candidate.Spec, candidate.Body = json.RawMessage(`{"title":"Changed parent"}`), "Changed"
-	candidate.Labels = map[string]string{"app": "catalog"}
-	return parent, saved, &candidate
-}
-
-func nativeProductVariantParentTerminationCandidate(parent *datastore.Product) *datastore.Product {
-	candidate := *parent
-	when := time.Now().UTC().Truncate(time.Millisecond)
-	candidate.DeletionTimestamp, candidate.UpdateTimestamp, candidate.UpdateActor = &when, when, "deletion"
-	candidate.Finalizers = append(append([]string(nil), parent.Finalizers...), "catalog.gitstore.dev/product-finalizer")
-	datastore.AdvanceProductSystemVersion(&candidate)
-	return &candidate
-}
-
-func nativeProductVariantParentRemovalFixture(t *testing.T, store datastore.Datastore) (*datastore.Product, *datastore.ProductVariantRelationHead) {
-	t.Helper()
-	source, head, _ := nativeProductVariantParentUpdateFixture(t, store, func(parent *datastore.Product) {
-		when := time.Now().UTC().Truncate(time.Millisecond)
-		parent.DeletionTimestamp, parent.Finalizers = &when, nil
-	})
-	empty := *head
-	empty.Epoch++
-	empty.BlockingCount = 0
-	require.NoError(t, scylla.CompareProductVariantRelationHeadForTest(t.Context(), store, head, &empty))
-	return source, &empty
 }
 
 func TestProductVariantNativeHeadCurrentParentMetadata(t *testing.T) {

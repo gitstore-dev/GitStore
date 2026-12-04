@@ -2416,8 +2416,6 @@ func validateResourceVersionTransition(current, desired string) error {
 }
 
 func (s *scyllaDatastore) insertAuthoritative(ctx context.Context, target *table.Table, row any) (bool, error) {
-	if _, variant := row.(*productVariantRow); variant {
-	}
 	if err := s.checkTranslationTargetInsert(ctx, row); err != nil {
 		return false, err
 	}
@@ -2445,8 +2443,6 @@ func (s *scyllaDatastore) insertAuthoritative(ctx context.Context, target *table
 	}
 	statement, names := target.Insert()
 	applied, err := s.executeTranslationTargetCAS(ctx, translationTargetRowMutation(row, nil, true, pending), func() (bool, error) {
-		if _, variant := row.(*productVariantRow); variant {
-		}
 		return s.session.Query(statement+" IF NOT EXISTS", names).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).
 			BindStruct(row).ExecCASRelease()
 	})

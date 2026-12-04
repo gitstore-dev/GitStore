@@ -207,12 +207,3 @@ func (s *scyllaDatastore) advanceProductVariantNamespaceMaintenanceCursor(ctx co
 	}
 	return s.mutations.injector.Inject("advance-owned-namespace-recovery", failureAfter)
 }
-
-const productVariantRetainedNamespaceDrainScope = "ProductVariantRetainedNamespaceDrain"
-
-type productVariantRetainedNamespaceCheckpoint struct {
-	productVariantRetainedCopyCheckpoint
-	productVariantRetainedScanObservation
-	FenceID, FenceVersion string
-	NamespaceUID          string `json:",omitempty"`
-}
