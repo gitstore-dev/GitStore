@@ -1227,3 +1227,139 @@ func TestTranslationNativeReplicaStatusAndBinding(t *testing.T) {
 	_, err = watch.verified("cpd-retained-baseline-probe-unoffered", current.Metadata.UID, "", time.Now())
 	require.NoError(t, err, "both continuous Translation watch streams must remain valid")
 }
+
+// awaitTranslationRecovered waits, beyond the 30 second steady-state budget,
+// for both APIs to expose the same current Translation after a controller restart.
+func (v *translationVariantFixture) awaitTranslationRecovered(t *testing.T, name string, source []byte, revision string, ready bool) translationIntegrationResource {
+	t.Helper()
+	var result translationIntegrationResource
+	pending := ""
+	defer func() {
+		if t.Failed() && pending != "" {
+			t.Log(pending)
+		}
+	}()
+	translationVariantEventually(t, 3*time.Minute, func() bool {
+		for i, api := range v.fixture.apis {
+			resource, found := readTranslationIntegrationResource(t, v.fixture, api, name)
+			if !found {
+				pending = name + ": source read pending"
+				return false
+			}
+			if err := verifyTranslationIntegrationResource(source, revision, resource, ready); err != nil {
+				pending = fmt.Sprintf("%s: %v", name, err)
+				return false
+			}
+			if i != 0 && (resource.Metadata.UID != result.Metadata.UID || resource.Metadata.ResourceVersion != result.Metadata.ResourceVersion) {
+				pending = name + ": replica identity/version has not converged"
+				return false
+			}
+			result = resource
+		}
+		return true
+	}, "restarted controllers must repair Translation coverage on both APIs")
+	return result
+}
+
+// TestTranslationNativeVariantTargetCoverageRepair interrupts both owned
+// Translation controllers across Variant content and removal writes. The writes
+// are accepted by the API while no controller can observe them, so the target
+// coverage (material and explicit-version pin indexes) can only be repaired by
+// the durable work each restarted controller resumes. It stops and starts only
+// the two containers named by TRANSLATION_TEST_CONTROLLER_CONTAINERS, after
+// verifying they carry this session's ownership labels.
+func TestTranslationNativeVariantTargetCoverageRepair(t *testing.T) {
+	if os.Getenv("TRANSLATION_TEST_VARIANT_REPAIR") != "1" {
+		t.Skip("interrupted ProductVariant target-coverage repair not selected")
+	}
+	owner := os.Getenv("TRANSLATION_TEST_OWNER")
+	require.NotEmpty(t, owner, "name the owning test session")
+	ids := strings.Split(os.Getenv("TRANSLATION_TEST_CONTROLLER_CONTAINERS"), ",")
+	require.Len(t, ids, 2, "name exactly the two owned controller container IDs")
+	require.NotEqual(t, ids[0], ids[1])
+	docker := func(args ...string) []byte {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		output, err := exec.CommandContext(ctx, "docker",
+			append([]string{"--context", getEnv("TRANSLATION_TEST_DOCKER_CONTEXT", "default")}, args...)...).Output()
+		require.NoError(t, err, "owned controller command failed")
+		require.LessOrEqual(t, len(output), 8<<20)
+		return output
+	}
+	for _, id := range ids {
+		require.Regexp(t, `^[0-9a-f]{64}$`, id, "use full container IDs, not names")
+		var containers []translationRolloutContainer
+		require.NoError(t, json.Unmarshal(docker("inspect", id), &containers))
+		require.Len(t, containers, 1)
+		require.Equal(t, owner, containers[0].Config.Labels["gitstore.test.session"], "only stop containers owned by this session")
+		require.NotEmpty(t, containers[0].Config.Labels["gitstore.test.fixture"])
+		require.True(t, containers[0].State.Running)
+	}
+	v := newTranslationVariantFixture(t, "TRANSLATION_TEST_VARIANT_REPAIR")
+	setControllers := func(stop bool) {
+		t.Helper()
+		for _, id := range ids {
+			if stop {
+				docker("stop", "--time", "5", id)
+			} else {
+				docker("start", id)
+			}
+		}
+	}
+	// Never leave the owned deployment without controllers, including on failure.
+	t.Cleanup(func() { setControllers(false) })
+
+	revision := v.push(t, map[string][]byte{v.productPath: v.product, v.variantPath: v.variant, v.translationPath: v.translation})
+	initial := v.variantTarget(t, func(sample translationIntegrationTargetSample) bool { return sample.Generation >= 1 },
+		"both APIs must expose the accepted Variant target")
+	translation := v.translationState(t, v.translationName, v.translation, revision, true)
+	require.Equal(t, initial.UID, v.binding(t, v.translationName))
+	settled := v.settledVariant(t, initial.Generation)
+	pinName, pinSource := v.pinnedTranslation(t, initial.UID, settled.ResourceVersion)
+	pinRevision := v.push(t, map[string][]byte{"variant/" + v.runID + "-pinned.md": pinSource})
+	pinned := v.translationState(t, pinName, pinSource, pinRevision, true)
+
+	t.Run("interrupted-content-write", func(t *testing.T) {
+		setControllers(true)
+		targetRevision := v.push(t, map[string][]byte{v.variantPath: v.retitle(t, "Silver laptop written while controllers are down")})
+		changed := v.variantTarget(t, func(sample translationIntegrationTargetSample) bool { return sample.Revision == targetRevision },
+			"the API must accept the Variant write without any controller")
+		require.Equal(t, initial.Generation+1, changed.Generation)
+		require.NotEqual(t, initial.ContentDigest, changed.ContentDigest)
+		setControllers(false)
+		repaired := v.awaitTranslationRecovered(t, pinName, pinSource, pinRevision, false)
+		require.Equal(t, pinned.Metadata.UID, repaired.Metadata.UID)
+		require.Equal(t, pinned.Metadata.Generation, repaired.Metadata.Generation, "repair cannot rewrite the authored pinned source")
+		current := v.awaitTranslationRecovered(t, v.translationName, v.translation, revision, true)
+		require.Equal(t, translation.Metadata.UID, current.Metadata.UID)
+		require.Equal(t, translation.Metadata.Generation, current.Metadata.Generation)
+		require.Equal(t, initial.UID, v.binding(t, v.translationName))
+		require.Equal(t, initial.UID, v.binding(t, pinName))
+		initial = changed
+		v.settledVariant(t, changed.Generation)
+	})
+
+	t.Run("interrupted-removal", func(t *testing.T) {
+		setControllers(true)
+		_, err := v.git.command(t, "rm", "--", v.variantPath)
+		require.NoError(t, err)
+		_, err = v.git.command(t, "commit", "--quiet", "-m", "Remove the Variant while controllers are down")
+		require.NoError(t, err)
+		v.git.push(t)
+		setControllers(false)
+		t.Logf("Variant termination observed before removal completed: %t", v.variantAbsent(t))
+		removed := v.awaitTranslationRecovered(t, v.translationName, v.translation, revision, false)
+		require.Equal(t, translation.Metadata.UID, removed.Metadata.UID)
+		require.Equal(t, translation.Metadata.Generation, removed.Metadata.Generation)
+		require.Equal(t, initial.UID, v.binding(t, v.translationName), "interrupted removal keeps the sticky binding")
+
+		replacementRevision := v.push(t, map[string][]byte{v.variantPath: v.variant})
+		replacement := v.variantTarget(t, func(sample translationIntegrationTargetSample) bool { return sample.Revision == replacementRevision },
+			"both APIs must expose the same-name replacement")
+		require.NotEqual(t, initial.UID, replacement.UID)
+		v.awaitTranslationRecovered(t, v.translationName, v.translation, revision, false)
+		require.Equal(t, initial.UID, v.binding(t, v.translationName), "same-name recreation after repair cannot adopt the new incarnation")
+		v.awaitTranslationRecovered(t, pinName, pinSource, pinRevision, false)
+	})
+}
