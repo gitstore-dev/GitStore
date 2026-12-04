@@ -118,45 +118,6 @@ func TestProductVariantNamespaceCombinationPermissionCodec(t *testing.T) {
 	}
 }
 
-func TestProductVariantCombinationFencedInventoryPreflight(t *testing.T) {
-	store := &scyllaDatastore{}
-	valid := productVariantClaimOwner{VariantUID: uuid.NewString(), CreationTimestamp: time.Now(), OperationID: "operation", WriteFence: "token"}
-	for _, invalid := range []string{"namespace", "product", "hash", "uid", "birth", "operation", "token", "aggregate"} {
-		t.Run(invalid, func(t *testing.T) {
-			key := datastore.ProductVariantRelationKey{NamespaceUID: uuid.NewString(), ProductUID: uuid.NewString()}
-			hash, owner := strings.Repeat("a", 64), valid
-			switch invalid {
-			case "namespace":
-				key.NamespaceUID = uuid.Nil.String()
-			case "product":
-				key.ProductUID = "bad"
-			case "hash":
-				hash = strings.Repeat("A", 64)
-			case "uid":
-				owner.VariantUID = uuid.Nil.String()
-			case "birth":
-				owner.CreationTimestamp = time.Time{}
-			case "operation":
-				owner.OperationID = ""
-			case "token":
-				owner.WriteFence = ""
-			case "aggregate":
-				owner.OperationID = strings.Repeat("x", datastore.MaxProductVariantIntentBytes)
-			}
-			released, err := store.reconcileFencedProductVariantCombination(t.Context(), key, hash, owner)
-			require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-			require.False(t, released)
-		})
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	released, err := store.reconcileFencedProductVariantCombination(ctx,
-		datastore.ProductVariantRelationKey{NamespaceUID: uuid.NewString(), ProductUID: uuid.NewString()},
-		strings.Repeat("a", 64), valid)
-	require.ErrorIs(t, err, context.Canceled)
-	require.False(t, released)
-}
-
 func TestProductVariantCombinationRetirementPreflight(t *testing.T) {
 	store := &scyllaDatastore{}
 	identity := datastore.ProductVariantIdentity{Namespace: "shop", Name: "variant", UID: uuid.NewString()}
@@ -194,58 +155,4 @@ func TestProductVariantCombinationRetirementPreflight(t *testing.T) {
 	released, err := store.releaseRetiredProductVariantCombination(ctx, identity, "7", uuid.NewString(), uuid.NewString(), strings.Repeat("a", 64), original)
 	require.ErrorIs(t, err, context.Canceled)
 	require.False(t, released)
-}
-
-func TestProductVariantCombinationPreflightBeforeStorage(t *testing.T) {
-	store := &scyllaDatastore{}
-	combination, err := catalog.EncodeProductVariantOptions([]catalog.ProductOptionKeyPair{{OptionKey: "color", ValueKey: "black"}})
-	require.NoError(t, err)
-	owner := productVariantClaimOwner{VariantUID: uuid.NewString(), CreationTimestamp: time.Now(), OperationID: "operation", WriteFence: "token"}
-	for _, invalid := range []string{"namespace", "product", "uid", "birth", "operation", "token", "oversized", "canonical", "nil"} {
-		t.Run(invalid, func(t *testing.T) {
-			namespace, product, held := uuid.NewString(), uuid.NewString(), owner
-			candidate := *combination
-			value := &candidate
-			switch invalid {
-			case "namespace":
-				namespace = uuid.Nil.String()
-			case "product":
-				product = "invalid"
-			case "uid":
-				held.VariantUID = uuid.Nil.String()
-			case "birth":
-				held.CreationTimestamp = time.Time{}
-			case "operation":
-				held.OperationID = ""
-			case "token":
-				held.WriteFence = ""
-			case "oversized":
-				held.WriteFence = strings.Repeat("x", datastore.MaxProductVariantIntentBytes)
-			case "canonical":
-				candidate.Hash = strings.Repeat("0", 64)
-			case "nil":
-				value = nil
-			}
-			require.ErrorIs(t, store.reserveProductVariantCombination(t.Context(), namespace, product, value, held), datastore.ErrInvalidArgument)
-		})
-	}
-	empty, err := catalog.EncodeProductVariantOptions(nil)
-	require.NoError(t, err)
-	require.ErrorIs(t, store.reserveProductVariantCombination(t.Context(), uuid.NewString(), uuid.NewString(), empty, owner),
-		datastore.ErrProjectionNotReady)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	require.ErrorIs(t, store.reserveProductVariantCombination(ctx, uuid.NewString(), uuid.NewString(), combination, owner), context.Canceled)
-	_, err = store.readProductVariantCombinationPage(ctx, 0, nil, 1)
-	require.ErrorIs(t, err, context.Canceled)
-	for _, invalid := range []struct{ shard, limit int }{{-1, 1}, {64, 1}, {0, 0}, {0, 251}} {
-		_, err := store.readProductVariantCombinationPage(t.Context(), invalid.shard, nil, invalid.limit)
-		require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-	}
-	cursor := &productVariantCombinationCursor{Shard: 1, NamespaceUID: uuid.NewString(), ProductUID: uuid.NewString(), Hash: combination.Hash}
-	_, err = store.readProductVariantCombinationPage(t.Context(), 0, cursor, 1)
-	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-	cursor.Shard, cursor.Hash = 0, "invalid"
-	_, err = store.readProductVariantCombinationPage(t.Context(), 0, cursor, 1)
-	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
 }

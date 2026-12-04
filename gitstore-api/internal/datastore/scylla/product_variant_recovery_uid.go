@@ -269,9 +269,6 @@ func (s *scyllaDatastore) checkProductVariantRetainedSource(ctx context.Context,
 	if before == nil {
 		return nil, "", "ENTRY_GONE", nil
 	}
-	if err := s.mutations.injector.Inject("verify-variant-retained-source-owner", failureBefore); err != nil {
-		return nil, "", "READ_FAILED", err
-	}
 	proof, uidDigest, outcome, err := s.checkProductVariantProjectionUIDAuthority(ctx, generation, 13,
 		productVariantClaimProjectionKey{UID: key.UID})
 	if err != nil {

@@ -38,16 +38,8 @@ func ReadProductVariantCombinationForTest(ctx context.Context, store datastore.D
 	return store.(*scyllaDatastore).readProductVariantCombination(ctx, namespaceUID, productUID, hash)
 }
 
-func ReadProductVariantCombinationPageForTest(ctx context.Context, store datastore.Datastore, shard int, after *ProductVariantCombinationCursorForTest, limit int) (*productVariantCombinationPage, error) {
-	return store.(*scyllaDatastore).readProductVariantCombinationPage(ctx, shard, after, limit)
-}
-
 func ReleaseRetiredProductVariantCombinationForTest(ctx context.Context, store datastore.Datastore, identity datastore.ProductVariantIdentity, expectedVersion, namespaceUID, productUID, hash string, owner ProductVariantClaimOwnerForTest) (bool, error) {
 	return store.(*scyllaDatastore).releaseRetiredProductVariantCombination(ctx, identity, expectedVersion, namespaceUID, productUID, hash, owner)
-}
-
-func ReconcileFencedProductVariantCombinationForTest(ctx context.Context, store datastore.Datastore, key datastore.ProductVariantRelationKey, hash string, owner ProductVariantClaimOwnerForTest) (bool, error) {
-	return store.(*scyllaDatastore).reconcileFencedProductVariantCombination(ctx, key, hash, owner)
 }
 
 func ReserveProductVariantCombinationForTest(ctx context.Context, store datastore.Datastore, namespaceUID, productUID string, combination *catalog.CanonicalProductVariantOptions, owner ProductVariantClaimOwnerForTest) error {

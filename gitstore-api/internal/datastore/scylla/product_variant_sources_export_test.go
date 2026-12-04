@@ -29,83 +29,6 @@ type ProductVariantRetainedLifecycleForTest struct {
 	frame *productVariantRetainedLifecycleEvidence
 }
 
-func BeginProductVariantRetainedQuiescenceForTest(ctx context.Context, store datastore.Datastore, raw string) error {
-	return store.(*scyllaDatastore).beginProductVariantRetainedQuiescence(ctx, raw)
-}
-
-func StageProductVariantRetainedClaimsForTest(ctx context.Context, store datastore.Datastore,
-	namespaceUID, namespace string, birth time.Time, uid string) error {
-	return store.(*scyllaDatastore).stageProductVariantRetainedClaims(ctx, namespaceUID,
-		productVariantProjectionCandidate{Namespace: namespace, CreationTimestamp: birth, UID: uid})
-}
-
-func PrepareProductVariantRetainedLifecycleForTest(ctx context.Context, store datastore.Datastore,
-	namespace string, birth time.Time, uid string) (*ProductVariantRetainedLifecycleForTest, error) {
-	frame, err := store.(*scyllaDatastore).prepareProductVariantRetainedLifecycle(ctx,
-		productVariantProjectionCandidate{Namespace: namespace, CreationTimestamp: birth, UID: uid})
-	if err != nil {
-		return nil, err
-	}
-	return &ProductVariantRetainedLifecycleForTest{frame: frame}, nil
-}
-
-func CheckProductVariantRetainedLifecycleForTest(ctx context.Context, store datastore.Datastore,
-	frame *ProductVariantRetainedLifecycleForTest) error {
-	if frame == nil {
-		return store.(*scyllaDatastore).verifyProductVariantRetainedLifecycle(ctx, nil)
-	}
-	return store.(*scyllaDatastore).verifyProductVariantRetainedLifecycle(ctx, frame.frame)
-}
-
-func PrepareProductVariantRetainedIdentityForTest(ctx context.Context, store datastore.Datastore,
-	namespace string, birth time.Time, uid string) (*ProductVariantRetainedIdentityForTest, error) {
-	frame, err := store.(*scyllaDatastore).prepareProductVariantRetainedIdentity(ctx,
-		productVariantProjectionCandidate{Namespace: namespace, CreationTimestamp: birth, UID: uid})
-	if err != nil {
-		return nil, err
-	}
-	return &ProductVariantRetainedIdentityForTest{frame: frame}, nil
-}
-
-func CheckProductVariantRetainedIdentityForTest(ctx context.Context, store datastore.Datastore,
-	frame *ProductVariantRetainedIdentityForTest) error {
-	if frame == nil {
-		return store.(*scyllaDatastore).verifyProductVariantRetainedIdentity(ctx, nil)
-	}
-	return store.(*scyllaDatastore).verifyProductVariantRetainedIdentity(ctx, frame.frame)
-}
-
-func RecoverProductVariantRetainedCopyTurnForTest(ctx context.Context, store datastore.Datastore) error {
-	return store.(*scyllaDatastore).recoverProductVariantRetainedCopyTurn(ctx)
-}
-
-func RecoverProductVariantRetainedIdentityTurnForTest(ctx context.Context, store datastore.Datastore) error {
-	return store.(*scyllaDatastore).recoverProductVariantRetainedIdentityTurn(ctx)
-}
-
-func RecoverProductVariantRetainedLifecycleTurnForTest(ctx context.Context, store datastore.Datastore) error {
-	return store.(*scyllaDatastore).recoverProductVariantRetainedLifecycleTurn(ctx)
-}
-
-func PrepareProductVariantRetainedCopyForTest(ctx context.Context, store datastore.Datastore,
-	namespace string, birth time.Time, uid string) (*ProductVariantRetainedCopyForTest, error) {
-	frame, err := store.(*scyllaDatastore).prepareProductVariantRetainedSourceCopy(ctx, productVariantProjectionCandidate{
-		Namespace: namespace, CreationTimestamp: birth, UID: uid,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &ProductVariantRetainedCopyForTest{frame: frame}, nil
-}
-
-func CompareProductVariantRetainedCopyForTest(ctx context.Context, store datastore.Datastore,
-	copy *ProductVariantRetainedCopyForTest) (bool, error) {
-	if copy == nil {
-		return store.(*scyllaDatastore).compareProductVariantRetainedSourceCopy(ctx, nil)
-	}
-	return store.(*scyllaDatastore).compareProductVariantRetainedSourceCopy(ctx, copy.frame)
-}
-
 func SnapshotProductVariantNamespaceDependentForTest(ctx context.Context, store datastore.Datastore, epoch int64, source datastore.ProductVariant, reference catalog.OwnerReference, retired bool) func() error {
 	return func() error {
 		return store.(*scyllaDatastore).writeProductVariantNamespaceDependent(ctx, epoch, &source, reference, retired)
@@ -359,32 +282,6 @@ func SnapshotProductVariantSourceDiscoveryClearForTest(ctx context.Context, stor
 	}, nil
 }
 
-func SnapshotProductVariantInitialSourceForTest(ctx context.Context, store datastore.Datastore, candidate *datastore.ProductVariant, owner ProductVariantClaimOwnerForTest) (func() (bool, error), error) {
-	native := store.(*scyllaDatastore)
-	row, err := native.prepareProductVariantInitialSource(ctx, candidate, owner)
-	if err != nil {
-		return nil, err
-	}
-	return func() (bool, error) {
-		return native.compareProductVariantInitialSource(ctx, row)
-	}, nil
-}
-
-func SnapshotProductVariantInitialSourceWithTranslationForTest(ctx context.Context, store datastore.Datastore, candidate *datastore.ProductVariant, owner ProductVariantClaimOwnerForTest) (func() (bool, error), error) {
-	native := store.(*scyllaDatastore)
-	frame, err := native.prepareProductVariantInitialSource(ctx, candidate, owner)
-	if err != nil {
-		return nil, err
-	}
-	return func() (bool, error) {
-		return native.compareProductVariantInitialSourceWithTranslation(ctx, frame)
-	}, nil
-}
-
-func SnapshotProductVariantNamespaceInitialSourceForTest(ctx context.Context, store datastore.Datastore, operation datastore.ProductVariantNamespaceOperation, candidate *datastore.ProductVariant) (func() (bool, error), error) {
-	return store.(*scyllaDatastore).prepareProductVariantNamespaceInitialSource(ctx, operation, candidate)
-}
-
 func SealProductVariantInitialSourceForTest(ctx context.Context, store datastore.Datastore, namespace, namespaceUID, name string, owner ProductVariantClaimOwnerForTest) (bool, error) {
 	return store.(*scyllaDatastore).sealProductVariantInitialSource(ctx, namespace, namespaceUID, name, owner)
 }
@@ -411,116 +308,12 @@ func SnapshotProductVariantParentPageReadForTest(ctx context.Context, store data
 	}, nil
 }
 
-func ReadProductVariantSourceByClaimForTest(ctx context.Context, store datastore.Datastore, namespace, namespaceUID, value string, sku bool) (*datastore.ProductVariant, error) {
-	return store.(*scyllaDatastore).readProductVariantSourceByClaim(ctx, namespace, namespaceUID, value, sku)
-}
-
-func ReserveProductVariantSourceForTest(ctx context.Context, store datastore.Datastore, namespace string, created time.Time, uid string, intent datastore.ProductVariantMutationIntent) (*datastore.ProductVariant, error) {
-	return store.(*scyllaDatastore).reserveProductVariantSource(ctx, namespace, created, uid, intent)
-}
-
 func SnapshotProductVariantNamespaceSourceReservationForTest(ctx context.Context, store datastore.Datastore, operation datastore.ProductVariantNamespaceOperation, intent datastore.ProductVariantMutationIntent) (func() (*datastore.ProductVariant, error), error) {
 	return store.(*scyllaDatastore).prepareProductVariantNamespaceSourceReservation(ctx, operation, intent)
 }
 
 func SnapshotProductVariantNamespaceRelationReservationForTest(ctx context.Context, store datastore.Datastore, operation datastore.ProductVariantNamespaceOperation, intent datastore.ProductVariantRelationIntent) (func() (*datastore.ProductVariantRelationHead, error), error) {
 	return store.(*scyllaDatastore).prepareProductVariantNamespaceRelationReservation(ctx, operation, intent)
-}
-
-func CloseProductVariantSourceForTest(ctx context.Context, store datastore.Datastore, namespace string, created time.Time, uid string, identity datastore.ProductVariantIdentity, expectedVersion, fence string, committed bool) error {
-	return store.(*scyllaDatastore).closeProductVariantSource(ctx, namespace, created, uid, identity, expectedVersion, fence, committed)
-}
-
-func SnapshotProductVariantSourcePublicationForTest(ctx context.Context, store datastore.Datastore, candidate *datastore.ProductVariant, expectedVersion, fence string) (func() (bool, error), error) {
-	native := store.(*scyllaDatastore)
-	row, err := native.readProductVariantSource(ctx, candidate.Namespace, candidate.CreationTimestamp, candidate.UID)
-	if err != nil {
-		return nil, err
-	}
-	return func() (bool, error) {
-		return native.compareProductVariantSourcePublication(ctx, row, candidate, expectedVersion, fence)
-	}, nil
-}
-
-func SnapshotProductVariantSourcePublicationWithTranslationForTest(ctx context.Context, store datastore.Datastore, candidate *datastore.ProductVariant, expectedVersion, fence string) (func() (bool, error), error) {
-	native := store.(*scyllaDatastore)
-	row, err := native.readProductVariantSource(ctx, candidate.Namespace, candidate.CreationTimestamp, candidate.UID)
-	if err != nil {
-		return nil, err
-	}
-	return func() (bool, error) {
-		return native.compareProductVariantSourcePublicationWithTranslation(ctx, row, candidate, expectedVersion, fence)
-	}, nil
-}
-
-func SnapshotProductVariantSourceFirstCombinationForTest(ctx context.Context, store datastore.Datastore, candidate *datastore.ProductVariant, expectedVersion, fence string) (func() (bool, error), error) {
-	native := store.(*scyllaDatastore)
-	row, err := native.readProductVariantSource(ctx, candidate.Namespace, candidate.CreationTimestamp, candidate.UID)
-	if err != nil {
-		return nil, err
-	}
-	return func() (bool, error) {
-		return native.compareProductVariantSourceFirstCombination(ctx, row, candidate, expectedVersion, fence)
-	}, nil
-}
-
-func SnapshotProductVariantSourceFirstSKUForTest(ctx context.Context, store datastore.Datastore, candidate *datastore.ProductVariant, expectedVersion, fence string) (func() (bool, error), error) {
-	native := store.(*scyllaDatastore)
-	row, err := native.readProductVariantSource(ctx, candidate.Namespace, candidate.CreationTimestamp, candidate.UID)
-	if err != nil {
-		return nil, err
-	}
-
-	return func() (bool, error) {
-		return native.compareProductVariantSourceFirstSKU(ctx, row, candidate, expectedVersion, fence)
-	}, nil
-}
-
-func SnapshotProductVariantSourceReplacementCombinationForTest(ctx context.Context, store datastore.Datastore, candidate *datastore.ProductVariant, expectedVersion, fence string) (func() (bool, error), error) {
-	native := store.(*scyllaDatastore)
-	row, err := native.readProductVariantSource(ctx, candidate.Namespace, candidate.CreationTimestamp, candidate.UID)
-	if err != nil {
-		return nil, err
-	}
-	return func() (bool, error) {
-		return native.compareProductVariantSourceCombination(ctx, row, candidate, expectedVersion, fence, true)
-	}, nil
-}
-
-func SnapshotProductVariantParentStatusNoopForTest(ctx context.Context, store datastore.Datastore, identity datastore.ProductVariantIdentity, patch datastore.ProductVariantStatusPatch, capture bool) (func() (bool, error), error) {
-	native := store.(*scyllaDatastore)
-	if !capture {
-		return func() (bool, error) {
-			return native.productVariantParentStatusNoop(ctx, identity, patch)
-		}, nil
-	}
-	frame, request, err := native.prepareProductVariantParentStatusNoop(ctx, identity, patch)
-	if err != nil {
-		return nil, err
-	}
-	return func() (bool, error) {
-		if frame == nil {
-			return false, nil
-		}
-		result, err := native.verifyProductVariantParentReadFrame(ctx, request, frame)
-		return err == nil && result.Current && !result.Terminating, err
-	}, nil
-}
-
-func SettleUnattachedProductVariantSKUForTest(ctx context.Context, store datastore.Datastore, identity datastore.ProductVariantIdentity, operationID string) (bool, error) {
-	return store.(*scyllaDatastore).settleUnattachedProductVariantSKU(ctx, identity, operationID)
-}
-
-func SettleUnattachedProductVariantTerminationForTest(ctx context.Context, store datastore.Datastore, identity datastore.ProductVariantIdentity, operationID string) (bool, error) {
-	return store.(*scyllaDatastore).settleUnattachedProductVariantTermination(ctx, identity, operationID)
-}
-
-func SettleUnattachedProductVariantStatusForTest(ctx context.Context, store datastore.Datastore, identity datastore.ProductVariantIdentity, operationID string) (bool, error) {
-	return store.(*scyllaDatastore).settleUnattachedProductVariantStatus(ctx, identity, operationID)
-}
-
-func SettleUnattachedProductVariantUpdateForTest(ctx context.Context, store datastore.Datastore, identity datastore.ProductVariantIdentity, operationID string) (bool, error) {
-	return store.(*scyllaDatastore).settleUnattachedProductVariantUpdate(ctx, identity, operationID)
 }
 
 func SnapshotProductVariantSourceClosureForTest(ctx context.Context, store datastore.Datastore, identity datastore.ProductVariantIdentity, pinFinalizers bool) (func() (bool, error), error) {
@@ -538,78 +331,6 @@ func SnapshotProductVariantSourceClosureForTest(ctx context.Context, store datas
 	}
 	return func() (bool, error) {
 		return native.compareProductVariantSourceClosure(ctx, row, next, pinFinalizers)
-	}, nil
-}
-
-func ReconcileFencedProductVariantSKUClaimForTest(ctx context.Context, store datastore.Datastore, namespaceUID, value string, owner ProductVariantClaimOwnerForTest) (bool, error) {
-	return store.(*scyllaDatastore).reconcileFencedProductVariantSKUClaim(ctx, namespaceUID, value, owner)
-}
-
-func SnapshotProductVariantSourceAttachmentForTest(ctx context.Context, store datastore.Datastore, candidate *datastore.ProductVariant, parent *datastore.Product, expectedVersion, fence string) (func() (bool, error), error) {
-	native := store.(*scyllaDatastore)
-	row, err := native.readProductVariantSource(ctx, candidate.Namespace, candidate.CreationTimestamp, candidate.UID)
-	if err != nil {
-		return nil, err
-	}
-	return func() (bool, error) {
-		return native.compareProductVariantSourceAttachment(ctx, row, candidate, parent, expectedVersion, fence)
-	}, nil
-}
-
-func SnapshotProductVariantSourceCombinationAttachmentForTest(ctx context.Context, store datastore.Datastore, candidate *datastore.ProductVariant, expectedVersion, fence string) (func() (bool, error), error) {
-	return SnapshotProductVariantSourceOptionAttachmentForTest(ctx, store, candidate, expectedVersion, fence, true)
-}
-
-func SnapshotProductVariantSourceOptionAttachmentForTest(ctx context.Context, store datastore.Datastore, candidate *datastore.ProductVariant, expectedVersion, fence string, withCombination bool) (func() (bool, error), error) {
-	native := store.(*scyllaDatastore)
-	row, err := native.readProductVariantSource(ctx, candidate.Namespace, candidate.CreationTimestamp, candidate.UID)
-	if err != nil {
-		return nil, err
-	}
-	return func() (bool, error) {
-		return native.compareProductVariantSourceOptionAttachment(ctx, row, candidate, expectedVersion, fence, withCombination)
-	}, nil
-}
-
-func SnapshotProductVariantSourceRetirementForTest(ctx context.Context, store datastore.Datastore, identity datastore.ProductVariantIdentity, expectedVersion, fence string, guardTranslation bool) (func() (bool, error), error) {
-	native := store.(*scyllaDatastore)
-	row, err := native.readProductVariantSourceRowForIdentity(ctx, identity)
-	if err != nil {
-		return nil, err
-	}
-	return func() (bool, error) {
-		if guardTranslation {
-			return native.compareProductVariantSourceRetirementWithTranslation(ctx, row, identity, expectedVersion, fence)
-		}
-		return native.compareProductVariantSourceRetirement(ctx, row, identity, expectedVersion, fence)
-	}, nil
-}
-
-func SnapshotProductVariantSourceTerminationForTest(ctx context.Context, store datastore.Datastore, identity datastore.ProductVariantIdentity, expectedVersion, fence string, at time.Time, guardTranslation bool) (func() (bool, error), error) {
-	native := store.(*scyllaDatastore)
-	row, err := native.readProductVariantSourceRowForIdentity(ctx, identity)
-	if err != nil {
-		return nil, err
-	}
-	return func() (bool, error) {
-		if guardTranslation {
-			return native.compareProductVariantSourceTerminationWithTranslation(ctx, row, identity, expectedVersion, fence, at)
-		}
-		return native.compareProductVariantSourceTermination(ctx, row, identity, expectedVersion, fence, at)
-	}, nil
-}
-
-func SnapshotProductVariantSourceStatusForTest(ctx context.Context, store datastore.Datastore, identity datastore.ProductVariantIdentity, patch datastore.ProductVariantStatusPatch, fence string, guardTranslation bool) (func() (bool, error), error) {
-	native := store.(*scyllaDatastore)
-	row, err := native.readProductVariantSourceRowForIdentity(ctx, identity)
-	if err != nil {
-		return nil, err
-	}
-	return func() (bool, error) {
-		if guardTranslation {
-			return native.compareProductVariantSourceStatusWithTranslation(ctx, row, identity, patch, fence)
-		}
-		return native.compareProductVariantSourceStatus(ctx, row, identity, patch, fence)
 	}, nil
 }
 

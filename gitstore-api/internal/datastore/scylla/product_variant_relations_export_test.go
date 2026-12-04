@@ -36,10 +36,6 @@ func PendingProductVariantRelationShardForTest(key datastore.ProductVariantRelat
 	return pendingProductVariantRelationShard(key)
 }
 
-func ReadPendingProductVariantRelationShardForTest(ctx context.Context, store datastore.Datastore, shard int, after *datastore.ProductVariantRelationKey, limit int) ([]*datastore.ProductVariantRelationHead, *datastore.ProductVariantRelationKey, error) {
-	return store.(*scyllaDatastore).readPendingProductVariantRelationShard(ctx, shard, after, limit)
-}
-
 func SettleBoundProductVariantRelationForTest(ctx context.Context, store datastore.Datastore, key datastore.ProductVariantRelationKey, epoch uint64, operationID string) (bool, error) {
 	return store.(*scyllaDatastore).settleBoundProductVariantRelation(ctx, key, epoch, operationID)
 }
@@ -64,10 +60,6 @@ func CheckProductVariantProjectionHeadParentForTest(ctx context.Context, store d
 		return nil, outcome, err
 	}
 	return native.checkProductVariantProjectionHeadParent(ctx, 11, claim, digest)
-}
-
-func PrepareProductVariantSourceAttachmentForTest(ctx context.Context, store datastore.Datastore, candidate *datastore.ProductVariant, expectedVersion, fence string) (*datastore.ProductVariant, error) {
-	return store.(*scyllaDatastore).prepareProductVariantSourceAttachment(ctx, candidate, expectedVersion, fence)
 }
 
 func RecoverProductVariantRelationForTest(ctx context.Context, store datastore.Datastore, key datastore.ProductVariantRelationKey, epoch uint64, operationID string) (bool, error) {
@@ -137,16 +129,8 @@ func CleanupRetiredTranslationTargetForTest(ctx context.Context, store datastore
 	return repair.CleanupRetiredTargetRows(ctx, []AuthoritativeResource{row})
 }
 
-func PrepareProductVariantParentUpdateForTest(ctx context.Context, store datastore.Datastore, previous, candidate *datastore.Product) (*datastore.ProductVariantRelationHead, error) {
-	return store.(*scyllaDatastore).prepareProductVariantParentUpdate(ctx, previous, candidate)
-}
-
 func PrepareUncheckedProductVariantParentUpdateForTest(ctx context.Context, store datastore.Datastore, previous, candidate *datastore.Product) (*datastore.ProductVariantRelationHead, error) {
 	return store.(*scyllaDatastore).prepareProductVariantParentMutation(ctx, previous, candidate, productVariantRelationParentUpdate)
-}
-
-func CompareProductVariantParentUpdateForTest(ctx context.Context, store datastore.Datastore, head *datastore.ProductVariantRelationHead, candidate *datastore.Product) (bool, error) {
-	return store.(*scyllaDatastore).compareProductVariantParentUpdate(ctx, head, candidate)
 }
 
 func SnapshotProductVariantParentUpdateForTest(ctx context.Context, store datastore.Datastore, head *datastore.ProductVariantRelationHead, candidate *datastore.Product) (func() (bool, error), error) {
@@ -159,14 +143,6 @@ func SnapshotProductVariantParentUpdateForTest(ctx context.Context, store datast
 	}, nil
 }
 
-func PrepareProductVariantParentTerminationForTest(ctx context.Context, store datastore.Datastore, previous, candidate *datastore.Product) (*datastore.ProductVariantRelationHead, error) {
-	return store.(*scyllaDatastore).prepareProductVariantParentTermination(ctx, previous, candidate)
-}
-
-func CompareProductVariantParentTerminationForTest(ctx context.Context, store datastore.Datastore, head *datastore.ProductVariantRelationHead, candidate *datastore.Product) (bool, error) {
-	return store.(*scyllaDatastore).compareProductVariantParentTermination(ctx, head, candidate)
-}
-
 func SnapshotProductVariantParentTerminationForTest(ctx context.Context, store datastore.Datastore, head *datastore.ProductVariantRelationHead, candidate *datastore.Product) (func() (bool, error), error) {
 	intent, err := decodeProductVariantParentMutation(head)
 	if err != nil {
@@ -175,14 +151,6 @@ func SnapshotProductVariantParentTerminationForTest(ctx context.Context, store d
 	return func() (bool, error) {
 		return store.(*scyllaDatastore).publishProductVariantParentTermination(ctx, intent, candidate)
 	}, nil
-}
-
-func PrepareProductVariantParentRemovalForTest(ctx context.Context, store datastore.Datastore, source *datastore.Product) (*datastore.ProductVariantRelationHead, error) {
-	return store.(*scyllaDatastore).prepareProductVariantParentRemoval(ctx, source)
-}
-
-func CompareProductVariantParentRemovalForTest(ctx context.Context, store datastore.Datastore, head *datastore.ProductVariantRelationHead, source *datastore.Product) (bool, error) {
-	return store.(*scyllaDatastore).compareProductVariantParentRemoval(ctx, head, source)
 }
 
 func FinishProductVariantParentRemovalForTest(ctx context.Context, store datastore.Datastore, head *datastore.ProductVariantRelationHead) (bool, error) {

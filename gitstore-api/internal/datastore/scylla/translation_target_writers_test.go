@@ -20,7 +20,6 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
 	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/gocql/gocql"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
@@ -1190,66 +1189,6 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 					ReadTranslationTargetMutationEpoch(t.Context(), namespace.UID)
 				require.ErrorIs(t, err, datastore.ErrConflict, "a live grant is not an idle mutation observation")
 				require.Empty(t, epoch)
-				if target.kind == "ProductVariant" {
-					root := gocql.UUID(uuid.NewSHA1(uuid.NameSpaceOID, []byte("gitstore/translation/target-maintenance")))
-					now := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Second)
-					handoff := map[string]any{
-						"Version": 1, "Keyspace": cfg.Keyspace, "Generation": uuid.NewString(), "Coverage": uuid.NewString(),
-						"Epoch": uuid.NewString(), "Phase": "COPYING", "DrainDigest": strings.Repeat("a", 64),
-						"QuiescedAt": now.Add(-time.Second), "DrainedAt": now,
-					}
-					for _, table := range []string{"product_variants_by_namespace", "product_variants_by_key"} {
-						var id, version gocql.UUID
-						require.NoError(t, raw.Query(`SELECT id FROM system_schema.tables WHERE keyspace_name=? AND table_name=?`,
-							cfg.Keyspace, table).Scan(&id))
-						require.NoError(t, raw.Query(`SELECT version FROM system_schema.scylla_tables WHERE keyspace_name=? AND table_name=?`,
-							cfg.Keyspace, table).Scan(&version))
-						prefix := "Source"
-						if table == "product_variants_by_key" {
-							prefix = "Target"
-						}
-						handoff[prefix+"ID"], handoff[prefix+"Version"] = id.String(), version.String()
-					}
-					writeHandoff := func() {
-						encoded, err := json.Marshal(handoff)
-						require.NoError(t, err)
-						require.NoError(t, raw.Query(`INSERT INTO translation_target_maintenance_cursors_by_namespace
-							(scope,namespace_uid,cursor) VALUES ('ProductVariantRetainedCopy',?,?)`, root, string(encoded)).Exec())
-					}
-					defer func() {
-						require.NoError(t, raw.Query(`DELETE FROM translation_target_maintenance_cursors_by_namespace
-							WHERE scope='ProductVariantRetainedCopy' AND namespace_uid=?`, root).Exec())
-					}()
-					writeHandoff()
-					readClock := func() [3]string {
-						var clock [3]string
-						require.NoError(t, raw.Query(`SELECT translation_epoch,translation_owner,translation_coverage_epoch
-							FROM translation_target_mutations_by_namespace WHERE namespace=?`, namespace.Name).
-							Consistency(gocql.Serial).Scan(&clock[0], &clock[1], &clock[2]))
-						return clock
-					}
-					readSource := func() string {
-						var identity string
-						require.NoError(t, raw.Query(`SELECT translation_source_identity FROM product_variants_by_namespace
-							WHERE namespace=? AND creation_timestamp=? AND uid=?`, namespace.Name,
-							product.CreationTimestamp, mustTranslationUUID(t, product.UID)).
-							Consistency(gocql.Serial).Scan(&identity))
-						return identity
-					}
-					clock, source := readClock(), readSource()
-					recovery := second.(interface {
-						RecoverTranslationTargetMutation(context.Context, string) error
-					})
-					require.ErrorIs(t, recovery.RecoverTranslationTargetMutation(t.Context(), namespace.UID), datastore.ErrProjectionNotReady)
-					require.Equal(t, clock, readClock(), "COPYING cannot revoke or release an admitted mutation")
-					require.Equal(t, source, readSource(), "COPYING cannot rewrite retained source identity")
-					handoff["Phase"] = "ACTIVE"
-					writeHandoff()
-					require.ErrorIs(t, recovery.RecoverTranslationTargetMutation(t.Context(), namespace.UID), datastore.ErrRepairRequired)
-					handoff["Phase"], handoff["QuiescedAt"], handoff["DrainedAt"], handoff["DrainDigest"] =
-						"QUIESCING", time.Time{}, time.Time{}, ""
-					writeHandoff()
-				}
 				require.NoError(t, second.(interface {
 					RecoverTranslationTargetMutation(context.Context, string) error
 				}).RecoverTranslationTargetMutation(t.Context(), namespace.UID))

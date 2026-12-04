@@ -186,12 +186,8 @@ func productVariantClaimBucket(uid uuid.UUID) string {
 	return fmt.Sprintf("pv-claim-v1/%02d", crc32.ChecksumIEEE(uid[:])%64)
 }
 
-func (s *scyllaDatastore) reserveProductVariantClaimSlot(ctx context.Context, namespaceUID, value string, sku bool, owner productVariantClaimOwner) error {
-	return s.reserveProductVariantClaimSlotWithAdmission(ctx, namespaceUID, value, sku, owner, nil)
-}
-
-func (s *scyllaDatastore) reserveProductVariantClaimSlotWithAdmission(ctx context.Context, namespaceUID, value string, sku bool,
-	owner productVariantClaimOwner, admit func(context.Context) error) error {
+func (s *scyllaDatastore) reserveProductVariantClaimSlot(ctx context.Context, namespaceUID, value string, sku bool,
+	owner productVariantClaimOwner) error {
 	ctx, release, err := s.beginProductVariantClaim(ctx)
 	if err != nil {
 		return err
@@ -230,9 +226,6 @@ func (s *scyllaDatastore) reserveProductVariantClaimSlotWithAdmission(ctx contex
 	created := owner.CreationTimestamp.UTC().Truncate(time.Millisecond)
 	bucket := productVariantClaimBucket(uid)
 	statement := fmt.Sprintf("INSERT INTO %s (namespace,%s,uid,creation_timestamp,operation_id,write_fence,claim_bucket) VALUES (?,?,?,?,?,?,?) IF NOT EXISTS", table, column)
-	if err := admit(ctx); err != nil {
-		return err
-	}
 	applied, err := s.session.Session.Query(statement, scope, value, gocql.UUID(uid), created, storedOperation, owner.WriteFence, bucket).
 		WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
 	if err != nil {

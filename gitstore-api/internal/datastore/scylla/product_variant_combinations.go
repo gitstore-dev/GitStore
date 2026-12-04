@@ -251,9 +251,6 @@ func (s *scyllaDatastore) transitionProductVariantRetainedCombinationClaim(ctx c
 	prefix := productVariantOwnedClaimPrefix
 	if closed {
 		prefix = productVariantClosedClaimPrefix
-		if err := s.mutations.injector.Inject("close-owned-variant-retained-combination", failureBefore); err != nil {
-			return err
-		}
 	}
 	applied, err := s.session.Session.Query(`UPDATE product_variant_combinations_by_key
 		SET variant_uid=?,creation_timestamp=?,operation_id=?,write_fence=?,claim_bucket=?
