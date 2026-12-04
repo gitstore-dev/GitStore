@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.1.0-alpha.13](https://github.com/gitstore-dev/GitStore/compare/v0.1.0-alpha.12...v0.1.0-alpha.13) (2026-12-04)
+
+
+### Features
+
+* **admission:** add report discovery and journal watches ([#634](https://github.com/gitstore-dev/GitStore/issues/634)) ([b7ef3c2](https://github.com/gitstore-dev/GitStore/commit/b7ef3c25ee0d7bd39f995c8d2b94a53a995e0d9d))
+* **admission:** expose bounded single-report SARIF reads ([#631](https://github.com/gitstore-dev/GitStore/issues/631)) ([c17e66b](https://github.com/gitstore-dev/GitStore/commit/c17e66b86676e75f5e6ca2495bf98eec6e789156))
+* **admission:** preserve validated diagnostic source regions ([#628](https://github.com/gitstore-dev/GitStore/issues/628)) ([3d7ff9c](https://github.com/gitstore-dev/GitStore/commit/3d7ff9cf3a2dd628e49fbeaf84e4798899a32879))
+* **admission:** retain terminal diagnostic snapshots ([#627](https://github.com/gitstore-dev/GitStore/issues/627)) ([cec37cf](https://github.com/gitstore-dev/GitStore/commit/cec37cf8a604b1c3eed9f801ce734778cbb3dad2))
+* **api:** add admission report storage and authorized reads ([#620](https://github.com/gitstore-dev/GitStore/issues/620)) ([4c180bf](https://github.com/gitstore-dev/GitStore/commit/4c180bf1ff031f46b03fb11cd7a8dfc5ac2b9604))
+* **catalog:** implement ProductVariant full lifecycle ([#482](https://github.com/gitstore-dev/GitStore/issues/482)) ([4b3aa1a](https://github.com/gitstore-dev/GitStore/commit/4b3aa1a662dd8546a53c6a71d6ad93bb1310d1fb))
+* **translation:** remove the Translation feature gate ([#630](https://github.com/gitstore-dev/GitStore/issues/630)) ([71584b7](https://github.com/gitstore-dev/GitStore/commit/71584b7bd0b0e269fc229e73038fd907ab095226))
+
+
+### Bug Fixes
+
+* **api:** raise the default Admin request and complexity budgets ([#629](https://github.com/gitstore-dev/GitStore/issues/629)) ([eb8395a](https://github.com/gitstore-dev/GitStore/commit/eb8395af29206ff2fe5286232e36eedf956f0c5c))
+* **config:** match the shipped Admin IP rate limit to the raised defaults ([#632](https://github.com/gitstore-dev/GitStore/issues/632)) ([86c59ec](https://github.com/gitstore-dev/GitStore/commit/86c59ecbb22871ffccb3de25482b5506977b4e72))
+* **controller:** keep a per-target translation read error from pausing every kind ([#635](https://github.com/gitstore-dev/GitStore/issues/635)) ([ed9c4db](https://github.com/gitstore-dev/GitStore/commit/ed9c4dbb1b89d0ca1a36f4ea7b1439f286bda6f1))
+
+
+### Documentation
+
+* consolidate translation guidance into existing guides ([#621](https://github.com/gitstore-dev/GitStore/issues/621)) ([711d2df](https://github.com/gitstore-dev/GitStore/commit/711d2dfb775f2b290631121fc353736b90d4186b))
+
 ## [0.1.0-alpha.12](https://github.com/gitstore-dev/GitStore/compare/v0.1.0-alpha.11...v0.1.0-alpha.12) (2026-11-25)
 
 
