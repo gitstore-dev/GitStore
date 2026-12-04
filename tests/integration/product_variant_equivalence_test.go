@@ -530,7 +530,7 @@ func readEquivTranslation(t *testing.T, ns, name string) *equivTranslationState 
 	state := &equivTranslationState{Generation: tr.Metadata.Generation, Patches: len(tr.Spec.Patches)}
 	if tr.Status != nil {
 		state.Observed = tr.Status.ObservedGeneration
-		if c := findVariantCondition(tr.Status.Conditions, "TargetResolved"); c != nil {
+		if c := findVariantCondition(tr.Status.Conditions, "Ready"); c != nil {
 			state.Resolved = c.Status
 		}
 	}
@@ -564,7 +564,7 @@ func TestProductVariant_OptionTitleEditKeepsVariantAndTranslationKeys(t *testing
 	// unavailable" (the datastore reports ErrProjectionNotReady). That is a
 	// property of the development backend, not of the behavior under test.
 	if out, err := ht.push(); err != nil {
-		if strings.Contains(out, "validation service unavailable") {
+		if strings.Contains(out, "target authorization facts unavailable") {
 			t.Skipf("Translation target facts are unavailable on this datastore (memdb writes no target fences):\n%s", out)
 		}
 		t.Fatalf("translation push failed:\n%s", out)
