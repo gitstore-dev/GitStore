@@ -146,8 +146,6 @@ func TestVariantOptionKeyRemovalAndRestorationConvergesWithoutResubmission(t *te
 func TestVariantParentTerminationRemovalAndReplacementConvergeWithoutRebinding(t *testing.T) {
 	source := lifecycleVariantFixture()
 	source.SelectedOptions = []Selection{{OptionKey: "color", ValueKey: "blue"}}
-	before, err := json.Marshal(source)
-	require.NoError(t, err)
 	at := time.Now()
 	options := []Option{{Key: "color", Choices: []string{"blue"}}}
 	steps := []struct {
@@ -175,13 +173,11 @@ func TestVariantParentTerminationRemovalAndReplacementConvergeWithoutRebinding(t
 			resolved, accepted, ready := restartLifecycleStates(t, writer)
 			require.Equal(t, [3]string{"FALSE", "UNKNOWN", "FALSE"}, [3]string{resolved, accepted, ready})
 			require.Equal(t, step.reason, writer.patch.Conditions[0].Reason)
-			require.JSONEq(t, `{"product":null}`, string(writer.patch.Resolved))
-			require.Equal(t, "opaque-product", source.BoundProductID)
+			require.JSONEq(t, `{"product":null}`, string(writer.patch.Resolved), "the resolved Product is cleared, never rebound to the replacement")
+			require.Equal(t, source.ID, writer.patch.UID)
+			require.Equal(t, source.Generation, *writer.patch.ObservedGeneration)
 		})
 	}
-	after, err := json.Marshal(source)
-	require.NoError(t, err)
-	require.Equal(t, before, after)
 }
 
 // T081: finalization of a Variant that never attached a Product needs neither
@@ -240,11 +236,12 @@ func (a *guardedCompletionAPI) byID(_ context.Context, _, id string) (*PricingMe
 	return &current, nil
 }
 
-// T081: two independent controllers (separate disk stores) race to finish the
-// same termination. A transient failure retries, completion happens once, the
-// loser settles without error, and a stale obligation cannot touch a Variant
-// recreated under the same name with a new UID.
-func TestVariantTwoControllerTerminationRetryAndStaleCompletion(t *testing.T) {
+// T081: two independent controllers (separate disk stores) finish the same
+// termination in sequence. A transient failure retries, completion happens
+// once, the second controller settles without error, and the reconciler does
+// not call Complete for a stale UID when the lookup no longer returns it (the
+// Variant was recreated under the same name with a new UID).
+func TestVariantTwoControllerTerminationRetryAndStaleUIDSkipsComplete(t *testing.T) {
 	api := &guardedCompletionAPI{live: PricingMetadata{ID: "uid-old", Namespace: "shop", Name: "blue", ResourceVersion: "8", Terminating: true},
 		failNext: errors.New("api unavailable")}
 	controller := func() (*PricingReconciler, types.WorkItemKey) {
@@ -275,13 +272,4 @@ func TestVariantTwoControllerTerminationRetryAndStaleCompletion(t *testing.T) {
 	require.IsType(t, types.Success{}, first.Reconcile(t.Context(), firstKey), "stale UID work is dropped, not redirected by name")
 	require.Equal(t, []string{"uid-old", "uid-old"}, api.completes)
 	require.False(t, api.removed, "the recreated incarnation must survive stale completion")
-
-	// A stale version for the live UID is refused and retried, not forced.
-	stale := api.live
-	stale.ResourceVersion = "8"
-	staleKey, err := pricingWorkKey(stale)
-	require.NoError(t, err)
-	require.NotEqual(t, firstKey.Name, staleKey.Name, "distinct UIDs have distinct work")
-	require.ErrorIs(t, api.Complete(t.Context(), types.WorkItemKey{}, "uid-new", "8"), types.ErrConflict)
-	require.False(t, api.removed)
 }

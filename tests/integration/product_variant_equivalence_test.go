@@ -6,6 +6,8 @@ package integration
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,29 @@ import (
 
 // These live tests run unchanged against the memdb and the Scylla-backed
 // stack; the datastore backend is selected by the Compose overlay, not here.
+
+// requireEquivStack skips when no API is listening, so a plain go test run
+// without the Compose stack cannot fail on these live tests.
+func requireEquivStack(t *testing.T) {
+	t.Helper()
+	parsed, err := url.Parse(apiURL)
+	if err != nil || parsed.Host == "" {
+		t.Skipf("API_URL %q is not usable; start the stack to run this live test", apiURL)
+	}
+	host := parsed.Host
+	if parsed.Port() == "" {
+		port := "80"
+		if parsed.Scheme == "https" {
+			port = "443"
+		}
+		host = net.JoinHostPort(parsed.Hostname(), port)
+	}
+	conn, err := net.DialTimeout("tcp", host, time.Second)
+	if err != nil {
+		t.Skipf("API at %s is unreachable; start the stack to run this live test", host)
+	}
+	_ = conn.Close()
+}
 
 // equivPricing describes the static pricing of one equivalence fixture.
 type equivPricing struct {
@@ -96,6 +121,16 @@ type equivSummary struct {
 	Currencies      string
 	Compiled        int
 	Conditions      string
+}
+
+// Condition returns the status of one condition from the rendered set.
+func (s *equivSummary) Condition(condType string) string {
+	for _, entry := range strings.Split(s.Conditions, ",") {
+		if name, status, ok := strings.Cut(entry, "="); ok && name == condType {
+			return status
+		}
+	}
+	return ""
 }
 
 func readEquivSummary(t *testing.T, ns, name string) *equivSummary {
@@ -188,6 +223,7 @@ const updateVariantMutation = `mutation($input: UpdateProductVariantInput!) { up
 // yields the same keyed selections, SKU presence, static pricing evidence and
 // condition set, with a distinct incarnation for each path.
 func TestProductVariant_GitAdminAuthoringEquivalence(t *testing.T) {
+	requireEquivStack(t)
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 	product := fmt.Sprintf("pv-eq-parent-%d", ts)
@@ -260,8 +296,17 @@ func TestProductVariant_GitAdminAuthoringEquivalence(t *testing.T) {
 			if len(test.prices) != 0 && git.PriceCount != len(test.prices) {
 				t.Errorf("priceCount = %d, want %d", git.PriceCount, len(test.prices))
 			}
-			if git.Conditions != admin.Conditions {
-				t.Errorf("condition set: git=%q admin=%q", git.Conditions, admin.Conditions)
+			waited := []string{"ProductResolved"}
+			if len(test.selections) != 0 {
+				waited = append(waited, "OptionsAccepted")
+			}
+			if len(test.prices) != 0 {
+				waited = append(waited, "PricingAccepted")
+			}
+			for _, condType := range waited {
+				if g, a := git.Condition(condType), admin.Condition(condType); g != "TRUE" || a != "TRUE" {
+					t.Errorf("condition %s: git=%q admin=%q, want TRUE on both", condType, g, a)
+				}
 			}
 		})
 	}
@@ -271,6 +316,7 @@ func TestProductVariant_GitAdminAuthoringEquivalence(t *testing.T) {
 // selections, pricing evidence) untouched, whether it arrives through Git or
 // the Admin update, and the static validation outcome is the same on both.
 func TestProductVariant_RejectedCandidatesLeaveAdmittedStateUnchanged(t *testing.T) {
+	requireEquivStack(t)
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 	product := fmt.Sprintf("pv-rej-parent-%d", ts)
@@ -294,19 +340,22 @@ func TestProductVariant_RejectedCandidatesLeaveAdmittedStateUnchanged(t *testing
 	for _, test := range []struct {
 		name   string
 		prices []equivPricing
+		reason string // substring of the validator's rejection reason
 	}{
-		{"unknown path", []equivPricing{{Amount: "9.99", Expression: `customer.id == "x"`}}},
-		{"non-boolean", []equivPricing{{Amount: "9.99", Expression: `42`}}},
-		{"unknown function", []equivPricing{{Amount: "9.99", Expression: `nope(region.code)`}}},
-		{"malformed amount", []equivPricing{{Amount: "free"}}},
-		{"exponent amount", []equivPricing{{Amount: "1e2"}}},
-		{"duplicate price names", []equivPricing{{Amount: "1.00", Name: "dup"}, {Amount: "2.00", Name: "dup"}}},
+		{"unknown path", []equivPricing{{Amount: "9.99", Expression: `customer.id == "x"`}}, "must compile and type-check"},
+		{"non-boolean", []equivPricing{{Amount: "9.99", Expression: `42`}}, "Boolean result type"},
+		{"unknown function", []equivPricing{{Amount: "9.99", Expression: `nope(region.code)`}}, "must compile and type-check"},
+		{"malformed amount", []equivPricing{{Amount: "free"}}, "ASCII decimal"},
+		{"exponent amount", []equivPricing{{Amount: "1e2"}}, "without exponent notation"},
+		{"duplicate price names", []equivPricing{{Amount: "1.00", Name: "dup"}, {Amount: "2.00", Name: "dup"}}, "duplicates an earlier template"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			hx := newPushHelper(t)
 			hx.commitVariant(variant+".md", equivVariantManifest(variant, ns, product, sku, selections, test.prices...))
 			if out, err := hx.push(); err == nil {
 				t.Errorf("Git candidate must be rejected, got success:\n%s", out)
+			} else if !strings.Contains(out, test.reason) {
+				t.Errorf("Git rejection must mention %q, got:\n%s", test.reason, out)
 			}
 			_, errs := adminMutationErrors(t, updateVariantMutation, map[string]any{
 				"metadata": map[string]any{"name": variant, "namespace": ns},
@@ -314,6 +363,8 @@ func TestProductVariant_RejectedCandidatesLeaveAdmittedStateUnchanged(t *testing
 			})
 			if len(errs) == 0 {
 				t.Errorf("Admin candidate must be rejected")
+			} else if !strings.Contains(fmt.Sprintf("%s", errs), test.reason) {
+				t.Errorf("Admin rejection must mention %q, got: %s", test.reason, errs)
 			}
 			// Allow a lagging acceptance to surface before comparing.
 			time.Sleep(time.Second)
@@ -371,6 +422,52 @@ spec:
 ---
 Product body.
 `, name, ns, name, optionTitle, firstValue, firstValue, secondValue, secondValue)
+}
+
+type equivProductState struct {
+	Generation int
+	Observed   int
+}
+
+func readEquivProduct(t *testing.T, ns, name string) *equivProductState {
+	t.Helper()
+	resp := gqlQuery(t, `
+		query($ns: String!, $name: String!) {
+			product(by: { namespacePath: { namespace: $ns, name: $name } }) {
+				metadata { generation }
+				status { observedGeneration }
+			}
+		}
+	`, map[string]any{"ns": ns, "name": name})
+	for _, e := range resp.Errors {
+		if strings.Contains(string(e), "not found") {
+			return nil
+		}
+	}
+	if len(resp.Errors) != 0 {
+		t.Fatalf("graphql errors reading product %q: %s", name, resp.Errors)
+	}
+	var data struct {
+		Product *struct {
+			Metadata struct {
+				Generation int `json:"generation"`
+			} `json:"metadata"`
+			Status *struct {
+				ObservedGeneration int `json:"observedGeneration"`
+			} `json:"status"`
+		} `json:"product"`
+	}
+	if err := json.Unmarshal(resp.Data, &data); err != nil {
+		t.Fatalf("decode product: %v", err)
+	}
+	if data.Product == nil {
+		return nil
+	}
+	state := &equivProductState{Generation: data.Product.Metadata.Generation}
+	if data.Product.Status != nil {
+		state.Observed = data.Product.Status.ObservedGeneration
+	}
+	return state
 }
 
 type equivTranslationState struct {
@@ -434,6 +531,7 @@ func readEquivTranslation(t *testing.T, ns, name string) *equivTranslationState 
 // Variant incarnation and generation fixed, and a Translation authored against
 // the Product's keyed title paths stays resolvable without being rewritten.
 func TestProductVariant_OptionTitleEditKeepsVariantAndTranslationKeys(t *testing.T) {
+	requireEquivStack(t)
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 	product := fmt.Sprintf("pv-tt-parent-%d", ts)
@@ -471,13 +569,29 @@ func TestProductVariant_OptionTitleEditKeepsVariantAndTranslationKeys(t *testing
 		t.Fatal("variant not readable")
 	}
 
+	productBefore := readEquivProduct(t, ns, product)
+	if productBefore == nil {
+		t.Fatal("product not readable")
+	}
+
 	// Change the option title and reorder the choices: keys are unchanged.
 	h2 := newPushHelper(t)
 	h2.commitProduct(product+".md", equivProductWithTitles(product, ns, "Dimension", "large", "small"))
 	if out, err := h2.push(); err != nil {
 		t.Fatalf("title edit and reorder failed:\n%s", out)
 	}
-	time.Sleep(2 * time.Second)
+	// Prove the controller reprocessed the edited Product before asserting
+	// that nothing downstream changed.
+	var productAfter *equivProductState
+	for deadline := time.Now().Add(45 * time.Second); time.Now().Before(deadline); time.Sleep(time.Second) {
+		productAfter = readEquivProduct(t, ns, product)
+		if productAfter != nil && productAfter.Generation > productBefore.Generation && productAfter.Observed == productAfter.Generation {
+			break
+		}
+	}
+	if productAfter == nil || productAfter.Generation <= productBefore.Generation || productAfter.Observed != productAfter.Generation {
+		t.Fatalf("the edited Product was not reprocessed: before=%+v after=%+v", productBefore, productAfter)
+	}
 
 	waitVariantCondition(t, ns, variant, "OptionsAccepted", "TRUE", 45*time.Second)
 	variantAfter := readEquivSummary(t, ns, variant)
