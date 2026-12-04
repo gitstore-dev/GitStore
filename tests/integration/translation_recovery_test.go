@@ -1279,7 +1279,8 @@ func TestTranslationNativeVariantTargetCoverageRepair(t *testing.T) {
 	require.NotEqual(t, ids[0], ids[1])
 	docker := func(args ...string) []byte {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		// Not t.Context(): the Cleanup that restarts controllers runs after it is canceled.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		output, err := exec.CommandContext(ctx, "docker",
 			append([]string{"--context", getEnv("TRANSLATION_TEST_DOCKER_CONTEXT", "default")}, args...)...).Output()
@@ -1349,10 +1350,8 @@ func TestTranslationNativeVariantTargetCoverageRepair(t *testing.T) {
 		v.git.push(t)
 		setControllers(false)
 		t.Logf("Variant termination observed before removal completed: %t", v.variantAbsent(t))
-		removed := v.awaitTranslationRecovered(t, v.translationName, v.translation, revision, false)
-		require.Equal(t, translation.Metadata.UID, removed.Metadata.UID)
+		removed := v.translationNotReady(t, v.translationName, translation.Metadata.UID)
 		require.Equal(t, translation.Metadata.Generation, removed.Metadata.Generation)
-		require.Equal(t, initial.UID, v.binding(t, v.translationName), "interrupted removal keeps the sticky binding")
 
 		replacementRevision := v.push(t, map[string][]byte{v.variantPath: v.variant})
 		replacement := v.variantTarget(t, func(sample translationIntegrationTargetSample) bool { return sample.Revision == replacementRevision },

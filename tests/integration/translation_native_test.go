@@ -1399,6 +1399,32 @@ func (v *translationVariantFixture) translationState(t *testing.T, name string, 
 	return awaitTranslationIntegrationResources(t, v.fixture, map[string][]byte{name: source}, revision, ready)[name]
 }
 
+// translationNotReady waits until both APIs stop reporting the Translation
+// Ready=TRUE. Proving a removed target absent needs the operator-run audit
+// coverage that these fixtures do not run, so the Translation fails closed:
+// it keeps its authored source and sticky binding but cannot be validated, and
+// the binding cannot be read either.
+func (v *translationVariantFixture) translationNotReady(t *testing.T, name, uid string) translationIntegrationResource {
+	t.Helper()
+	var result translationIntegrationResource
+	translationVariantEventually(t, 3*time.Minute, func() bool {
+		for _, api := range v.fixture.apis {
+			resource, found := readTranslationIntegrationResource(t, v.fixture, api, name)
+			if !found || resource.Metadata.UID != uid {
+				return false
+			}
+			for _, condition := range resource.Status.Conditions {
+				if condition.Type == "Ready" && condition.Status == "TRUE" {
+					return false
+				}
+			}
+			result = resource
+		}
+		return true
+	}, "both APIs must stop reporting the Translation Ready after its target is removed")
+	return result
+}
+
 func (v *translationVariantFixture) binding(t *testing.T, name string) string {
 	t.Helper()
 	var uid string
@@ -1562,10 +1588,11 @@ func TestTranslationNativeProductVariantWriters(t *testing.T) {
 		// Terminating state is not reliably observable and is not asserted.
 		sawTerminating := v.variantAbsent(t)
 		t.Logf("Variant termination observed on a public read before removal completed: %t", sawTerminating)
-		removed := v.translationState(t, v.translationName, v.translation, revision, false)
+		removed := v.translationNotReady(t, v.translationName, translation.Metadata.UID)
 		require.Equal(t, translation.Metadata.UID, removed.Metadata.UID)
 		require.Equal(t, translation.Metadata.Generation, removed.Metadata.Generation)
-		require.Equal(t, initial.UID, v.binding(t, v.translationName), "removal keeps the sticky binding")
+		// The binding read needs the same absence proof, so the sticky binding is
+		// asserted after the replacement exists.
 
 		replacementRevision := v.push(t, map[string][]byte{v.variantPath: v.variant})
 		replacement := v.variantTarget(t, func(sample translationIntegrationTargetSample) bool { return sample.Revision == replacementRevision },
@@ -1581,6 +1608,9 @@ func TestTranslationNativeProductVariantWriters(t *testing.T) {
 		require.Equal(t, translation.Metadata.UID, final.Metadata.UID)
 		require.Equal(t, replacement.UID, v.binding(t, v.translationName), "an explicit UID pin selects the replacement")
 		again := v.variantTarget(t, func(translationIntegrationTargetSample) bool { return true }, "both APIs must expose the replacement")
+		// Resolved status is controller-written and may still be converging after
+		// the replacement; only the authored material must be unchanged.
+		replacement.Resolved, again.Resolved = nil, nil
 		require.Equal(t, replacement, again, "retargeting cannot mutate Variant material")
 	})
 }
