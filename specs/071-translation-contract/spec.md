@@ -2,7 +2,7 @@
 
 **Feature Branch**: `071-translation-contract`
 **Created**: 2026-11-18
-**Status**: Alpha implemented; PR review/merge pending; production qualification deferred
+**Status**: In progress (alpha implemented and merged in #604; production qualification deferred)
 **Input**: User description: "Expand spec-071 to cover the parent #78."
 Consider related resources, including #492's inline/reusable options; regard
 the envelope in #78 as a proposal.
