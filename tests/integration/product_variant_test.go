@@ -1586,7 +1586,11 @@ func waitVariantCondition(t *testing.T, namespace, name, condType, want string, 
 		}
 		time.Sleep(time.Second)
 	}
-	t.Fatalf("variant %q condition %s: %+v, want %s within %s", name, condType, last, want, timeout)
+	detail := "<absent>"
+	if last != nil {
+		detail = fmt.Sprintf("status=%s reason=%s message=%s", last.Status, derefString(last.Reason), derefString(last.Message))
+	}
+	t.Fatalf("variant %q condition %s: %s, want %s within %s", name, condType, detail, want, timeout)
 }
 
 // TestProductVariant_DeletionFlow verifies foreground deletion through Git: a
@@ -1637,4 +1641,11 @@ func TestProductVariant_DeletionFlow(t *testing.T) {
 	if out, err := h4.push(); err != nil {
 		t.Fatalf("removing the Product after its variant is gone failed:\n%s", out)
 	}
+}
+
+func derefString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
