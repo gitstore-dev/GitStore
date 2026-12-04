@@ -487,7 +487,10 @@ type equivTranslationState struct {
 	Patches    int
 }
 
-func readEquivTranslation(t *testing.T, ns, name string) *equivTranslationState {
+// readEquivTranslation returns the Translation state. A transient
+// TRANSLATION_UNAVAILABLE (retryable) error is returned as notReady so callers
+// can keep polling; any other graphql error is fatal.
+func readEquivTranslation(t *testing.T, ns, name string) (state *equivTranslationState, notReady error) {
 	t.Helper()
 	resp := gqlQuery(t, `
 		query($ns: String!, $name: String!) {
@@ -500,11 +503,27 @@ func readEquivTranslation(t *testing.T, ns, name string) *equivTranslationState 
 	`, map[string]any{"ns": ns, "name": name})
 	for _, e := range resp.Errors {
 		if strings.Contains(string(e), "not found") {
-			return nil
+			return nil, nil
 		}
 	}
 	if len(resp.Errors) != 0 {
-		t.Fatalf("graphql errors reading translation %q: %s", name, resp.Errors)
+		retryable := true
+		for _, e := range resp.Errors {
+			var ge struct {
+				Extensions struct {
+					Code      string `json:"code"`
+					Retryable bool   `json:"retryable"`
+				} `json:"extensions"`
+			}
+			if json.Unmarshal(e, &ge) != nil || ge.Extensions.Code != "TRANSLATION_UNAVAILABLE" || !ge.Extensions.Retryable {
+				retryable = false
+				break
+			}
+		}
+		if !retryable {
+			t.Fatalf("graphql errors reading translation %q: %s", name, resp.Errors)
+		}
+		return nil, fmt.Errorf("translation %q not ready: %s", name, resp.Errors)
 	}
 	var data struct {
 		Translation *struct {
@@ -525,16 +544,16 @@ func readEquivTranslation(t *testing.T, ns, name string) *equivTranslationState 
 	}
 	tr := data.Translation
 	if tr == nil {
-		return nil
+		return nil, nil
 	}
-	state := &equivTranslationState{Generation: tr.Metadata.Generation, Patches: len(tr.Spec.Patches)}
+	state = &equivTranslationState{Generation: tr.Metadata.Generation, Patches: len(tr.Spec.Patches)}
 	if tr.Status != nil {
 		state.Observed = tr.Status.ObservedGeneration
 		if c := findVariantCondition(tr.Status.Conditions, "Ready"); c != nil {
 			state.Resolved = c.Status
 		}
 	}
-	return state
+	return state, nil
 }
 
 // Editing an option title and reordering choices keeps the selected keys, the
@@ -571,14 +590,16 @@ func TestProductVariant_OptionTitleEditKeepsVariantAndTranslationKeys(t *testing
 	}
 	waitTranslationResolved := func(label string) *equivTranslationState {
 		var last *equivTranslationState
+		var lastErr error
 		deadline := time.Now().Add(45 * time.Second)
 		for time.Now().Before(deadline) {
-			if last = readEquivTranslation(t, ns, translation); last != nil && last.Resolved == "TRUE" && last.Observed == last.Generation {
+			last, lastErr = readEquivTranslation(t, ns, translation)
+			if lastErr == nil && last != nil && last.Resolved == "TRUE" && last.Observed == last.Generation {
 				return last
 			}
 			time.Sleep(time.Second)
 		}
-		t.Fatalf("%s: translation not resolved at its current generation: %+v", label, last)
+		t.Fatalf("%s: translation not resolved at its current generation: %+v (last error: %v)", label, last, lastErr)
 		return nil
 	}
 	translationBefore := waitTranslationResolved("before the title edit")
