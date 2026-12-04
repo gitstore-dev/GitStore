@@ -191,10 +191,10 @@ func TestTranslationIntegrationGitTransportRejectsEscapingPaths(t *testing.T) {
 	require.Equal(t, []byte("unchanged"), body)
 }
 
-// Git transport only: this proves authored bytes, ordering and object identity
-// survive commits and pushes. Translation delivery, claims and merges belong to
-// the owned-deployment tests.
-func TestTranslationIntegrationGitTransportKeepsTranslationBeforeVariantBeforeProduct(t *testing.T) {
+// Hermetic git-only check; no GitStore code runs. It shows that authored bytes,
+// commit order and object identity survive commits and pushes. Translation
+// delivery, claims and merges are not covered here.
+func TestTranslationIntegrationGitPreservesCommitOrderOfTranslationVariantProduct(t *testing.T) {
 	for _, objectFormat := range []string{"sha1", "sha256"} {
 		t.Run(objectFormat, func(t *testing.T) {
 			root := t.TempDir()

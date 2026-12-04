@@ -1477,6 +1477,10 @@ func TestTranslationNativeProductVariantWriters(t *testing.T) {
 	_, err := v.git.command(t, "remote", "set-url", "origin", v.gitB+"/"+v.fixture.namespace+"/gitstore-system")
 	require.NoError(t, err, "later writers use the second Smart HTTP frontend")
 
+	// olderResourceVersion is captured before any content write so the stale pin
+	// below is a real, previously valid resourceVersion.
+	olderResourceVersion := settled.ResourceVersion
+
 	t.Run("content-writer-changes-material", func(t *testing.T) {
 		targetRevision := v.push(t, map[string][]byte{v.variantPath: v.retitle(t, "Silver laptop edited")})
 		changed := v.variantTarget(t, func(sample translationIntegrationTargetSample) bool { return sample.Revision == targetRevision },
@@ -1506,6 +1510,10 @@ func TestTranslationNativeProductVariantWriters(t *testing.T) {
 	})
 
 	t.Run("version-pin-and-stale-pin-rejection", func(t *testing.T) {
+		// Later Variant status writes advance resourceVersion, so re-read the settled
+		// value immediately before pinning to it.
+		settled = v.settledVariant(t, settled.Generation)
+		require.NotEqual(t, olderResourceVersion, settled.ResourceVersion, "the content write must have advanced resourceVersion")
 		// The public Variant UID is a Relay ID; pins use the raw UID observed by the controller.
 		pinName, pinSource := v.pinnedTranslation(t, initial.UID, settled.ResourceVersion)
 		pinRevision := v.push(t, map[string][]byte{"variant/" + v.runID + "-pinned.md": pinSource})
@@ -1515,7 +1523,7 @@ func TestTranslationNativeProductVariantWriters(t *testing.T) {
 
 		staleSource := bytes.Replace(pinSource, []byte("  name: "+pinName+"\n"), []byte("  name: "+v.variantName+"-stale\n"), 1)
 		staleSource = bytes.Replace(staleSource, []byte("resourceVersion: \""+settled.ResourceVersion+"\""),
-			[]byte("resourceVersion: \"0\""), 1)
+			[]byte("resourceVersion: \""+olderResourceVersion+"\""), 1)
 		require.NotEqual(t, string(pinSource), string(staleSource))
 		rejectRoot := t.TempDir()
 		ctx, cancel := fixtureCommandContext(t, 30*time.Second)
@@ -1544,12 +1552,14 @@ func TestTranslationNativeProductVariantWriters(t *testing.T) {
 		settled = v.settledVariant(t, changed.Generation)
 	})
 
-	t.Run("termination-removal-and-replacement", func(t *testing.T) {
+	t.Run("removal-and-replacement-termination-logged-only", func(t *testing.T) {
 		_, err := v.git.command(t, "rm", "--", v.variantPath)
 		require.NoError(t, err)
 		_, err = v.git.command(t, "commit", "--quiet", "-m", "Exercise disposable Variant removal")
 		require.NoError(t, err)
 		v.git.push(t)
+		// Termination is only logged: deletion can complete between polls, so a
+		// Terminating state is not reliably observable and is not asserted.
 		sawTerminating := v.variantAbsent(t)
 		t.Logf("Variant termination observed on a public read before removal completed: %t", sawTerminating)
 		removed := v.translationState(t, v.translationName, v.translation, revision, false)

@@ -20,7 +20,6 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v3"
 )
 
 func TestTranslationAuthoringExamplesMatchIngestedCorpus(t *testing.T) {
@@ -575,9 +574,9 @@ func translationOrderingSources(t *testing.T, namespace string) (product, varian
 	return product, variant, optionTranslation, variantTranslation
 }
 
-// This exercises the fixture oracle that the owned-deployment ordering tests
-// rely on; keyed-path resolution itself is covered by shared/translation tests.
-func TestTranslationIntegrationOracleRejectsRewrittenKeyedSources(t *testing.T) {
+// Hermetic check of the test oracle only; it runs no GitStore code. Keyed-path
+// resolution is covered by shared/translation tests.
+func TestTranslationIntegrationOracleRejectsRewrittenKeyedSourcesOnly(t *testing.T) {
 	_, _, source, _ := translationOrderingSources(t, "translation-owned")
 	expected, err := translationIntegrationExpected(source)
 	require.NoError(t, err)
@@ -615,77 +614,14 @@ func TestTranslationIntegrationOracleRejectsRewrittenKeyedSources(t *testing.T) 
 	}
 }
 
-// Product label, choice order and option additions leave the keyed selectors
-// resolvable; only replacing a key the Translation names loses them.
-func TestTranslationIntegrationKeyedSelectorsFollowProductAndVariantChanges(t *testing.T) {
-	product, _, source, _ := translationOrderingSources(t, "translation-owned")
-	expected, err := translationIntegrationExpected(source)
-	require.NoError(t, err)
-	keysOf := func(document []byte) (options []string, choices map[string][]string) {
-		header, _, err := translationIntegrationDocument(document)
-		require.NoError(t, err)
-		var parsed struct {
-			Spec struct {
-				Options []struct {
-					Key    string
-					Inline struct {
-						Title  string
-						Values []struct{ Key, Title string }
-					}
-				}
-			}
-		}
-		require.NoError(t, yaml.Unmarshal(header, &parsed))
-		choices = map[string][]string{}
-		for _, option := range parsed.Spec.Options {
-			options = append(options, option.Key)
-			for _, value := range option.Inline.Values {
-				choices[option.Key] = append(choices[option.Key], value.Key)
-			}
-		}
-		return options, choices
-	}
-	change := func(old, replacement string) []byte {
-		require.Contains(t, string(product), old)
-		return []byte(strings.Replace(string(product), old, replacement, 1))
-	}
-	named := func(path string) (option, choice string) {
-		match := regexp.MustCompile(`options\{([^}]+)\}\.inline(?:\.values\{([^}]+)\})?\.title$`).FindStringSubmatch(path)
-		require.NotNil(t, match, path)
-		return match[1], match[2]
-	}
-	covered := func(document []byte) bool {
-		options, choices := keysOf(document)
-		for _, patch := range expected.Spec.Patches {
-			option, choice := named(patch.FieldPath)
-			if !slices.Contains(options, option) || (choice != "" && !slices.Contains(choices[option], choice)) {
-				return false
-			}
-		}
-		return true
-	}
-	for name, test := range map[string]struct {
-		product []byte
-		keyed   bool
-	}{
-		"authored":        {product, true},
-		"label-change":    {change("title: Color\n", "title: Colour\n"), true},
-		"choice-label":    {change("{key: silver, title: Silver}", "{key: silver, title: Argent}"), true},
-		"choice-reorder":  {change("      - {key: silver, title: Silver}\n      - {key: black, title: Black}\n", "      - {key: black, title: Black}\n      - {key: silver, title: Silver}\n"), true},
-		"option-reorder":  {change("  options:\n", "  options:\n  - key: size\n    inline:\n      title: Size\n      dataType: Choice\n      values:\n      - {key: m, title: M}\n"), true},
-		"key-replacement": {change("{key: silver, title: Silver}", "{key: platinum, title: Silver}"), false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			require.Equal(t, test.keyed, covered(test.product),
-				"keyed selectors survive label, order and addition changes and are lost only when a named key is replaced")
-		})
-	}
-	options, choices := keysOf(product)
-	require.Equal(t, []string{"color"}, options)
-	require.Equal(t, []string{"silver", "black"}, choices["color"])
-}
+// Keyed-selector resolution against changing Product options and choices is
+// not tested here: the integration module cannot call the production resolver
+// without a new module dependency. It is covered by shared/translation
+// (paths_test.go and the ValidateFields tests).
 
-func TestTranslationIntegrationVariantTargetReadRejectsReboundIdentity(t *testing.T) {
+// Hermetic check of the test helper against a fake HTTP server; no GitStore
+// code runs.
+func TestTranslationIntegrationHelperRejectsReboundVariantIdentityFromFake(t *testing.T) {
 	const body = "Original variant body.\n"
 	var publicReads atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
