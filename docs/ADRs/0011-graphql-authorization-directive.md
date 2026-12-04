@@ -44,6 +44,12 @@ switch decodes the opaque ID far enough to reach a Product-specific check consis
 declarative place on the schema to say "reading a Product requires `product.read`" once, for every path
 that can produce one.
 
+A second known gap is an existence side channel on by-name reads (GH#648): the switch loads the resource
+and returns `NOT_FOUND` for an absent name before it authorizes, while a denied caller gets `FORBIDDEN`
+for an existing one, so any authenticated caller can enumerate ProductVariant, Collection, Product and
+Namespace names they cannot read. The directive's read-denial rule in §4 closes it, and the migration
+must not ship the by-name read paths without it.
+
 This ADR defines the directive's concrete contract, how it behaves for interfaces and unions (`Node`
 today; any future union), and the shape of the Go module that replaces the switch — so the module's size
 tracks the number of *kinds*, not the number of *fields*.
@@ -310,7 +316,9 @@ grants `product.create` without `product.read` will see the mutation succeed wit
 3. Port `product`/`products`/`node`/`nodes` next — the actually-polymorphic paths — since they are the
    highest-value and highest-risk slice (the currently-ungated Product-via-`node` gap from the Context
    section) and prove out §4's dispatch before the rest follow the same pattern.
-4. Port `repository`/`namespace`/`category`/status-mutations similarly. Each mutation field gets its own
+4. Port `repository`/`namespace`/`category`/status-mutations similarly. Porting the by-name reads (`namespace`, `product`,
+   `productVariant`, `collection`) must also close GH#648: a denied read renders the same `NOT_FOUND` as an
+   absent name, and the skipped known-gap authorization test becomes a real assertion. Each mutation field gets its own
    explicit verb directive per §10, independent of whatever its payload's nested kind field declares.
    Dedicated typed subscriptions (`watchProducts`, `watchCategories`, ...) get a coarse root-field
    directive plus rely on their nested kind field's already-ported directive for per-event enforcement;
@@ -332,6 +340,8 @@ grants `product.create` without `product.read` will see the mutation succeed wit
   resolver package, never a new case in a shared file.
 - The Product-via-`node`/`nodes` authorization gap identified in doc 022 §3 has a concrete, general
   mechanism to close, rather than a per-field patch.
+- The by-name existence disclosure (GH#648) is closed by the same read-denial rule, not by a separate
+  per-resolver change.
 - The directive carries only `permission` (§1, §6) — a mutation payload or any other field that merely
   echoes an already-fetched or already-written resource always inherits the type's plain `CHECK`
   permission; there is no second mode that could deny a caller their own just-created resource.
