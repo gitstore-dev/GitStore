@@ -1167,3 +1167,420 @@ func TestTranslationNativeGitIngestion(t *testing.T) {
 		testTranslationNativeRejections(t, fixture, sources, corpus.Negative, corpus.NegativeGitMessages)
 	})
 }
+
+// translationVariantLifecycleQuery reads the public ProductVariant identity,
+// status and termination fields that the shared target samples do not expose.
+const translationVariantLifecycleQuery = `query($by:ProductVariantBy!){ target:productVariant(by:$by){ metadata { uid generation revision resourceVersion deletionTimestamp } status { observedGeneration lastAppliedRevision conditions { type status observedGeneration } } } }`
+
+type translationVariantState struct {
+	UID                string
+	Generation         int64
+	Revision           string
+	ResourceVersion    string
+	Terminating        bool
+	ObservedGeneration int64
+	StatusRevision     string
+	Reported           bool
+}
+
+// translationVariantFixture renders one disposable Product, ProductVariant and
+// Translation of that Variant in a fresh owned namespace and serves both APIs.
+type translationVariantFixture struct {
+	fixture, controller                       rbacNativeFixture
+	credential                                *translationCapacityControllerCredential
+	gitB, format                              string
+	git                                       rbacNativeGit
+	worker                                    *capacityPushWorker
+	runID, variantName, translationName       string
+	productPath, variantPath, translationPath string
+	product, variant, translation             []byte
+	variantTitle                              string
+}
+
+func translationVariantEventually(t *testing.T, timeout time.Duration, condition func() bool, message string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !condition() {
+		if time.Now().After(deadline) {
+			t.Fatal(message)
+		}
+		select {
+		case <-t.Context().Done():
+			t.Fatal("native Variant Translation convergence check canceled")
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+func newTranslationVariantFixture(t *testing.T, gate string) *translationVariantFixture {
+	t.Helper()
+	if os.Getenv(gate) != "1" {
+		t.Skip("disposable ProductVariant Translation checks not selected")
+	}
+	fixture, gitB := ownedTranslationNativeFixture(t)
+	for _, api := range fixture.apis {
+		require.NoError(t, verifyTranslationIntegrationEmptyNamespace(t, fixture, api),
+			"use a fresh disposable namespace, not the retained baseline")
+	}
+	_, credential, _ := newTranslationCapacityReader(t, fixture)
+	raw, err := os.ReadFile("../../gitstore-api/internal/cataloggrpc/testdata/translation/corpus.json")
+	require.NoError(t, err)
+	var corpus struct {
+		Namespace string
+		Targets   map[string]string
+		Valid     map[string]string
+	}
+	require.NoError(t, json.Unmarshal(raw, &corpus))
+	runID := uniqueName("variant-lifecycle")
+	v := &translationVariantFixture{
+		fixture: fixture, controller: fixture, credential: credential, gitB: gitB, runID: runID,
+		variantName: runID + "-silver", translationName: runID + "-silver-de",
+		productPath: "variant/" + runID + "-product.md", variantPath: "variant/" + runID + "-variant.md",
+		translationPath: "variant/" + runID + "-translation.md", variantTitle: "Silver laptop",
+	}
+	render := func(source, oldName, newName, parentOld string) []byte {
+		rendered, err := translationIntegrationSource([]byte(source), corpus.Namespace, fixture.namespace)
+		require.NoError(t, err)
+		require.Contains(t, string(rendered), oldName)
+		rendered = bytes.Replace(rendered, []byte(oldName), []byte(newName), 1)
+		if parentOld != "" {
+			require.Contains(t, string(rendered), parentOld)
+			rendered = bytes.Replace(rendered, []byte(parentOld), []byte("    name: "+runID+"\n"), 1)
+		}
+		return rendered
+	}
+	v.product = render(corpus.Targets["Product"], "  name: laptop\n", "  name: "+runID+"\n", "")
+	v.variant = render(corpus.Targets["ProductVariant"], "  name: laptop-silver\n", "  name: "+v.variantName+"\n", "    name: laptop\n")
+	v.translation = render(corpus.Valid["variant-field"], "  name: laptop-silver-de-de\n", "  name: "+v.translationName+"\n", "")
+	require.Contains(t, string(v.translation), "    name: laptop-silver\n")
+	v.translation = bytes.Replace(v.translation, []byte("    name: laptop-silver\n"), []byte("    name: "+v.variantName+"\n"), 1)
+	expected, err := translationIntegrationExpected(v.translation)
+	require.NoError(t, err)
+	require.Equal(t, v.variantName, expected.Spec.TargetRef.Name)
+	requireTranslationIntegrationTargetAbsent(t, fixture, v.variant)
+	_, found := readTranslationIntegrationResource(t, fixture, fixture.apis[0], v.translationName)
+	require.False(t, found, "never overwrite an existing owned Translation")
+	v.worker, err = newCapacityPushWorker(t.Context(), capacityPushConfig{
+		remote: fixture.gitURL + "/" + fixture.namespace + "/gitstore-system",
+	}, t.TempDir(), fixture.token, 0)
+	require.NoError(t, err)
+	v.git = rbacNativeGit{fixture: fixture, dir: v.worker.directory}
+	format, err := secretCapacityGit(t.Context(), v.worker.directory, "", "rev-parse", "--show-object-format")
+	require.NoError(t, err)
+	v.format = strings.TrimSpace(string(format))
+	references, err := secretCapacityGit(t.Context(), v.worker.directory, fixture.token, "ls-remote", "--refs", "origin")
+	require.NoError(t, err)
+	require.Empty(t, references, "the disposable namespace requires an empty repository")
+	return v
+}
+
+func (v *translationVariantFixture) refreshController(t *testing.T) {
+	t.Helper()
+	var err error
+	v.controller.token, err = v.credential.current(t.Context())
+	require.NoError(t, err)
+}
+
+func (v *translationVariantFixture) push(t *testing.T, sources map[string][]byte) string {
+	t.Helper()
+	return pushTranslationIntegrationSources(t, v.git, v.worker, v.format, sources)
+}
+
+// variantTarget waits until both APIs expose one identical, accepted target
+// sample (the same evidence the Translation controller consumes) that satisfies accept.
+func (v *translationVariantFixture) variantTarget(t *testing.T, accept func(translationIntegrationTargetSample) bool, message string) translationIntegrationTargetSample {
+	t.Helper()
+	var result translationIntegrationTargetSample
+	translationVariantEventually(t, 90*time.Second, func() bool {
+		for i, api := range v.fixture.apis {
+			v.refreshController(t)
+			sample, found := readTranslationIntegrationTarget(t, v.fixture, v.controller, api, v.variant)
+			if !found || !accept(sample) || (i != 0 && !reflect.DeepEqual(result, sample)) {
+				return false
+			}
+			result = sample
+		}
+		return true
+	}, message)
+	return result
+}
+
+func (v *translationVariantFixture) variantState(t *testing.T, api string) (translationVariantState, bool) {
+	t.Helper()
+	response := v.fixture.query(t, api, translationVariantLifecycleQuery,
+		map[string]any{"by": map[string]any{"namespacePath": map[string]any{"namespace": v.fixture.namespace, "name": v.variantName}}})
+	if translationIntegrationReadPending(response) {
+		return translationVariantState{}, false
+	}
+	require.Empty(t, response.Errors)
+	var data struct {
+		Target *struct {
+			Metadata struct {
+				UID, Revision, ResourceVersion string
+				Generation                     int64
+				DeletionTimestamp              *string
+			}
+			Status *struct {
+				ObservedGeneration  int64
+				LastAppliedRevision string
+				Conditions          []translationIntegrationCondition
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(response.Data, &data))
+	if data.Target == nil {
+		return translationVariantState{}, false
+	}
+	state := translationVariantState{
+		UID: data.Target.Metadata.UID, Generation: data.Target.Metadata.Generation, Revision: data.Target.Metadata.Revision,
+		ResourceVersion: data.Target.Metadata.ResourceVersion, Terminating: data.Target.Metadata.DeletionTimestamp != nil,
+	}
+	if status := data.Target.Status; status != nil {
+		state.ObservedGeneration, state.StatusRevision = status.ObservedGeneration, status.LastAppliedRevision
+		for _, condition := range status.Conditions {
+			state.Reported = state.Reported || condition.Type == "Ready" && condition.ObservedGeneration == state.Generation
+		}
+	}
+	return state, true
+}
+
+// settledVariant waits for the Variant controller's own status write for the
+// generation, then for a resourceVersion that is stable on both APIs, so a
+// resourceVersion pin authored from it is not racing a pending status write.
+func (v *translationVariantFixture) settledVariant(t *testing.T, generation int64) translationVariantState {
+	t.Helper()
+	var settled translationVariantState
+	read := func() (translationVariantState, bool) {
+		var first translationVariantState
+		for i, api := range v.fixture.apis {
+			state, found := v.variantState(t, api)
+			if !found || state.Terminating || state.Generation != generation || state.ObservedGeneration != generation ||
+				state.StatusRevision != state.Revision || !state.Reported || (i != 0 && state != first) {
+				return translationVariantState{}, false
+			}
+			first = state
+		}
+		return first, true
+	}
+	translationVariantEventually(t, 90*time.Second, func() bool {
+		state, ok := read()
+		if !ok {
+			return false
+		}
+		select {
+		case <-t.Context().Done():
+			return false
+		case <-time.After(1500 * time.Millisecond):
+		}
+		again, ok := read()
+		settled = again
+		return ok && again == state
+	}, "the Variant status for the current generation must settle on both APIs")
+	return settled
+}
+
+func (v *translationVariantFixture) variantAbsent(t *testing.T) (sawTerminating bool) {
+	t.Helper()
+	translationVariantEventually(t, 90*time.Second, func() bool {
+		for _, api := range v.fixture.apis {
+			state, found := v.variantState(t, api)
+			if found {
+				sawTerminating = sawTerminating || state.Terminating
+				return false
+			}
+		}
+		return true
+	}, "the removed Variant must disappear from both APIs")
+	return sawTerminating
+}
+
+func (v *translationVariantFixture) translationState(t *testing.T, name string, source []byte, revision string, ready bool) translationIntegrationResource {
+	t.Helper()
+	return awaitTranslationIntegrationResources(t, v.fixture, map[string][]byte{name: source}, revision, ready)[name]
+}
+
+func (v *translationVariantFixture) binding(t *testing.T, name string) string {
+	t.Helper()
+	var uid string
+	translationVariantEventually(t, 90*time.Second, func() bool {
+		var current string
+		for i, api := range v.fixture.apis {
+			v.refreshController(t)
+			response := v.controller.query(t, api, translationIntegrationQuery(t, "binding"),
+				map[string]any{"namespace": v.fixture.namespace, "name": name})
+			if translationIntegrationReadPending(response) {
+				return false
+			}
+			require.Empty(t, response.Errors)
+			var data struct {
+				TranslationBinding *struct{ BoundUID string }
+			}
+			require.NoError(t, json.Unmarshal(response.Data, &data))
+			require.NotNil(t, data.TranslationBinding)
+			require.NotEmpty(t, data.TranslationBinding.BoundUID)
+			if i != 0 && current != data.TranslationBinding.BoundUID {
+				return false
+			}
+			current = data.TranslationBinding.BoundUID
+		}
+		uid = current
+		return true
+	}, "both APIs must expose the same current binding")
+	return uid
+}
+
+// retitle rewrites the Variant's authored title and returns the new source.
+func (v *translationVariantFixture) retitle(t *testing.T, title string) []byte {
+	t.Helper()
+	require.Contains(t, string(v.variant), "  title: "+v.variantTitle+"\n")
+	v.variant = bytes.Replace(v.variant, []byte("  title: "+v.variantTitle+"\n"), []byte("  title: "+title+"\n"), 1)
+	v.variantTitle = title
+	return v.variant
+}
+
+// pinnedTranslation derives a second, differently localized Translation of the
+// same Variant that pins its target incarnation and exact resourceVersion.
+func (v *translationVariantFixture) pinnedTranslation(t *testing.T, uid, version string) (name string, source []byte) {
+	t.Helper()
+	name = v.variantName + "-fr-pin"
+	source = bytes.Replace(v.translation, []byte("  name: "+v.translationName+"\n"), []byte("  name: "+name+"\n"), 1)
+	require.Contains(t, string(source), "locale: de-DE")
+	source = bytes.Replace(source, []byte("locale: de-DE"), []byte("locale: fr-FR"), 1)
+	require.Contains(t, string(source), "    translation: Silberner Laptop\n")
+	source = bytes.Replace(source, []byte("    translation: Silberner Laptop\n"), []byte("    translation: Ordinateur argente\n"), 1)
+	target := "    name: " + v.variantName + "\n"
+	require.Contains(t, string(source), target)
+	pin := target
+	if uid != "" {
+		pin += "    uid: " + uid + "\n"
+	}
+	if version != "" {
+		pin += "    resourceVersion: \"" + version + "\"\n"
+	}
+	return name, bytes.Replace(source, []byte(target), []byte(pin), 1)
+}
+
+// TestTranslationNativeProductVariantWriters exercises the production Variant
+// writers (authored content, controller status, termination/removal and
+// same-name replacement) against a Translation whose source, material evidence
+// and optional UID/resourceVersion pins must each be preserved or invalidated
+// exactly. It runs against whichever datastore backs the owned deployment, so
+// both backends are covered only by running the owned stack once per backend.
+func TestTranslationNativeProductVariantWriters(t *testing.T) {
+	v := newTranslationVariantFixture(t, "TRANSLATION_TEST_VARIANT_LIFECYCLE")
+	revision := v.push(t, map[string][]byte{v.productPath: v.product, v.variantPath: v.variant, v.translationPath: v.translation})
+	initial := v.variantTarget(t, func(sample translationIntegrationTargetSample) bool { return sample.Generation >= 1 },
+		"both APIs must expose the accepted Variant target")
+	translation := v.translationState(t, v.translationName, v.translation, revision, true)
+	require.Equal(t, initial.UID, v.binding(t, v.translationName), "the Translation binds the exact accepted Variant incarnation")
+	settled := v.settledVariant(t, initial.Generation)
+	_, err := v.git.command(t, "remote", "set-url", "origin", v.gitB+"/"+v.fixture.namespace+"/gitstore-system")
+	require.NoError(t, err, "later writers use the second Smart HTTP frontend")
+
+	// olderResourceVersion is captured before any content write so the stale pin
+	// below is a real, previously valid resourceVersion.
+	olderResourceVersion := settled.ResourceVersion
+
+	t.Run("content-writer-changes-material", func(t *testing.T) {
+		targetRevision := v.push(t, map[string][]byte{v.variantPath: v.retitle(t, "Silver laptop edited")})
+		changed := v.variantTarget(t, func(sample translationIntegrationTargetSample) bool { return sample.Revision == targetRevision },
+			"both APIs must expose the edited Variant content")
+		require.Equal(t, initial.UID, changed.UID)
+		require.Equal(t, initial.Generation+1, changed.Generation)
+		require.NotEqual(t, initial.ContentDigest, changed.ContentDigest, "an authored content write must change material evidence")
+		current := v.translationState(t, v.translationName, v.translation, revision, true)
+		require.Equal(t, translation.Metadata.UID, current.Metadata.UID)
+		require.Equal(t, translation.Metadata.Generation, current.Metadata.Generation, "a target content write cannot rewrite the authored Translation")
+		require.Equal(t, initial.UID, v.binding(t, v.translationName))
+		settled = v.settledVariant(t, changed.Generation)
+		initial = changed
+	})
+
+	t.Run("status-writer-keeps-material", func(t *testing.T) {
+		// The settled generation was completed by the Variant controller's status
+		// writes: they advance resourceVersion without changing authored material.
+		after := v.variantTarget(t, func(sample translationIntegrationTargetSample) bool { return sample.Generation == settled.Generation },
+			"both APIs must still expose the settled Variant")
+		require.Equal(t, initial.UID, after.UID)
+		require.Equal(t, initial.Revision, after.Revision)
+		require.Equal(t, initial.ContentDigest, after.ContentDigest, "status writes cannot change material evidence")
+		current := v.translationState(t, v.translationName, v.translation, revision, true)
+		require.Equal(t, translation.Metadata.UID, current.Metadata.UID)
+		require.Equal(t, translation.Metadata.Generation, current.Metadata.Generation)
+	})
+
+	t.Run("version-pin-and-stale-pin-rejection", func(t *testing.T) {
+		// Later Variant status writes advance resourceVersion, so re-read the settled
+		// value immediately before pinning to it.
+		settled = v.settledVariant(t, settled.Generation)
+		require.NotEqual(t, olderResourceVersion, settled.ResourceVersion, "the content write must have advanced resourceVersion")
+		// The public Variant UID is a Relay ID; pins use the raw UID observed by the controller.
+		pinName, pinSource := v.pinnedTranslation(t, initial.UID, settled.ResourceVersion)
+		pinRevision := v.push(t, map[string][]byte{"variant/" + v.runID + "-pinned.md": pinSource})
+		pinned := v.translationState(t, pinName, pinSource, pinRevision, true)
+		require.Equal(t, initial.UID, v.binding(t, pinName))
+		before := v.variantTarget(t, func(translationIntegrationTargetSample) bool { return true }, "both APIs must expose the pinned Variant")
+
+		staleSource := bytes.Replace(pinSource, []byte("  name: "+pinName+"\n"), []byte("  name: "+v.variantName+"-stale\n"), 1)
+		staleSource = bytes.Replace(staleSource, []byte("resourceVersion: \""+settled.ResourceVersion+"\""),
+			[]byte("resourceVersion: \""+olderResourceVersion+"\""), 1)
+		require.NotEqual(t, string(pinSource), string(staleSource))
+		rejectRoot := t.TempDir()
+		ctx, cancel := fixtureCommandContext(t, 30*time.Second)
+		rejectWorker, err := newCapacityPushWorker(ctx, capacityPushConfig{
+			remote: v.fixture.gitURL + "/" + v.fixture.namespace + "/gitstore-system",
+		}, rejectRoot, v.fixture.token, 0)
+		cancel()
+		require.NoError(t, err)
+		_, err = commitTranslationIntegrationSources(t.Context(), rejectWorker, map[string][]byte{"variant/" + v.runID + "-stale.md": staleSource})
+		require.NoError(t, err)
+		rbacNativeGit{fixture: v.fixture, dir: rejectWorker.directory}.reject(t, "target resourceVersion does not match its pin")
+		_, found := readTranslationIntegrationResource(t, v.fixture, v.fixture.apis[0], v.variantName+"-stale")
+		require.False(t, found, "a stale explicit resourceVersion pin must not publish a Translation")
+
+		// A material write invalidates the pinned Translation but only revalidates the unpinned one.
+		targetRevision := v.push(t, map[string][]byte{v.variantPath: v.retitle(t, "Silver laptop pinned edit")})
+		changed := v.variantTarget(t, func(sample translationIntegrationTargetSample) bool { return sample.Revision == targetRevision },
+			"both APIs must expose the pin-invalidating Variant content")
+		require.Equal(t, before.Generation+1, changed.Generation)
+		invalid := v.translationState(t, pinName, pinSource, pinRevision, false)
+		require.Equal(t, pinned.Metadata.UID, invalid.Metadata.UID)
+		require.Equal(t, pinned.Metadata.Generation, invalid.Metadata.Generation, "a stale pin keeps the authored source and never rewrites it")
+		require.Equal(t, initial.UID, v.binding(t, pinName), "a stale pin cannot rebind")
+		v.translationState(t, v.translationName, v.translation, revision, true)
+		initial = changed
+		settled = v.settledVariant(t, changed.Generation)
+	})
+
+	t.Run("removal-and-replacement-termination-logged-only", func(t *testing.T) {
+		_, err := v.git.command(t, "rm", "--", v.variantPath)
+		require.NoError(t, err)
+		_, err = v.git.command(t, "commit", "--quiet", "-m", "Exercise disposable Variant removal")
+		require.NoError(t, err)
+		v.git.push(t)
+		// Termination is only logged: deletion can complete between polls, so a
+		// Terminating state is not reliably observable and is not asserted.
+		sawTerminating := v.variantAbsent(t)
+		t.Logf("Variant termination observed on a public read before removal completed: %t", sawTerminating)
+		removed := v.translationState(t, v.translationName, v.translation, revision, false)
+		require.Equal(t, translation.Metadata.UID, removed.Metadata.UID)
+		require.Equal(t, translation.Metadata.Generation, removed.Metadata.Generation)
+		require.Equal(t, initial.UID, v.binding(t, v.translationName), "removal keeps the sticky binding")
+
+		replacementRevision := v.push(t, map[string][]byte{v.variantPath: v.variant})
+		replacement := v.variantTarget(t, func(sample translationIntegrationTargetSample) bool { return sample.Revision == replacementRevision },
+			"both APIs must expose the same-name replacement")
+		require.NotEqual(t, initial.UID, replacement.UID)
+		v.translationState(t, v.translationName, v.translation, revision, false)
+		require.Equal(t, initial.UID, v.binding(t, v.translationName), "same-name recreation cannot adopt the new incarnation")
+
+		retargeted := bytes.Replace(v.translation, []byte("    name: "+v.variantName+"\n"),
+			[]byte("    name: "+v.variantName+"\n    uid: "+replacement.UID+"\n"), 1)
+		retargetRevision := v.push(t, map[string][]byte{v.translationPath: retargeted})
+		final := v.translationState(t, v.translationName, retargeted, retargetRevision, true)
+		require.Equal(t, translation.Metadata.UID, final.Metadata.UID)
+		require.Equal(t, replacement.UID, v.binding(t, v.translationName), "an explicit UID pin selects the replacement")
+		again := v.variantTarget(t, func(translationIntegrationTargetSample) bool { return true }, "both APIs must expose the replacement")
+		require.Equal(t, replacement, again, "retargeting cannot mutate Variant material")
+	})
+}
