@@ -1,0 +1,492 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 GitStore contributors
+
+package integration
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// These live tests run unchanged against the memdb and the Scylla-backed
+// stack; the datastore backend is selected by the Compose overlay, not here.
+
+// equivPricing describes the static pricing of one equivalence fixture.
+type equivPricing struct {
+	Amount     string
+	Expression string // empty authors no eligibility
+	Name       string // price name; empty means "base"
+}
+
+func (p equivPricing) name() string {
+	if p.Name == "" {
+		return "base"
+	}
+	return p.Name
+}
+
+// equivVariantManifest renders the Git form of the candidate.
+func equivVariantManifest(name, ns, product, sku string, selections [][2]string, prices ...equivPricing) string {
+	var spec strings.Builder
+	fmt.Fprintf(&spec, "  title: %s\n", name)
+	if sku != "" {
+		fmt.Fprintf(&spec, "  sku: %s\n", sku)
+	}
+	fmt.Fprintf(&spec, "  productRef:\n    name: %s\n", product)
+	if len(selections) != 0 {
+		spec.WriteString("  selectedOptions:\n")
+		for _, selection := range selections {
+			fmt.Fprintf(&spec, "  - {optionKey: %s, valueKey: %s}\n", selection[0], selection[1])
+		}
+	}
+	if len(prices) != 0 {
+		spec.WriteString("  pricing:\n    priceSet:\n      name: retail\n      prices:\n")
+		for _, price := range prices {
+			fmt.Fprintf(&spec, "      - name: %s\n        currencyCode: USD\n        amount: %q\n        strategy:\n          type: Fixed\n", price.name(), price.Amount)
+			if price.Expression != "" {
+				fmt.Fprintf(&spec, "        eligibility:\n          operator: All\n          constraints:\n          - expression: %q\n", price.Expression)
+			}
+		}
+	}
+	return fmt.Sprintf("---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: ProductVariant\nmetadata:\n  name: %s\n  namespace: %s\nspec:\n%s---\nEquivalence body.\n",
+		name, ns, spec.String())
+}
+
+// equivAdminSpec renders the Admin form of the same candidate.
+func equivAdminSpec(name, product, sku string, selections [][2]string, prices ...equivPricing) map[string]any {
+	spec := map[string]any{"title": name, "productRef": map[string]any{"name": product}}
+	if sku != "" {
+		spec["sku"] = sku
+	}
+	if len(selections) != 0 {
+		list := make([]map[string]any, 0, len(selections))
+		for _, selection := range selections {
+			list = append(list, map[string]any{"optionKey": selection[0], "valueKey": selection[1]})
+		}
+		spec["selectedOptions"] = list
+	}
+	if len(prices) != 0 {
+		list := make([]map[string]any, 0, len(prices))
+		for _, price := range prices {
+			entry := map[string]any{
+				"name": price.name(), "currencyCode": "USD", "amount": price.Amount,
+				"strategy": map[string]any{"type": "Fixed"},
+			}
+			if price.Expression != "" {
+				entry["eligibility"] = map[string]any{"operator": "ALL", "constraints": []map[string]any{{"expression": price.Expression}}}
+			}
+			list = append(list, entry)
+		}
+		spec["pricing"] = map[string]any{"priceSet": map[string]any{"name": "retail", "prices": list}}
+	}
+	return spec
+}
+
+// equivSummary is the path-independent part of an admitted variant.
+type equivSummary struct {
+	UID             string
+	ResourceVersion string
+	Generation      int
+	HasSKU          bool
+	Selections      string
+	PriceCount      int
+	Currencies      string
+	Compiled        int
+	Conditions      string
+}
+
+func readEquivSummary(t *testing.T, ns, name string) *equivSummary {
+	t.Helper()
+	resp := gqlQuery(t, `
+		query($ns: String!, $name: String!) {
+			productVariant(by: { namespacePath: { namespace: $ns, name: $name } }) {
+				metadata { uid resourceVersion generation }
+				spec { sku selectedOptions { optionKey valueKey } }
+				status {
+					conditions { type status }
+					resolved { priceSet { priceCount currencies compiledExpressions } }
+				}
+			}
+		}
+	`, map[string]any{"ns": ns, "name": name})
+	for _, e := range resp.Errors {
+		if strings.Contains(string(e), "not found") {
+			return nil
+		}
+	}
+	if len(resp.Errors) != 0 {
+		t.Fatalf("graphql errors reading %q: %s", name, resp.Errors)
+	}
+	var data struct {
+		ProductVariant *struct {
+			Metadata struct {
+				UID             string `json:"uid"`
+				ResourceVersion string `json:"resourceVersion"`
+				Generation      int    `json:"generation"`
+			} `json:"metadata"`
+			Spec struct {
+				SKU             *string `json:"sku"`
+				SelectedOptions []struct {
+					OptionKey string `json:"optionKey"`
+					ValueKey  string `json:"valueKey"`
+				} `json:"selectedOptions"`
+			} `json:"spec"`
+			Status *struct {
+				Conditions []variantCondition `json:"conditions"`
+				Resolved   *struct {
+					PriceSet *struct {
+						PriceCount          int      `json:"priceCount"`
+						Currencies          []string `json:"currencies"`
+						CompiledExpressions int      `json:"compiledExpressions"`
+					} `json:"priceSet"`
+				} `json:"resolved"`
+			} `json:"status"`
+		} `json:"productVariant"`
+	}
+	if err := json.Unmarshal(resp.Data, &data); err != nil {
+		t.Fatalf("decode %q: %v", name, err)
+	}
+	pv := data.ProductVariant
+	if pv == nil {
+		return nil
+	}
+	summary := &equivSummary{UID: pv.Metadata.UID, ResourceVersion: pv.Metadata.ResourceVersion,
+		Generation: pv.Metadata.Generation, HasSKU: pv.Spec.SKU != nil}
+	var selections []string
+	for _, selection := range pv.Spec.SelectedOptions {
+		selections = append(selections, selection.OptionKey+"="+selection.ValueKey)
+	}
+	summary.Selections = strings.Join(selections, ",")
+	if pv.Status != nil {
+		var conditions []string
+		for _, condition := range pv.Status.Conditions {
+			conditions = append(conditions, condition.Type+"="+condition.Status)
+		}
+		summary.Conditions = strings.Join(conditions, ",")
+		if pv.Status.Resolved != nil && pv.Status.Resolved.PriceSet != nil {
+			set := pv.Status.Resolved.PriceSet
+			summary.PriceCount, summary.Compiled = set.PriceCount, set.CompiledExpressions
+			summary.Currencies = strings.Join(set.Currencies, ",")
+		}
+	}
+	return summary
+}
+
+func adminMutationErrors(t *testing.T, mutation string, input map[string]any) (data json.RawMessage, errs []json.RawMessage) {
+	t.Helper()
+	resp := gqlQuery(t, mutation, map[string]any{"input": input})
+	return resp.Data, resp.Errors
+}
+
+const createVariantMutation = `mutation($input: CreateProductVariantInput!) { createProductVariant(input: $input) { productVariant { metadata { uid } } } }`
+const updateVariantMutation = `mutation($input: UpdateProductVariantInput!) { updateProductVariant(input: $input) { productVariant { metadata { uid } } } }`
+
+// The same candidate authored through Git and through the Admin mutation
+// yields the same keyed selections, SKU presence, static pricing evidence and
+// condition set, with a distinct incarnation for each path.
+func TestProductVariant_GitAdminAuthoringEquivalence(t *testing.T) {
+	ns := getEnv("NAMESPACE", "gitstore-test")
+	ts := time.Now().UnixNano()
+	product := fmt.Sprintf("pv-eq-parent-%d", ts)
+	options := []scenarioOption{{"size", []string{"small", "large"}}}
+
+	h := newPushHelper(t)
+	h.commitProduct(product+".md", scenarioProduct(product, ns, options))
+	if out, err := h.push(); err != nil {
+		t.Fatalf("product push failed:\n%s", out)
+	}
+
+	for _, test := range []struct {
+		name       string
+		sku        bool
+		selections [][2]string
+		prices     []equivPricing
+	}{
+		{"bare", false, nil, nil},
+		{"sku-and-selection", true, [][2]string{{"size", "large"}}, nil},
+		{"static-pricing", false, [][2]string{{"size", "small"}}, []equivPricing{{Amount: "9.99", Expression: `region.code == "US"`}}},
+		{"two-prices", true, [][2]string{{"size", "small"}}, []equivPricing{{Amount: "9.99", Name: "a"}, {Amount: "0.5", Name: "b", Expression: `region.code == "DE"`}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			gitName := fmt.Sprintf("pv-eq-%s-git-%d", test.name, ts)
+			adminName := fmt.Sprintf("pv-eq-%s-admin-%d", test.name, ts)
+			skuFor := func(name string) string {
+				if test.sku {
+					return strings.ToUpper("sku-" + name)
+				}
+				return ""
+			}
+
+			hg := newPushHelper(t)
+			hg.commitVariant(gitName+".md", equivVariantManifest(gitName, ns, product, skuFor(gitName), test.selections, test.prices...))
+			if out, err := hg.push(); err != nil {
+				t.Fatalf("Git authoring failed:\n%s", out)
+			}
+			_, errs := adminMutationErrors(t, createVariantMutation, map[string]any{
+				"metadata": map[string]any{"name": adminName, "namespace": ns},
+				"spec":     equivAdminSpec(adminName, product, skuFor(adminName), test.selections, test.prices...),
+			})
+			if len(errs) != 0 {
+				t.Fatalf("Admin authoring failed: %s", errs)
+			}
+			for _, name := range []string{gitName, adminName} {
+				waitVariantCondition(t, ns, name, "ProductResolved", "TRUE", 45*time.Second)
+				if len(test.selections) != 0 {
+					waitVariantCondition(t, ns, name, "OptionsAccepted", "TRUE", 45*time.Second)
+				}
+				if len(test.prices) != 0 {
+					waitVariantCondition(t, ns, name, "PricingAccepted", "TRUE", 45*time.Second)
+				}
+			}
+			git, admin := readEquivSummary(t, ns, gitName), readEquivSummary(t, ns, adminName)
+			if git == nil || admin == nil {
+				t.Fatalf("both variants must be readable: git=%+v admin=%+v", git, admin)
+			}
+			if git.UID == admin.UID {
+				t.Errorf("the two authored variants must be distinct incarnations: %s", git.UID)
+			}
+			if git.HasSKU != admin.HasSKU || git.HasSKU != test.sku {
+				t.Errorf("SKU presence: git=%v admin=%v want=%v", git.HasSKU, admin.HasSKU, test.sku)
+			}
+			if git.Selections != admin.Selections {
+				t.Errorf("selections: git=%q admin=%q", git.Selections, admin.Selections)
+			}
+			if git.PriceCount != admin.PriceCount || git.Currencies != admin.Currencies || git.Compiled != admin.Compiled {
+				t.Errorf("pricing evidence: git=%+v admin=%+v", git, admin)
+			}
+			if len(test.prices) != 0 && git.PriceCount != len(test.prices) {
+				t.Errorf("priceCount = %d, want %d", git.PriceCount, len(test.prices))
+			}
+			if git.Conditions != admin.Conditions {
+				t.Errorf("condition set: git=%q admin=%q", git.Conditions, admin.Conditions)
+			}
+		})
+	}
+}
+
+// A rejected candidate leaves the admitted variant (UID, version, generation,
+// selections, pricing evidence) untouched, whether it arrives through Git or
+// the Admin update, and the static validation outcome is the same on both.
+func TestProductVariant_RejectedCandidatesLeaveAdmittedStateUnchanged(t *testing.T) {
+	ns := getEnv("NAMESPACE", "gitstore-test")
+	ts := time.Now().UnixNano()
+	product := fmt.Sprintf("pv-rej-parent-%d", ts)
+	variant := fmt.Sprintf("pv-rej-%d", ts)
+	sku := fmt.Sprintf("SKU-REJ-%d", ts)
+	selections := [][2]string{{"size", "small"}}
+	good := equivPricing{Amount: "9.99", Expression: `region.code == "US"`}
+
+	h := newPushHelper(t)
+	h.commitProduct(product+".md", scenarioProduct(product, ns, []scenarioOption{{"size", []string{"small", "large"}}}))
+	h.commitVariant(variant+".md", equivVariantManifest(variant, ns, product, sku, selections, good))
+	if out, err := h.push(); err != nil {
+		t.Fatalf("initial push failed:\n%s", out)
+	}
+	waitVariantCondition(t, ns, variant, "PricingAccepted", "TRUE", 45*time.Second)
+	before := readEquivSummary(t, ns, variant)
+	if before == nil {
+		t.Fatal("variant not readable")
+	}
+
+	for _, test := range []struct {
+		name   string
+		prices []equivPricing
+	}{
+		{"unknown path", []equivPricing{{Amount: "9.99", Expression: `customer.id == "x"`}}},
+		{"non-boolean", []equivPricing{{Amount: "9.99", Expression: `42`}}},
+		{"unknown function", []equivPricing{{Amount: "9.99", Expression: `nope(region.code)`}}},
+		{"malformed amount", []equivPricing{{Amount: "free"}}},
+		{"exponent amount", []equivPricing{{Amount: "1e2"}}},
+		{"duplicate price names", []equivPricing{{Amount: "1.00", Name: "dup"}, {Amount: "2.00", Name: "dup"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hx := newPushHelper(t)
+			hx.commitVariant(variant+".md", equivVariantManifest(variant, ns, product, sku, selections, test.prices...))
+			if out, err := hx.push(); err == nil {
+				t.Errorf("Git candidate must be rejected, got success:\n%s", out)
+			}
+			_, errs := adminMutationErrors(t, updateVariantMutation, map[string]any{
+				"metadata": map[string]any{"name": variant, "namespace": ns},
+				"spec":     equivAdminSpec(variant, product, sku, selections, test.prices...),
+			})
+			if len(errs) == 0 {
+				t.Errorf("Admin candidate must be rejected")
+			}
+			// Allow a lagging acceptance to surface before comparing.
+			time.Sleep(time.Second)
+			after := readEquivSummary(t, ns, variant)
+			if after == nil || after.UID != before.UID || after.ResourceVersion != before.ResourceVersion ||
+				after.Generation != before.Generation || after.PriceCount != before.PriceCount ||
+				after.Selections != before.Selections || after.Compiled != before.Compiled {
+				t.Errorf("a rejected candidate changed the admitted state: before=%+v after=%+v", before, after)
+			}
+		})
+	}
+}
+
+func equivTranslationManifest(name, ns, product string) string {
+	return fmt.Sprintf(`---
+apiVersion: i18n.gitstore.dev/v1beta1
+kind: Translation
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  locale: de-DE
+  targetRef:
+    apiVersion: catalog.gitstore.dev/v1beta1
+    kind: Product
+    namespace: %s
+    name: %s
+  patches:
+  - fieldPath: spec.options{size}.inline.title
+    translation: Groesse
+  - fieldPath: spec.options{size}.inline.values{small}.title
+    translation: Klein
+---
+Translated option titles.
+`, name, ns, ns, product)
+}
+
+func equivProductWithTitles(name, ns, optionTitle, firstValue, secondValue string) string {
+	return fmt.Sprintf(`---
+apiVersion: catalog.gitstore.dev/v1beta1
+kind: Product
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  title: %s
+  options:
+  - key: size
+    inline:
+      title: %s
+      dataType: Choice
+      values:
+      - {key: %s, title: %s}
+      - {key: %s, title: %s}
+---
+Product body.
+`, name, ns, name, optionTitle, firstValue, firstValue, secondValue, secondValue)
+}
+
+type equivTranslationState struct {
+	Generation int
+	Observed   int
+	Resolved   string
+	Patches    int
+}
+
+func readEquivTranslation(t *testing.T, ns, name string) *equivTranslationState {
+	t.Helper()
+	resp := gqlQuery(t, `
+		query($ns: String!, $name: String!) {
+			translation(by: { namespacePath: { namespace: $ns, name: $name } }) {
+				metadata { generation }
+				spec { patches { fieldPath } }
+				status { observedGeneration conditions { type status } }
+			}
+		}
+	`, map[string]any{"ns": ns, "name": name})
+	for _, e := range resp.Errors {
+		if strings.Contains(string(e), "not found") {
+			return nil
+		}
+	}
+	if len(resp.Errors) != 0 {
+		t.Fatalf("graphql errors reading translation %q: %s", name, resp.Errors)
+	}
+	var data struct {
+		Translation *struct {
+			Metadata struct {
+				Generation int `json:"generation"`
+			} `json:"metadata"`
+			Spec struct {
+				Patches []struct{} `json:"patches"`
+			} `json:"spec"`
+			Status *struct {
+				ObservedGeneration int                `json:"observedGeneration"`
+				Conditions         []variantCondition `json:"conditions"`
+			} `json:"status"`
+		} `json:"translation"`
+	}
+	if err := json.Unmarshal(resp.Data, &data); err != nil {
+		t.Fatalf("decode translation: %v", err)
+	}
+	tr := data.Translation
+	if tr == nil {
+		return nil
+	}
+	state := &equivTranslationState{Generation: tr.Metadata.Generation, Patches: len(tr.Spec.Patches)}
+	if tr.Status != nil {
+		state.Observed = tr.Status.ObservedGeneration
+		if c := findVariantCondition(tr.Status.Conditions, "TargetResolved"); c != nil {
+			state.Resolved = c.Status
+		}
+	}
+	return state
+}
+
+// Editing an option title and reordering choices keeps the selected keys, the
+// Variant incarnation and generation fixed, and a Translation authored against
+// the Product's keyed title paths stays resolvable without being rewritten.
+func TestProductVariant_OptionTitleEditKeepsVariantAndTranslationKeys(t *testing.T) {
+	ns := getEnv("NAMESPACE", "gitstore-test")
+	ts := time.Now().UnixNano()
+	product := fmt.Sprintf("pv-tt-parent-%d", ts)
+	variant := fmt.Sprintf("pv-tt-%d", ts)
+	translation := fmt.Sprintf("pv-tt-de-%d", ts)
+
+	h := newPushHelper(t)
+	h.commitProduct(product+".md", equivProductWithTitles(product, ns, "Size", "small", "large"))
+	h.commitVariant(variant+".md", equivVariantManifest(variant, ns, product, "", [][2]string{{"size", "small"}}))
+	if out, err := h.push(); err != nil {
+		t.Fatalf("initial push failed:\n%s", out)
+	}
+	waitVariantCondition(t, ns, variant, "OptionsAccepted", "TRUE", 45*time.Second)
+
+	ht := newPushHelper(t)
+	ht.commitFile("translations", translation+".md", equivTranslationManifest(translation, ns, product), "add")
+	if out, err := ht.push(); err != nil {
+		t.Fatalf("translation push failed:\n%s", out)
+	}
+	waitTranslationResolved := func(label string) *equivTranslationState {
+		var last *equivTranslationState
+		deadline := time.Now().Add(45 * time.Second)
+		for time.Now().Before(deadline) {
+			if last = readEquivTranslation(t, ns, translation); last != nil && last.Resolved == "TRUE" && last.Observed == last.Generation {
+				return last
+			}
+			time.Sleep(time.Second)
+		}
+		t.Fatalf("%s: translation not resolved at its current generation: %+v", label, last)
+		return nil
+	}
+	translationBefore := waitTranslationResolved("before the title edit")
+	variantBefore := readEquivSummary(t, ns, variant)
+	if variantBefore == nil {
+		t.Fatal("variant not readable")
+	}
+
+	// Change the option title and reorder the choices: keys are unchanged.
+	h2 := newPushHelper(t)
+	h2.commitProduct(product+".md", equivProductWithTitles(product, ns, "Dimension", "large", "small"))
+	if out, err := h2.push(); err != nil {
+		t.Fatalf("title edit and reorder failed:\n%s", out)
+	}
+	time.Sleep(2 * time.Second)
+
+	waitVariantCondition(t, ns, variant, "OptionsAccepted", "TRUE", 45*time.Second)
+	variantAfter := readEquivSummary(t, ns, variant)
+	if variantAfter == nil || variantAfter.UID != variantBefore.UID || variantAfter.Generation != variantBefore.Generation ||
+		variantAfter.Selections != variantBefore.Selections {
+		t.Errorf("a parent title edit must not rewrite the variant: before=%+v after=%+v", variantBefore, variantAfter)
+	}
+	translationAfter := waitTranslationResolved("after the title edit")
+	if translationAfter.Generation != translationBefore.Generation || translationAfter.Patches != translationBefore.Patches {
+		t.Errorf("a parent title edit must not rewrite the Translation source: before=%+v after=%+v", translationBefore, translationAfter)
+	}
+}
