@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.0-alpha.14](https://github.com/gitstore-dev/GitStore/compare/v0.1.0-alpha.13...v0.1.0-alpha.14) (2026-12-04)
+
+
+### Bug Fixes
+
+* **api:** admit a Translation whose target is created in the same push ([#651](https://github.com/gitstore-dev/GitStore/issues/651)) ([9d77579](https://github.com/gitstore-dev/GitStore/commit/9d77579425d130d75eb3d3136e19ec412144ca2b))
+
+
+### Documentation
+
+* **adr:** tie the by-name existence disclosure to the [@authorize](https://github.com/authorize) migration ([#649](https://github.com/gitstore-dev/GitStore/issues/649)) ([2a8b6c1](https://github.com/gitstore-dev/GitStore/commit/2a8b6c11bdc8a0edc5d26499b04101dc8b20f54e))
+* **spec:** mark T104 retained-state recovery fixtures done ([#654](https://github.com/gitstore-dev/GitStore/issues/654)) ([404077b](https://github.com/gitstore-dev/GitStore/commit/404077b5983439eef6be6998a2d6d9bb9d615727))
+* **spec:** record 067 task status for T090, T095, T098, T104, T105 and T115 ([#653](https://github.com/gitstore-dev/GitStore/issues/653)) ([2680543](https://github.com/gitstore-dev/GitStore/commit/2680543c631dc5255180062de9a0047151ddca90))
+* **spec:** update Status for specs 067 and 071 ([#655](https://github.com/gitstore-dev/GitStore/issues/655)) ([4c3afd0](https://github.com/gitstore-dev/GitStore/commit/4c3afd07a8a389f2d56b0720fde7574d15840914))
+
 ## [0.1.0-alpha.13](https://github.com/gitstore-dev/GitStore/compare/v0.1.0-alpha.12...v0.1.0-alpha.13) (2026-12-04)
 
 
