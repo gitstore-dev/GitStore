@@ -6,7 +6,7 @@
 
 **Updated**: 2026-11-30
 
-**Status**: Draft
+**Status**: In progress (implemented and merged in #482; Q-067 production qualification and deployed recovery tasks open)
 
 **Input**: Complete ProductVariant lifecycle parity with Namespace, Repository, Product, and CategoryTaxonomy: Git push and Git-delegating GraphQL mutations, validation and admission, controller reconciliation, owner references, and finalizer-governed deletion. Include [#467](https://github.com/gitstore-dev/GitStore/issues/467), the optional-SKU slice of [#500](https://github.com/gitstore-dev/GitStore/issues/500), an explicit reusable state-machine contract, and the keyed inline-CHOICE structural slice of [#492](https://github.com/gitstore-dev/GitStore/issues/492) across Product, Variant and Translation contracts.
 
