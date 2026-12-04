@@ -582,8 +582,11 @@ func TestProductVariant_OptionTitleEditKeepsVariantAndTranslationKeys(t *testing
 	// that targets an existing Product is rejected as "validation service
 	// unavailable" (the datastore reports ErrProjectionNotReady). That is a
 	// property of the development backend, not of the behavior under test.
+	// The git client only reports "validation service unavailable"; the
+	// finer "target authorization facts unavailable" text stays in the
+	// git-service log, so the skip can only match the client wording.
 	if out, err := ht.push(); err != nil {
-		if strings.Contains(out, "target authorization facts unavailable") {
+		if strings.Contains(out, "validation service unavailable") {
 			t.Skipf("Translation target facts are unavailable on this datastore (memdb writes no target fences):\n%s", out)
 		}
 		t.Fatalf("translation push failed:\n%s", out)
