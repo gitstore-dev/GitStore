@@ -94,8 +94,9 @@ func TestProductVariantAuthorization_TwoNamespaceOwnerIsolation(t *testing.T) {
 		}
 	})
 
-	// Reads of an existing variant and of an absent one in the other user's
-	// namespace must be indistinguishable to the denied caller.
+	// A denied caller must not receive content, names or IDs. Whether a denied
+	// read is indistinguishable from an absent one is a known platform gap, see
+	// TestProductVariantAuthorization_KnownGapDeniedReadDisclosesExistence.
 	t.Run("denied_reads_hide_content", func(t *testing.T) {
 		query := `query($n: String!, $m: String!) {
 			productVariant(by: {namespacePath: {namespace: $n, name: $m}}) { id } }`
@@ -103,18 +104,6 @@ func TestProductVariantAuthorization_TwoNamespaceOwnerIsolation(t *testing.T) {
 		require.NotEmpty(t, existing.Errors)
 		assert.NotContains(t, namespaceContractErrors(existing.Errors), aliceVariant)
 		assert.NotContains(t, namespaceContractErrors(existing.Errors), aliceID)
-
-		// Known gap: the Admin field authorizer loads the variant before it
-		// authorizes, so a denied caller sees FORBIDDEN for an existing
-		// variant and NOT_FOUND for an absent one (middleware/security/graphql.go,
-		// authorizeAdditionalCatalogRead lookups). Record it without asserting
-		// the contract the production code does not meet.
-		missing := h.gqlWithToken(bobToken, query, map[string]any{"n": "alice", "m": uniqueName("auth-v-absent")})
-		require.NotEmpty(t, missing.Errors)
-		if variantAuthCode(existing) != variantAuthCode(missing) {
-			t.Logf("EXISTENCE DISCLOSURE (gap): denied read of existing variant = %s, absent = %s",
-				variantAuthCode(existing), variantAuthCode(missing))
-		}
 
 		list := h.gqlWithToken(bobToken, `query($n: String!) {
 			productVariants(namespace: $n, first: 10) { edges { cursor node { id } } } }`, map[string]any{"n": "alice"})
@@ -176,6 +165,17 @@ func TestProductVariantAuthorization_TwoNamespaceOwnerIsolation(t *testing.T) {
 	})
 }
 
+// TestProductVariantAuthorization_KnownGapDeniedReadDisclosesExistence records
+// a pre-existing platform behaviour that is not fixed here: the Admin field
+// authorizer (gitstore-api/internal/middleware/security/graphql.go, lines
+// 1312-1330) loads the resource before authorizing, so a denied by-name read of
+// an existing ProductVariant, Collection, Product or Namespace returns FORBIDDEN
+// while an absent one returns NOT_FOUND. Remove the skip once the authorizer
+// checks before it loads and assert that both codes are equal.
+func TestProductVariantAuthorization_KnownGapDeniedReadDisclosesExistence(t *testing.T) {
+	t.Skip("known gap: denied by-name read of an existing resource returns FORBIDDEN, an absent one NOT_FOUND (middleware/security/graphql.go:1312-1330)")
+}
+
 // TestProductVariantAuthorization_StorefrontBoundary verifies the checked-in
 // Storefront contract exposes no variant management surface or Admin IDs.
 func TestProductVariantAuthorization_StorefrontSchemaHasNoVariantSurface(t *testing.T) {
@@ -203,6 +203,10 @@ func TestProductVariantAuthorization_StorefrontEndpointRejectsAdminIDs(t *testin
 	assert.NotContains(t, string(absent.Data), id)
 	for _, field := range []string{"productVariant", "productVariants", "watchProductVariants"} {
 		response := gqlQueryWithURL(t, base, "", `{ `+field+` { id } }`, nil)
+		require.NotEmpty(t, response.Errors, field)
+		// The query must fail GraphQL validation because the field is unknown,
+		// not for an unrelated reason.
+		assert.Contains(t, namespaceContractErrors(response.Errors), "Cannot query field", field)
 		assert.NotContains(t, string(response.Data), `"id"`, field)
 	}
 }
