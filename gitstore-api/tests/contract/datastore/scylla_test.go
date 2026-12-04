@@ -90,10 +90,14 @@ func provisionKeyspace(addr, keyspace string) {
 			`AND durable_writes = true`,
 		keyspace,
 	)
-	if err := session.Query(stmt).Exec(); err != nil {
+	// DDL can queue behind the previous package's DROP KEYSPACE on the shared node, so the 5 s
+	// session default is too short here; the scylla package's helper uses the same 30 s budget.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := session.Query(stmt).WithContext(ctx).SetRequestTimeout(30 * time.Second).Exec(); err != nil {
 		panic("provisionKeyspace: create keyspace: " + err.Error())
 	}
-	if err := session.AwaitSchemaAgreement(context.Background()); err != nil {
+	if err := session.AwaitSchemaAgreement(ctx); err != nil {
 		panic("provisionKeyspace: await schema agreement: " + err.Error())
 	}
 }

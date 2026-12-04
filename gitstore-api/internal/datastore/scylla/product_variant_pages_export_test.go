@@ -19,7 +19,3 @@ func VariantDiscoveryBucketForTest(scope datastore.ProductVariantCursorScope, ui
 func ReadProductVariantMetadataPageForTest(ctx context.Context, store datastore.Datastore, scope datastore.ProductVariantCursorScope, page datastore.PageParams) (*datastore.ProductVariantMetadataPage, error) {
 	return store.(*scyllaDatastore).readProductVariantMetadataPage(ctx, scope, page)
 }
-
-func ReadProductVariantSourcePageForTest(ctx context.Context, store datastore.Datastore, scope datastore.ProductVariantCursorScope, page datastore.PageParams) (*datastore.ProductVariantPage, error) {
-	return store.(*scyllaDatastore).readProductVariantSourcePage(ctx, scope, page)
-}

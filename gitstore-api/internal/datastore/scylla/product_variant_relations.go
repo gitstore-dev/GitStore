@@ -324,52 +324,6 @@ func (s *scyllaDatastore) readProductVariantRelationParentImage(ctx context.Cont
 	return parent, nil
 }
 
-// Read-only preparation is not acquisition or publication authorization.
-func (s *scyllaDatastore) prepareProductVariantSourceAttachment(ctx context.Context, candidate *datastore.ProductVariant, expectedVersion, fence string) (*datastore.ProductVariant, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if candidate == nil || expectedVersion == "" || fence == "" ||
-		len(expectedVersion) > datastore.MaxProductVariantIntentBytes || len(fence) > datastore.MaxProductVariantIntentBytes {
-		return nil, datastore.ErrInvalidArgument
-	}
-	identity := datastore.ProductVariantIdentity{Namespace: candidate.Namespace, Name: candidate.Name, UID: candidate.UID}
-	current, err := s.readProductVariantSourceForIdentity(ctx, identity)
-	if err != nil {
-		return nil, err
-	}
-	if err := datastore.CheckProductVariantMutation(current, identity, expectedVersion, fence); err != nil {
-		return nil, err
-	}
-	mutation, err := datastore.DecodeProductVariantMutationIntent(current.MutationIntent)
-	if err != nil {
-		return nil, err
-	}
-	if mutation.Kind != datastore.ProductVariantMutationAttach {
-		return nil, datastore.ErrProjectionNotReady
-	}
-	key := datastore.ProductVariantRelationKey{NamespaceUID: current.TranslationTargetSource.NamespaceUID, ProductUID: mutation.ParentUID}
-	head, _, err := s.readProductVariantRelationHead(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	relation, err := datastore.DecodeProductVariantRelationIntent(head, key, mutation.ParentEpoch, mutation.OperationID)
-	if err != nil {
-		return nil, err
-	}
-	if relation.VariantWriteFence == "" {
-		return nil, datastore.ErrProjectionNotReady
-	}
-	if err := datastore.BindProductVariantRelation(head, key, mutation.ParentEpoch, mutation.OperationID, current); err != nil {
-		return nil, err
-	}
-	parent, err := s.readProductVariantRelationParent(ctx, current.Namespace, current.ProductRefName, key, relation.ParentResourceVersion, false)
-	if err != nil {
-		return nil, err
-	}
-	return datastore.PrepareProductVariantAttachment(current, candidate, parent, expectedVersion, fence)
-}
-
 func (s *scyllaDatastore) bindProductVariantRelationSource(ctx context.Context, key datastore.ProductVariantRelationKey, epoch uint64, operationID string) error {
 	head, _, err := s.readProductVariantRelationHead(ctx, key)
 	if err != nil {
@@ -960,14 +914,6 @@ func (s *scyllaDatastore) compareProductVariantRelationHead(ctx context.Context,
 		values = append(values, row.Epoch, row.Phase, row.BlockingCount, row.OperationID, row.Intent,
 			row.ResourceVersion, row.CoverageEpoch, row.CoveragePhase, row.PendingBucket)
 	}
-	admission := s.checkProductVariantRetainedRecoveryAdmission
-	if isProductVariantParentMutationPhase(next.Phase) &&
-		(previous == nil || !isProductVariantParentMutationPhase(previous.Phase)) {
-		admission = s.checkProductVariantRetainedWriteAdmission
-	}
-	if err := admission(ctx); err != nil {
-		return err
-	}
 	applied, err := s.session.Session.Query(statement, values...).WithContext(ctx).
 		Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
 	if err != nil {
@@ -987,28 +933,6 @@ func (s *scyllaDatastore) compareProductVariantRelationHead(ctx context.Context,
 		return nil
 	}
 	return datastore.ErrConflict
-}
-
-func (s *scyllaDatastore) readPendingProductVariantRelationShard(ctx context.Context, shard int, after *datastore.ProductVariantRelationKey, limit int) ([]*datastore.ProductVariantRelationHead, *datastore.ProductVariantRelationKey, error) {
-	rows, err := s.readPendingProductVariantRelationDiscovery(ctx, shard, after, limit)
-	if err != nil {
-		return nil, nil, err
-	}
-	output := make([]*datastore.ProductVariantRelationHead, 0, min(len(rows), limit))
-	for _, row := range rows {
-		head, err := s.readPendingProductVariantRelationCandidate(ctx, row)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(output) < limit {
-			output = append(output, head)
-		}
-	}
-	if len(rows) > limit {
-		key := output[len(output)-1].Key
-		return output, &key, nil
-	}
-	return output, nil, nil
 }
 
 type productVariantPendingRelationDiscovery struct {

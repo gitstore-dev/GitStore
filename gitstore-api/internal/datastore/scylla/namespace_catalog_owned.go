@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -426,9 +425,6 @@ func (s *scyllaDatastore) FreezeProductVariantNamespaceMutation(ctx context.Cont
 			return nil, datastore.ErrProjectionNotReady
 		}
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return nil, err
-	}
 	applied, err := s.session.Query("UPDATE "+namespaceCatalogFencesTable+
 		" SET owner_operation=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil).
 		WithContext(ctx).Idempotent(false).RetryPolicy(&gocql.SimpleRetryPolicy{}).
@@ -487,9 +483,6 @@ func (s *scyllaDatastore) FreezeProductVariantNamespaceSourceClock(ctx context.C
 	if _, err := s.readProductVariantNamespacePreparationSource(ctx, operation); err != nil {
 		return nil, err
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return nil, err
-	}
 	clock, err := s.readTranslationTargetMutationClock(ctx, operation.Source.Identity.Namespace)
 	if err != nil {
 		return nil, err
@@ -503,9 +496,6 @@ func (s *scyllaDatastore) FreezeProductVariantNamespaceSourceClock(ctx context.C
 	}
 	after, err := encodeNamespaceCatalogOwner(next)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 		return nil, err
 	}
 	applied, err := s.session.Query("UPDATE "+namespaceCatalogFencesTable+
@@ -592,9 +582,6 @@ func (s *scyllaDatastore) FreezeProductVariantNamespaceTarget(ctx context.Contex
 	next.TargetPermission = &datastore.ProductVariantTranslationTargetPermission{Target: target, Before: captured, RevocationToken: uuid.NewString()}
 	after, err := encodeNamespaceCatalogOwner(next)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 		return nil, err
 	}
 	applied, err := s.session.Query("UPDATE "+namespaceCatalogFencesTable+
@@ -818,9 +805,6 @@ func (s *scyllaDatastore) FreezeProductVariantNamespaceTargetWrite(ctx context.C
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return nil, err
-	}
 	applied, err := s.session.Query("UPDATE "+namespaceCatalogFencesTable+
 		" SET owner_operation=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil).
 		WithContext(ctx).Idempotent(false).RetryPolicy(&gocql.SimpleRetryPolicy{}).
@@ -968,9 +952,6 @@ func (s *scyllaDatastore) prepareProductVariantNamespaceTarget(ctx context.Conte
 			return nil, datastore.ErrConflict
 		}
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return nil, err
-	}
 	prepared, err := s.prepareTranslationTargetPendingToken(ctx, next, expected, false)
 	if err != nil {
 		return nil, err
@@ -988,9 +969,6 @@ func (s *scyllaDatastore) prepareProductVariantNamespaceTarget(ctx context.Conte
 			return nil, err
 		}
 		if err := s.mutations.injector.Inject("reserve-target-head", failureBefore); err != nil {
-			return nil, err
-		}
-		if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 			return nil, err
 		}
 		var applied bool
@@ -1193,9 +1171,6 @@ func (s *scyllaDatastore) completeProductVariantNamespaceCommittedTarget(ctx con
 		if err := s.mutations.injector.Inject("publish-owned-status-target", failureBefore); err != nil {
 			return err
 		}
-		if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-			return err
-		}
 		var applied bool
 		if alreadyPublished {
 			applied, err = s.translationIndexCAS(ctx,
@@ -1291,9 +1266,6 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceTarget(ctx context.Context
 			return err
 		}
 		if err := s.mutations.injector.Inject("publish-target-abort", failureBefore); err != nil {
-			return err
-		}
-		if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 			return err
 		}
 		applied, err := s.translationIndexCAS(ctx,
@@ -1403,9 +1375,6 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceTargetPending(ctx context.
 			if err := s.mutations.injector.Inject("close-owned-target-pending", failureBefore); err != nil {
 				return err
 			}
-			if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-				return err
-			}
 			applied, err := s.translationIndexCAS(ctx,
 				"INSERT INTO translation_target_write_intents_by_id (id,record,closed) VALUES (?,?,true) IF NOT EXISTS", id, string(encoded))
 			if err != nil || applied {
@@ -1427,9 +1396,6 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceTargetPending(ctx context.
 			return nil
 		}
 		if err := s.mutations.injector.Inject("close-owned-target-pending", failureBefore); err != nil {
-			return err
-		}
-		if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 			return err
 		}
 		applied, err := s.translationIndexCAS(ctx,
@@ -1477,18 +1443,12 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceTargetDiscovery(ctx contex
 		Kind: datastore.TranslationTargetPendingIndex, NamespaceUID: future.Target.NamespaceUID, Shard: shard,
 	}
 	entry := translationTargetMaintenanceEntry(future.Intent.ID, future.Intent.ID)
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return err
-	}
 	placement, err := s.ReserveTranslationIndex(ctx, index, entry, future.Intent.ID,
 		int64(len(raw))+datastore.TranslationIndexPayloadBytes(index, entry))
 	if err != nil {
 		return err
 	}
 	if err := s.mutations.injector.Inject("retire-owned-target-discovery", failureBefore); err != nil {
-		return err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 		return err
 	}
 	return s.RemoveTranslationIndex(ctx, placement)
@@ -1514,9 +1474,6 @@ func (s *scyllaDatastore) prepareProductVariantNamespaceSourceClock(ctx context.
 	if operation.SourceClockPermission == nil || operation.MutationPermission == nil {
 		return nil, datastore.ErrInvalidArgument
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return nil, err
-	}
 	var row *productVariantSourceRow
 	if operation.Kind == datastore.ProductVariantMutationCreate {
 		if err := s.validateProductVariantNamespaceInitialGrant(ctx, operation); err != nil {
@@ -1540,9 +1497,6 @@ func (s *scyllaDatastore) prepareProductVariantNamespaceSourceClock(ctx context.
 	permission, epoch := *operation.SourceClockPermission, operation.ReservationWriteFence
 	return func() error {
 		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 			return err
 		}
 		applied, err := s.translationIndexCAS(ctx,
@@ -1579,91 +1533,6 @@ func (s *scyllaDatastore) validateProductVariantNamespaceInitialGrant(ctx contex
 	}
 	_, err = s.readProductVariantNamespacePreparationSource(ctx, operation)
 	return err
-}
-
-func (s *scyllaDatastore) prepareProductVariantNamespaceInitialSource(ctx context.Context, operation datastore.ProductVariantNamespaceOperation, candidate *datastore.ProductVariant) (func() (bool, error), error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if candidate == nil {
-		return nil, datastore.ErrInvalidArgument
-	}
-	if err := s.validateProductVariantNamespaceInitialGrant(ctx, operation); err != nil {
-		return nil, err
-	}
-	identity := datastore.ProductVariantIdentity{Namespace: candidate.Namespace, Name: candidate.Name, UID: candidate.UID}
-	target := operation.TargetWritePermission
-	if identity != operation.Source.Identity || !scyllaTimestampEqual(candidate.CreationTimestamp, operation.Source.CreationTimestamp) ||
-		candidate.TranslationTargetSource.NamespaceUID != operation.Source.NamespaceUID ||
-		candidate.TranslationTargetSource.WriteToken != target.Token ||
-		candidate.TranslationTargetSource.ContentDigest != target.Intent.SourceDigest {
-		return nil, datastore.ErrConflict
-	}
-	digest, err := datastore.ProductVariantMutationDigest(candidate)
-	if err != nil || digest != operation.MutationPermission.CandidateDigest {
-		return nil, datastore.ErrConflict
-	}
-	contentDigest, err := translation.TargetContentDigestStringSpec(ctx, candidate.APIVersion, candidate.Kind, string(candidate.Spec), candidate.Body)
-	if err != nil {
-		return nil, err
-	}
-	if contentDigest != target.Intent.SourceDigest {
-		return nil, datastore.ErrConflict
-	}
-	repositoryID := candidate.RepositoryID
-	qualifyDomain := func() error {
-		_, err := s.readProductVariantParentReadDomain(ctx, identity.Namespace, operation.Source.NamespaceUID, repositoryID, false)
-		return err
-	}
-	if err := qualifyDomain(); err != nil {
-		return nil, err
-	}
-	frame, err := s.prepareProductVariantInitialSource(ctx, candidate, productVariantClaimOwner{
-		VariantUID: identity.UID, CreationTimestamp: operation.Source.CreationTimestamp,
-		OperationID: operation.OperationID, WriteFence: operation.ReservationWriteFence,
-	})
-	if err != nil {
-		return nil, err
-	}
-	frame.Row.Labels = maps.Clone(frame.Row.Labels)
-	frame.Row.Annotations = maps.Clone(frame.Row.Annotations)
-	frame.Row.Finalizers = slices.Clone(frame.Row.Finalizers)
-	owner, err := encodeProductVariantNamespaceSourceClock(operation, nil)
-	if err != nil {
-		return nil, err
-	}
-	clock, err := s.loadTranslationTargetMutationClock(ctx, identity.Namespace, false)
-	if err != nil {
-		return nil, err
-	}
-	if clock.Epoch != operation.ReservationWriteFence || clock.Owner != owner ||
-		clock.CoverageEpoch != operation.SourceClockPermission.CoverageEpoch {
-		return nil, datastore.ErrConflict
-	}
-	actual, err := s.GetTranslationTargetFence(ctx, target.Target)
-	if err != nil {
-		return nil, err
-	}
-	if !reflect.DeepEqual(actual, target) {
-		return nil, datastore.ErrConflict
-	}
-	record, closed, err := s.readTranslationTargetPendingRecord(ctx, target.Intent.ID, true)
-	if err != nil {
-		return nil, err
-	}
-	expected := ""
-	if operation.TargetPermission.Before != nil {
-		expected = operation.TargetPermission.Before.Token
-	}
-	if closed || record.Expected != expected || !reflect.DeepEqual(&record.Fence, target) {
-		return nil, datastore.ErrConflict
-	}
-	return func() (bool, error) {
-		if err := qualifyDomain(); err != nil {
-			return false, err
-		}
-		return s.compareProductVariantInitialSource(ctx, frame)
-	}, nil
 }
 
 func (s *scyllaDatastore) readProductVariantNamespaceInitialCommittedSource(ctx context.Context, operation datastore.ProductVariantNamespaceOperation) (*productVariantSourceRow, *datastore.ProductVariant, error) {
@@ -1795,9 +1664,6 @@ func (s *scyllaDatastore) publishProductVariantNamespaceInitialUID(ctx context.C
 		return err
 	}
 	if err := s.mutations.injector.Inject("publish-owned-variant-initial-uid", failureBefore); err != nil {
-		return err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 		return err
 	}
 	if err := s.prepareTranslationTargetRetirement(ctx, "ProductVariant", source.Namespace, source.CreationTimestamp, source.UID); err != nil {
@@ -2342,7 +2208,7 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceSourceClock(ctx context.Co
 		return err
 	}
 	permission := *operation.SourceClockPermission
-	current, err := s.loadTranslationTargetMutationClockWithAdmission(ctx, permission.Namespace, true, s.checkProductVariantRetainedRecoveryAdmission)
+	current, err := s.loadTranslationTargetMutationClockWithAdmission(ctx, permission.Namespace, true, nil)
 	if err != nil {
 		return err
 	}
@@ -2361,9 +2227,6 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceSourceClock(ctx context.Co
 			return err
 		}
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return err
-	}
 	applied, err := s.translationIndexCAS(ctx,
 		"UPDATE "+translationTargetMutationClockTable+" SET translation_epoch=?,translation_owner='',translation_coverage_epoch=? WHERE namespace=? IF translation_epoch=? AND translation_owner=? AND translation_coverage_epoch=?",
 		permission.RevocationEpoch, permission.RevocationEpoch, permission.Namespace, current.Epoch, owner, permission.CoverageEpoch)
@@ -2373,7 +2236,7 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceSourceClock(ctx context.Co
 	if err != nil || applied {
 		return err
 	}
-	current, err = s.loadTranslationTargetMutationClockWithAdmission(ctx, permission.Namespace, true, s.checkProductVariantRetainedRecoveryAdmission)
+	current, err = s.loadTranslationTargetMutationClockWithAdmission(ctx, permission.Namespace, true, nil)
 	if err != nil {
 		return err
 	}
@@ -2454,9 +2317,6 @@ func (s *scyllaDatastore) ReserveProductVariantNamespaceOperation(ctx context.Co
 	}
 	fence, err := s.readNamespaceCatalogFence(ctx, namespaceUID)
 	if errors.Is(err, gocql.ErrNotFound) {
-		if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-			return nil, err
-		}
 		fence, err = s.loadNamespaceCatalogFence(ctx, namespaceUID)
 	}
 	if err != nil {
@@ -2542,9 +2402,6 @@ func (s *scyllaDatastore) ReserveProductVariantNamespaceOperation(ctx context.Co
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkProductVariantRetainedWriteAdmission(ctx); err != nil {
-		return nil, err
-	}
 	applied, err := s.session.Query("UPDATE "+namespaceCatalogFencesTable+
 		" SET epoch=?,pending=?,owner_operation=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil).
 		WithContext(ctx).Idempotent(false).RetryPolicy(&gocql.SimpleRetryPolicy{}).
@@ -2604,9 +2461,6 @@ func (s *scyllaDatastore) AdvanceProductVariantNamespaceOperation(ctx context.Co
 		return nil, err
 	}
 	defer release()
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return nil, err
-	}
 	applied, err := s.session.Query("UPDATE "+namespaceCatalogFencesTable+
 		" SET owner_operation=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil).
 		WithContext(ctx).Idempotent(false).RetryPolicy(&gocql.SimpleRetryPolicy{}).
@@ -2703,9 +2557,6 @@ func (s *scyllaDatastore) RecoverProductVariantNamespaceOperation(ctx context.Co
 		next.Phase = datastore.ProductVariantNamespaceRecovering
 		raw, err := encodeNamespaceCatalogOwner(next)
 		if err != nil {
-			return err
-		}
-		if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 			return err
 		}
 		applied, err := s.session.Query("UPDATE "+namespaceCatalogFencesTable+
@@ -3117,9 +2968,6 @@ func (s *scyllaDatastore) writeProductVariantNamespaceRepositoryMembership(ctx c
 			values = append(values, source.Namespace, source.Name, source.CreationTimestamp)
 		}
 		args = append(args, values...)
-		if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-			return err
-		}
 		applied, err := s.translationIndexCAS(ctx, "BEGIN BATCH "+marker+"; "+statement+"; APPLY BATCH", args...)
 		if err != nil {
 			return err
@@ -3428,9 +3276,6 @@ func (s *scyllaDatastore) saveProductVariantNamespaceOwnerProgress(ctx context.C
 	if err := s.mutations.injector.Inject(step, failureBefore); err != nil {
 		return err
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return err
-	}
 	applied, err := s.session.Query("UPDATE "+namespaceCatalogFencesTable+
 		" SET owner_operation=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil).
 		WithContext(ctx).Idempotent(false).RetryPolicy(&gocql.SimpleRetryPolicy{}).
@@ -3692,9 +3537,6 @@ func (s *scyllaDatastore) closeProductVariantNamespaceOperation(ctx context.Cont
 	closed.Phase = datastore.ProductVariantNamespaceClosed
 	closedRaw, err := encodeNamespaceCatalogOwner(closed)
 	if err != nil {
-		return err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 		return err
 	}
 	applied, err := s.session.Query("UPDATE "+namespaceCatalogFencesTable+

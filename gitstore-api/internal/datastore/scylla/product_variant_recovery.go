@@ -277,10 +277,7 @@ func (s *scyllaDatastore) recoverProductVariantProjectionMaintenanceTurn(ctx con
 		}
 		age := time.Since(current.CheckedAt)
 		if current.Phase == "VERIFYING" && age >= 0 && age < time.Minute {
-			retained, cancel := context.WithTimeout(ctx, time.Second)
-			retainedErr := s.recoverProductVariantRetainedMaintenanceTurn(retained)
-			cancel()
-			return errors.Join(retainedErr, s.recoverProductVariantProjectionForwardTurn(ctx, current),
+			return errors.Join(s.recoverProductVariantProjectionForwardTurn(ctx, current),
 				s.recoverProductVariantProjectionReverseTurn(ctx, current),
 				s.recoverProductVariantClaimProjectionTurn(ctx, current))
 		}

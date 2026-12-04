@@ -14,38 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestProductVariantNativePagePreflightWithoutStorage(t *testing.T) {
-	store := &scyllaDatastore{}
-	valid := datastore.ProductVariantCursorScope{Namespace: "shop", NamespaceUID: uuid.NewString(), Kind: "metadata"}
-	for _, invalid := range []string{"namespace", "incarnation", "kind", "parent", "cursor", "direction"} {
-		t.Run(invalid, func(t *testing.T) {
-			scope, params := valid, datastore.PageParams{First: 1}
-			switch invalid {
-			case "namespace":
-				scope.Namespace = ""
-			case "incarnation":
-				scope.NamespaceUID = uuid.Nil.String()
-			case "kind":
-				scope.Kind = "unsupported"
-			case "parent":
-				scope.Parent = "unexpected"
-			case "cursor":
-				params.After = datastore.EncodeProductVariantCursor(scope, datastore.PageCursor{ID: uuid.NewString()})
-			case "direction":
-				params.Last = 1
-			}
-			_, err := store.readProductVariantMetadataPage(t.Context(), scope, params)
-			require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-		})
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err := store.readProductVariantMetadataPage(ctx, valid, datastore.PageParams{First: 1})
-	require.ErrorIs(t, err, context.Canceled)
-	_, err = store.readProductVariantSourcePage(ctx, valid, datastore.PageParams{First: 1})
-	require.ErrorIs(t, err, context.Canceled)
-}
-
 func syntheticVariantPageFetch(count int, calls *int) func(int, *datastore.PageCursor, bool) (*datastore.ProductVariantMetadata, error) {
 	return func(shard int, position *datastore.PageCursor, backward bool) (*datastore.ProductVariantMetadata, error) {
 		*calls++

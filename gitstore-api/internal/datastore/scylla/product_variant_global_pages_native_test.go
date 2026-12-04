@@ -55,44 +55,6 @@ func nativeGlobalVariantPageFixture(t *testing.T) (datastore.Datastore, []string
 	return store, expected, rows
 }
 
-func TestProductVariantNativeGlobalPagesResumeAcrossNamespaces(t *testing.T) {
-	store, expected, _ := nativeGlobalVariantPageFixture(t)
-	scope := datastore.ProductVariantCursorScope{Kind: "metadata"}
-	var found []string
-	after := ""
-	for {
-		page, err := scylla.ReadProductVariantMetadataPageForTest(t.Context(), store, scope, datastore.PageParams{First: 5, After: after})
-		require.NoError(t, err)
-		for _, item := range page.Items {
-			found = append(found, item.UID)
-			require.NotEmpty(t, item.Namespace)
-		}
-		if !page.HasNext {
-			break
-		}
-		after = page.NextCursor
-	}
-	require.Equal(t, expected, found)
-	sources, err := scylla.ReadProductVariantSourcePageForTest(t.Context(), store, scope, datastore.PageParams{First: 5})
-	require.NoError(t, err)
-	require.Len(t, sources.Items, 5)
-	for index, item := range sources.Items {
-		require.Equal(t, expected[index], item.UID)
-		require.Equal(t, "body", item.Body)
-	}
-	second, err := scylla.ReadProductVariantMetadataPageForTest(t.Context(), store, scope, datastore.PageParams{First: 5, After: sources.NextCursor})
-	require.NoError(t, err)
-	back, err := scylla.ReadProductVariantMetadataPageForTest(t.Context(), store, scope, datastore.PageParams{Last: 5, Before: second.PreviousCursor})
-	require.NoError(t, err)
-	require.Len(t, back.Items, 5)
-	for index, item := range back.Items {
-		require.Equal(t, expected[index], item.UID)
-	}
-	changed := datastore.ProductVariantCursorScope{Namespace: sources.Items[0].Namespace, NamespaceUID: sources.Items[0].TranslationTargetSource.NamespaceUID, Kind: "metadata"}
-	_, err = scylla.ReadProductVariantMetadataPageForTest(t.Context(), store, changed, datastore.PageParams{First: 5, After: sources.NextCursor})
-	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-}
-
 func TestProductVariantNativeGlobalPagesRejectNamespaceDrift(t *testing.T) {
 	for _, state := range []string{"missing namespace", "replacement namespace", "uncommitted namespace", "wrong namespace name"} {
 		t.Run(state, func(t *testing.T) {
