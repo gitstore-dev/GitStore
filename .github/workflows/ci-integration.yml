@@ -82,6 +82,12 @@ jobs:
         go-version: '1.27.2'
         cache-dependency-path: tests/integration/go.sum
 
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v4
+
+    - name: Expose GitHub Actions cache credentials to Buildx
+      uses: crazy-max/ghaction-github-runtime@v4
+
     - name: Set up Docker Compose
       uses: docker/setup-compose-action@v2
 
@@ -169,6 +175,12 @@ jobs:
         with:
           go-version: '1.27.2'
           cache-dependency-path: tests/integration/go.sum
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Expose GitHub Actions cache credentials to Buildx
+        uses: crazy-max/ghaction-github-runtime@v4
 
       - name: Set up Docker Compose
         uses: docker/setup-compose-action@v2

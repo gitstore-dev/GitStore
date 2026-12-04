@@ -25,3 +25,7 @@
 - Shared Go modules run sequentially in one cached job, retaining each module's
   pinned toolchain and `GOWORK=off`. Optional Rust coverage runs on main pushes;
   formatting, Clippy, builds, tests and security scans retain their event coverage.
+- The integration jobs build the compose images through Buildx with a GitHub
+  Actions layer cache (`cache_from`/`cache_to` in `compose.ci.yml`, scopes
+  `ci-*`, `ignore-error=true` so a cache outage never fails the job). Keep the
+  scopes separate from the CD image scopes.
