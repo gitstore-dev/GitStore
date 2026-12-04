@@ -4,5 +4,3 @@
 //go:build scylla
 
 package scylla_test
-
-import ()
