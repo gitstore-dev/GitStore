@@ -1,9 +1,26 @@
 services:
   git-service:
+    build:
+      cache_from:
+        - type=gha,scope=ci-git-service
+      cache_to:
+        - type=gha,scope=ci-git-service,mode=max,ignore-error=true
     environment:
       GITSTORE_GRPC_AUTH__HMAC_SECRET: ${GITSTORE_GRPC_AUTH__HMAC_SECRET:?CI gRPC HMAC secret is required}
 
   api:
+    build:
+      cache_from:
+        - type=gha,scope=ci-api
+      cache_to:
+        - type=gha,scope=ci-api,mode=max,ignore-error=true
     environment:
       GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET: ${GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET:?CI JWT secret is required}
       GITSTORE_GRPC_AUTH__HMAC_SECRET: ${GITSTORE_GRPC_AUTH__HMAC_SECRET:?CI gRPC HMAC secret is required}
+
+  controller-manager:
+    build:
+      cache_from:
+        - type=gha,scope=ci-controller-manager
+      cache_to:
+        - type=gha,scope=ci-controller-manager,mode=max,ignore-error=true
