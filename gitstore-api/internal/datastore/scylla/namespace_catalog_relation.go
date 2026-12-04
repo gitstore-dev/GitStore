@@ -594,8 +594,7 @@ func (s *scyllaDatastore) writeProductVariantNamespaceDependent(ctx context.Cont
 			VALUES (?,?,?,?,?,?,?,?)`
 		values = append(values, source.Name, source.ResourceVersion)
 	}
-	return s.writeFencedSourceProjectionWithAdmission(ctx, key, strconv.FormatInt(epoch, 10), retired, statement, values,
-		s.checkProductVariantRetainedRecoveryAdmission)
+	return s.writeFencedSourceProjectionWithAdmission(ctx, key, strconv.FormatInt(epoch, 10), retired, statement, values, nil)
 }
 
 func (s *scyllaDatastore) verifyProductVariantNamespaceDependent(ctx context.Context, epoch int64, source *datastore.ProductVariant, reference catalog.OwnerReference, retired bool) error {

@@ -186,19 +186,8 @@ func productVariantClaimBucket(uid uuid.UUID) string {
 	return fmt.Sprintf("pv-claim-v1/%02d", crc32.ChecksumIEEE(uid[:])%64)
 }
 
-func (s *scyllaDatastore) reserveProductVariantClaim(ctx context.Context, namespaceUID, value string, sku bool, owner productVariantClaimOwner) error {
-	if owner.Owned {
-		return datastore.ErrInvalidArgument
-	}
-	return s.reserveProductVariantClaimSlot(ctx, namespaceUID, value, sku, owner)
-}
-
-func (s *scyllaDatastore) reserveProductVariantClaimSlot(ctx context.Context, namespaceUID, value string, sku bool, owner productVariantClaimOwner) error {
-	return s.reserveProductVariantClaimSlotWithAdmission(ctx, namespaceUID, value, sku, owner, s.checkProductVariantRetainedRecoveryAdmission)
-}
-
-func (s *scyllaDatastore) reserveProductVariantClaimSlotWithAdmission(ctx context.Context, namespaceUID, value string, sku bool,
-	owner productVariantClaimOwner, admit func(context.Context) error) error {
+func (s *scyllaDatastore) reserveProductVariantClaimSlot(ctx context.Context, namespaceUID, value string, sku bool,
+	owner productVariantClaimOwner) error {
 	ctx, release, err := s.beginProductVariantClaim(ctx)
 	if err != nil {
 		return err
@@ -237,9 +226,6 @@ func (s *scyllaDatastore) reserveProductVariantClaimSlotWithAdmission(ctx contex
 	created := owner.CreationTimestamp.UTC().Truncate(time.Millisecond)
 	bucket := productVariantClaimBucket(uid)
 	statement := fmt.Sprintf("INSERT INTO %s (namespace,%s,uid,creation_timestamp,operation_id,write_fence,claim_bucket) VALUES (?,?,?,?,?,?,?) IF NOT EXISTS", table, column)
-	if err := admit(ctx); err != nil {
-		return err
-	}
 	applied, err := s.session.Session.Query(statement, scope, value, gocql.UUID(uid), created, storedOperation, owner.WriteFence, bucket).
 		WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
 	if err != nil {
@@ -307,9 +293,6 @@ func (s *scyllaDatastore) markProductVariantClaimOwned(ctx context.Context, scop
 		table, column = "product_variant_skus_by_key", "sku"
 	}
 	if err := s.mutations.injector.Inject("own-variant-claim", failureBefore); err != nil {
-		return err
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
 		return err
 	}
 	applied, err := s.session.Session.Query(fmt.Sprintf(`UPDATE %s SET operation_id=? WHERE namespace=? AND %s=?
@@ -426,9 +409,6 @@ func (s *scyllaDatastore) CloseProductVariantUnstartedSKUClaim(ctx context.Conte
 	defer cancel()
 	// Retain a positive row, not a DELETE tombstone: an old IF NOT EXISTS
 	// grant must keep losing after recovery and subsequent release attempts.
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return false, err
-	}
 	applied, err := s.session.Session.Query(`INSERT INTO product_variant_skus_by_key
 		(namespace,sku,uid,creation_timestamp,operation_id,write_fence,claim_bucket)
 		VALUES (?,?,?,?,?,?,?) IF NOT EXISTS`,
@@ -669,9 +649,6 @@ func (s *scyllaDatastore) replaceProductVariantRetainedSKUClaim(ctx context.Cont
 	}
 	bucket := productVariantClaimBucket(uuid.MustParse(permission.VariantUID))
 	beforeBucket := productVariantClaimBucket(uuid.MustParse(before.VariantUID))
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return err
-	}
 	applied, err := s.session.Session.Query(`UPDATE product_variant_skus_by_key
 		SET uid=?,creation_timestamp=?,operation_id=?,write_fence=?,claim_bucket=? WHERE namespace=? AND sku=?
 		IF uid=? AND creation_timestamp=? AND operation_id=? AND write_fence=? AND claim_bucket=?`,
@@ -1131,9 +1108,6 @@ func (s *scyllaDatastore) closeProductVariantLiveClaim(ctx context.Context, scop
 	if current.Owned {
 		storedOperation = productVariantOwnedClaimPrefix + current.OperationID
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return false, err
-	}
 	applied, err := s.session.Session.Query(fmt.Sprintf(`UPDATE %s SET operation_id=? WHERE namespace=? AND %s=?
 		IF uid=? AND creation_timestamp=? AND operation_id=? AND write_fence=? AND claim_bucket=?`, table, column),
 		productVariantClosedClaimPrefix+current.OperationID, scope, value, mustParseUUID(current.VariantUID),
@@ -1438,9 +1412,6 @@ func (s *scyllaDatastore) compareProductVariantClaimRelease(ctx context.Context,
 	table, column := "product_variant_names_by_key", "name"
 	if sku {
 		table, column = "product_variant_skus_by_key", "sku"
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return false, err
 	}
 	applied, err := s.session.Session.Query(fmt.Sprintf(`DELETE FROM %s WHERE namespace=? AND %s=?
 		IF uid=? AND creation_timestamp=? AND operation_id=? AND write_fence=?`, table, column),

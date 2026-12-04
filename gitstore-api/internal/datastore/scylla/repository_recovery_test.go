@@ -114,54 +114,6 @@ func SyncRepositoryNamespaceProjectionForTest(ctx context.Context, store datasto
 	return store.(*scyllaDatastore).syncRepositoryNamespaceProjection(ctx, existing, repository)
 }
 
-func TestNamespaceRepositoryReservationHandlesProvedCreationRefusal(t *testing.T) {
-	refusal := &repositoryCreateAdmissionRefusal{cause: datastore.ErrRepairRequired}
-	for _, uncertain := range []bool{false, true} {
-		t.Run(map[bool]string{false: "proved refusal", true: "failed compensation"}[uncertain], func(t *testing.T) {
-			var operationErr error = refusal
-			if uncertain {
-				operationErr = datastore.NewRepairRequiredError(
-					datastore.MutationStep{Operation: "create_repository", Action: "release_path"},
-					refusal, errors.New("path release failed"))
-			}
-			released := false
-			err := executeNamespaceRepositoryReservation(t.Context(),
-				func() error { return nil },
-				func(context.Context) error { released = true; return nil },
-				func() error { return operationErr },
-				datastore.MutationStep{Operation: "create_repository"},
-				"repository was created")
-			require.ErrorIs(t, err, datastore.ErrRepairRequired)
-			require.Equal(t, !uncertain, released, "nested refusal cannot authorize release after failed compensation")
-			require.Equal(t, operationErr, err)
-		})
-	}
-}
-
-func TestNamespaceRepositoryReservationHandlesProvedNamespaceRemovalRefusal(t *testing.T) {
-	refusal := &namespaceRemovalAdmissionRefusal{cause: datastore.ErrRepairRequired}
-	for _, uncertain := range []bool{false, true} {
-		t.Run(map[bool]string{false: "proved refusal", true: "failed compensation"}[uncertain], func(t *testing.T) {
-			var operationErr error = refusal
-			if uncertain {
-				operationErr = datastore.NewRepairRequiredError(
-					datastore.MutationStep{Operation: "delete_namespace", Action: "release_reservation"},
-					refusal, errors.New("reservation release failed"))
-			}
-			released := false
-			err := executeNamespaceRepositoryReservation(t.Context(),
-				func() error { return nil },
-				func(context.Context) error { released = true; return nil },
-				func() error { return operationErr },
-				datastore.MutationStep{Operation: "delete_namespace"},
-				"Namespace was deleted")
-			require.ErrorIs(t, err, datastore.ErrRepairRequired)
-			require.Equal(t, !uncertain, released, "nested refusal cannot authorize release after failed compensation")
-			require.Equal(t, operationErr, err)
-		})
-	}
-}
-
 type repositorySagaState struct {
 	repository *datastore.Repository
 	paths      map[repositoryPath]string

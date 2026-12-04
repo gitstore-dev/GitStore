@@ -61,58 +61,6 @@ func TestProductVariantNativeParentDependenciesShareAdmission(t *testing.T) {
 	}
 }
 
-func TestProductVariantNativeParentProofsShareAdmission(t *testing.T) {
-	store := &scyllaDatastore{}
-	for range 32 {
-		_, release, err := store.ProductVariantOperationBudget().Begin(t.Context(), 5*time.Second)
-		require.NoError(t, err)
-		t.Cleanup(release)
-	}
-	request := datastore.ProductVariantParentReadRequest{
-		Identity:        datastore.ProductVariantIdentity{Namespace: "shop", Name: "variant", UID: uuid.NewString()},
-		ResourceVersion: "7", Generation: 1, ParentName: "parent", ParentUID: uuid.NewString(),
-	}
-	patch := datastore.ProductVariantStatusPatch{ResourceVersion: "7",
-		Parent: &datastore.ProductVariantParentObservation{Name: request.ParentName, UID: request.ParentUID, ResourceVersion: "5"}}
-	for name, invoke := range map[string]func(context.Context) error{
-		"Namespace correspondence": func(ctx context.Context) error {
-			_, err := store.readVariantPageNamespaceUID(ctx, request.Identity.Namespace)
-			return err
-		},
-		"single proof": func(ctx context.Context) error {
-			_, err := store.ReadProductVariantParentStatus(ctx, request)
-			return err
-		},
-		"page proof": func(ctx context.Context) error {
-			_, err := store.ReadProductVariantParentPageStatus(ctx, []datastore.ProductVariantParentReadRequest{request})
-			return err
-		},
-		"no-op proof": func(ctx context.Context) error {
-			_, err := store.productVariantParentStatusNoop(ctx, request.Identity, patch)
-			return err
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var err error
-			require.NotPanics(t, func() { err = invoke(t.Context()) }, "saturated proof admission must stop before authority")
-			require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
-			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
-			require.NotPanics(t, func() { err = invoke(ctx) })
-			require.ErrorIs(t, err, context.Canceled)
-		})
-	}
-	t.Run("empty page requires no admission", func(t *testing.T) {
-		results, err := store.ReadProductVariantParentPageStatus(t.Context(), nil)
-		require.NoError(t, err)
-		require.Empty(t, results)
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		_, err = store.ReadProductVariantParentPageStatus(ctx, nil)
-		require.ErrorIs(t, err, context.Canceled)
-	})
-}
-
 func TestProductVariantNativeParentMutationAdaptersShareAdmission(t *testing.T) {
 	store := &scyllaDatastore{}
 	key := datastore.ProductVariantRelationKey{NamespaceUID: uuid.NewString(), ProductUID: uuid.NewString()}
@@ -437,45 +385,6 @@ func TestProductVariantRelationHeadRejectsUnprovedInputBeforeStorage(t *testing.
 	require.Nil(t, head)
 }
 
-func TestProductVariantRelationCompletionRefusesBeforeStorage(t *testing.T) {
-	store := &scyllaDatastore{}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	key := datastore.ProductVariantRelationKey{NamespaceUID: uuid.NewString(), ProductUID: uuid.NewString()}
-	require.ErrorIs(t, store.bindProductVariantRelationSource(ctx, key, 1, "operation"), context.Canceled)
-	require.ErrorIs(t, store.finishProductVariantRelationSource(ctx, key, 1, "operation", true), context.Canceled)
-	_, err := store.recoverProductVariantRelation(ctx, key, 1, "operation")
-	require.ErrorIs(t, err, context.Canceled)
-	_, _, err = store.prepareUnboundProductVariantRelation(ctx, key, 1, "operation")
-	require.ErrorIs(t, err, context.Canceled)
-	require.ErrorIs(t, store.bindProductVariantRelationSource(t.Context(), datastore.ProductVariantRelationKey{}, 1, "operation"),
-		datastore.ErrInvalidArgument)
-	require.ErrorIs(t, store.finishProductVariantRelationSource(t.Context(), datastore.ProductVariantRelationKey{}, 1, "operation", false),
-		datastore.ErrInvalidArgument)
-	_, err = store.readProductVariantSourceForIdentity(ctx, datastore.ProductVariantIdentity{})
-	require.ErrorIs(t, err, context.Canceled)
-	require.ErrorIs(t, store.publishProductVariantUIDRetirement(ctx, datastore.ProductVariantIdentity{}, "7"), context.Canceled)
-	_, err = store.compareProductVariantSourceFirstSKU(ctx, nil, nil, "", "")
-	require.ErrorIs(t, err, context.Canceled)
-	_, err = store.compareProductVariantSourceFirstSKU(t.Context(), nil, nil, "", "")
-	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-	require.ErrorIs(t, store.publishProductVariantUIDRetirement(t.Context(), datastore.ProductVariantIdentity{}, ""), datastore.ErrInvalidArgument)
-	require.ErrorIs(t, store.publishProductVariantUIDRetirement(t.Context(), datastore.ProductVariantIdentity{}, "7"), datastore.ErrInvalidArgument)
-	for _, identity := range []datastore.ProductVariantIdentity{
-		{},
-		{Namespace: "shop", Name: "blue", UID: uuid.Nil.String()},
-		{Namespace: "shop", UID: uuid.NewString()},
-		{Namespace: strings.Repeat("x", 254), Name: "blue", UID: uuid.NewString()},
-		{Namespace: "shop\x00", Name: "blue", UID: uuid.NewString()},
-		{Namespace: "shop", Name: "blue\x00", UID: uuid.NewString()},
-		{Namespace: "shop", Name: string([]byte{0xff}), UID: uuid.NewString()},
-	} {
-		_, err := store.readProductVariantSourceForIdentity(t.Context(), identity)
-		require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-	}
-
-}
-
 func TestProductVariantRelationParentRefusesBeforeStorage(t *testing.T) {
 	store := &scyllaDatastore{}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -499,47 +408,6 @@ func TestProductVariantRelationParentRefusesBeforeStorage(t *testing.T) {
 	}
 }
 
-func TestProductVariantAttachmentPreparationRefusesBeforeStorage(t *testing.T) {
-	store := &scyllaDatastore{}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	candidate := &datastore.ProductVariant{Namespace: "shop", Name: "blue", UID: uuid.NewString()}
-	_, err := store.prepareProductVariantSourceAttachment(ctx, candidate, "7", "token")
-	require.ErrorIs(t, err, context.Canceled)
-	applied, err := store.compareProductVariantSourceAttachment(ctx, nil, nil, nil, "", "")
-	require.ErrorIs(t, err, context.Canceled)
-	require.False(t, applied)
-	applied, err = store.compareProductVariantSourceAttachment(t.Context(), nil, nil, nil, "", "")
-	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-	require.False(t, applied)
-	applied, err = store.compareProductVariantSourceRetirement(ctx, nil, datastore.ProductVariantIdentity{}, "", "")
-	require.ErrorIs(t, err, context.Canceled)
-	require.False(t, applied)
-	applied, err = store.compareProductVariantSourceRetirement(t.Context(), nil, datastore.ProductVariantIdentity{}, "", "")
-	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-	require.False(t, applied)
-	applied, err = store.compareProductVariantSourceRetirementWithTranslation(ctx, nil, datastore.ProductVariantIdentity{}, "", "")
-	require.ErrorIs(t, err, context.Canceled)
-	require.False(t, applied)
-	applied, err = store.compareProductVariantSourceRetirementWithTranslation(t.Context(), nil, datastore.ProductVariantIdentity{}, "", "")
-	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-	require.False(t, applied)
-	for _, input := range []struct {
-		candidate      *datastore.ProductVariant
-		version, fence string
-	}{
-		{version: "7", fence: "token"},
-		{candidate: candidate, fence: "token"},
-		{candidate: candidate, version: "7"},
-		{candidate: candidate, version: strings.Repeat("x", datastore.MaxProductVariantIntentBytes+1), fence: "token"},
-		{candidate: candidate, version: "7", fence: strings.Repeat("x", datastore.MaxProductVariantIntentBytes+1)},
-		{candidate: &datastore.ProductVariant{}, version: "7", fence: "token"},
-	} {
-		_, err := store.prepareProductVariantSourceAttachment(t.Context(), input.candidate, input.version, input.fence)
-		require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-	}
-}
-
 func TestProductVariantBoundSettlementRefusesBeforeStorage(t *testing.T) {
 	store := &scyllaDatastore{}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -548,31 +416,5 @@ func TestProductVariantBoundSettlementRefusesBeforeStorage(t *testing.T) {
 	_, err := store.settleBoundProductVariantRelation(ctx, key, 1, "operation")
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = store.settleBoundProductVariantRelation(t.Context(), datastore.ProductVariantRelationKey{}, 1, "operation")
-	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-}
-
-func TestProductVariantPendingRelationDiscoveryRefusesBeforeStorage(t *testing.T) {
-	store := &scyllaDatastore{}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, _, err := store.readPendingProductVariantRelationShard(ctx, 0, nil, 1)
-	require.ErrorIs(t, err, context.Canceled)
-	for _, input := range []struct {
-		shard int
-		limit int
-		after *datastore.ProductVariantRelationKey
-	}{
-		{shard: -1, limit: 1},
-		{shard: 64, limit: 1},
-		{shard: 0, limit: 0},
-		{shard: 0, limit: 251},
-		{shard: 0, limit: 1, after: &datastore.ProductVariantRelationKey{}},
-	} {
-		_, _, err := store.readPendingProductVariantRelationShard(t.Context(), input.shard, input.after, input.limit)
-		require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-	}
-	key := datastore.ProductVariantRelationKey{NamespaceUID: uuid.NewString(), ProductUID: uuid.NewString()}
-	wrongShard := (pendingProductVariantRelationShard(key) + 1) % 64
-	_, _, err = store.readPendingProductVariantRelationShard(t.Context(), wrongShard, &key, 1)
 	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
 }

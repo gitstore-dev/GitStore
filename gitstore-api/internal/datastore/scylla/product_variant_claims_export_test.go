@@ -27,10 +27,6 @@ func ReadProductVariantClaimPageForTest(ctx context.Context, store datastore.Dat
 	return store.(*scyllaDatastore).readProductVariantClaimPage(ctx, sku, shard, after, limit)
 }
 
-func ReserveProductVariantClaimForTest(ctx context.Context, store datastore.Datastore, namespaceUID, value string, sku bool, owner ProductVariantClaimOwnerForTest) error {
-	return store.(*scyllaDatastore).reserveProductVariantClaim(ctx, namespaceUID, value, sku, owner)
-}
-
 func MarkProductVariantClaimOwnedForTest(ctx context.Context, store datastore.Datastore, namespaceUID, value string, sku bool, owner ProductVariantClaimOwnerForTest) error {
 	return store.(*scyllaDatastore).markProductVariantClaimOwned(ctx, namespaceUID, value, sku, owner)
 }

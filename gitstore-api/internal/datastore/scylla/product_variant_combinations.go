@@ -23,25 +23,6 @@ type productVariantCombinationClaim struct {
 	Owner          productVariantClaimOwner
 }
 
-type productVariantCombinationCursor struct {
-	Shard        int
-	NamespaceUID string
-	ProductUID   string
-	Hash         string
-}
-
-type productVariantCombinationEntry struct {
-	NamespaceUID string
-	ProductUID   string
-	Hash         string
-	Claim        *productVariantCombinationClaim
-}
-
-type productVariantCombinationPage struct {
-	Items []productVariantCombinationEntry
-	Next  *productVariantCombinationCursor
-}
-
 func validateProductVariantCombinationClaimPermission(permission datastore.ProductVariantCombinationClaimEvidence) error {
 	key := datastore.ProductVariantRelationKey{NamespaceUID: permission.NamespaceUID, ProductUID: permission.ProductUID}
 	if err := validateProductVariantRelationKey(key); err != nil {
@@ -84,9 +65,6 @@ func (s *scyllaDatastore) CloseProductVariantUnstartedCombinationClaim(ctx conte
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	// A retained row fences delayed IF NOT EXISTS grants; a DELETE cannot.
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return false, err
-	}
 	applied, err := s.session.Session.Query(`INSERT INTO product_variant_combinations_by_key
 		(namespace_uid,product_uid,combination_hash,canonical_bytes,variant_uid,creation_timestamp,operation_id,write_fence,claim_bucket)
 		VALUES (?,?,?,?,?,?,?,?,?) IF NOT EXISTS`,
@@ -254,12 +232,6 @@ func (s *scyllaDatastore) transitionProductVariantRetainedCombinationClaim(ctx c
 	prefix := productVariantOwnedClaimPrefix
 	if closed {
 		prefix = productVariantClosedClaimPrefix
-		if err := s.mutations.injector.Inject("close-owned-variant-retained-combination", failureBefore); err != nil {
-			return err
-		}
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return err
 	}
 	applied, err := s.session.Session.Query(`UPDATE product_variant_combinations_by_key
 		SET variant_uid=?,creation_timestamp=?,operation_id=?,write_fence=?,claim_bucket=?
@@ -433,9 +405,6 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceCombinationClaim(ctx conte
 	if err := s.mutations.injector.Inject("close-owned-variant-combination", failureBefore); err != nil {
 		return err
 	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return err
-	}
 	applied, err := s.session.Session.Query(`UPDATE product_variant_combinations_by_key SET operation_id=?
 		WHERE namespace_uid=? AND product_uid=? AND combination_hash=?
 		IF variant_uid=? AND creation_timestamp=? AND operation_id=? AND write_fence=? AND canonical_bytes=? AND claim_bucket=?`,
@@ -520,9 +489,6 @@ func (s *scyllaDatastore) reserveProductVariantCombinationSlot(ctx context.Conte
 	}
 	created := owner.CreationTimestamp.UTC().Truncate(time.Millisecond)
 	bucket := productVariantClaimBucket(id)
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return err
-	}
 	applied, err := s.session.Session.Query(`INSERT INTO product_variant_combinations_by_key
 		(namespace_uid,product_uid,combination_hash,canonical_bytes,variant_uid,creation_timestamp,operation_id,write_fence,claim_bucket)
 		VALUES (?,?,?,?,?,?,?,?,?) IF NOT EXISTS`,
@@ -631,143 +597,6 @@ func (s *scyllaDatastore) readProductVariantCombinationRecord(ctx context.Contex
 		return nil, err
 	}
 	return &claim, nil
-}
-
-// Inventory covers every held claim, not just source/head-pending operations.
-func (s *scyllaDatastore) readProductVariantCombinationPage(ctx context.Context, shard int, after *productVariantCombinationCursor, limit int) (*productVariantCombinationPage, error) {
-	ctx, release, err := s.beginProductVariantClaim(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if shard < 0 || shard >= 64 || limit < 1 || limit > 250 {
-		return nil, datastore.ErrInvalidArgument
-	}
-	validScope := func(value string) bool {
-		id, err := uuid.Parse(value)
-		return err == nil && id != uuid.Nil && id.String() == value
-	}
-	if after != nil && (after.Shard != shard || !validScope(after.NamespaceUID) ||
-		!validScope(after.ProductUID) || !validProductVariantCombinationHash(after.Hash)) {
-		return nil, datastore.ErrInvalidArgument
-	}
-	bucket := fmt.Sprintf("pv-claim-v1/%02d", shard)
-	statement := `SELECT namespace_uid,product_uid,combination_hash FROM product_variant_combinations_by_bucket WHERE claim_bucket=?`
-	values := []any{bucket}
-	if after != nil {
-		statement += " AND (namespace_uid,product_uid,combination_hash)>(?,?,?)"
-		values = append(values, mustParseUUID(after.NamespaceUID), mustParseUUID(after.ProductUID), after.Hash)
-	}
-	statement += " LIMIT ?"
-	values = append(values, limit+1)
-	iter := s.session.Session.Query(statement, values...).WithContext(ctx).Consistency(gocql.Quorum).Iter()
-	var keys []productVariantCombinationEntry
-	var namespace, product gocql.UUID
-	var hash string
-	for iter.Scan(&namespace, &product, &hash) {
-		keys = append(keys, productVariantCombinationEntry{NamespaceUID: namespace.String(), ProductUID: product.String(), Hash: hash})
-	}
-	if err := iter.Close(); err != nil {
-		return nil, fmt.Errorf("scylla: read ProductVariant combination inventory: %w", err)
-	}
-	if len(keys) > limit+1 {
-		return nil, datastore.ErrRepairRequired
-	}
-	page := &productVariantCombinationPage{}
-	for i, entry := range keys {
-		if !validScope(entry.NamespaceUID) || !validScope(entry.ProductUID) || !validProductVariantCombinationHash(entry.Hash) {
-			return nil, datastore.ErrRepairRequired
-		}
-		claim, err := s.readProductVariantCombinationSlot(ctx, entry.NamespaceUID, entry.ProductUID, entry.Hash)
-		if errors.Is(err, datastore.ErrNotFound) {
-			return nil, datastore.ErrProjectionNotReady
-		}
-		if err != nil {
-			return nil, err
-		}
-		if *claim.Owner.DiscoveryBucket != bucket {
-			return nil, datastore.ErrRepairRequired
-		}
-		if i == limit {
-			last := page.Items[len(page.Items)-1]
-			page.Next = &productVariantCombinationCursor{Shard: shard, NamespaceUID: last.NamespaceUID, ProductUID: last.ProductUID, Hash: last.Hash}
-			break
-		}
-		entry.Claim = claim
-		page.Items = append(page.Items, entry)
-	}
-	return page, nil
-}
-
-// A closed token fences this old owner. Bound nonempty selections additionally
-// require authority proving this hash is not assigned, never claim absence.
-func (s *scyllaDatastore) reconcileFencedProductVariantCombination(ctx context.Context, key datastore.ProductVariantRelationKey, hash string, owner productVariantClaimOwner) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if err := validateProductVariantRelationKey(key); err != nil {
-		return false, err
-	}
-	id, err := uuid.Parse(owner.VariantUID)
-	if err != nil || id == uuid.Nil || id.String() != owner.VariantUID || owner.CreationTimestamp.IsZero() ||
-		owner.OperationID == "" || owner.WriteFence == "" || !validProductVariantCombinationHash(hash) ||
-		!validProductVariantClaimReleaseValue(hash, owner) {
-		return false, datastore.ErrInvalidArgument
-	}
-	claim, err := s.readProductVariantCombinationSlot(ctx, key.NamespaceUID, key.ProductUID, hash)
-	if errors.Is(err, datastore.ErrNotFound) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if claim.Owner.VariantUID != owner.VariantUID || !scyllaTimestampEqual(claim.Owner.CreationTimestamp, owner.CreationTimestamp) ||
-		claim.Owner.OperationID != owner.OperationID || claim.Owner.WriteFence != owner.WriteFence {
-		return false, nil
-	}
-	if claim.Owner.Closed {
-		return true, nil
-	}
-	row, err := s.readProductVariantClaimInventorySourceRow(ctx, mustParseUUID(key.NamespaceUID), owner)
-	if err != nil {
-		return false, err
-	}
-	source, err := row.source()
-	if err != nil {
-		return false, err
-	}
-	if source.WriteFence == owner.WriteFence {
-		return false, nil
-	}
-	if source.WriteFence == "" || len(source.MutationIntent) != 0 || source.DeletionTimestamp != nil {
-		return false, datastore.ErrProjectionNotReady
-	}
-	bound, err := datastore.ProductVariantBoundProductUID(source.OwnerReferences)
-	if err != nil {
-		return false, err
-	}
-	if bound != "" && bound != key.ProductUID {
-		return false, datastore.ErrRepairRequired
-	}
-	pairs, err := catalog.DecodeProductVariantOptionKeyPairs(source.Spec)
-	if err != nil {
-		return false, datastore.ErrRepairRequired
-	}
-	if bound == "" {
-		if err := datastore.RequireUnresolvedProductVariantStatus(source); err != nil {
-			return false, err
-		}
-		// No combination is assigned before binding. Every native claimed
-		// attachment requires the exact owner token, now durably fenced out.
-		return s.compareProductVariantCombinationRelease(ctx, key.NamespaceUID, key.ProductUID, hash, owner)
-	}
-	if len(pairs) != 0 && (row.CombinationHash == nil || *row.CombinationHash == hash) {
-		return false, nil
-	}
-	return s.compareProductVariantCombinationRelease(ctx, key.NamespaceUID, key.ProductUID, hash, owner)
 }
 
 func (s *scyllaDatastore) releaseRetiredProductVariantCombination(ctx context.Context, identity datastore.ProductVariantIdentity, expectedVersion, namespaceUID, productUID, hash string, owner productVariantClaimOwner) (bool, error) {
@@ -972,9 +801,6 @@ func (s *scyllaDatastore) compareProductVariantCombinationRelease(ctx context.Co
 	}
 	if claim.Owner.Owned {
 		values = append([]any{productVariantClosedClaimPrefix + owner.OperationID}, values...)
-	}
-	if err := s.checkProductVariantRetainedRecoveryAdmission(ctx); err != nil {
-		return false, err
 	}
 	applied, err := s.session.Session.Query(statement, values...).
 		WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))

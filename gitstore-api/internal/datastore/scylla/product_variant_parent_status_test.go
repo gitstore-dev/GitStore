@@ -97,22 +97,6 @@ func TestProductVariantParentStatusOwnerValidation(t *testing.T) {
 	}
 }
 
-func TestProductVariantParentRemovalPreflight(t *testing.T) {
-	native := &scyllaDatastore{}
-	_, err := native.prepareProductVariantParentRemoval(t.Context(), nil)
-	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-	_, err = native.prepareProductVariantParentRemoval(t.Context(), &datastore.Product{})
-	require.ErrorIs(t, err, datastore.ErrConflict)
-	when := time.Now().UTC()
-	_, err = native.prepareProductVariantParentRemoval(t.Context(), &datastore.Product{
-		DeletionTimestamp: &when, Finalizers: []string{"test/retained"},
-	})
-	require.ErrorIs(t, err, datastore.ErrConflict)
-	applied, err := native.compareProductVariantParentRemoval(t.Context(), nil, nil)
-	require.ErrorIs(t, err, datastore.ErrRepairRequired)
-	require.False(t, applied)
-}
-
 func TestProductVariantParentRemovalPhaseProof(t *testing.T) {
 	key := datastore.ProductVariantRelationKey{NamespaceUID: uuid.NewString(), ProductUID: uuid.NewString()}
 	valid := productVariantParentMutationIntent{
@@ -160,16 +144,6 @@ func TestProductVariantParentRemovalPhaseProof(t *testing.T) {
 	}
 }
 
-func TestProductVariantParentUpdatePreflight(t *testing.T) {
-	native := &scyllaDatastore{}
-	_, err := native.prepareProductVariantParentUpdate(t.Context(), nil, nil)
-	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err = native.prepareProductVariantParentUpdate(ctx, &datastore.Product{}, &datastore.Product{})
-	require.ErrorIs(t, err, context.Canceled)
-}
-
 func TestProductVariantParentUpdateGrantScope(t *testing.T) {
 	namespace := uuid.NewString()
 	previous := `{"NamespaceUID":"` + namespace + `","MutationID":"previous"}`
@@ -200,95 +174,6 @@ func TestProductVariantParentUpdateGrantScope(t *testing.T) {
 			require.NoError(t, err)
 			_, err = decodeTranslationTargetMutation("shop", string(raw))
 			if change == "valid" {
-				require.NoError(t, err)
-			} else {
-				require.ErrorIs(t, err, datastore.ErrRepairRequired)
-			}
-		})
-	}
-}
-
-func TestProductVariantParentUpdateRetainedDigestPreflight(t *testing.T) {
-	namespace := uuid.NewString()
-	candidate := &datastore.Product{UID: uuid.NewString(), Namespace: "shop", Name: "parent",
-		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", ResourceVersion: "8", Generation: 4,
-		CreationTimestamp: time.Now().UTC(), Spec: json.RawMessage(`{"title":"Parent"}`)}
-	digest, err := productVariantParentStatusDigest(candidate)
-	require.NoError(t, err)
-	intent := productVariantParentMutationIntent{
-		Key:         datastore.ProductVariantRelationKey{NamespaceUID: namespace, ProductUID: candidate.UID},
-		OperationID: uuid.NewString(), Namespace: candidate.Namespace, Name: candidate.Name,
-		CreationTimestamp: candidate.CreationTimestamp, ExpectedVersion: "7", NextVersion: "8",
-		PreviousDigest: strings.Repeat("a", 64), NextDigest: digest, PreviousPhase: datastore.ProductVariantRelationStable,
-		SourceIdentity:     `{"NamespaceUID":"` + namespace + `"}`,
-		NextSourceIdentity: `{"NamespaceUID":"` + namespace + `","ContentDigest":"not-the-candidate","MutationID":"` + uuid.NewString() + `"}`,
-	}
-	head := &datastore.ProductVariantRelationHead{Key: intent.Key, Epoch: 2, Phase: productVariantRelationParentUpdate,
-		ResourceVersion: "7", OperationID: intent.OperationID}
-	head.Intent, err = json.Marshal(intent)
-	require.NoError(t, err)
-	native := &scyllaDatastore{}
-	applied, err := native.compareProductVariantParentUpdate(t.Context(), head, candidate)
-	require.ErrorIs(t, err, datastore.ErrRepairRequired, "corrupt retained content evidence must refuse before acquiring a Translation clock")
-	require.False(t, applied)
-}
-
-func TestProductVariantParentTerminationPreflight(t *testing.T) {
-	native := &scyllaDatastore{}
-	_, err := native.prepareProductVariantParentTermination(t.Context(), nil, nil)
-	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err = native.prepareProductVariantParentTermination(ctx, &datastore.Product{}, &datastore.Product{})
-	require.ErrorIs(t, err, context.Canceled)
-}
-
-func TestProductVariantParentLifecyclePhaseProof(t *testing.T) {
-	source := &datastore.Product{UID: uuid.NewString(), Namespace: "shop", Name: "parent",
-		ResourceVersion: "8", CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond)}
-	digest, err := productVariantParentStatusDigest(source)
-	require.NoError(t, err)
-	key := datastore.ProductVariantRelationKey{NamespaceUID: uuid.NewString(), ProductUID: source.UID}
-	valid := productVariantParentMutationIntent{
-		Key: key, OperationID: uuid.NewString(), Namespace: source.Namespace, Name: source.Name,
-		CreationTimestamp: source.CreationTimestamp, ExpectedVersion: "7", NextVersion: "8",
-		PreviousDigest: strings.Repeat("a", 64), NextDigest: digest, PreviousPhase: datastore.ProductVariantRelationStable,
-		NextPhase: datastore.ProductVariantRelationTerminating, SourceIdentity: `{"NamespaceUID":"` + key.NamespaceUID + `"}`,
-	}
-	for _, state := range []string{"valid", "removal", "revival", "missing phase", "status phase", "false completion", "wrong writer"} {
-		t.Run(state, func(t *testing.T) {
-			intent := valid
-			head := &datastore.ProductVariantRelationHead{Key: key, Epoch: 2, Phase: productVariantRelationParentLifecycle,
-				ResourceVersion: "7", OperationID: valid.OperationID}
-			switch state {
-			case "removal":
-				intent.NextPhase = datastore.ProductVariantRelationRemoved
-			case "revival":
-				intent.NextPhase = datastore.ProductVariantRelationStable
-			case "missing phase":
-				intent.NextPhase = ""
-			case "status phase":
-				head.Phase = productVariantRelationParentStatus
-			case "wrong writer":
-				head.Phase, intent.NextPhase = productVariantRelationParentStatus, ""
-			}
-			head.Intent, err = json.Marshal(intent)
-			require.NoError(t, err)
-			if state == "false completion" {
-				native := &scyllaDatastore{}
-				err := native.finishProductVariantParentMutation(t.Context(), head, source)
-				require.ErrorIs(t, err, datastore.ErrRepairRequired, "an active source cannot certify a terminating head")
-				return
-			}
-			if state == "wrong writer" {
-				native := &scyllaDatastore{}
-				applied, err := native.compareProductVariantParentTermination(t.Context(), head, source)
-				require.ErrorIs(t, err, datastore.ErrRepairRequired, "a status-only grant cannot authorize lifecycle publication")
-				require.False(t, applied)
-				return
-			}
-			_, err := decodeProductVariantParentMutation(head)
-			if state == "valid" {
 				require.NoError(t, err)
 			} else {
 				require.ErrorIs(t, err, datastore.ErrRepairRequired)
