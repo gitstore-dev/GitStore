@@ -52,7 +52,7 @@ func TestRBACNativeProcess(t *testing.T) {
 	cfg, err := config.LoadFrom(path)
 	require.NoError(t, err)
 	require.Equal(t, "scylla", cfg.Api.Datastore.Backend)
-	allowRBAC, err := rbacNativeProcessAllowsRBAC(cfg.Api.Auth.AuthZ.Provider,
+	_, err = rbacNativeProcessAllowsRBAC(cfg.Api.Auth.AuthZ.Provider,
 		os.Getenv("GITSTORE_RBAC_NATIVE_TEST_STATIC"))
 	require.NoError(t, err)
 	if os.Getenv("GITSTORE_RBAC_NATIVE_TEST_SCYLLA_NAT") == "1" {
@@ -97,7 +97,7 @@ func TestRBACNativeProcess(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, capture.close()) })
 		option.observeSnapshot = capture.observe
 	}
-	server, err := newServer(cfg, log, allowRBAC, option)
+	server, err := newServer(cfg, log, option)
 	require.NoError(t, err)
 	defer server.Close()
 	server.Start()
@@ -124,7 +124,7 @@ func rbacNativeProcessAllowsRBAC(provider, staticFlag string) (bool, error) {
 	}
 }
 
-func TestRBACNativeProcessProviderSelectionPreservesProductionGate(t *testing.T) {
+func TestRBACNativeProcessProviderSelection(t *testing.T) {
 	for _, test := range []struct {
 		name, provider, flag string
 		allowRBAC            bool
@@ -385,12 +385,14 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	evidenceDirectory := t.TempDir()
 	require.NoError(t, os.Chmod(evidenceDirectory, 0700))
 	cfg.Api.Auth.OPA.EvidenceDirectory = evidenceDirectory
-	_, err = NewServer(cfg, zap.NewNop())
-	require.ErrorContains(t, err, "production acceptance is pending")
+	invalid := *cfg
+	invalid.Api.Auth.OPA.MaxStaleness = 0
+	_, err = NewServer(&invalid, zap.NewNop())
+	require.ErrorContains(t, err, "api.auth.opa.max_staleness")
 	entries, err := os.ReadDir(evidenceDirectory)
 	require.NoError(t, err)
-	require.Empty(t, entries, "evidence selection must not open the production activation gate")
-	server, err := newServer(cfg, zap.NewNop(), true)
+	require.Empty(t, entries, "invalid configuration must not create evidence")
+	server, err := NewServer(cfg, zap.NewNop())
 	require.NoError(t, err)
 	t.Cleanup(server.Close)
 	require.NotNil(t, server.rbacEvidence)

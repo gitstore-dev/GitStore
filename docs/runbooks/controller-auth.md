@@ -157,11 +157,10 @@ these operator checks.
 
 ### Dynamic RBAC startup and readiness
 
-If an API refuses startup with an OPA production-acceptance message, do not
-work around it by granting the controller or users broader static authority.
-Dynamic production activation is unavailable in this binary. Keep the
-supported provider configured and dynamic writes disabled. A configuration
-change alone cannot activate it; see
+Selecting `opa` starts the dynamic runtime; a configuration change alone
+does not establish readiness or production acceptance. Dynamic writes remain
+disabled unless explicitly enabled. Do not work around unavailable
+authorization by granting broader static authority; see
 [dynamic RBAC configuration](../configuration.md#dynamic-rbac-rollout).
 
 Credential readiness and authorization readiness are separate checks. A

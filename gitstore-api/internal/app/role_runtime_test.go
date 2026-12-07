@@ -313,7 +313,7 @@ func TestSmartHTTPDynamicAuthorizationDoesNotOwnBootstrap(t *testing.T) {
 	cfg := roleTestConfig(t)
 	cfg.Api.Roles = []string{config.RoleSmartHTTP}
 	cfg.Api.Auth.AuthZ.Provider = "opa"
-	server, err := newServer(cfg, zap.NewNop(), true)
+	server, err := NewServer(cfg, zap.NewNop())
 	require.NoError(t, err)
 	defer server.Close()
 	require.Nil(t, server.bootstrap)

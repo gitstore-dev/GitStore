@@ -436,9 +436,9 @@ resource source diagnostics use bounded signed first-parent history at the
 admitted revision; Git authors are metadata, not authenticated actors. Virtual
 built-ins identify their release definition instead.
 
-Production OPA construction remains refused pending deployed functional,
-replica/rolling, bootstrap, load/fault and large-catalog acceptance. Provider
-cutover requires grant parity, write freeze, traffic drain and snapshot-ready
+Public OPA construction starts the dynamic runtime, without establishing
+deployed functional, replica/rolling, bootstrap, load/fault or large-catalog
+acceptance. Provider cutover requires grant parity, write freeze, traffic drain and snapshot-ready
 admission; stale static rollback is unsafe. ADR 0018 remains Proposed: this
 scoped UID/CAS/claim coordination implements neither platform-wide controller
 leases nor external side-effect fencing. A future implementation of that core
@@ -452,9 +452,9 @@ with non-overlapping replacement and retained storage.
   missing facts fail closed.
 - Operators update policy/configuration/enrollment together. No mixed-version
   compatibility promise or automatic data conversion is provided.
-- Production OPA activation, ReBAC, generic IAM entities, GraphQL directives
+- Production OPA qualification, ReBAC, generic IAM entities, GraphQL directives
   and publication-aware Storefront query plans remain outside this amendment.
-  The gated RBAC resource implementation is not acceptance of those proposals.
+  The RBAC resource implementation is not acceptance of those proposals.
 - Architectural acceptance does not establish capacity acceptance; #451 retains
   the sustained-load and deployed replacement/fault requirements.
 
