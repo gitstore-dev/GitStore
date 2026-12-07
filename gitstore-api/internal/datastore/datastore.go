@@ -244,6 +244,13 @@ type CategoryAncestorIndex interface {
 	ListCategoryDescendants(ctx context.Context, q CategoryDescendantQuery) (*PageResult[CategoryDescendant], error)
 }
 
+// CategoryAncestorIndexReadiness fences a filtered read against a concurrent
+// Category hierarchy update while its ancestor projection is being rebuilt.
+type CategoryAncestorIndexReadiness interface {
+	BeginCategoryAncestorRead(ctx context.Context, namespace string) (string, error)
+	ValidateCategoryAncestorRead(ctx context.Context, namespace, epoch string) error
+}
+
 // GlobalRepositoryLister is the optional contract for backends that provide a
 // globally ordered Repository connection.
 type GlobalRepositoryLister interface {

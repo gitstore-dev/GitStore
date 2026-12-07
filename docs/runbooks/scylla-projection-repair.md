@@ -195,25 +195,22 @@ ancestor/descendant pair. Rows are written with the category's resource
 version, so concurrent replicas converge to the higher version and an older
 write is skipped.
 
-Run an audit followed by a confirmed repair:
+The API performs automatic, bounded recovery of this index from authoritative
+category status and separately sweeps index rows for stale entries. Progress is
+durable, so recovery resumes after a restart; routine operator audits or repairs
+are not required.
 
-- after rolling out the release that introduces the index, because categories
-  reconciled earlier have no rows and, during a rolling upgrade, status writes
-  from replicas that predate the index leave gaps;
-- whenever `gitstore_category_ancestor_index_repair_required_total` increases.
-
-```bash
-go run ./cmd/server gitctl scylla-projection-audit > projection-audit.json
-jq '.findings[] | select(.table == "category_ancestor_index")' projection-audit.json
-go run ./cmd/server gitctl scylla-projection-repair --dry-run > projection-repair-plan.json
-go run ./cmd/server gitctl scylla-projection-repair --confirm > projection-repair-result.json
-```
+The recurring sweep pages through the namespace catalog, each namespace's
+category records, and the full ancestor-index table. Each Scylla page is limited
+to eight rows, with paging progress saved durably. A completed index sweep is
+followed by a one-minute pause before the next cycle. These background scans are
+separate from filtered requests, which remain scoped to one ancestor partition.
 
 For the `Category.products` membership projection, new API replicas fail
-closed with retryable `PROJECTION_NOT_READY` responses until this confirmed
-repair completes with no findings. The successful final verification writes the
-durable readiness marker; run this after old API writers are drained and before
-routing category-product traffic to the new replicas.
+closed with retryable `PROJECTION_NOT_READY` responses until its separate
+confirmed repair completes with no findings. The successful final verification
+writes the durable readiness marker; run this after old API writers are drained
+and before routing category-product traffic to the new replicas.
 
 Suggested dashboard panels and alerts:
 
@@ -222,12 +219,16 @@ Suggested dashboard panels and alerts:
 | `rate(gitstore_category_ancestor_index_writes_total{result="applied"}[5m])` | Panel: index write throughput; follows category reconciliation volume |
 | `rate(gitstore_category_ancestor_index_writes_total{result="skipped_newer"}[5m])` | Panel: writes dropped because a newer version was already stored. Non-zero is normal under concurrent replicas |
 | `increase(gitstore_category_ancestor_index_writes_total{result="failed"}[10m]) > 0` | Alert (warning): index writes are failing after retry |
-| `increase(gitstore_category_ancestor_index_repair_required_total[10m]) > 0` | Alert (page): a mutation left the index inconsistent; run audit and confirmed repair |
+| `increase(gitstore_category_ancestor_index_repair_required_total[10m]) > 0` | Alert (warning): a mutation's index update failed; automatic recovery retries reconciliation. If filtered reads remain unavailable, inspect API logs and Scylla health |
 | `increase(gitstore_admission_rejections_total{kind="CategoryTaxonomy",phase="POST_RECEIVE"}[15m]) > 0` | Alert (warning): a commit passed the Git check but was rejected on admission; the last accepted generation is kept and `AdmissionAccepted=False` |
 
-Until repair completes, subtree filters can omit categories or return rows for a
-previous path; unfiltered category reads are unaffected. Categories with
-`status.resolved = null` have no rows by design and are not findings.
+Filtered reads are served only after recovery establishes coverage for the
+namespace. If coverage is unavailable or changes during a read, subtree
+filtering fails closed instead of returning a partial result. The resolver also
+checks each indexed candidate against the category's current resolved path and
+relative depth, so stale rows are not returned. Unfiltered category listings
+remain available. Categories with `status.resolved = null` have no rows by
+design and are not findings.
 
 ## 3. Dry run
 

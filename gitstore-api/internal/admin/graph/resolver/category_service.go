@@ -21,6 +21,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/admissionreport"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/gitclient"
+	"github.com/vektah/gqlparser/v2/gqlerror"
 	"go.uber.org/zap"
 )
 
@@ -432,6 +433,13 @@ func badCategoryListArgument(message string) error {
 	return admission.NewError(admission.CodeBadUserInput, "INVALID_ARGUMENT", message).ToGQLError()
 }
 
+func categorySubtreeProjectionNotReady() error {
+	return &gqlerror.Error{
+		Message:    "category subtree projection is rebuilding; retry shortly",
+		Extensions: map[string]any{"code": "PROJECTION_NOT_READY", "retryable": true},
+	}
+}
+
 // listCategoryDescendants serves categories(filter:) from the ancestor index:
 // one bounded slice of a single ancestor's partition, never a namespace scan.
 // Rows are hydrated by UID with bounded concurrency; rows whose record no
@@ -456,6 +464,20 @@ func (s *Service) listCategoryDescendants(ctx context.Context, namespace string,
 	if !ok {
 		return nil, fmt.Errorf("category subtree filtering is unavailable")
 	}
+	// The datastore fences its index query internally; this outer epoch also
+	// fences candidate hydration so one response cannot span a recovery change.
+	var readEpoch string
+	var err error
+	readiness, hasReadiness := s.store.(datastore.CategoryAncestorIndexReadiness)
+	if hasReadiness {
+		readEpoch, err = readiness.BeginCategoryAncestorRead(ctx, namespace)
+		if err != nil {
+			if errors.Is(err, datastore.ErrProjectionNotReady) || errors.Is(err, datastore.ErrConflict) {
+				return nil, categorySubtreeProjectionNotReady()
+			}
+			return nil, fmt.Errorf("category subtree projection is not ready: %w", err)
+		}
+	}
 	rows, err := index.ListCategoryDescendants(ctx, datastore.CategoryDescendantQuery{
 		Namespace: namespace, Ancestor: filter.DescendantOf,
 		IncludeSelf: filter.IncludeSelf != nil && *filter.IncludeSelf, MaxDepth: maxDepth, Page: page,
@@ -463,6 +485,9 @@ func (s *Service) listCategoryDescendants(ctx context.Context, namespace string,
 	if err != nil {
 		if errors.Is(err, datastore.ErrInvalidArgument) {
 			return nil, badCategoryListArgument("cursor does not belong to a filtered category list")
+		}
+		if errors.Is(err, datastore.ErrProjectionNotReady) || errors.Is(err, datastore.ErrConflict) {
+			return nil, categorySubtreeProjectionNotReady()
 		}
 		return nil, fmt.Errorf("list category descendants: %w", err)
 	}
@@ -482,13 +507,31 @@ func (s *Service) listCategoryDescendants(ctx context.Context, namespace string,
 			case err != nil:
 				errs[i] = err
 			case record.Namespace == namespace && record.Name == row.Name:
-				records[i] = record
+				path, pathErr := datastore.CategoryResolvedPath(string(record.Status))
+				if pathErr != nil {
+					errs[i] = pathErr
+					return
+				}
+				for pathIndex, name := range path {
+					if name == filter.DescendantOf && len(path)-1-pathIndex == row.Depth {
+						records[i] = record
+						return
+					}
+				}
 			}
 		}()
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("load category descendants: %w", err)
+	}
+	if hasReadiness {
+		if err := readiness.ValidateCategoryAncestorRead(ctx, namespace, readEpoch); err != nil {
+			if errors.Is(err, datastore.ErrProjectionNotReady) || errors.Is(err, datastore.ErrConflict) {
+				return nil, categorySubtreeProjectionNotReady()
+			}
+			return nil, fmt.Errorf("category subtree projection changed during read: %w", err)
+		}
 	}
 
 	edges := make([]*model.CategoryEdge, 0, len(rows.Items))

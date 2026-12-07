@@ -72,25 +72,26 @@ type providerShutdowner interface {
 
 // Server is the composed API runtime.
 type Server struct {
-	cfg                                     *config.Config
-	log                                     *zap.Logger
-	store                                   datastore.Datastore
-	gitClient                               *gitclient.Client
-	httpServers                             []httpEndpoint
-	connections                             *wsregistry.Registry
-	grpcServer                              *grpc.Server
-	grpcListener                            net.Listener
-	authReloader                            authReloader
-	providerShutdown                        []providerShutdowner
-	namespaceWatch                          *namespaceWatchRuntime
-	endpointCleanup                         []func()
-	bootstrap                               *bootstrapRuntime
-	roleReady                               *roleReadiness
-	runtimeCancel                           context.CancelFunc
-	targetMaintenanceDone                   chan struct{}
-	reportMaintenanceDone                   chan struct{}
-	serviceAccountProjectionMaintenanceDone chan struct{}
-	rbacEvidence                            *rbacRuntimeEvidence
+	cfg                                       *config.Config
+	log                                       *zap.Logger
+	store                                     datastore.Datastore
+	gitClient                                 *gitclient.Client
+	httpServers                               []httpEndpoint
+	connections                               *wsregistry.Registry
+	grpcServer                                *grpc.Server
+	grpcListener                              net.Listener
+	authReloader                              authReloader
+	providerShutdown                          []providerShutdowner
+	namespaceWatch                            *namespaceWatchRuntime
+	endpointCleanup                           []func()
+	bootstrap                                 *bootstrapRuntime
+	roleReady                                 *roleReadiness
+	runtimeCancel                             context.CancelFunc
+	targetMaintenanceDone                     chan struct{}
+	reportMaintenanceDone                     chan struct{}
+	serviceAccountProjectionMaintenanceDone   chan struct{}
+	categoryAncestorProjectionMaintenanceDone chan struct{}
+	rbacEvidence                              *rbacRuntimeEvidence
 }
 
 type namespaceCDCRunner interface {
@@ -899,6 +900,15 @@ func (s *Server) Start() {
 			}()
 		}
 	}
+	if capable, ok := s.store.(datastore.CategoryAncestorProjectionMaintenanceCapable); ok {
+		if maintenance := capable.CategoryAncestorProjectionMaintenanceStore(); maintenance != nil {
+			s.categoryAncestorProjectionMaintenanceDone = make(chan struct{})
+			go func() {
+				defer close(s.categoryAncestorProjectionMaintenanceDone)
+				runCategoryAncestorProjectionMaintenance(runCtx, maintenance, s.log)
+			}()
+		}
+	}
 	if maintenance, ok := s.store.(datastore.AdmissionReportMaintenanceCapable); ok {
 		s.reportMaintenanceDone = make(chan struct{})
 		go func() {
@@ -1001,12 +1011,23 @@ func (s *Server) Close() {
 	if s.runtimeCancel != nil {
 		s.runtimeCancel()
 	}
+	categoryMaintenanceTimedOut := false
 	if s.serviceAccountProjectionMaintenanceDone != nil {
 		timer := time.NewTimer(namespaceWatchStopTimeout)
 		select {
 		case <-s.serviceAccountProjectionMaintenanceDone:
 		case <-timer.C:
 			s.log.Warn("ServiceAccount projection maintenance shutdown timed out")
+		}
+		timer.Stop()
+	}
+	if s.categoryAncestorProjectionMaintenanceDone != nil {
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-s.categoryAncestorProjectionMaintenanceDone:
+		case <-timer.C:
+			s.log.Warn("Category ancestor projection maintenance shutdown timed out")
+			categoryMaintenanceTimedOut = true
 		}
 		timer.Stop()
 	}
@@ -1069,7 +1090,15 @@ func (s *Server) Close() {
 		_ = s.gitClient.Close()
 	}
 	if s.store != nil {
-		_ = s.store.Close()
+		if categoryMaintenanceTimedOut {
+			store, done := s.store, s.categoryAncestorProjectionMaintenanceDone
+			go func() {
+				<-done
+				_ = store.Close()
+			}()
+		} else {
+			_ = s.store.Close()
+		}
 	}
 	if s.rbacEvidence != nil {
 		if err := s.rbacEvidence.close(); err != nil {

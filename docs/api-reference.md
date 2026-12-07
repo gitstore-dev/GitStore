@@ -1024,7 +1024,8 @@ query Laptops {
 | `maxDepth`     | Levels below `descendantOf` to return, 1 to 128. Omit for the whole subtree. Out of range fails with `BAD_USER_INPUT`. |
 
 - Results are ordered by relative depth, then name.
-- Hierarchy comes from each category's `status.resolved.path`. Categories that have not been reconciled yet (`status.resolved` is `null`) are not matched, and results are eventually consistent after an ancestor moves.
+- Hierarchy comes from each category's `status.resolved.path`. Categories that have not been reconciled yet (`status.resolved` is `null`) are not matched; hierarchy moves become visible when the controller updates this status.
+- On Scylla, filtered reads fail closed while automatic bounded recovery is establishing namespace coverage. These responses include `PROJECTION_NOT_READY` and `retryable: true`; retry the request. Indexed candidates are checked against the stored resolved path and relative depth before they are returned; unfiltered listings remain available during recovery.
 - Filtered and unfiltered listings use different cursors. A cursor from one mode passed to the other fails with `BAD_USER_INPUT`.
 - Listing categories, with or without the filter, requires the `categoryTaxonomy.list` permission on the namespace.
 

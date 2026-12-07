@@ -89,6 +89,7 @@ func TestRunMigrations_AppliesSchema(t *testing.T) {
 		"service_account_assertion_replays",
 		"service_accounts_by_cluster_bucket",
 		"category_ancestor_index",
+		"category_ancestor_index_recovery_by_id",
 		"translations_by_key",
 		"translations_by_name",
 		"translations_by_uid",
