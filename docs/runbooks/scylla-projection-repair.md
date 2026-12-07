@@ -97,6 +97,54 @@ on an ordinary missing lookup. Missing retirement authority or an I/O failure
 stops repair; do not bypass that check with manual cleanup. Re-audit after
 repair and retry the affected namespace page.
 
+### ServiceAccount listing maintenance
+
+The API scans ServiceAccount name authority using bounded, persisted pages. Its
+namespaced progress state uses the existing `admission_discovery_states_by_id`
+table; this repair requires no schema migration. Page size bounds logical work
+per turn, not the physical cost of the underlying Scylla scan.
+
+Maintenance restores only a missing listing row when the account is completed,
+is not deleting, and its UID reservation matches. Incomplete enrollments and
+stale or conflicting reservations or listing rows are retained and reported;
+they are not automatically completed, deleted, or rewritten. Listing reads
+validate the reservation and completed authority, so a delayed restore after
+deletion stays hidden. This maintenance does not resolve all ServiceAccount
+enrollment or projection inconsistencies.
+
+During initial alpha activation, coordinate deployment of the supporting API
+version across all API replicas before relying on maintenance. Retain the
+existing Scylla data. If a sweep is interrupted or reports conflicts, keep the
+state and authority intact and fix forward; do not reset or manually edit
+discovery state, or treat a completed sweep as a consistency/readiness
+certificate. The sweep is recurring; it does not certify projection health.
+
+Only a positively classified invalid nonempty paging continuation may reset
+discovery to the first page after a failed read. Timeouts and ambiguous or
+unknown read failures retain progress. When a reset is confirmed as applied,
+the worker logs `ServiceAccount projection maintenance reset cursor; restarting discovery from the first page`.
+Each such reset produces this warning, making repeated rewinds visible.
+Investigate repeated reset warnings for discovery starvation.
+
+Investigate repeated `ServiceAccount projection maintenance retained conflicts`
+or `ServiceAccount projection maintenance failed; retrying` warnings, and
+nonzero conflict counts in sweep-complete logs. Use aggregate scanned, repaired,
+conflict, and progress observations to track operation; do not add
+ServiceAccount names or UIDs to metric labels. Preserve authority and conflicting
+rows; do not infer UID ownership from listing data.
+
+The retry warning includes a finite safe `error_category`: `incompatible_state`
+means a confirmed schema, envelope, or configuration incompatibility;
+`permission_denied` means an authorization denial was reliably identified; and
+`transient` means the failure was transient or could not be classified. Not
+every failure can be reliably classified, and `transient` does not guarantee
+that a retry will succeed. The field does not expose raw database errors or
+resource names or UIDs. For persistent `transient` warnings, investigate using
+available operational evidence. Preserve discovery progress and authority; do
+not reset or manually edit discovery state or make destructive changes based
+only on this category. The category alone does not confirm that the issue is
+resolved.
+
 ### Bounded Translation maintenance
 
 Use `--kind Translation --namespace-uid <uid>` for a namespace lifetime rather
