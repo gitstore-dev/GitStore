@@ -4,7 +4,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -364,7 +366,12 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	for _, reservation := range reservations {
 		require.NoError(t, reservation.Close())
 	}
-	cfg := &config.Config{}
+	configPath := filepath.Join(t.TempDir(), "opa-default.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte(fmt.Sprintf(
+		"[grpc_auth]\nhmac_secret = %q\n[api.auth.authn]\nchain = [\"anonymous\"]\n[api.auth.authz]\nprovider = \"opa\"\n", secret)), 0600))
+	cfg, err := config.LoadFrom(configPath)
+	require.NoError(t, err)
+	require.True(t, cfg.Api.Auth.OPA.WritesEnabled)
 	cfg.Api.AdminPort, cfg.Api.StorefrontPort, cfg.Api.GitPort, cfg.Api.GrpcPort = ports[0], ports[1], ports[2], ports[3]
 	cfg.Api.Admin, cfg.Api.Storefront = config.DefaultEndpoint("admin"), config.DefaultEndpoint("storefront")
 	cfg.Api.SmartHTTP = config.RoleBudget{InFlight: 32, Deadline: 2 * time.Minute}
@@ -374,7 +381,7 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	cfg.GrpcAuth.HmacSecret = secret
 	cfg.Api.Auth.AuthN.Chain = []string{"anonymous"}
 	cfg.Api.Auth.AuthZ.Provider, cfg.Api.Auth.UserDir.Provider = "opa", "none"
-	cfg.Api.Auth.OPA = config.OPAConfig{WritesEnabled: true, InitialAdminSubject: "first-admin", MaxStaleness: 5 * time.Second,
+	cfg.Api.Auth.OPA = config.OPAConfig{WritesEnabled: cfg.Api.Auth.OPA.WritesEnabled, InitialAdminSubject: "first-admin", MaxStaleness: 5 * time.Second,
 		ValidationTimeout: 30 * time.Second, RebuildWorkers: 1, DirtyQueueCapacity: 8, SnapshotRetries: 1,
 		SnapshotMemorySize: "16MiB", RebuildMemorySize: "1MiB"}
 	cfg.Api.Watch.Journal = config.WatchJournalConfig{Retention: time.Hour, BookmarkInterval: time.Second,
@@ -451,6 +458,29 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	}, 8*time.Second, 10*time.Millisecond)
 	require.Positive(t, verified.Load())
 	require.Equal(t, http.StatusOK, status("admin", "/ready"))
+	for _, probe := range []struct{ query, rejected string }{
+		{`query { accessReview(review: {spec: {principal: {subject: "ordinary", groups: []}, action: "namespace.read", resourceRef: {id: "%s"}}}) {status {allowed}} }`, `"FORBIDDEN"`},
+		{`mutation { createClusterRole(input: {metadata: {name: "unauthorized"}, spec: {rules: [{resources: ["product"], verbs: ["read"]}]}}) {clusterRole {id}} }`, `"authentication required"`},
+	} {
+		query := probe.query
+		id, err := resolver.EncodeNodeID("Namespace", uuid.NewString())
+		require.NoError(t, err)
+		if strings.Contains(query, "%s") {
+			query = fmt.Sprintf(query, id)
+		}
+		for _, endpoint := range server.httpServers {
+			if endpoint.name != "admin" {
+				continue
+			}
+			body, err := json.Marshal(map[string]string{"query": query})
+			require.NoError(t, err)
+			request := httptest.NewRequest(http.MethodPost, "/admin/graphql", bytes.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			endpoint.server.Handler.ServeHTTP(response, request)
+			require.Contains(t, response.Body.String(), probe.rejected, "default activation must preserve authentication and authorization without granting anonymous access")
+		}
+	}
 	decision, err := registry.AuthZ().Authorize(t.Context(), &auth.Principal{Subject: "first-admin", AuthMethod: "static-users"},
 		"namespace.create", auth.ResourceContext{Kind: "namespace"})
 	require.NoError(t, err)

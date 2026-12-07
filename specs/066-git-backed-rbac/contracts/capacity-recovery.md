@@ -66,8 +66,10 @@ This is implemented-version diagnostic compatibility, not certification of
 an OPA upgrade from production main. A separate attempt from gated main
 `57459dc5` fails the healthy-peer requirement with HTTP 503 during replacement;
 its failure evidence is retained and is not counted as a pass. Production
-OPA remains disabled, and the historical feature-disabled release/migration
-proof is separate from this native diagnostic matrix.
+OPA was disabled at that recorded revision. Merged #657 starts the public
+runtime; this follow-up defaults dynamic writes/AccessReview on when OPA is selected.
+The historical feature-disabled release/migration proof is separate from this
+native diagnostic matrix and is not an alpha activation/review prerequisite.
 
 The rolling rerun also verifies a repaired acceptance helper: canonical
 author YAML intentionally has no datastore-owned UID, so pending-creation

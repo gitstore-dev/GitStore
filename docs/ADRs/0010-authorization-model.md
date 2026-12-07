@@ -31,6 +31,13 @@ Validation-start capture deliberately does not implement a global
 authorization fence. Replica/rolling, capacity and rollout acceptance remain
 separate gates; this amendment does not enable production OPA.
 
+**Alpha default-functionality follow-up (2026-12-07, after merged PR #657):** The public runtime now starts
+when OPA is selected; dynamic RBAC writes and AccessReview default to enabled,
+with explicit false preserved as operator opt-out. Static defaults, readiness,
+authorization and explicit assignment boundaries remain unchanged. The earlier
+activation gate above is superseded; replica, cutover, performance and capacity
+qualification do not gate alpha review.
+
 ## Decision
 
 ### 1. Preserve the provider contract
