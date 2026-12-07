@@ -8,7 +8,10 @@ settings and [the example policy](../gitstore-api/policy.yaml.example) for the
 development baseline and commented examples you can adapt. `rbac-local` is
 development/evaluation-only; reviewing its administrator and anonymous read
 grants does not establish production readiness. Git-backed RBAC/embedded OPA
-production acceptance remains pending.
+deployment qualification remains unclaimed and does not gate alpha review.
+Selecting OPA enables dynamic RBAC writes and AccessReview by default, subject
+to readiness and existing authorization; explicit false opts out of both.
+See [dynamic RBAC configuration](configuration.md#dynamic-rbac-configuration).
 
 ## Identity provider boundaries
 

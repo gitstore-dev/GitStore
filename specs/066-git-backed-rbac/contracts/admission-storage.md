@@ -1,5 +1,11 @@
 # Admission, Projection and Lifecycle Contract
 
+**Current alpha activation (2026-12-07, follow-up after merged PR #657):** Dynamic writes and AccessReview
+default to enabled when OPA is selected; explicit false remains an operator opt-out.
+The historical evidence's activation restrictions are superseded, not the
+authorization, bind/escalate, readiness or atomicity requirements below.
+Replica/cutover/performance qualification does not gate alpha review.
+
 ## Validation-start authorization
 
 For every RBAC candidate:

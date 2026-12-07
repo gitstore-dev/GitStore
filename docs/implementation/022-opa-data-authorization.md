@@ -5,6 +5,14 @@
 
 ## Implemented boundary
 
+**Alpha default-functionality follow-up (2026-12-07, after merged PR #657):** Selecting OPA starts the public
+runtime and enables dynamic RBAC writes and AccessReview by default. Explicit
+false remains an operator opt-out, with file/overlay/env precedence preserved.
+Readiness, authorization and explicit administrator selection remain required;
+replica, cutover, performance and capacity qualification do not gate alpha review.
+Historical activation restrictions below are superseded for this implemented
+RBAC boundary, not for the broader proposed catalog design.
+
 The Git-backed RBAC implementation prepares one compiled-in OPA decision
 module and translates immutable model-v1 tiers for Role, ClusterRole,
 RoleBinding and ClusterRoleBinding. It preserves the existing provider
