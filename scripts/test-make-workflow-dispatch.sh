@@ -319,15 +319,26 @@ done
 
 all_tests="$(env -u TARGET -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES make --no-print-directory -C "${repo_root}" -n test)"
 [[ "${all_tests}" == *"cargo test"* && "${all_tests}" == *"test-secret-config.sh"* &&
-   "${all_tests}" == *"test-repository-capacity-stack.sh"* && "${all_tests}" == *"TestSecretCapacity"* &&
-   "${all_tests}" == *"CapacityPush"* && "${all_tests}" == *"EndpointSplit"* &&
-   "${all_tests}" == *"RepositoryController"* ]]
-for selector in TranslationCapacity TranslationAuthoring TranslationIntegration; do
-  if [[ "${all_tests}" != *"${selector}"* ]]; then
-    echo "default test suite omits local ${selector} regressions" >&2
-    exit 1
+   "${all_tests}" == *"test-repository-capacity-stack.sh"* ]]
+assert_integration_selection() {
+  local output="$1" selector test_name
+  selector="$(printf '%s\n' "${output}" | sed -n "s/.*go test -count=1 -race -run '\\([^']*\\)' \\.$/\\1/p")"
+  [[ -n "${selector}" && "${selector}" != *$'\n'* ]] || {
+    echo "expected one default integration test selector" >&2; exit 1
+  }
+  for test_name in TestSecretCapacityProductionEvidence TestCapacityPushScheduleAbsorbsJitterAndChargesWaiting \
+    TestEndpointSplitConnectedEvidenceGate TestRepositoryControllerAdvanceAcrossReplacement \
+    TestTranslationCapacityCorpusPreservesSourcesAndConcentratedFanout \
+    TestTranslationAuthoringExamplesMatchIngestedCorpus TestTranslationIntegrationGitTransportPreservesCanonicalCorpus; do
+    if ! printf '%s\n' "${test_name}" | grep -Eq -- "${selector}"; then
+      echo "default integration selector omits ${test_name}" >&2; exit 1
+    fi
+  done
+  if printf '%s\n' TestSecretBootstrapRotationDeployed | grep -Eq -- "${selector}"; then
+    echo "default integration selector includes deployed secret integration" >&2; exit 1
   fi
-done
+}
+assert_integration_selection "${all_tests}"
 [[ "${all_tests}" != *"SECRET_TEST_RUN=1"* && "${all_tests}" != *"TRANSLATION_TEST_RUN=1"* &&
    "${all_tests}" != *"-tags scylla"* ]]
 explicit_all="$(env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES make --no-print-directory -C "${repo_root}" -n test TARGET=all)"
@@ -348,6 +359,7 @@ secret_tests="$(make --no-print-directory -C "${repo_root}" -n test TARGET=secre
    "${secret_tests}" == *"TestSecretBootstrapRotationDeployed"* ]]
 pr_ready="$(make --no-print-directory -C "${repo_root}" -n pr-ready TARGET=datastore)"
 [[ "${pr_ready}" == *"cargo test"* && "${pr_ready}" == *"test-secret-config.sh"* ]]
+assert_integration_selection "${pr_ready}"
 for invalid in unknown api capacity ""; do
   if make --no-print-directory -C "${repo_root}" test TARGET="${invalid}" >"${test_dir}/invalid-test.log" 2>&1; then
     echo "test accepted an invalid TARGET=${invalid}" >&2

@@ -37,6 +37,31 @@ projections and hydrate only the requested page. They do not expose
 `totalCount`: exact counting would require an unbounded historical scan.
 Fetch-all-then-sort is not the pagination model.
 
+ServiceAccount maintenance scans name authority using bounded pages and a
+persisted, namespaced discovery state in the existing
+`admission_discovery_states_by_id` table; this requires no schema migration.
+Page bounds limit per-turn logical work, not the physical cost of Scylla's
+underlying scan. For completed, non-deleting accounts with a matching UID
+reservation, maintenance restores only a missing listing row. Incomplete
+enrollments and stale or conflicting reservations or listing rows are retained
+and reported, not automatically completed, deleted, or rewritten. Listing
+reads validate the reservation and completed authority, so a delayed restore
+after deletion does not become visible. This limited repair does not resolve
+all ServiceAccount enrollment or projection inconsistencies.
+
+Only a positively classified invalid nonempty paging continuation may reset
+discovery to the first page after a failed read; timeouts and ambiguous or
+unknown read failures retain progress. When a reset is applied and progress is
+saved with an error, the worker logs
+`ServiceAccount projection maintenance reset cursor; restarting discovery from the first page`.
+Repeated warnings make repeated rewinds visible; investigate them for discovery
+starvation.
+Ordinary errors use `ServiceAccount projection maintenance failed; retrying`.
+
+For initial alpha activation, coordinate the supporting API version across all
+replicas, retain existing Scylla data, and fix forward without resetting or
+manually editing discovery state.
+
 ### Product partitions
 
 Product envelopes reside in `products_by_key`, with the complete
