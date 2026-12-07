@@ -17,6 +17,8 @@ evaluates the resulting principal. Selecting a directory does not replace
 authentication or grant permissions. For the reference human identity stack,
 pair `oidc-jwt` AuthN with Kratos UserDir; keep workload AuthN configured
 separately and GitStore-authoritative for ServiceAccount UID, keys and enablement.
+See the [authorization group contract v1](authorization-groups-v1.md) for
+effective group identities, directory mapping and their limits.
 
 The winning AuthN provider determines the authenticated subject: `oidc-jwt`
 uses its configured username claim with `sub` fallback; `static-users` uses
@@ -63,11 +65,74 @@ receive them. Registering these capabilities does not enable an endpoint by
 itself or grant access without a binding.
 
 Subjects use `kind: User`, `Group` or `ServiceAccount`. User names must match the
-authenticated subject, and group names must match groups supplied by the trusted
-authentication provider. Service accounts use their bare cluster-wide name,
+authenticated subject, and group names must match effective trusted principal
+groups. Service accounts use their bare cluster-wide name,
 such as `gitstore-controller-manager`, with no namespace or subject prefix.
 Bindings grant permissions; they do not create identities or enroll service
 accounts.
+
+### Content editor preset
+
+The local policy's unbound `content-editor` ClusterRole contains only namespace-scoped actions:
+`product` and `productVariant` read/list/watch/update; `translation`
+read/list/watch/create/update; `file` read/list/watch; and
+`product/management` and `productVariant/management` read/list.
+Grant it explicitly with a RoleBinding in the intended namespace. It does not
+grant repository writes, deletes, purges, status writes or access management.
+No users or bindings are created by this preset. A ClusterRoleBinding would
+extend its namespaced permissions across namespaces; do not use one for a
+namespace-confined editor.
+
+Git-backed OPA does not reserve or automatically overlay `content-editor`:
+existing operator-defined roles with that name keep their original rules and
+bindings. Install the [unbound Role preset](../config/rbac/roles/content-editor.yaml)
+shown below explicitly in your chosen
+namespace's canonical RBAC repository (`rbac/roles/content-editor.yaml`),
+replacing `acme` with that namespace. If the Role already exists, inspect it
+and choose a different name rather than replacing its rules. An existing
+ClusterRole with this name remains a separate resource; bindings referencing
+it continue to use its original permissions. This Role grants nothing until
+an explicit RoleBinding references it.
+
+```yaml
+apiVersion: rbac.authorization.gitstore.dev/v1beta1
+kind: Role
+metadata:
+  name: content-editor
+  namespace: acme
+spec:
+  rules:
+    - resources: [product, productVariant]
+      verbs: [read, list, watch, update]
+    - resources: [translation]
+      verbs: [read, list, watch, create, update]
+    - resources: [file]
+      verbs: [read, list, watch]
+    - resources: [product/management, productVariant/management]
+      verbs: [read, list]
+```
+
+Product and variant update permission is not field-granular. Variant SKU and
+pricing fields are already defined in the source model; when variants ship in
+your deployment, editor update authority includes those fields. This is not a
+claim that variant lifecycle support is live on any installation.
+
+### Public repository content and upgrades
+
+The shipped public-reader binding grants both `system:authenticated` and
+`system:unauthenticated` only `repository.contents.read`, conditional on
+`visibility` being exactly `public`. Missing visibility and private content
+remain denied by that binding. It grants no general anonymous catalog reads
+or writes.
+
+Git-backed OPA overlays protected release-owned builtins on each cluster
+snapshot; they are not persisted Git seeds. A release restart rebuilds them
+with the new builtin digest while preserving stable role and binding UIDs and
+operator-authored Git resources. Git cannot shadow or mutate these definitions.
+Use a coordinated API release restart rather than mixing builtin versions.
+Existing `rbac-local` policy files are operator-owned and are not automatically
+rewritten: merge both public-reader subjects and the unbound editor definition
+from the shipped example into the configured file, then reload the provider.
 
 ## Define a Role and bind it to a namespace
 

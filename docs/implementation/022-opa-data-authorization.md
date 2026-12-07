@@ -1,7 +1,7 @@
 # OPA Data-Aware Authorization for GraphQL Catalog Reads
 
 > **Endpoint boundary update (2026-11-04):** Admin uses the fixed `/admin/graphql` path on `api.admin_port`; Storefront uses `/storefront/graphql` on `api.storefront_port`. The coordinated pre-GA cutover removes the generic port and legacy route in one release. The identity-only Storefront schema currently returns a fixed unavailable response before authentication or data execution. Publication/target readers, buyer workflows and declarative authorization directives described below remain separate work; no enablement or compatibility layer is introduced.
-**Status**: Partially implemented; embedded RBAC remains production-gated, while the broader catalog authorization design remains proposed.
+**Status**: Partially implemented; embedded RBAC is not production-qualified, while the broader catalog authorization design remains proposed.
 
 ## Implemented boundary
 
@@ -74,7 +74,7 @@ prove it is not the managed binding. Managed and unknown-identity bindings,
 and bindings with copied provenance, remain protected. This cleanup exception does not allow
 reserved-name creation, replacement or silent adoption.
 
-Production construction is still gated. Local contract/race evidence does not
+Public construction starts the dynamic runtime. Local contract/race evidence does not
 establish deployed replica/rolling, load/fault, memory/RSS or large-catalog
 acceptance. ADR 0010 section 16 records the current boundary; ADR 0018 remains
 Proposed because platform-wide leases and side-effect fencing are not added.
@@ -100,7 +100,7 @@ repository-generated source/artifact receipts, actual SDK resource observations
 and independently replayed provider/propagation percentiles. Neither a requested
 limit nor a subprocess success substitutes for those gates. Local contracts
 establish runner behavior only, not a sustained deployed pass; production
-capacity and production OPA activation remain separately gated.
+capacity and production OPA acceptance remain separately gated.
 
 Provider conformance reads the sole authored
 [`tests/fixtures/authorization/decision-table.json`](../../tests/fixtures/authorization/decision-table.json).

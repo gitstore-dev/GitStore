@@ -9,7 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -52,7 +54,139 @@ func TestTranslationControllerBuiltinPermissions(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, auth.OutcomeDeny, decision.Outcome)
 			}
+
 		})
+	}
+}
+
+func TestReleasePublicReaderAndExplicitContentEditor(t *testing.T) {
+	provider, err := NewProvider(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(provider.Close)
+	cluster := servingTier(t, rbac.ClusterTierID, "", 7, false)
+	cluster.Resources = []*rbac.Resource{
+		{APIVersion: rbac.APIVersion, Kind: rbac.ClusterRole,
+			Metadata: rbac.Metadata{Name: "content-editor", UID: testUID("operator-content-editor")},
+			Spec:     json.RawMessage(`{"rules":[{"resources":["file"],"verbs":["read"]}]}`)},
+		{APIVersion: rbac.APIVersion, Kind: rbac.ClusterRoleBinding,
+			Metadata: rbac.Metadata{Name: "original-editor-access", UID: testUID("original-editor-access")},
+			Spec:     json.RawMessage(`{"roleRef":{"kind":"ClusterRole","name":"content-editor"},"subjects":[{"kind":"User","name":"original-editor"}]}`),
+			Status:   json.RawMessage(`{"resolved":{"roleRef":{"uid":"` + testUID("operator-content-editor") + `"}}}`)},
+	}
+	cluster.State.RoleCount, cluster.State.BindingCount = 1, 1
+	retained, err := json.Marshal(cluster.Resources)
+	require.NoError(t, err)
+	previous, err := Translate(Tier{ID: rbac.ClusterTierID, Active: true, Resources: cluster.Resources})
+	require.NoError(t, err)
+	engine, err := NewEngine(t.Context())
+	require.NoError(t, err)
+	// Existing Git resources and tier identity survive a release rebuild. A
+	// previous release's builtin digest cannot be reused as current evidence.
+	stale := cluster
+	stale.BuiltinDigest = strings.Repeat("a", 64)
+	_, err = provider.PrepareTier(t.Context(), stale)
+	require.ErrorIs(t, err, ErrUnavailable)
+	require.NoError(t, provider.PublishTier(t.Context(), cluster))
+	snapshot, ok := provider.AuthorizationSnapshot()
+	require.True(t, ok)
+	require.Equal(t, cluster.State.Revision, snapshot.Tiers[0].Revision)
+	require.Equal(t, cluster.State.Projection.GitRevision, snapshot.Tiers[0].GitRevision)
+	after, err := json.Marshal(cluster.Resources)
+	require.NoError(t, err)
+	require.Equal(t, retained, after, "release overlay must not rewrite operator Git resources")
+	shop := servingTier(t, testUID("shop"), "shop", 3, false)
+	require.NoError(t, provider.PublishTier(t.Context(), shop))
+	previousShop, err := Translate(Tier{ID: shop.State.TierID, Namespace: "shop", Active: true, Resources: shop.Resources})
+	require.NoError(t, err)
+	originalEditor := &auth.Principal{Subject: "original-editor", AuthMethod: "static-users"}
+	for _, action := range auth.AuthorizationActions() {
+		resource := auth.ResourceContext{Kind: action.Kind, Attrs: map[string]any{"namespace": "shop", "visibility": "private"}}
+		before, err := engine.Evaluate(t.Context(), previous, previousShop, originalEditor, action.Action, resource)
+		require.NoError(t, err)
+		after, err := provider.Authorize(t.Context(), originalEditor, action.Action, resource)
+		require.NoError(t, err)
+		require.Equal(t, before.Outcome, after.Outcome, "preserve original bound grant: %s", action.Action)
+		require.Equal(t, action.Action == "file.read", after.Outcome == auth.OutcomeAllow)
+	}
+	for _, principal := range []*auth.Principal{
+		{Subject: "reader", AuthMethod: "static-users", Groups: []string{"system:authenticated"}},
+		{Subject: "anon", AuthMethod: "none", Groups: []string{"system:unauthenticated"}},
+	} {
+		for _, visibility := range []any{nil, "public", "private", true} {
+			for _, action := range strings.Fields("repository.contents.read repository.contents.write repository.read repository.list product.update file.read") {
+				info, ok := auth.LookupAction(action)
+				require.True(t, ok)
+				decision, err := provider.Authorize(t.Context(), principal, action, auth.ResourceContext{
+					Kind: info.Kind, Attrs: map[string]any{"namespace": "shop", "visibility": visibility}})
+				require.NoError(t, err)
+				require.Equal(t, action == "repository.contents.read" && visibility == "public", decision.Outcome == auth.OutcomeAllow, "%s %s %v", principal.Subject, action, visibility)
+			}
+		}
+	}
+	manifest, err := os.ReadFile("../../../../../config/rbac/roles/content-editor.yaml")
+	require.NoError(t, err)
+	role, err := rbac.ParseManifest(manifest, "rbac/roles/content-editor.yaml", rbac.RepositoryScope{
+		Namespace: "acme", NamespaceUID: shop.State.TierID})
+	require.NoError(t, err)
+	role.Metadata.Namespace = "shop"
+	role.Metadata.UID = testUID("installed-content-editor")
+	spec, err := json.Marshal(rbac.BindingSpec{RoleRef: rbac.RoleRef{Kind: rbac.Role, Name: "content-editor"},
+		Subjects: []rbac.Subject{{Kind: "User", Name: "editor"}}})
+	require.NoError(t, err)
+	status, err := json.Marshal(map[string]any{"resolved": map[string]any{"roleRef": map[string]string{"uid": role.Metadata.UID}}})
+	require.NoError(t, err)
+	allowlist := strings.Fields("product.read product.list product.watch product.update productVariant.read productVariant.list productVariant.watch productVariant.update translation.read translation.list translation.watch translation.create translation.update file.read file.list file.watch product.management.read product.management.list productVariant.management.read productVariant.management.list")
+	editor := &auth.Principal{Subject: "editor", AuthMethod: "static-users"}
+	for _, action := range auth.AuthorizationActions() {
+		decision, err := provider.Authorize(t.Context(), editor, action.Action,
+			auth.ResourceContext{Kind: action.Kind, Attrs: map[string]any{"namespace": "shop"}})
+		require.NoError(t, err)
+		require.Equal(t, auth.OutcomeDeny, decision.Outcome, "unbound %s", action.Action)
+	}
+	shop.Resources = append(shop.Resources, role, &rbac.Resource{APIVersion: rbac.APIVersion, Kind: rbac.RoleBinding,
+		NamespaceUID: shop.State.TierID, Metadata: rbac.Metadata{Name: "editor-access", Namespace: "shop", UID: testUID("editor-binding")},
+		Spec: spec, Status: status})
+	shop.State.Revision++
+	shop.State.BindingCount++
+	shop.State.RoleCount++
+	require.NoError(t, provider.PublishTier(t.Context(), shop))
+	require.NoError(t, provider.PublishTier(t.Context(), servingTier(t, testUID("other"), "other", 1, false)))
+	for _, action := range auth.AuthorizationActions() {
+		decision, err := provider.Authorize(t.Context(), originalEditor, action.Action,
+			auth.ResourceContext{Kind: action.Kind, Attrs: map[string]any{"namespace": "shop", "visibility": "private"}})
+		require.NoError(t, err)
+		require.Equal(t, action.Action == "file.read", decision.Outcome == auth.OutcomeAllow,
+			"installing a namespaced preset must not transfer an existing ClusterRole binding")
+		if slices.Contains(allowlist, action.Action) {
+			require.Equal(t, "namespace", action.Scope, "editor action scope")
+		}
+		for _, namespace := range []string{"shop", "other", ""} {
+			for _, principal := range []*auth.Principal{editor, {Subject: "bob", AuthMethod: "static-users"},
+				{Subject: "anon", AuthMethod: "none", Groups: []string{"system:unauthenticated"}}} {
+				decision, err := provider.Authorize(t.Context(), principal, action.Action,
+					auth.ResourceContext{Kind: action.Kind, Attrs: map[string]any{"namespace": namespace, "visibility": "private"}})
+				require.NoError(t, err)
+				want := principal == editor && namespace == "shop" && slices.Contains(allowlist, action.Action)
+				require.Equal(t, want, decision.Outcome == auth.OutcomeAllow, "%s %s %s", principal.Subject, action.Action, namespace)
+			}
+		}
+	}
+	updatedRole, err := rbac.CloneResource(cluster.Resources[0])
+	require.NoError(t, err)
+	updatedRole.Spec = json.RawMessage(`{"rules":[{"resources":["file"],"verbs":["read","list"]}]}`)
+	next := servingTier(t, rbac.ClusterTierID, "", 8, false)
+	next.Resources = []*rbac.Resource{updatedRole, cluster.Resources[1]}
+	next.State.RoleCount, next.State.BindingCount = 1, 1
+	require.NoError(t, provider.PublishTier(t.Context(), next))
+	require.Equal(t, cluster.Resources[0].Metadata.UID, updatedRole.Metadata.UID)
+	for _, action := range []string{"file.read", "file.list", "file.update", "product.update"} {
+		info, ok := auth.LookupAction(action)
+		require.True(t, ok)
+		decision, err := provider.Authorize(t.Context(), originalEditor, action,
+			auth.ResourceContext{Kind: info.Kind, Attrs: map[string]any{"namespace": "shop"}})
+		require.NoError(t, err)
+		require.Equal(t, action == "file.read" || action == "file.list", decision.Outcome == auth.OutcomeAllow,
+			"only explicit operator changes alter original grants")
 	}
 }
 

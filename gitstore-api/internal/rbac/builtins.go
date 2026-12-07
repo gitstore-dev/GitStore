@@ -155,8 +155,12 @@ func ReleaseBuiltins() (*BuiltinSet, error) {
 		{"system:api-internal", "User", "system:api"},
 		{"public-reader", "Group", "system:unauthenticated"},
 	} {
+		subjects := []Subject{{Kind: binding.kind, Name: binding.subject}}
+		if binding.role == "public-reader" {
+			subjects = append(subjects, Subject{Kind: "Group", Name: "system:authenticated"})
+		}
 		spec, _ := json.Marshal(BindingSpec{RoleRef: RoleRef{Kind: ClusterRole, Name: binding.role},
-			Subjects: []Subject{{Kind: binding.kind, Name: binding.subject}}})
+			Subjects: subjects})
 		status, _ := json.Marshal(map[string]any{"resolved": map[string]any{"roleRef": map[string]string{"uid": builtinUID(ClusterRole, binding.role)}}})
 		b.resources = append(b.resources, &Resource{APIVersion: APIVersion, Kind: ClusterRoleBinding,
 			Metadata: Metadata{Name: binding.role, UID: builtinUID(ClusterRoleBinding, binding.role), Generation: 1},

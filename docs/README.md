@@ -10,6 +10,8 @@ proposed designs and historical plans are not supported-feature references.
 - [Admin API reference](api-reference.md): queries, mutations, authentication
   and error contracts.
 - [Local authorization](authorization.md): roles, bindings and provider boundaries.
+- [Authorization group contract v1](authorization-groups-v1.md): effective
+  membership and trusted-directory group names.
 - [Storefront boundary](storefront.md): current unavailable response and limits.
 
 ### Catalogue and control-plane resources
