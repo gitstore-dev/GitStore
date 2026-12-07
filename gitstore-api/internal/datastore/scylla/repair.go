@@ -1589,7 +1589,23 @@ func mustRepairUUID(value string) gocql.UUID {
 	return uid
 }
 
-func (s *scyllaProjectionRepairStore) ApplyAction(ctx context.Context, action RepairAction) (bool, error) {
+func (s *scyllaProjectionRepairStore) ApplyAction(ctx context.Context, action RepairAction) (applied bool, retErr error) {
+	projection := action.Before
+	if projection == nil {
+		projection = action.After
+	}
+	if projection != nil && projection.Table == categoryAncestorIndexTable {
+		store := &scyllaDatastore{session: s.session}
+		if err := store.invalidateCategoryAncestorNamespaceState(ctx, projection.Namespace); err != nil {
+			return false, err
+		}
+		defer func() {
+			if err := store.invalidateCategoryAncestorNamespaceState(ctx, projection.Namespace); err != nil {
+				applied = false
+				retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category ancestor coverage after projection repair: %w", err))
+			}
+		}()
+	}
 	switch action.Type {
 	case RepairInsert:
 		return s.insertProjection(ctx, *action.After)

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1001,7 +1002,7 @@ func (s *scyllaDatastore) CreateCategoryTaxonomy(ctx context.Context, c *datasto
 	return s.catalogMutation(ctx, "CategoryTaxonomy", c.Namespace, c.RepositoryID, c.UID, false, func() error { return s.createCategoryTaxonomy(ctx, c) })
 }
 
-func (s *scyllaDatastore) createCategoryTaxonomy(ctx context.Context, c *datastore.CategoryTaxonomy) error {
+func (s *scyllaDatastore) createCategoryTaxonomy(ctx context.Context, c *datastore.CategoryTaxonomy) (retErr error) {
 	if c != nil {
 		if err := s.catalogParentsActive(ctx, c.Namespace, c.RepositoryID); err != nil {
 			return err
@@ -1017,6 +1018,14 @@ func (s *scyllaDatastore) createCategoryTaxonomy(ctx context.Context, c *datasto
 	if c.CreationTimestamp.IsZero() {
 		c.CreationTimestamp = time.Now().UTC().Truncate(time.Millisecond)
 	}
+	if err := s.invalidateCategoryAncestorNamespaceState(ctx, c.Namespace); err != nil {
+		return fmt.Errorf("scylla: invalidate category ancestor coverage before create: %w", err)
+	}
+	defer func() {
+		if err := s.invalidateCategoryAncestorNamespaceState(ctx, c.Namespace); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category ancestor coverage after create: %w", err))
+		}
+	}()
 	row := toCategoryTaxonomyRow(c)
 	if err := s.freezeTranslationTargetBirth(ctx, row); err != nil {
 		return err
@@ -1212,7 +1221,7 @@ func (s *scyllaDatastore) UpdateCategoryTaxonomy(ctx context.Context, c *datasto
 	return s.catalogMutation(ctx, "CategoryTaxonomy", c.Namespace, c.RepositoryID, c.UID, false, func() error { return s.updateCategoryTaxonomy(ctx, c, expectedResourceVersion) })
 }
 
-func (s *scyllaDatastore) updateCategoryTaxonomy(ctx context.Context, c *datastore.CategoryTaxonomy, expectedResourceVersion string) error {
+func (s *scyllaDatastore) updateCategoryTaxonomy(ctx context.Context, c *datastore.CategoryTaxonomy, expectedResourceVersion string) (retErr error) {
 	if c != nil {
 		if err := s.catalogParentsActive(ctx, c.Namespace, c.RepositoryID); err != nil {
 			return err
@@ -1240,30 +1249,49 @@ func (s *scyllaDatastore) updateCategoryTaxonomy(ctx context.Context, c *datasto
 	if err := datastore.ValidateCatalogUpdateVersion(existing.ResourceVersion, expectedResourceVersion, c.ResourceVersion); err != nil {
 		return err
 	}
+	previousRows, err := categoryAncestorRowsFor(existing)
+	if err != nil {
+		return err
+	}
+	currentRows, err := categoryAncestorRowsFor(c)
+	if err != nil {
+		return err
+	}
+	ancestorChanged := !slices.Equal(previousRows, currentRows)
+	if ancestorChanged {
+		if err := s.invalidateCategoryAncestorNamespaceState(ctx, c.Namespace); err != nil {
+			return fmt.Errorf("scylla: invalidate category ancestor coverage before update: %w", err)
+		}
+		defer func() {
+			if err := s.invalidateCategoryAncestorNamespaceState(ctx, c.Namespace); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category ancestor coverage after update: %w", err))
+			}
+		}()
+	}
 	row := toCategoryTaxonomyRow(c)
 	row.CreationTimestamp = existing.CreationTimestamp
 	existingUID := mustParseUUID(existing.UID)
 
-	err = s.mutations.executeUpdate(ctx, row.ResourceVersion,
-		mutationAction{
+	actions := []mutationAction{
+		{
 			Step: catalogueStep("update", "CategoryTaxonomy", c.UID, "category_taxonomies_by_namespace", c.UID, "update-authoritative"),
 			Apply: func(ctx context.Context) error {
 				return s.updateCategoryTaxonomyAuthoritative(ctx, row, expectedResourceVersion)
 			},
 		},
-		mutationAction{
+		{
 			Step: catalogueStep("update", "CategoryTaxonomy", c.UID, "category_taxonomies_by_name", c.Namespace+"/"+c.Name, "converge-name"),
 			Apply: func(ctx context.Context) error {
 				return s.reserveName(ctx, "CategoryTaxonomy", "category_taxonomies_by_name", row.Namespace, row.Name, existingUID, row.CreationTimestamp)
 			},
 		},
-		mutationAction{
+		{
 			Step: catalogueStep("update", "CategoryTaxonomy", c.UID, "category_taxonomies_by_uid", c.UID, "converge-uid"),
 			Apply: func(ctx context.Context) error {
 				return s.reserveUID(ctx, "CategoryTaxonomy", "category_taxonomies_by_uid", row.Namespace, existingUID, row.CreationTimestamp)
 			},
 		},
-		mutationAction{
+		{
 			Step: catalogueStep("update", "CategoryTaxonomy", c.UID, ownerReferenceDependentsTable, c.UID, "converge-owner-references"),
 			Apply: func(ctx context.Context) error {
 				if existing.RepositoryID != c.RepositoryID {
@@ -1275,8 +1303,21 @@ func (s *scyllaDatastore) updateCategoryTaxonomy(ctx context.Context, c *datasto
 				return s.syncOwnerReferenceDependents(ctx, c.Namespace, c.RepositoryID, "CategoryTaxonomy", c.UID, c.Name, c.ResourceVersion, existing.OwnerReferences, c.OwnerReferences)
 			},
 		},
-	)
+	}
+	if ancestorChanged {
+		obsolete := datastore.ObsoleteCategoryAncestorRows(previousRows, currentRows)
+		actions = append(actions, mutationAction{
+			Step: catalogueStep("update", "CategoryTaxonomy", c.UID, categoryAncestorIndexTable, c.Namespace+"/"+c.Name, "write-ancestor-index"),
+			Apply: func(ctx context.Context) error {
+				return s.syncCategoryAncestorRows(ctx, c, currentRows, obsolete)
+			},
+		})
+	}
+	err = s.mutations.executeUpdate(ctx, row.ResourceVersion, actions[0], actions[1:]...)
 	if err != nil {
+		if ancestorChanged && errors.Is(err, datastore.ErrRepairRequired) {
+			datastore.CategoryAncestorIndexRepairRequiredTotal.Add(context.Background(), 1)
+		}
 		return fmt.Errorf("scylla: update category_taxonomies_by_namespace: %w", err)
 	}
 	return nil
@@ -1308,7 +1349,7 @@ func (s *scyllaDatastore) UpdateCategoryTaxonomyStatus(ctx context.Context, name
 	return updated, nil
 }
 
-func (s *scyllaDatastore) updateCategoryTaxonomyStatus(ctx context.Context, existing *datastore.CategoryTaxonomy, patch datastore.CategoryTaxonomyStatusPatch) (*datastore.CategoryTaxonomy, error) {
+func (s *scyllaDatastore) updateCategoryTaxonomyStatus(ctx context.Context, existing *datastore.CategoryTaxonomy, patch datastore.CategoryTaxonomyStatusPatch) (updated *datastore.CategoryTaxonomy, retErr error) {
 	observedResourceVersion := existing.ResourceVersion
 
 	var previousRows []datastore.CategoryAncestorRow
@@ -1322,6 +1363,16 @@ func (s *scyllaDatastore) updateCategoryTaxonomyStatus(ctx context.Context, exis
 
 	if applyErr := datastore.ApplyCategoryTaxonomyStatusPatch(existing, patch); applyErr != nil {
 		return nil, applyErr
+	}
+	if patch.Resolved != nil {
+		if err := s.invalidateCategoryAncestorNamespaceState(ctx, existing.Namespace); err != nil {
+			return nil, fmt.Errorf("scylla: invalidate category ancestor coverage before status update: %w", err)
+		}
+		defer func() {
+			if err := s.invalidateCategoryAncestorNamespaceState(ctx, existing.Namespace); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category ancestor coverage after status update: %w", err))
+			}
+		}()
 	}
 
 	row := toCategoryTaxonomyRow(existing)
@@ -1393,8 +1444,16 @@ func (s *scyllaDatastore) deleteCategoryTaxonomyWithResourceVersion(ctx context.
 	})
 }
 
-func (s *scyllaDatastore) deleteCategoryTaxonomyFenced(ctx context.Context, c *datastore.CategoryTaxonomy, expectedResourceVersion string) error {
+func (s *scyllaDatastore) deleteCategoryTaxonomyFenced(ctx context.Context, c *datastore.CategoryTaxonomy, expectedResourceVersion string) (retErr error) {
 	parsedUID := mustParseUUID(c.UID)
+	if err := s.invalidateCategoryAncestorNamespaceState(ctx, c.Namespace); err != nil {
+		return fmt.Errorf("scylla: invalidate category ancestor coverage before delete: %w", err)
+	}
+	defer func() {
+		if err := s.invalidateCategoryAncestorNamespaceState(ctx, c.Namespace); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category ancestor coverage after delete: %w", err))
+		}
+	}()
 
 	err := s.mutations.executeConditionalDelete(ctx, expectedResourceVersion,
 		mutationAction{

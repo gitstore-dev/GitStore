@@ -245,6 +245,10 @@ func (s *scyllaDatastore) restoreCategoryAncestorRows(ctx context.Context, c *da
 // ordinary range segments instead of one `(depth, descendant) > (?, ?)`
 // predicate: the remainder of the cursor's depth, then the following depths.
 func (s *scyllaDatastore) ListCategoryDescendants(ctx context.Context, q datastore.CategoryDescendantQuery) (*datastore.PageResult[datastore.CategoryDescendant], error) {
+	epoch, err := s.BeginCategoryAncestorRead(ctx, q.Namespace)
+	if err != nil {
+		return nil, err
+	}
 	lo, hi, cursorDepth, cursorName, err := datastore.CategoryDescendantBounds(q)
 	if err != nil {
 		return nil, err
@@ -306,7 +310,11 @@ func (s *scyllaDatastore) ListCategoryDescendants(ctx context.Context, q datasto
 			items[i], items[j] = items[j], items[i]
 		}
 	}
-	return buildPageResult(items, limit, q.Page), nil
+	result := buildPageResult(items, limit, q.Page)
+	if err := s.ValidateCategoryAncestorRead(ctx, q.Namespace, epoch); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 // ancestorDepth converts a validated depth to the tinyint column type,
