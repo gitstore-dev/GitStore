@@ -46,6 +46,9 @@ proposed designs and historical plans are not supported-feature references.
 - [Architecture decisions and open implementation items](ADRs/README.md)
 - [Implementation designs](implementation/): proposals and historical context,
   not deployment instructions
+- [Prospective production RBAC baseline](implementation/proposed-rbac-production-baseline.md):
+  preserved drafting snapshot with unapproved broader policy choices, not an
+  installable policy or authorization to bind users or publish roles.
 - [Contributor planning references](ADRs/README.md#contributor-planning-references):
   requirements, plans and acceptance history
 
