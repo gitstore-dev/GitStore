@@ -280,6 +280,26 @@ func TestCategoryAncestorIndexIsKeyedByNamespaceAndAncestor(t *testing.T) {
 	assert.NotContains(t, stmt, "cdc", "the ancestor index is a derived projection, not a watch source")
 }
 
+func TestCategoryAncestorRecoveryProgressIsDurableAndFenced(t *testing.T) {
+	stmt := strings.Join(strings.Fields(createStatement(
+		t, "020_category_ancestor_index_recovery.cql", "category_ancestor_index_recovery_by_id",
+	)), " ")
+	assert.Contains(t, stmt, "id text primary key")
+	for _, column := range []string{
+		"namespace text",
+		"namespace_uid uuid",
+		"epoch text",
+		"revision text",
+		"phase text",
+		"paging_state blob",
+		"ready boolean",
+	} {
+		assert.Contains(t, stmt, column)
+	}
+	assert.NotContains(t, stmt, "default_time_to_live")
+	assert.NotContains(t, stmt, "cdc")
+}
+
 func TestAdmissionReportDiscoveryUsesThinIndexesAndSummaryCDC(t *testing.T) {
 	raw, err := migrations.Files.ReadFile("019_admission_discovery.cql")
 	require.NoError(t, err)
