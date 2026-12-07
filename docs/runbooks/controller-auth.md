@@ -157,11 +157,13 @@ these operator checks.
 
 ### Dynamic RBAC startup and readiness
 
-Selecting `opa` starts the dynamic runtime; a configuration change alone
-does not establish readiness or production acceptance. Dynamic writes remain
-disabled unless explicitly enabled. Do not work around unavailable
+Selecting `opa` starts the dynamic runtime and enables dynamic RBAC writes and
+AccessReview by default; explicit `writes_enabled = false` opts out of both.
+A configuration change alone does not establish readiness or grant permissions.
+Alpha review is not gated on production-capacity or cutover acceptance.
+Do not work around unavailable
 authorization by granting broader static authority; see
-[dynamic RBAC configuration](../configuration.md#dynamic-rbac-rollout).
+[dynamic RBAC configuration](../configuration.md#dynamic-rbac-configuration).
 
 Credential readiness and authorization readiness are separate checks. A
 controller can have a valid token while the API lacks a complete, fresh policy

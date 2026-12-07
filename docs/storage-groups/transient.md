@@ -68,8 +68,10 @@ status:
 
 The Admin schema adapts this envelope as
 `accessReview(review:)`, returning `SubjectAccessReview` directly, with accepted
-inputs in `spec` and the evaluated decision/revision identities in `status`. Dynamic production
-execution remains gated; see [configuration](../configuration.md#dynamic-rbac-rollout)
+inputs in `spec` and the evaluated decision/revision identities in `status`.
+AccessReview is enabled by default with OPA, subject to readiness and reviewer
+authorization; explicit `writes_enabled = false` opts out. See
+[configuration](../configuration.md#dynamic-rbac-configuration)
 and the [API contract](../api-reference.md#subjectaccessreview).
 The authenticated reviewer needs scope-specific review permission, including
 when reviewing oneself. Omitted groups require trusted directory resolution;

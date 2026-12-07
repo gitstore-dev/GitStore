@@ -1,16 +1,21 @@
 # Prospective production RBAC baseline
 
-**Status: implemented boundaries in PR; broader baseline remains proposed.**
-This document describes the source on [GitStore PR #657](https://github.com/gitstore-dev/GitStore/pull/657),
-pending merge. It is not a production policy, binding, membership, bundle,
+**Status: baseline implementation merged; default-functionality follow-up in this PR; broader baseline proposed.**
+Public OPA startup, public-reader subjects and Content editor were merged in
+[GitStore PR #657](https://github.com/gitstore-dev/GitStore/pull/657).
+This follow-up enables OPA writes and AccessReview by default, pending its own
+review/merge. It is not a production policy, binding, membership, bundle,
 deployment instruction or authorization to publish additional roles.
 
-The explicitly authorized changes are public OPA startup, signed-in access to
-public repository content, and the unbound Content editor preset with accepted
-whole-resource product/variant updates. The existing personal-namespace
+The explicitly authorized changes are public OPA startup, default-enabled dynamic
+RBAC writes and AccessReview when OPA is selected, signed-in access to public
+repository content, and the unbound Content editor preset with accepted
+whole-resource product/variant updates. Explicit false remains an operator opt-out.
+The existing personal-namespace
 creation and owner-access behavior below is distinguished from those changes.
-Other preset proposals, human administrator assignments and production rollout
-decisions remain unapproved. No live users or assignments were created.
+Other preset proposals and human administrator assignments remain unapproved.
+Deployment qualification is unclaimed, not an alpha activation/review gate.
+No live users or assignments were created.
 
 Current source references are the development-only
 [local policy](../../config/policy.yaml),
@@ -18,7 +23,8 @@ Current source references are the development-only
 [Git-backed release builtins](../../gitstore-api/internal/rbac/builtins.go),
 [public runtime constructor](../../gitstore-api/internal/app/server.go) and
 [operator-installed Content editor template](../../config/rbac/roles/content-editor.yaml).
-These links describe this PR's source, not a merged release or target deployment.
+These links describe the merged baseline plus this follow-up's source, not
+release publication or target deployment validation.
 The approved startup activation does not require a claim of production capacity
 qualification; production deployment, identity integration, sustained load and
 replacement/fault acceptance remain separate evidence.
@@ -28,7 +34,11 @@ replacement/fault acceptance remain separate evidence.
 - Selecting `opa` through the public `NewServer` constructor now starts the
   dynamic runtime. Configuration bounds, bootstrap, complete snapshots and
   freshness/readiness remain required; authorization fails closed until ready.
-  Dynamic writes still default to disabled and require explicit enablement.
+  Dynamic RBAC writes and AccessReview default to enabled when OPA is selected.
+  Explicit `writes_enabled = false` remains an operator opt-out; file/overlay/env
+  precedence and static-provider behavior are unchanged. This enables functionality,
+  not grants or automatic administrator selection. Replica, performance, capacity
+  and cutover acceptance do not gate alpha review.
 - Both `system:authenticated` and `system:unauthenticated` receive only
   `repository.contents.read` from the public-reader binding, conditional on
   visibility being exactly `public`. Missing/wrong-type visibility and private
@@ -52,7 +62,7 @@ replacement/fault acceptance remain separate evidence.
 | --- | --- |
 | Personal namespace creation | Existing Git-backed `namespace-creator` permits eligible `system:staff` principals to create a `USER` namespace matching their authenticated subject, requiring both `USER` and `subjectUsername`. The condition requires a valid directory username and trusted Staff or Customer profile; the Staff binding narrows it to Staff. The AuthN-selected subject is not necessarily the directory username or identity UID. The local development policy still differs: its authenticated binding and tier-only condition are unchanged by this PR. |
 | Personal namespace owner access | Existing managed `namespace-owner-access` grants namespace-full-control to the verified eligible active Staff owner of a live `USER` namespace, using the AuthN-selected owner subject and namespace-scoped binding. Controller identity, issuer/directory resolution, lifecycle and readiness checks apply. This PR does not add Staff-wide owner or private-resource grants. |
-| Public-content access | Implemented in this PR for both authenticated and unauthenticated subjects: `repository/contents: read` only when visibility is `public`. It grants no writes, private content or general repository listing. |
+| Public-content access | Merged in #657 for both authenticated and unauthenticated subjects: `repository/contents: read` only when visibility is `public`. It grants no writes, private content or general repository listing. |
 
 These source boundaries are not evidence that a group instance exists, that a
 specific user is eligible, or that policy is active on a deployment. Identity mappings and
@@ -73,7 +83,7 @@ current providers remain intentionally non-interchangeable:
 | `public-reader` | Defines public-only `repository/contents: read` and binds both authenticated and unauthenticated groups. Existing operator files need explicit merge/reload. | Same conditional rule and two groups; rebuilt as protected release definitions. |
 | `namespace-owner` | Defines namespace read/update/delete/transfer conditioned on `owner` and binds `system:authenticated`. | Same conditional role and subject binding; this is separate from managed namespace resource access. |
 | `admin`, `edit`, `view`, `cluster-admin` | Existing reusable roles; the development sample's existing `admin` fixture binding is unchanged. | Existing reusable roles, without that human binding among release-owned bindings. `admin` also includes role/roleBinding management and access review; controller rules include RBAC lifecycle/managed-binding actions absent from the local sample. Initial administrator bootstrap uses a separately configured authenticated subject; this PR makes no assignment choice. |
-| `content-editor` | New unbound ClusterRole with the approved matrix below. Use an explicit namespaced binding for confinement. | Not a release builtin. The supplied namespaced Role template must be installed explicitly, then bound explicitly; its default `acme` namespace is illustrative and must be adapted. |
+| `content-editor` | Unbound ClusterRole merged in #657 with the approved matrix below. Use an explicit namespaced binding for confinement. | Not a release builtin. The supplied namespaced Role template must be installed explicitly, then bound explicitly; its default `acme` namespace is illustrative and must be adapted. |
 | Internal identities | Binds controller and controller-token roles to `gitstore-controller-manager`, and `system:api-internal` to user `system:api`. | Contains corresponding release-owned system bindings. These are service/internal identities, not human administrator choices. |
 
 The full Git-backed builtin role set is `cluster-admin`, `admin`, `edit`,
@@ -146,10 +156,10 @@ are the reference for Administrator, Editor and Viewer. Content editor uses
 the approved local preset and operator-installed template, not a release
 builtin. Merchandiser and Developer remain proposals.
 
-Approval is limited to the public-content and Content editor decisions above.
+Approval covers OPA startup/default functionality and the public-content and
+Content editor decisions above.
 All other presets and proposed permissions remain for review; in particular,
-this does not approve administrative bindings, rollout, or production
-readiness.
+this does not approve administrative bindings or claim deployment qualification.
 
 Shorthand: **R** = `read`, `list`, `watch`; **W** = R plus `create`,
 `update`, `delete`; **M** = `product/management` and
@@ -236,16 +246,20 @@ Review implications before approving any binding:
 
 ## Verification and deployment status
 
-The earlier source baseline `9d775794` refused public OPA construction. This
-PR removes that refusal and exercises the public constructor in synthetic
-startup/readiness/recovery tests. It does not bypass readiness, widen bootstrap
-capabilities or establish a production deployment.
+The earlier source baseline `9d775794` refused public OPA construction.
+Merged #657 removed that refusal and exercised the public constructor in
+synthetic startup/readiness/recovery tests. This follow-up changes only the
+provider-aware writes/AccessReview default, not grants, readiness or bootstrap
+capabilities, and does not establish a production deployment.
 
-The PR's focused checks cover auth normalization/Kratos, OIDC, OPA and local
+The merged baseline's focused checks cover auth normalization/Kratos, OIDC, OPA and local
 policy, RBAC protections, public-reader negatives, explicitly installed/bound
 editor confinement, preservation and subsequent updates of existing
 operator-owned same-name roles, app/config/admission, AccessReview and
-pre-activation callback refusal. Formatting, vet, builds and local links are
+pre-activation callback refusal. This follow-up adds default/file-overlay/environment
+precedence, unchanged static semantics and default-enabled serving-path negative
+checks, and reruns readiness, unauthorized/bind/escalate and AccessReview suites.
+Formatting, vet, builds and local links are
 checked separately. Repository-wide readiness and CI must be read from the
 PR's current check record; a prior local pass is not evidence for every later
 head or every deployment profile.

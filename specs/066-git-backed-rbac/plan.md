@@ -324,9 +324,12 @@ This is the input to task generation, not task execution.
 Apply the next unused additive migration (014 at this baseline) using
 `gitctl migrate` before starting binaries that require it. Preserve
 migrations 001-013 and startup history validation. Deploy feature-capable
-APIs/controllers while `rbac-local` remains the active provider; production
-dynamic RBAC is disabled until all serving binaries understand its schemas,
-actions and lifecycle. Do not send new actions/kinds to older binaries.
+APIs/controllers while `rbac-local` remains the active provider if retaining
+static authorization. Selecting OPA now enables dynamic writes and AccessReview
+by default; explicit false remains an operator opt-out. All serving binaries
+must understand the selected schemas, actions and lifecycle. Do not send new
+actions/kinds to older binaries. Replica/cutover qualification is not an alpha
+activation or review prerequisite.
 
 Seed equivalent grants and managed owner bindings through authorized common
 admission, run the isolated candidate parity verifier, then switch the

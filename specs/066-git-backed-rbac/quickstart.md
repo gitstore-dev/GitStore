@@ -1,11 +1,12 @@
 # Implementation Validation Quickstart
 
-RBAC contracts, component implementations and local tests are available,
-but production OPA startup is deliberately refused while final acceptance
-remains pending. Local checks and explicitly selected owned native capacity
-diagnostics and the strict healthy-alpha runner are supported. A deployed
-healthy-alpha pass remains pending. The production sequence below is not a currently
-usable deployment recipe. Use only an explicitly owned environment.
+RBAC contracts, component implementations and local tests are available.
+The public runtime starts when OPA is selected; dynamic RBAC writes and
+AccessReview are enabled by default, with explicit false retained as operator
+opt-out. Readiness, authorization and explicit administrator selection remain
+required. Alpha review requires correctness, not replica, cutover, performance
+or capacity qualification. The native diagnostics below are separate evidence,
+not claims of target deployment validation. Use only an explicitly owned environment.
 
 ## 1. Verify local contracts
 
@@ -33,7 +34,7 @@ GOFLAGS=-p=1 make test TARGET=datastore DATASTORE=scylla \
 These contracts cover same-tier atomicity, CDC, source progress and
 response-loss behavior. They do not prove deployed API/controller convergence.
 
-## 2. Prepare a compatible owned stack (pending)
+## 2. Prepare a compatible owned stack
 
 Reuse the existing Compose/configuration and identity helpers, not a new
 feature-specific overlay. The standard command family is:
@@ -42,19 +43,19 @@ feature-specific overlay. The standard command family is:
 make compose DATASTORE=scylla
 ```
 
-This command alone does not create the required two-API/two-controller
-acceptance topology. Use the existing owned fixture/replica runner, with
-separate controller checkpoint volumes and one Git process. Provision
+This command alone does not create a two-API/two-controller diagnostic topology.
+When testing replica recovery, use the existing owned fixture/replica runner,
+with separate controller checkpoint volumes and one Git process. That topology
+is not a prerequisite for alpha activation or review. Provision
 private identity records through existing explicit enrollment helpers;
 never replace operator keys or embed tokens in examples.
 
 Apply the additive RBAC migration with `gitctl migrate`. With automatic
 migration disabled, verify startup history validation remains read-only.
-The implemented provider name is `opa`; its limits and write gate are
-documented in [configuration](../../docs/configuration.md). Selecting it
-currently refuses ordinary production startup. Do not remove that refusal
-to follow this sequence; native acceptance must use a narrowly scoped,
-test-only composition before production cutover is approved.
+The provider name is `opa`; its defaults, explicit write/review opt-out and
+security bounds are documented in [configuration](../../docs/configuration.md#dynamic-rbac-configuration).
+Selecting it starts the public runtime without a capacity/cutover activation
+gate. No permissions or administrator identity are inferred from that selection.
 
 ## 3. Exercise runtime authorization (pending)
 

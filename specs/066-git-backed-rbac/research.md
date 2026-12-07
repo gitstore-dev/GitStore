@@ -3,6 +3,12 @@
 **Date**: 2026-11-09
 **Scope**: Planning decisions; implementation and production acceptance pending.
 
+**Current alpha update (2026-12-07, follow-up after merged PR #657):** Earlier activation restrictions
+are historical. OPA selection now starts the public runtime and enables dynamic
+writes and AccessReview by default; explicit false opts out. Readiness and
+authorization remain required, without replica/cutover/performance acceptance
+as alpha prerequisites. See [current configuration](../../docs/configuration.md#dynamic-rbac-configuration).
+
 ## 1. Current integration baseline
 
 Decision: extend existing boundaries rather than implement doc 022 literally.

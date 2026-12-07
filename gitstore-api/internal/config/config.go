@@ -583,7 +583,6 @@ func load(paths []string) (*Config, error) {
 	v.SetDefault("api.auth.static_users.jwt.refresh_grace", "60s")
 	v.SetDefault("api.auth.authn.chain", []string{"static-users", "anonymous"})
 	v.SetDefault("api.auth.authz.provider", "rbac-local")
-	v.SetDefault("api.auth.opa.writes_enabled", false)
 	v.SetDefault("api.auth.opa.initial_admin_subject", "")
 	v.SetDefault("api.auth.opa.evidence_directory", "")
 	v.SetDefault("api.auth.opa.max_staleness", "5s")
@@ -687,6 +686,9 @@ func load(paths []string) (*Config, error) {
 	v.SetEnvPrefix("GITSTORE")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "__"))
 	v.AutomaticEnv()
+
+	// Explicit file, overlay and environment values override this provider-aware default.
+	v.SetDefault("api.auth.opa.writes_enabled", v.GetString("api.auth.authz.provider") == "opa")
 
 	var cfg Config
 	decodeHook := mapstructure.ComposeDecodeHookFunc(
