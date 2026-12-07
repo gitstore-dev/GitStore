@@ -72,24 +72,25 @@ type providerShutdowner interface {
 
 // Server is the composed API runtime.
 type Server struct {
-	cfg                   *config.Config
-	log                   *zap.Logger
-	store                 datastore.Datastore
-	gitClient             *gitclient.Client
-	httpServers           []httpEndpoint
-	connections           *wsregistry.Registry
-	grpcServer            *grpc.Server
-	grpcListener          net.Listener
-	authReloader          authReloader
-	providerShutdown      []providerShutdowner
-	namespaceWatch        *namespaceWatchRuntime
-	endpointCleanup       []func()
-	bootstrap             *bootstrapRuntime
-	roleReady             *roleReadiness
-	runtimeCancel         context.CancelFunc
-	targetMaintenanceDone chan struct{}
-	reportMaintenanceDone chan struct{}
-	rbacEvidence          *rbacRuntimeEvidence
+	cfg                                     *config.Config
+	log                                     *zap.Logger
+	store                                   datastore.Datastore
+	gitClient                               *gitclient.Client
+	httpServers                             []httpEndpoint
+	connections                             *wsregistry.Registry
+	grpcServer                              *grpc.Server
+	grpcListener                            net.Listener
+	authReloader                            authReloader
+	providerShutdown                        []providerShutdowner
+	namespaceWatch                          *namespaceWatchRuntime
+	endpointCleanup                         []func()
+	bootstrap                               *bootstrapRuntime
+	roleReady                               *roleReadiness
+	runtimeCancel                           context.CancelFunc
+	targetMaintenanceDone                   chan struct{}
+	reportMaintenanceDone                   chan struct{}
+	serviceAccountProjectionMaintenanceDone chan struct{}
+	rbacEvidence                            *rbacRuntimeEvidence
 }
 
 type namespaceCDCRunner interface {
@@ -894,6 +895,15 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 func (s *Server) Start() {
 	runCtx, runCancel := context.WithCancel(context.Background())
 	s.runtimeCancel = runCancel
+	if capable, ok := s.store.(datastore.ServiceAccountProjectionMaintenanceCapable); ok {
+		if maintenance := capable.ServiceAccountProjectionMaintenanceStore(); maintenance != nil {
+			s.serviceAccountProjectionMaintenanceDone = make(chan struct{})
+			go func() {
+				defer close(s.serviceAccountProjectionMaintenanceDone)
+				runServiceAccountProjectionMaintenance(runCtx, maintenance, s.log)
+			}()
+		}
+	}
 	if maintenance, ok := s.store.(datastore.AdmissionReportMaintenanceCapable); ok {
 		s.reportMaintenanceDone = make(chan struct{})
 		go func() {
@@ -995,6 +1005,15 @@ func (s *Server) Shutdown(ctx context.Context) {
 func (s *Server) Close() {
 	if s.runtimeCancel != nil {
 		s.runtimeCancel()
+	}
+	if s.serviceAccountProjectionMaintenanceDone != nil {
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-s.serviceAccountProjectionMaintenanceDone:
+		case <-timer.C:
+			s.log.Warn("ServiceAccount projection maintenance shutdown timed out")
+		}
+		timer.Stop()
 	}
 	if s.reportMaintenanceDone != nil {
 		timer := time.NewTimer(namespaceWatchStopTimeout)
