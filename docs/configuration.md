@@ -269,14 +269,21 @@ that verifies bearer JWTs via OIDC Discovery + JWKS. It is enabled only when
 | `api.auth.kratos.admin_token` | `GITSTORE_API__AUTH__KRATOS__ADMIN_TOKEN` | string | (empty) | Only for an authenticating Admin gateway | **Yes** | Bearer credential; stock self-hosted Kratos does not validate it |
 | `api.auth.kratos.max_response_size` | `GITSTORE_API__AUTH__KRATOS__MAX_RESPONSE_SIZE` | IEC size string | `1MiB` | No | No | Positive directory response and webhook body limit, at most `4MiB`; bare numbers and decimal units are rejected |
 
-#### Dynamic RBAC rollout
+#### Dynamic RBAC configuration
 
-Dynamic RBAC writes default to disabled. Enabling
-`api.auth.opa.writes_enabled` requires `api.auth.authz.provider = "opa"`;
-static providers never merge dynamic grants. The OPA provider currently
-refuses production startup pending complete bootstrap, lifecycle and rollout
-validation. Keep an existing provider selected; these settings alone do
-not enable a usable dynamic authorization service.
+Selecting `api.auth.authz.provider = "opa"` starts the embedded dynamic runtime
+and enables dynamic RBAC writes and AccessReview by default. An explicit
+`api.auth.opa.writes_enabled = false` is an operator opt-out that also disables
+AccessReview. Existing explicit settings, later configuration overlays and
+environment precedence are preserved. Other providers default to false and
+reject explicit true; static providers never merge dynamic grants.
+The default is derived by `Load`, `LoadFrom` and `LoadFromFiles`; programmatic
+callers supplying a `Config` retain their explicit boolean value. The setting
+is consumed at startup; changing it requires restart, not identity-only reload.
+Bootstrap, complete snapshots and freshness/readiness checks must still succeed
+before authorization can serve. Enabling functionality does not grant permissions
+or choose an initial administrator. Alpha review requires correctness, not
+replica, cutover, performance or production-capacity acceptance.
 
 The embedded engine accepts only the release's fixed policy; operators
 cannot supply Rego source or remote bundles. Its in-memory translations are
@@ -296,13 +303,13 @@ and any capture failure prevents a successful evidence seal.
 Captured policies, subjects and request identifiers are private evidence,
 not public diagnostics. Use a fresh directory per process epoch, preserve failed
 streams, and restart to change capture selection. Empty selection is the default
-and creates no capture files. This setting does not bypass the production
-OPA startup gate or establish capacity acceptance.
+and creates no capture files. This setting does not establish capacity
+or production acceptance.
 
 Durable journal delivery alone does not establish authorization readiness.
 Serving requires a complete consistent snapshot and verified continuous,
 fresh watch progress; resource update timestamps alone are not freshness
-evidence. Production activation remains gated.
+evidence. Production qualification remains outstanding.
 
 A cold replica requests a bounded rebuild when a namespaced authorization
 snapshot is missing, including for request-scoped authorization captures.
@@ -361,8 +368,8 @@ bounded scan; cached digests do not renew watch freshness or authorization.
 
 | Key | Env Var | Type | Default | Required | Sensitive | Description |
 |-----|---------|------|---------|----------|-----------|-------------|
-| `api.auth.opa.writes_enabled` | `GITSTORE_API__AUTH__OPA__WRITES_ENABLED` | boolean | `false` | No | No | Dynamic-write rollout gate; requires the OPA provider |
-| `api.auth.opa.initial_admin_subject` | `GITSTORE_API__AUTH__OPA__INITIAL_ADMIN_SUBJECT` | string | (empty) | For first initialization | No | First administrator's authenticated User subject; requires OPA. Reserved system and ServiceAccount subjects are rejected. Does not enable production activation. |
+| `api.auth.opa.writes_enabled` | `GITSTORE_API__AUTH__OPA__WRITES_ENABLED` | boolean | `true` with OPA; `false` otherwise | No | No | Dynamic RBAC writes and AccessReview; explicit false opts out, true requires OPA |
+| `api.auth.opa.initial_admin_subject` | `GITSTORE_API__AUTH__OPA__INITIAL_ADMIN_SUBJECT` | string | (empty) | For first initialization | No | First administrator's authenticated User subject; requires OPA. Reserved system and ServiceAccount subjects are rejected. Does not establish production acceptance. |
 | `api.auth.opa.max_staleness` | `GITSTORE_API__AUTH__OPA__MAX_STALENESS` | duration | `5s` | No | No | Positive freshness bound, at most `5s` |
 | `api.auth.opa.validation_timeout` | `GITSTORE_API__AUTH__OPA__VALIDATION_TIMEOUT` | duration | `30s` | No | No | Positive validation deadline, at most `30s` |
 | `api.auth.opa.rebuild_workers` | `GITSTORE_API__AUTH__OPA__REBUILD_WORKERS` | integer | `4` | No | No | Rebuild concurrency, from 1 to 4 |
@@ -419,7 +426,7 @@ ordinary rolling configuration change. Dynamic grants are not merged into
 static policy. Any future cutover must freeze writes, drain incompatible
 traffic, verify seeded grant parity and admit each replica only after snapshot
 readiness. Do not roll back to a static policy that omits admitted grants or
-revocations. Production activation and that cutover remain unavailable.
+revocations. Production qualification and that cutover remain outstanding.
 
 #### Production identity guidance
 

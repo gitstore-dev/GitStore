@@ -169,12 +169,10 @@ func registerIdentityMailRoute(router *gin.Engine, cfg config.ApiConfig, runtime
 
 // NewServer builds the API, Git HTTP, and catalog gRPC servers from config.
 func NewServer(cfg *config.Config, log *zap.Logger) (*Server, error) {
-	return newServer(cfg, log, false)
+	return newServer(cfg, log)
 }
 
-// The internal opt-in exercises the same lifecycle in owned acceptance tests.
-// Public construction remains gated until the rollout evidence is complete.
-func newServer(cfg *config.Config, log *zap.Logger, enableDynamic bool, runtimeOptions ...rbacRuntimeOptions) (*Server, error) {
+func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntimeOptions) (*Server, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("app: config is required")
 	}
@@ -198,9 +196,6 @@ func newServer(cfg *config.Config, log *zap.Logger, enableDynamic bool, runtimeO
 	}
 	if len(cfg.Api.Roles) == 1 && cfg.Api.HasRole(config.RoleStorefront) {
 		return newStorefrontServer(cfg, log)
-	}
-	if cfg.Api.Auth.AuthZ.Provider == "opa" && !enableDynamic {
-		return nil, errors.New("opa authz provider is unavailable: production acceptance is pending")
 	}
 	if err := cfg.Api.Auth.OPA.ValidateProvider(cfg.Api.Auth.AuthZ.Provider); err != nil {
 		return nil, err

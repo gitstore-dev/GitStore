@@ -1,0 +1,15 @@
+apiVersion: rbac.authorization.gitstore.dev/v1beta1
+kind: Role
+metadata:
+  name: content-editor
+  namespace: acme
+spec:
+  rules:
+    - resources: [product, productVariant]
+      verbs: [read, list, watch, update]
+    - resources: [translation]
+      verbs: [read, list, watch, create, update]
+    - resources: [file]
+      verbs: [read, list, watch]
+    - resources: [product/management, productVariant/management]
+      verbs: [read, list]

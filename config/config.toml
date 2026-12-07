@@ -124,7 +124,8 @@ provider = "static-users"
 policy_file = "/etc/gitstore/policy.yaml"
 
 [api.auth.opa]
-writes_enabled = false
+# OPA enables dynamic RBAC writes and AccessReview by default.
+# Set writes_enabled = false only to explicitly opt out of both.
 initial_admin_subject = ""
 max_staleness = "5s"
 validation_timeout = "30s"

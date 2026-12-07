@@ -4,6 +4,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -142,7 +143,7 @@ func TestTranslationRolloutConfiguration(t *testing.T) {
 	require.Equal(t, "environment-descriptor", cfg.Api.Translation.DescriptorDigest)
 }
 
-func TestDynamicRBACRolloutConfiguration(t *testing.T) {
+func TestDynamicRBACProviderConfiguration(t *testing.T) {
 	defer clearEnv(t)()
 	setRequiredAuth(t)
 	cfg, err := Load()
@@ -169,6 +170,69 @@ func TestDynamicRBACRolloutConfiguration(t *testing.T) {
 	require.True(t, cfg.Api.Auth.OPA.WritesEnabled)
 	require.Equal(t, int64(512<<20), cfg.Api.Auth.OPA.SnapshotMemoryBytes)
 	require.Equal(t, int64(64<<20), cfg.Api.Auth.OPA.RebuildMemoryBytes)
+}
+
+func TestDynamicRBACWritesDefaultsAndPrecedence(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		files       []string
+		environment map[string]string
+		provider    string
+		enabled     bool
+	}{
+		{name: "static default", provider: "rbac-local"},
+		{name: "OPA environment default", environment: map[string]string{
+			"GITSTORE_API__AUTH__AUTHZ__PROVIDER": "opa",
+		}, provider: "opa", enabled: true},
+		{name: "OPA file default", files: []string{"[api.auth.authz]\nprovider = \"opa\"\n"}, provider: "opa", enabled: true},
+		{name: "explicit file opt-out", files: []string{"[api.auth.authz]\nprovider = \"opa\"\n[api.auth.opa]\nwrites_enabled = false\n"}, provider: "opa"},
+		{name: "overlay enables", files: []string{
+			"[api.auth.authz]\nprovider = \"opa\"\n[api.auth.opa]\nwrites_enabled = false\n",
+			"[api.auth.opa]\nwrites_enabled = true\n",
+		}, provider: "opa", enabled: true},
+		{name: "overlay opts out", files: []string{
+			"[api.auth.authz]\nprovider = \"opa\"\n[api.auth.opa]\nwrites_enabled = true\n",
+			"[api.auth.opa]\nwrites_enabled = false\n",
+		}, provider: "opa"},
+		{name: "overlay selects static provider", files: []string{
+			"[api.auth.authz]\nprovider = \"opa\"\n",
+			"[api.auth.authz]\nprovider = \"allow-all\"\n",
+		}, provider: "allow-all"},
+		{name: "environment overrides file opt-out", files: []string{
+			"[api.auth.authz]\nprovider = \"opa\"\n[api.auth.opa]\nwrites_enabled = false\n",
+		}, environment: map[string]string{"GITSTORE_API__AUTH__OPA__WRITES_ENABLED": "true"}, provider: "opa", enabled: true},
+		{name: "environment opts out", files: []string{
+			"[api.auth.authz]\nprovider = \"opa\"\n[api.auth.opa]\nwrites_enabled = true\n",
+		}, environment: map[string]string{"GITSTORE_API__AUTH__OPA__WRITES_ENABLED": "false"}, provider: "opa"},
+		{name: "environment selects static provider", files: []string{
+			"[api.auth.authz]\nprovider = \"opa\"\n",
+		}, environment: map[string]string{"GITSTORE_API__AUTH__AUTHZ__PROVIDER": "rbac-local"}, provider: "rbac-local"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			defer clearEnv(t)()
+			setRequiredAuth(t)
+			for key, value := range test.environment {
+				t.Setenv(key, value)
+			}
+			var paths []string
+			for index, content := range test.files {
+				path := filepath.Join(t.TempDir(), fmt.Sprintf("config-%d.toml", index))
+				require.NoError(t, os.WriteFile(path, []byte(content), 0600))
+				paths = append(paths, path)
+			}
+			var cfg *Config
+			var err error
+			if len(paths) == 0 {
+				cfg, err = Load()
+			} else {
+				cfg, err = LoadFromFiles(paths)
+			}
+			require.NoError(t, err)
+			require.Equal(t, test.provider, cfg.Api.Auth.AuthZ.Provider)
+			require.Equal(t, test.enabled, cfg.Api.Auth.OPA.WritesEnabled)
+			require.Empty(t, cfg.Api.Auth.OPA.InitialAdminSubject, "enabling functionality must not choose an administrator")
+		})
+	}
 }
 
 func TestDynamicRBACBoundedOverrides(t *testing.T) {

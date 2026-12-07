@@ -1,5 +1,11 @@
 # RBAC Snapshot and Provider Contract
 
+**Current alpha activation (2026-12-07, follow-up after merged PR #657):** OPA selection starts the public
+runtime; dynamic writes and AccessReview default to enabled with explicit false
+retained as operator opt-out. Earlier evidence's activation restrictions are
+historical. Snapshot/readiness, authorization and resource bounds remain required;
+replica/cutover/performance qualification is not an alpha prerequisite.
+
 ## Model v1 and provider independence
 
 The input model is the immutable RBAC snapshot described in

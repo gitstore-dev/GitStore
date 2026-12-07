@@ -1508,10 +1508,10 @@ Post-receive admission is asynchronous and cannot reject an already accepted Git
 
 ## RBAC resources and access reviews
 
-**Availability:** these Admin schema contracts are present, but dynamic RBAC
-production activation remains gated. Selecting `opa` currently refuses
-production startup; keep the supported provider configured. They are not
-Storefront operations.
+**Availability:** these Admin schema contracts are present. Selecting `opa`
+starts the dynamic runtime, but authorization remains unavailable until its
+readiness checks pass; dynamic writes also require explicit enablement.
+Production acceptance remains outstanding. These are not Storefront operations.
 
 `Role`, `ClusterRole`, `RoleBinding` and `ClusterRoleBinding` use
 `rbac.authorization.gitstore.dev/v1beta1` envelopes with Node identity,
