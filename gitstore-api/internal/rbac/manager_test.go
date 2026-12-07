@@ -1277,7 +1277,10 @@ func TestManagerCatchesUpEquivalentSourceWithoutPublishingAnOlderRevision(t *tes
 			close(release)
 			require.Eventually(t, func() bool {
 				snapshot, ok := provider.AuthorizationSnapshot()
-				return ok && snapshot.Tiers[0].Revision == 2 && snapshot.Tiers[0].ContentDigest == latest.ContentDigest
+				installedMu.Lock()
+				defer installedMu.Unlock()
+				return ok && snapshot.Tiers[0].Revision == 2 && snapshot.Tiers[0].ContentDigest == latest.ContentDigest &&
+					len(installed) > 0
 			}, 3*time.Second, time.Millisecond)
 			expected := uint64(1)
 			if changed {

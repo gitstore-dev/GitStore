@@ -35,6 +35,16 @@ clusterRoles:
         verbs: [read, list, watch]
       - resources: [product/management, productVariant/management]
         verbs: [read, list]
+  content-editor:
+    rules:
+      - resources: [product, productVariant]
+        verbs: [read, list, watch, update]
+      - resources: [translation]
+        verbs: [read, list, watch, create, update]
+      - resources: [file]
+        verbs: [read, list, watch]
+      - resources: [product/management, productVariant/management]
+        verbs: [read, list]
   namespace-owner:
     rules:
       - resources: [namespace]
@@ -90,5 +100,5 @@ clusterRoleBindings:
   - roleRef: {kind: ClusterRole, name: 'system:api-internal'}
     subjects: [{kind: User, name: 'system:api'}]
   - roleRef: {kind: ClusterRole, name: public-reader}
-    subjects: [{kind: Group, name: 'system:unauthenticated'}]
+    subjects: [{kind: Group, name: 'system:unauthenticated'}, {kind: Group, name: 'system:authenticated'}]
 roleBindings: []

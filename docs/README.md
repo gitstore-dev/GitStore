@@ -10,6 +10,8 @@ proposed designs and historical plans are not supported-feature references.
 - [Admin API reference](api-reference.md): queries, mutations, authentication
   and error contracts.
 - [Local authorization](authorization.md): roles, bindings and provider boundaries.
+- [Authorization group contract v1](authorization-groups-v1.md): effective
+  membership and trusted-directory group names.
 - [Storefront boundary](storefront.md): current unavailable response and limits.
 
 ### Catalogue and control-plane resources
@@ -44,6 +46,9 @@ proposed designs and historical plans are not supported-feature references.
 - [Architecture decisions and open implementation items](ADRs/README.md)
 - [Implementation designs](implementation/): proposals and historical context,
   not deployment instructions
+- [Prospective production RBAC baseline](implementation/100-rbac-production-baseline.md):
+  current PR implementation boundaries and unapproved broader choices, not an
+  installable policy or authorization to bind users or publish roles.
 - [Contributor planning references](ADRs/README.md#contributor-planning-references):
   requirements, plans and acceptance history
 
