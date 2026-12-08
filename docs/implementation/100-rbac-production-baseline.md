@@ -1,10 +1,11 @@
 # Prospective production RBAC baseline
 
-**Status: baseline implementation merged; default-functionality follow-up in this PR; broader baseline proposed.**
+**Status: baseline/default-functionality implementation merged; memdb startup correction in this PR; broader baseline proposed.**
 Public OPA startup, public-reader subjects and Content editor were merged in
 [GitStore PR #657](https://github.com/gitstore-dev/GitStore/pull/657).
-This follow-up enables OPA writes and AccessReview by default, pending its own
-review/merge. It is not a production policy, binding, membership, bundle,
+[GitStore PR #658](https://github.com/gitstore-dev/GitStore/pull/658) merged
+default-enabled OPA writes and AccessReview. This document is not a production
+policy, binding, membership, bundle,
 deployment instruction or authorization to publish additional roles.
 
 The explicitly authorized changes are public OPA startup, default-enabled dynamic
@@ -23,7 +24,7 @@ Current source references are the development-only
 [Git-backed release builtins](../../gitstore-api/internal/rbac/builtins.go),
 [public runtime constructor](../../gitstore-api/internal/app/server.go) and
 [operator-installed Content editor template](../../config/rbac/roles/content-editor.yaml).
-These links describe the merged baseline plus this follow-up's source, not
+These links describe the current implementation source, not
 release publication or target deployment validation.
 The approved startup activation does not require a claim of production capacity
 qualification; production deployment, identity integration, sustained load and
@@ -39,6 +40,11 @@ replacement/fault acceptance remain separate evidence.
   precedence and static-provider behavior are unchanged. This enables functionality,
   not grants or automatic administrator selection. Replica, performance, capacity
   and cutover acceptance do not gate alpha review.
+- Memdb startup publishes each required source's read frontier through API-owned,
+  lease-fenced workers after inline source/journal publication completes.
+  Scylla continues using its CDC frontiers. Neither manual progress injection
+  nor an already-enrolled controller is required to create the first configured
+  administrator; readiness and explicit administrator selection are unchanged.
 - Both `system:authenticated` and `system:unauthenticated` receive only
   `repository.contents.read` from the public-reader binding, conditional on
   visibility being exactly `public`. Missing/wrong-type visibility and private
@@ -248,15 +254,21 @@ Review implications before approving any binding:
 
 The earlier source baseline `9d775794` refused public OPA construction.
 Merged #657 removed that refusal and exercised the public constructor in
-synthetic startup/readiness/recovery tests. This follow-up changes only the
+synthetic startup/readiness/recovery tests. Merged #658 changed only the
 provider-aware writes/AccessReview default, not grants, readiness or bootstrap
 capabilities, and does not establish a production deployment.
+
+The earlier constructor fixture manually seeded source-progress records.
+The actual-startup regression now calls `Server.Start` instead, without
+manual progress or an external controller, and checks recovery, readiness,
+anonymous/unauthorized refusal and shutdown. Lease-fencing and an in-flight
+repository publication-gap regression cover the memdb frontier proof.
 
 The merged baseline's focused checks cover auth normalization/Kratos, OIDC, OPA and local
 policy, RBAC protections, public-reader negatives, explicitly installed/bound
 editor confinement, preservation and subsequent updates of existing
 operator-owned same-name roles, app/config/admission, AccessReview and
-pre-activation callback refusal. This follow-up adds default/file-overlay/environment
+pre-activation callback refusal. Merged #658 added default/file-overlay/environment
 precedence, unchanged static semantics and default-enabled serving-path negative
 checks, and reruns readiness, unauthorized/bind/escalate and AccessReview suites.
 Formatting, vet, builds and local links are

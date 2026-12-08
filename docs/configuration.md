@@ -285,6 +285,13 @@ before authorization can serve. Enabling functionality does not grant permission
 or choose an initial administrator. Alpha review requires correctness, not
 replica, cutover, performance or production-capacity acceptance.
 
+The API owns source-progress materialization before controller enrollment.
+Scylla publishes CDC read frontiers; memdb publishes lease-fenced frontiers
+after its inline source commit and journal publication complete, including
+while idle. Both retain distinct Namespace, Repository, RBAC and ServiceAccount
+proofs. A bookmark or another source's heartbeat is not a substitute.
+Do not inject progress records or bypass `/ready` to bootstrap a controller.
+
 The embedded engine accepts only the release's fixed policy; operators
 cannot supply Rego source or remote bundles. Its in-memory translations are
 disposable and do not replace durable RBAC resources.
