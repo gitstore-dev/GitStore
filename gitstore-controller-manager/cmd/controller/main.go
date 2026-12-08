@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -222,6 +223,20 @@ func newRBACDiskRunner(kind string, watcher listwatch.ListWatcher[rbaccontroller
 		return nil
 	}
 	return runner
+}
+
+func categoryRelatedVersion(c categorytaxonomy.CategoryTaxonomy) string {
+	var resolved struct {
+		Path []string `json:"path"`
+	}
+	pathVersion := string(c.Status.Resolved)
+	if len(c.Status.Resolved) > 0 {
+		if err := json.Unmarshal(c.Status.Resolved, &resolved); err == nil {
+			pathVersion = strings.Join(resolved.Path, "\x00")
+		}
+	}
+	deleting := c.DeletionTimestamp != nil || slices.Contains(c.Finalizers, "gitstore.dev/foreground-deletion")
+	return fmt.Sprintf("%s/%t/%s", c.UID, deleting, pathVersion)
 }
 
 func registerDiskRunner[T any](ctx context.Context, runners *sync.WaitGroup, mgr *manager.Manager, runner *listwatch.Runner[T], reconciler types.Reconciler, cfg *config.Config, related func(context.Context, types.WorkItemKey) error) error {
@@ -484,7 +499,7 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 		return keys
 	}
 	cat.DiskRelatedVersion = func(c categorytaxonomy.CategoryTaxonomy) string {
-		return fmt.Sprintf("%s/%t", c.UID, c.DeletionTimestamp != nil || slices.Contains(c.Finalizers, "gitstore.dev/foreground-deletion"))
+		return categoryRelatedVersion(c)
 	}
 	product.DiskIndexes = func(p categorytaxonomy.Product) []string {
 		if p.CategoryRefName == "" {

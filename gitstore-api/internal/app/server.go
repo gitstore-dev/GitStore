@@ -91,6 +91,7 @@ type Server struct {
 	reportMaintenanceDone                     chan struct{}
 	serviceAccountProjectionMaintenanceDone   chan struct{}
 	categoryAncestorProjectionMaintenanceDone chan struct{}
+	categoryProductProjectionMaintenanceDone  chan struct{}
 	rbacEvidence                              *rbacRuntimeEvidence
 }
 
@@ -909,6 +910,15 @@ func (s *Server) Start() {
 			}()
 		}
 	}
+	if capable, ok := s.store.(datastore.CategoryProductProjectionMaintenanceCapable); ok {
+		if maintenance := capable.CategoryProductProjectionMaintenanceStore(); maintenance != nil {
+			s.categoryProductProjectionMaintenanceDone = make(chan struct{})
+			go func() {
+				defer close(s.categoryProductProjectionMaintenanceDone)
+				runCategoryProductProjectionMaintenance(runCtx, maintenance, s.log)
+			}()
+		}
+	}
 	if maintenance, ok := s.store.(datastore.AdmissionReportMaintenanceCapable); ok {
 		s.reportMaintenanceDone = make(chan struct{})
 		go func() {
@@ -1012,6 +1022,7 @@ func (s *Server) Close() {
 		s.runtimeCancel()
 	}
 	categoryMaintenanceTimedOut := false
+	var categoryMaintenanceWait []<-chan struct{}
 	if s.serviceAccountProjectionMaintenanceDone != nil {
 		timer := time.NewTimer(namespaceWatchStopTimeout)
 		select {
@@ -1028,6 +1039,18 @@ func (s *Server) Close() {
 		case <-timer.C:
 			s.log.Warn("Category ancestor projection maintenance shutdown timed out")
 			categoryMaintenanceTimedOut = true
+			categoryMaintenanceWait = append(categoryMaintenanceWait, s.categoryAncestorProjectionMaintenanceDone)
+		}
+		timer.Stop()
+	}
+	if s.categoryProductProjectionMaintenanceDone != nil {
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-s.categoryProductProjectionMaintenanceDone:
+		case <-timer.C:
+			s.log.Warn("Category product projection maintenance shutdown timed out")
+			categoryMaintenanceTimedOut = true
+			categoryMaintenanceWait = append(categoryMaintenanceWait, s.categoryProductProjectionMaintenanceDone)
 		}
 		timer.Stop()
 	}
@@ -1091,9 +1114,11 @@ func (s *Server) Close() {
 	}
 	if s.store != nil {
 		if categoryMaintenanceTimedOut {
-			store, done := s.store, s.categoryAncestorProjectionMaintenanceDone
+			store, done := s.store, categoryMaintenanceWait
 			go func() {
-				<-done
+				for _, maintenanceDone := range done {
+					<-maintenanceDone
+				}
 				_ = store.Close()
 			}()
 		} else {

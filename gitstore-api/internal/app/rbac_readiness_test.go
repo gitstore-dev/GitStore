@@ -193,8 +193,11 @@ func TestRBACApplicationReadinessRequiresSourceProofAndCompleteResync(t *testing
 			require.NoError(t, err)
 			require.Equal(t, auth.OutcomeAllow, decision.Outcome)
 			capture := runtime.validationCapture(auth.NewProviderRegistry(nil, runtime.provider, nil))
-			reservation, err := runtime.scratch.Reserve(2 << 20)
-			require.NoError(t, err)
+			var reservation *rbac.MemoryReservation
+			require.Eventually(t, func() bool {
+				reservation, err = runtime.scratch.Reserve(2 << 20)
+				return err == nil
+			}, 2*time.Second, 5*time.Millisecond, "wait for any in-flight rebuild to release scratch")
 			_, err = capture.Begin(t.Context(), masters, "")
 			require.ErrorIs(t, err, rbac.ErrUnavailable, "authoritative capture must share the runtime's scratch budget")
 			reservation.Close()
