@@ -450,7 +450,7 @@ func (s *scyllaDatastore) CreateProduct(ctx context.Context, p *datastore.Produc
 	return s.catalogMutation(ctx, "Product", p.Namespace, p.RepositoryID, p.UID, false, func() error { return s.createProduct(ctx, p) })
 }
 
-func (s *scyllaDatastore) createProduct(ctx context.Context, p *datastore.Product) error {
+func (s *scyllaDatastore) createProduct(ctx context.Context, p *datastore.Product) (retErr error) {
 	if p == nil || p.UID == "" || p.Namespace == "" || p.Name == "" {
 		return fmt.Errorf("%w: product uid, namespace, and name are required", datastore.ErrInvalidArgument)
 	}
@@ -460,6 +460,18 @@ func (s *scyllaDatastore) createProduct(ctx context.Context, p *datastore.Produc
 	}
 	if err := s.catalogParentsActive(ctx, p.Namespace, p.RepositoryID); err != nil {
 		return err
+	}
+	if path, err := productCategoryPath(p.Status); err != nil {
+		return fmt.Errorf("scylla: decode product category membership before create: %w", err)
+	} else if len(path) > 0 {
+		if err := s.invalidateCategoryProductNamespaceState(ctx, p.Namespace); err != nil {
+			return fmt.Errorf("scylla: invalidate category product coverage before create: %w", err)
+		}
+		defer func() {
+			if err := s.invalidateCategoryProductNamespaceState(ctx, p.Namespace); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category product coverage after create: %w", err))
+			}
+		}()
 	}
 	if p.CreationTimestamp.IsZero() {
 		p.CreationTimestamp = time.Now().UTC().Truncate(time.Millisecond)
@@ -858,12 +870,30 @@ func (s *scyllaDatastore) UpdateProductStatus(ctx context.Context, namespace, na
 	return updated, nil
 }
 
-func (s *scyllaDatastore) updateProductStatus(ctx context.Context, existing *datastore.Product, patch datastore.ProductStatusPatch) (*datastore.Product, error) {
+func (s *scyllaDatastore) updateProductStatus(ctx context.Context, existing *datastore.Product, patch datastore.ProductStatusPatch) (updated *datastore.Product, retErr error) {
 	expected := existing.ResourceVersion
 	oldOwnerReferences := existing.OwnerReferences
 	previous := *existing
 	if err := datastore.ApplyProductStatusPatch(existing, patch); err != nil {
 		return nil, err
+	}
+	previousPath, err := productCategoryPath(previous.Status)
+	if err != nil {
+		return nil, fmt.Errorf("scylla: decode previous product category membership: %w", err)
+	}
+	nextPath, err := productCategoryPath(existing.Status)
+	if err != nil {
+		return nil, fmt.Errorf("scylla: decode next product category membership: %w", err)
+	}
+	if !slices.Equal(previousPath, nextPath) {
+		if err := s.invalidateCategoryProductNamespaceState(ctx, existing.Namespace); err != nil {
+			return nil, fmt.Errorf("scylla: invalidate category product coverage before status update: %w", err)
+		}
+		defer func() {
+			if err := s.invalidateCategoryProductNamespaceState(ctx, existing.Namespace); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category product coverage after status update: %w", err))
+			}
+		}()
 	}
 	head, err := s.prepareProductVariantParentStatus(ctx, &previous, existing)
 	if err != nil {
@@ -930,7 +960,7 @@ func (s *scyllaDatastore) deleteProductWithResourceVersion(ctx context.Context, 
 	})
 }
 
-func (s *scyllaDatastore) deleteProductFenced(ctx context.Context, p *datastore.Product, expectedResourceVersion string) error {
+func (s *scyllaDatastore) deleteProductFenced(ctx context.Context, p *datastore.Product, expectedResourceVersion string) (retErr error) {
 	head, err := s.productVariantParentHead(ctx, p.Namespace, p.UID, p.TranslationTargetSource.NamespaceUID)
 	if err != nil {
 		return err
@@ -938,6 +968,14 @@ func (s *scyllaDatastore) deleteProductFenced(ctx context.Context, p *datastore.
 	if head != nil {
 		return datastore.ErrProjectionNotReady
 	}
+	if err := s.invalidateCategoryProductNamespaceState(ctx, p.Namespace); err != nil {
+		return fmt.Errorf("scylla: invalidate category product coverage before delete: %w", err)
+	}
+	defer func() {
+		if err := s.invalidateCategoryProductNamespaceState(ctx, p.Namespace); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category product coverage after delete: %w", err))
+		}
+	}()
 	uid := p.UID
 	parsedUID := mustParseUUID(uid)
 
@@ -1021,9 +1059,15 @@ func (s *scyllaDatastore) createCategoryTaxonomy(ctx context.Context, c *datasto
 	if err := s.invalidateCategoryAncestorNamespaceState(ctx, c.Namespace); err != nil {
 		return fmt.Errorf("scylla: invalidate category ancestor coverage before create: %w", err)
 	}
+	if err := s.invalidateCategoryProductNamespaceState(ctx, c.Namespace); err != nil {
+		return fmt.Errorf("scylla: invalidate category product coverage before create: %w", err)
+	}
 	defer func() {
 		if err := s.invalidateCategoryAncestorNamespaceState(ctx, c.Namespace); err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category ancestor coverage after create: %w", err))
+		}
+		if err := s.invalidateCategoryProductNamespaceState(ctx, c.Namespace); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category product coverage after create: %w", err))
 		}
 	}()
 	row := toCategoryTaxonomyRow(c)
@@ -1262,9 +1306,15 @@ func (s *scyllaDatastore) updateCategoryTaxonomy(ctx context.Context, c *datasto
 		if err := s.invalidateCategoryAncestorNamespaceState(ctx, c.Namespace); err != nil {
 			return fmt.Errorf("scylla: invalidate category ancestor coverage before update: %w", err)
 		}
+		if err := s.invalidateCategoryProductNamespaceState(ctx, c.Namespace); err != nil {
+			return fmt.Errorf("scylla: invalidate category product coverage before update: %w", err)
+		}
 		defer func() {
 			if err := s.invalidateCategoryAncestorNamespaceState(ctx, c.Namespace); err != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category ancestor coverage after update: %w", err))
+			}
+			if err := s.invalidateCategoryProductNamespaceState(ctx, c.Namespace); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category product coverage after update: %w", err))
 			}
 		}()
 	}
@@ -1365,6 +1415,20 @@ func (s *scyllaDatastore) updateCategoryTaxonomyStatus(ctx context.Context, exis
 		return nil, applyErr
 	}
 	if patch.Resolved != nil {
+		currentRows, err := categoryAncestorRowsFor(existing)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Equal(previousRows, currentRows) {
+			if err := s.invalidateCategoryProductNamespaceState(ctx, existing.Namespace); err != nil {
+				return nil, fmt.Errorf("scylla: invalidate category product coverage before status update: %w", err)
+			}
+			defer func() {
+				if err := s.invalidateCategoryProductNamespaceState(ctx, existing.Namespace); err != nil {
+					retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category product coverage after status update: %w", err))
+				}
+			}()
+		}
 		if err := s.invalidateCategoryAncestorNamespaceState(ctx, existing.Namespace); err != nil {
 			return nil, fmt.Errorf("scylla: invalidate category ancestor coverage before status update: %w", err)
 		}
@@ -1449,9 +1513,15 @@ func (s *scyllaDatastore) deleteCategoryTaxonomyFenced(ctx context.Context, c *d
 	if err := s.invalidateCategoryAncestorNamespaceState(ctx, c.Namespace); err != nil {
 		return fmt.Errorf("scylla: invalidate category ancestor coverage before delete: %w", err)
 	}
+	if err := s.invalidateCategoryProductNamespaceState(ctx, c.Namespace); err != nil {
+		return fmt.Errorf("scylla: invalidate category product coverage before delete: %w", err)
+	}
 	defer func() {
 		if err := s.invalidateCategoryAncestorNamespaceState(ctx, c.Namespace); err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category ancestor coverage after delete: %w", err))
+		}
+		if err := s.invalidateCategoryProductNamespaceState(ctx, c.Namespace); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category product coverage after delete: %w", err))
 		}
 	}()
 

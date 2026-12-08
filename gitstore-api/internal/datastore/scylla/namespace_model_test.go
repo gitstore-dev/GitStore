@@ -192,6 +192,7 @@ func TestScyllaSchemaIsPerResourceBaseline(t *testing.T) {
 		"018_product_variant_lifecycle.cql",
 		"019_admission_discovery.cql",
 		"020_category_ancestor_index_recovery.cql",
+		"021_category_product_projection_recovery.cql",
 	}, names)
 }
 

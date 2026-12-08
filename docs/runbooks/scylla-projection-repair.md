@@ -61,7 +61,7 @@ and coordinator latency.
 
 The audit compares authoritative rows with Namespace, Repository, mapping, and
 catalogue query projections, including the CategoryTaxonomy
-`category_ancestor_index` projection (see
+`category_ancestor_index` and Category.products membership projections (see
 [Category ancestor index](#category-ancestor-index)). Findings are deterministic:
 
 - `missing`: an authoritative row requires a projection that is absent;
@@ -206,11 +206,25 @@ to eight rows, with paging progress saved durably. A completed index sweep is
 followed by a one-minute pause before the next cycle. These background scans are
 separate from filtered requests, which remain scoped to one ancestor partition.
 
-For the `Category.products` membership projection, new API replicas fail
-closed with retryable `PROJECTION_NOT_READY` responses until its separate
-confirmed repair completes with no findings. The successful final verification
-writes the durable readiness marker; run this after old API writers are drained
-and before routing category-product traffic to the new replicas.
+### Category products membership
+
+The API automatically recovers Category.products membership from authoritative
+Product status, with Category status paths checked for freshness. Recovery
+resumes through durable paging state, enumerates the sharded Product namespace
+listing, hydrates each candidate from its authoritative Product row, and streams
+both membership tables to remove stale or orphaned rows. Application work is
+limited to eight Product or projection rows per turn; this does not hard-bound
+total scan time or Scylla's physical I/O.
+
+Category.products reads fail closed with retryable `PROJECTION_NOT_READY`
+responses until the namespace's first complete recovery. Product category-path
+and Category resolved-path changes invalidate that namespace's coverage. After
+the initial-alpha migration, coordinate deployment of the supporting API
+version across all replicas and retain the existing Scylla data; wait for the
+automatic recovery sweep before routing Category.products traffic. Progress is
+durable and resumes after restart. A completed sweep is not a lasting health
+certificate; recovery repeats after a one-minute pause. Use the audit for
+diagnosis, not to manually set readiness or edit recovery state.
 
 Suggested dashboard panels and alerts:
 
