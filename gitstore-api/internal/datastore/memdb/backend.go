@@ -151,6 +151,7 @@ type memdbDatastore struct {
 	db *gomemdb.MemDB
 
 	namespaceMutationMu      sync.Mutex
+	repositoryMutationMu     sync.Mutex
 	fileMutationMu           sync.Mutex
 	categoryMutationMu       sync.Mutex
 	targetWatchMutationMu    sync.Mutex
@@ -1578,6 +1579,8 @@ func (m *memdbDatastore) CreateRepositoryInActiveNamespace(_ context.Context, r 
 }
 
 func (m *memdbDatastore) createRepository(r *datastore.Repository, requireActiveNamespace bool) error {
+	m.repositoryMutationMu.Lock()
+	defer m.repositoryMutationMu.Unlock()
 	if r == nil {
 		return fmt.Errorf("%w: repository is nil", datastore.ErrInvalidArgument)
 	}
@@ -1684,6 +1687,8 @@ func (m *memdbDatastore) ListRepositories(_ context.Context, page datastore.Page
 }
 
 func (m *memdbDatastore) UpdateRepository(_ context.Context, r *datastore.Repository, expectedResourceVersion string) error {
+	m.repositoryMutationMu.Lock()
+	defer m.repositoryMutationMu.Unlock()
 	if r == nil {
 		return fmt.Errorf("%w: repository is nil", datastore.ErrInvalidArgument)
 	}
@@ -1755,6 +1760,8 @@ func normalizedRepositoryCopy(repository *datastore.Repository) *datastore.Repos
 }
 
 func (m *memdbDatastore) DeleteRepository(_ context.Context, uid string) error {
+	m.repositoryMutationMu.Lock()
+	defer m.repositoryMutationMu.Unlock()
 	txn := m.db.Txn(true)
 	raw, _ := txn.First("repository", "id", uid)
 	if raw == nil {
@@ -1818,6 +1825,8 @@ func namespaceDeletionCheck(txn *gomemdb.Txn, namespace *datastore.Namespace) er
 }
 
 func (m *memdbDatastore) CompleteRepositoryDeletion(_ context.Context, uid, expectedResourceVersion string) error {
+	m.repositoryMutationMu.Lock()
+	defer m.repositoryMutationMu.Unlock()
 	txn := m.db.Txn(true)
 	defer txn.Abort()
 	raw, err := txn.First("repository", "id", uid)

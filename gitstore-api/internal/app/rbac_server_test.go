@@ -32,7 +32,6 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/gitclient"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
-	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
 	"github.com/gitstore-dev/gitstore/observability"
 	"github.com/gocql/gocql"
 	"github.com/google/uuid"
@@ -432,28 +431,9 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	validator := &admission.RBACValidator{Capture: runtime.validationCapture(registry), Builtins: builtins, Ready: runtime.Ready}
 	_, err = validator.Validate(t.Context(), principal, admission.RBACCandidate{})
 	require.ErrorIs(t, err, rbac.ErrUnavailable, "authoritative pinning must not become an external bootstrap bypass")
-	journal := server.namespaceWatch.journal
-	bounds, err := journal.Bounds(t.Context())
-	require.NoError(t, err)
-	lease, acquired, err := journal.AcquireLease(t.Context(), "owned-server-composition", time.Now(), time.Minute)
-	require.NoError(t, err)
-	require.True(t, acquired)
-	t.Cleanup(func() { _ = journal.ReleaseLease(context.Background(), lease) })
-	refresh := func() {
-		t.Helper()
-		for _, source := range []string{"Namespace", "Repository", "RBAC", "ServiceAccount"} {
-			require.NoError(t, journal.SaveProgress(t.Context(), lease, datastore.ResourceCDCProgress{
-				Source: source, StreamID: watchjournal.SourceReadFrontier, Position: []byte(bounds.Epoch), UpdatedAt: time.Now(),
-			}))
-		}
-	}
+	server.Start()
 	native.unavailable.Store(false)
-	refreshed := time.Now().Add(-time.Second)
 	require.Eventually(t, func() bool {
-		if time.Since(refreshed) >= time.Second {
-			refresh()
-			refreshed = time.Now()
-		}
 		return runtime.Ready(t.Context()) == nil
 	}, 8*time.Second, 10*time.Millisecond)
 	require.Positive(t, verified.Load())
