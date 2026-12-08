@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -296,13 +297,14 @@ func RunProductVariantMutationSKUContract(t *testing.T, ds datastore.Datastore) 
 }
 
 // startCatalogContractCDC runs the owned catalog CDC reader for one kind so the
-// journal advances; backends without a CDC reader need nothing.
+// journal advances; inline backends need no reader for unadvertised kinds.
 func startCatalogContractCDC(t *testing.T, backend datastore.Datastore, journal datastore.ResourceWatchJournal, kind string) {
 	t.Helper()
 	runner, ok := backend.(interface {
+		CatalogCDCKinds() []string
 		RunCatalogCDC(context.Context, string, *watchjournal.Materializer, datastore.ResourceWatchLease, time.Duration, time.Duration, func()) error
 	})
-	if !ok {
+	if !ok || !slices.Contains(runner.CatalogCDCKinds(), kind) {
 		return
 	}
 	lease, acquired, err := journal.AcquireLease(t.Context(), kind+"-contract-"+newID(), time.Now().UTC(), 5*time.Minute)
