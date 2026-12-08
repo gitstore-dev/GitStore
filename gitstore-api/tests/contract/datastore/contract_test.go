@@ -1934,9 +1934,33 @@ func categoryIndex(t *testing.T, ds datastore.Datastore) datastore.CategoryAnces
 	return index
 }
 
+func ensureCategoryAncestorCoverage(t *testing.T, ds datastore.Datastore, namespace string) {
+	t.Helper()
+	capable, ok := ds.(datastore.CategoryAncestorProjectionMaintenanceCapable)
+	if !ok || capable.CategoryAncestorProjectionMaintenanceStore() == nil {
+		return
+	}
+	readiness, ok := ds.(datastore.CategoryAncestorIndexReadiness)
+	require.True(t, ok)
+	maintenance := capable.CategoryAncestorProjectionMaintenanceStore()
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	for range 4096 {
+		_, err := readiness.BeginCategoryAncestorRead(ctx, namespace)
+		if err == nil {
+			return
+		}
+		require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+		_, err = maintenance.MaintainCategoryAncestorIndex(ctx, 64)
+		require.NoError(t, err)
+	}
+	t.Fatal("category ancestor coverage did not become ready")
+}
+
 // descendants lists the full subtree as "name@depth" in index order.
 func descendants(t *testing.T, ds datastore.Datastore, ns, ancestor string, includeSelf bool, maxDepth int) []string {
 	t.Helper()
+	ensureCategoryAncestorCoverage(t, ds, ns)
 	result, err := categoryIndex(t, ds).ListCategoryDescendants(context.Background(), datastore.CategoryDescendantQuery{
 		Namespace: ns, Ancestor: ancestor, IncludeSelf: includeSelf, MaxDepth: maxDepth,
 		Page: datastore.PageParams{First: 100},
@@ -1951,6 +1975,12 @@ func descendants(t *testing.T, ds datastore.Datastore, ns, ancestor string, incl
 
 func runCategoryAncestorIndexContract(t *testing.T, ds datastore.Datastore) {
 	ctx := context.Background()
+	newIndexNamespace := func(t *testing.T) string {
+		t.Helper()
+		namespace := newNamespace(datastore.NamespaceTierOrganization)
+		require.NoError(t, ds.CreateNamespace(ctx, namespace))
+		return namespace.Name
+	}
 
 	// electronics
 	// |- computers
@@ -1958,7 +1988,7 @@ func runCategoryAncestorIndexContract(t *testing.T, ds datastore.Datastore) {
 	// `- computers-refurb
 	//    `- phones
 	newTree := func(t *testing.T) string {
-		ns := "idx-" + newID()[:8]
+		ns := newIndexNamespace(t)
 		seedCategory(t, ds, ns, "electronics", "electronics")
 		seedCategory(t, ds, ns, "computers", "electronics", "computers")
 		seedCategory(t, ds, ns, "computers-refurb", "electronics", "computers-refurb")
@@ -2030,7 +2060,7 @@ func runCategoryAncestorIndexContract(t *testing.T, ds datastore.Datastore) {
 	})
 
 	t.Run("NullResolvedOwnsNoRows", func(t *testing.T) {
-		ns := "idx-" + newID()[:8]
+		ns := newIndexNamespace(t)
 		seedCategory(t, ds, ns, "draft")
 		assert.Empty(t, descendants(t, ds, ns, "draft", true, 0))
 
@@ -2116,11 +2146,13 @@ func runCategoryAncestorIndexContract(t *testing.T, ds datastore.Datastore) {
 	})
 
 	t.Run("ValidatesQuery", func(t *testing.T) {
+		ns := newIndexNamespace(t)
+		ensureCategoryAncestorCoverage(t, ds, ns)
 		index := categoryIndex(t, ds)
-		_, err := index.ListCategoryDescendants(ctx, datastore.CategoryDescendantQuery{Namespace: "ns"})
+		_, err := index.ListCategoryDescendants(ctx, datastore.CategoryDescendantQuery{Namespace: ns})
 		assert.ErrorIs(t, err, datastore.ErrInvalidArgument)
 		_, err = index.ListCategoryDescendants(ctx, datastore.CategoryDescendantQuery{
-			Namespace: "ns", Ancestor: "a", MaxDepth: datastore.MaxCategoryHierarchyDepth + 1,
+			Namespace: ns, Ancestor: "a", MaxDepth: datastore.MaxCategoryHierarchyDepth + 1,
 		})
 		assert.ErrorIs(t, err, datastore.ErrInvalidArgument)
 	})
