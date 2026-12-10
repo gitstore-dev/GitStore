@@ -1,0 +1,200 @@
+# Proposed GraphQL Contract: Collection
+
+**Status**: Draft for review; not implemented.
+
+This contract applies the user-selected approach of exposing evaluation
+freshness both on `CollectionStatus` (latest known state) and on the
+Collection-specific products connection (the exact evaluation used by that
+traversal).
+
+## Read and observation surface
+
+- Preserve existing `collection(by:)`, `collections(namespace:, ...)`,
+  Node lookup, and `watchCollections` entry points.
+- `CollectionSpec` exposes `title`, `selector`, `targetRef`, and `media`.
+  `CollectionSpecInput` exposes the same authored declaration. The
+  `targetRef` is Product-only and must round-trip; it does not create manual
+  membership or override selector semantics.
+- Keep `CollectionStatus.conditions` as the lifecycle/readiness surface.
+  `resolved.memberCount` and its evaluation summary refer to one complete
+  evaluation, not the last admission.
+- Change `Collection.products(...)` to a Collection-specific connection with
+  `ProductEdge`, `PageInfo`, explicit state, and evaluation metadata. The
+  connection identifies the exact pinned evaluation for those pages; status
+  alone cannot identify a traversal's snapshot if it changes between requests.
+- On the connection, `CURRENT` and `STALE` require a non-null evaluation.
+  `PENDING`, `FAILED`, or `UNAVAILABLE` must not be encoded as `CURRENT` with
+  an empty page. An empty `CURRENT`/`STALE` page is valid only when that
+  selected evaluation genuinely has no remaining members. Never silently fall
+  back to a live selector scan.
+- `CollectionMembershipEvaluation` exposes an opaque evaluation ID,
+  evaluated Collection generation, opaque Product-observation boundary,
+  completion time (`DateTime`), and freshness (`CURRENT`/`STALE`). It does not
+  promise historical Product field values.
+- Keep `first`/`after`/`last`/`before`, page-size limit 250, and existing
+  creation-time/identity ordering. Cursors bind the evaluation, Collection
+  identity, namespace, ordering position, and authorized scope.
+
+## Proposed SDL shape
+
+```graphql
+extend type Mutation {
+  createCollection(input: CreateCollectionInput!): CreateCollectionPayload!
+  updateCollection(input: UpdateCollectionInput!): UpdateCollectionPayload!
+  deleteCollection(input: DeleteCollectionInput!): DeleteCollectionPayload!
+}
+
+input CollectionSpecInput {
+  title: String!
+  selector: LabelSelectorInput
+  targetRef: CollectionTargetReferenceInput
+  media: [MediaDefinitionInput!]
+}
+
+type CollectionSpec {
+  title: String!
+  selector: LabelSelector
+  targetRef: CollectionTargetReference
+  media: [MediaDefinition!]!
+}
+
+input CollectionTargetReferenceInput {
+  apiVersion: String
+  kind: String
+  name: String!
+  namespace: String
+  uid: ID
+  resourceVersion: String
+  fieldPath: String
+}
+
+type CollectionTargetReference {
+  apiVersion: String
+  kind: String
+  name: String!
+  namespace: String
+  uid: ID
+  resourceVersion: String
+  fieldPath: String
+}
+
+type ResolvedCollectionDefinition {
+  memberCount: Int!
+  evaluation: CollectionMembershipEvaluation!
+}
+
+input CreateCollectionInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "Collection"
+  metadata: ObjectMetaInput!
+  spec: CollectionSpecInput!
+  body: String
+}
+
+input UpdateCollectionInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "Collection"
+  metadata: ObjectMetaInput!
+  spec: CollectionSpecInput!
+  body: String
+}
+
+input DeleteCollectionInput {
+  id: ID!
+}
+
+type CollectionProductsConnection {
+  state: CollectionProductsState!
+  evaluation: CollectionMembershipEvaluation
+  edges: [ProductEdge!]!
+  pageInfo: PageInfo!
+}
+
+enum CollectionProductsState {
+  CURRENT
+  STALE
+  PENDING
+  FAILED
+  UNAVAILABLE
+}
+
+type CollectionMembershipEvaluation {
+  id: ID!
+  collectionGeneration: Int!
+  productObservationBoundary: String!
+  completedAt: DateTime!
+  freshness: CollectionEvaluationFreshness!
+}
+
+enum CollectionEvaluationFreshness {
+  CURRENT
+  STALE
+}
+
+type CreateCollectionPayload {
+  collection: Collection
+}
+
+type UpdateCollectionPayload {
+  collection: Collection
+}
+
+type DeleteCollectionPayload {
+  collection: Collection
+  outcome: ResourceDeletionOutcome!
+}
+```
+
+The snippet is a shape proposal, not final generated SDL. Reuse the repository's
+existing Product, status, connection, error, and deletion conventions where
+they meet these requirements.
+
+## Mutation semantics
+
+- Create uses the namespace's implicit `gitstore-system` repository and
+  conventional path. Update/delete use admitted provenance, not caller-supplied
+  repository or source-path selectors.
+- Update accepts the existing metadata/spec/body form. An omitted body preserves
+  the current Markdown body; an empty string clears it. `metadata.resourceVersion`
+  is an optional precondition if supplied, but server-side compare-and-set and
+  conflict reporting are required even when it is omitted.
+- Create/update return only after their own revision is admitted, with the
+  current Collection envelope and lifecycle state. They do not wait for
+  membership evaluation. A concurrent/superseded write cannot be reported as
+  this request's success.
+- Delete returns the terminating envelope and shared
+  `ResourceDeletionOutcome` (`TERMINATION_STARTED` or `ALREADY_TERMINATING`);
+  it does not wait for permanent removal. Background/orphan deletion is not
+  offered.
+- Validation, authorization, conflict, committed-but-rejected admission, and
+  cursor errors use the existing shared diagnostics/error convention. No
+  success-shaped fallback or protected payload is returned on denial.
+- Controller-only status/finalizer writes must be separately authorized and
+  guarded by current UID/resource version. Reuse the established per-resource
+  status/finalization pattern or an existing generic equivalent; do not expose
+  those controls as author inputs.
+
+## `targetRef` compatibility gate
+
+The current Collection JSON schema accepts `apiVersion`, `kind`, `name`,
+`namespace`, `uid`, `resourceVersion`, and `fieldPath` on `targetRef`; the
+current shared `CatalogObjectReferenceInput` does not represent the last three.
+If those fields remain supported by the frontmatter contract, use a
+Collection-specific GraphQL reference input/output that round-trips them rather
+than silently dropping them.
+
+The current JSON schema also describes `targetRef` as manual single-Product
+membership mutually exclusive with `selector`. That meaning conflicts with
+spec-068. Before implementation, align the JSON schema, validation, docs, and
+GraphQL contract on Product-only declaration semantics, and ensure the
+declaration never creates explicit membership. Do not copy the existing
+conflicting description into GraphQL.
+
+## Review points retained
+
+1. Confirm the full `targetRef` field set and the GraphQL representation of
+   `uid`/`resourceVersion`/`fieldPath` against the authored schema and validators.
+2. Confirm payload nullability and the exact stable error-code/diagnostic
+   mapping against neighboring resource mutations.
+3. Confirm whether controller status and finalizer completion use typed
+   Collection mutations or the existing generic controller write surface.
