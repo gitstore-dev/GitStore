@@ -18,8 +18,13 @@ semantics.
 - Provide authorized create, update, and delete operations using the existing
   authoring conventions and provenance rules.
 - Typed input, lookup/list output, and change observation must agree with the
-  frontmatter contract, including supported Product-only
-  `spec.targetRef`. Preserve it on GraphQL updates.
+  frontmatter contract, including `spec.targetRef` as a Product resource-type
+  descriptor with only `apiVersion` and `kind`. It is not an individual object
+  reference or manual membership entry; it may coexist with `selector`, and
+  omission implies Product. Do not use `CatalogObjectReference`, whose
+  required `name` denotes an individual object, or support the incorrect
+  object-reference schema shape as a compatibility layer. Preserve the authored
+  type declaration on GraphQL updates.
 - Create uses the namespace's `gitstore-system` repository and conventional
   Collection path. Update/delete follow admitted provenance, including
   non-system repositories and moved paths. Mutation inputs do not select a

@@ -38,6 +38,14 @@ the marshaled authored spec.
 Collection is currently read-only in the schema. Planning must close that
 surface gap without introducing manual single-Product membership.
 
+Model `targetRef` as a Resource-type descriptor with only `apiVersion` and
+`kind`, not as an object reference. `CatalogObjectReference` is unsuitable
+because its required `name` identifies an individual Resource. The existing
+JSON schema's instance-reference fields and manual-membership semantics are
+incorrect and must be replaced, not supported through a compatibility layer.
+The descriptor may coexist with `selector`; omission continues to imply
+Product.
+
 **Alternatives considered**: Silently omitting the field on reads/updates is
 not safe. Broadening `targetRef` to arbitrary kinds or using it for explicit
 membership conflicts with FR-003 and FR-008.
