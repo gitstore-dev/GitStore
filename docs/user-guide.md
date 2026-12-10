@@ -617,4 +617,4 @@ Catalogue manifests reference media; they do not make GitStore an image CDN. Hos
 - [Documentation Index](README.md)
 - [Developer Guide](developer-guide.md)
 - [Configuration](configuration.md)
-- [Docker Troubleshooting](runbooks/docker-troubleshooting.md)
+- [Local Docker Compose troubleshooting](development/docker-troubleshooting.md)
