@@ -2,6 +2,26 @@
 
 This page covers common local Docker Compose issues for the current GitStore stack.
 
+## Incident triage
+
+From the repository root, check service state, API readiness and recent logs:
+Use the deployment's original selectors, such as `DATASTORE=scylla
+PROFILE=cluster`, on `make` commands when applicable; adjust host ports if
+they were customized.
+
+```bash
+make ps
+curl -sS http://localhost:4000/ready | jq .
+curl -sS http://localhost:5001/health | jq .
+make logs SERVICE=api
+```
+
+`make logs` follows the stream; press Ctrl-C to return. For an unhealthy or
+exited service, inspect its logs using the service names below, then follow the
+matching [common error](#common-errors). After correcting the cause, repeat
+these checks and the failing request. A healthy endpoint alone does not confirm
+that a Git push has been admitted or reconciled.
+
 ## Current Compose Shape
 
 The core compose stack includes:
@@ -38,11 +58,11 @@ UID/GID `65532:65532`, and has no shell or `wget`. Operator commands run as
 `/app/api gitctl <command>` without starting the server. Compose probes use:
 
 ```bash
-docker compose exec api /app/api gitctl healthcheck
+docker compose --profile local -f compose.yml -f compose.local.yml exec api /app/api gitctl healthcheck
 ```
 
 For live process verification without installing tools in the container, use
-`docker compose exec api /app/api gitctl process-executable`; PID 1 should be
+`docker compose --profile local -f compose.yml -f compose.local.yml exec api /app/api gitctl process-executable`; PID 1 should be
 `/app/api`.
 
 For a custom Admin port, pass `--url http://127.0.0.1:<port>/ready`.
@@ -53,14 +73,12 @@ response-body inspection.
 Read process-local metrics without installing a downloader in the image:
 
 ```bash
-docker compose exec -T api /app/api gitctl metrics
+docker compose --profile local -f compose.yml -f compose.local.yml exec -T api /app/api gitctl metrics
 ```
 
 This command requires HTTP 200, rejects redirects and prints the response only
 after a complete read within five seconds and a 16 MiB ceiling. `--url` and
-`--timeout` support a custom Admin endpoint. Capacity preflight and evidence
-validation compare these in-container process identities with the host-facing
-endpoint identities; keep both checks.
+`--timeout` support a custom Admin endpoint.
 
 The local overlay loads the issuer PEM through
 `--serviceaccount-signing-key-file /run/secrets/serviceaccount-signing-key`;
@@ -128,13 +146,8 @@ Inspect the Git service volume:
 docker inspect gitstore-git-service | jq '.[0].Mounts'
 ```
 
-List repository data inside the Git service container:
-
-```bash
-docker compose exec git-service ls -la /var/lib/gitstore/repos
-```
-
-The exact repository storage path is generated from the repository identity
+The Git service runtime image has no shell or `ls`. The exact repository
+storage path is generated from the repository identity
 and published after reconciliation in `Repository.status.resolved.storagePath`:
 
 ```graphql
@@ -180,6 +193,11 @@ Inspect logs:
 make logs SERVICE=api
 ```
 
+Correct the reported configuration, mount permissions or credential problem,
+then restart with `make compose DETACH=1` using the same `DATASTORE`, `PROFILE`,
+`CONFIG_FILE` and other selectors as the original deployment. Repeat `make ps`
+and the API readiness check.
+
 ### Clone or push reports repository not found
 
 Confirm the namespace and repository exist:
@@ -196,9 +214,14 @@ Use the API-fronted clone URL with the `.git` suffix:
 http://localhost:9000/gitstore-test/catalog.git
 ```
 
+If the repository is absent, check the namespace and bootstrap only when
+initializing fresh state. Retry the clone or push and repeat the repository
+query.
+
 ### Push rejected with validation errors
 
-Read the `remote:` lines in Git output. Also inspect API and Git service logs:
+Read the `remote:` lines in Git output. Also inspect API and Git service logs
+(press Ctrl-C to leave each stream):
 
 ```bash
 make logs SERVICE=git-service
@@ -206,12 +229,21 @@ make logs SERVICE=api
 ```
 
 Common causes include invalid YAML frontmatter, wrong `apiVersion` or `kind`, missing `metadata.name`, authoring `status`, or invalid product variant pricing/inventory fields.
+Correct the reported manifest and retry the push; verify that Git reports
+success and query the affected resource through the Admin API.
 
 ### `send-pack: unexpected disconnect while reading sideband packet`
 
-The Git client can surface a transport-level message when the server rejects a push. Check the same validation diagnostics and service logs used for rejected pushes.
+The Git client can surface a transport-level message when the server rejects a push. Check the same validation diagnostics and service logs used for rejected pushes, correct the reported cause, and retry. Verify both a successful push and the affected resource through the Admin API.
 
 ### GraphQL returns empty catalogue data
+
+Check the repository query above and the branch and latest commit locally:
+
+```bash
+git branch --show-current
+git log -1 --oneline
+```
 
 Check that:
 
@@ -220,6 +252,10 @@ Check that:
 - The push completed successfully.
 - Your query includes the correct namespace where required.
 - You are querying current fields, such as `Product.spec` and `ProductVariant.spec`, rather than old flat product fields.
+
+Push the intended commit if needed, then repeat the namespaced query. For
+resources that exist but have not converged, check their conditions and
+controller logs using [catalog lifecycle](catalog-lifecycle.md).
 
 ### Admin shows a blank page
 
@@ -240,6 +276,8 @@ http://api:4000/admin/graphql
 
 Configure CORS to allow the browser origin if it differs from the API origin.
 The external Admin client's environment-variable name depends on its release.
+Reload the page after correcting the endpoint or CORS settings; check the
+browser's network response and the API logs again.
 
 ## Log Commands
 
@@ -273,9 +311,12 @@ retained capacity baseline:
 docker compose -f compose.yml -f compose.scylla.yml down --volumes
 ```
 
-Start again; bootstrap only when initializing fresh state:
+Start again using the same `DATASTORE`, `PROFILE`, `CONFIG_FILE` and other
+selectors as the original deployment:
 
 ```bash
 make compose DETACH=1
-make bootstrap TARGET=all ADMIN_PASSWORD=<admin-password>
 ```
+
+Verify with `make ps` and the health checks above. Run bootstrap only when
+initializing fresh state.

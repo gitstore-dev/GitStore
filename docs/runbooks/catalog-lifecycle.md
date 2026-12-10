@@ -5,6 +5,71 @@ Foreground deletion is completed asynchronously by controllers; a resource
 remaining visible with a deletion timestamp is not, by itself, an incident.
 Do not remove `gitstore.dev/foreground-deletion` finalizers by hand.
 
+## Diagnose stalled deletion or readiness
+
+Use the Admin GraphQL endpoint (for local Compose,
+`http://localhost:4000/admin/graphql`) with credentials authorized to read the
+affected namespace. In the Admin playground or a GraphQL client, replace the
+example variables and run:
+
+```graphql
+query Lifecycle($namespace: String!, $product: String!, $variant: String!, $category: String!, $variantsAfter: String, $categoriesAfter: String) {
+  product(by: {namespacePath: {namespace: $namespace, name: $product}}) {
+    id
+    metadata { name uid resourceVersion deletionTimestamp finalizers }
+    status { conditions { type status reason message } }
+  }
+  productVariant(by: {namespacePath: {namespace: $namespace, name: $variant}}) {
+    id
+    metadata { name uid resourceVersion deletionTimestamp finalizers ownerReferences { kind name uid blockOwnerDeletion } }
+    spec { productRef { name namespace } }
+    status { conditions { type status reason message } }
+  }
+  category(by: {namespacePath: {namespace: $namespace, name: $category}}) {
+    id
+    metadata { name uid resourceVersion deletionTimestamp finalizers }
+    status { conditions { type status reason message } }
+  }
+  productVariants(namespace: $namespace, first: 20, after: $variantsAfter) {
+    edges { node { metadata { name ownerReferences { kind name uid blockOwnerDeletion } } spec { productRef { name namespace } } } }
+    pageInfo { hasNextPage endCursor }
+  }
+  categories(namespace: $namespace, first: 20, after: $categoriesAfter) {
+    edges { node { metadata { name ownerReferences { kind name uid blockOwnerDeletion } } spec { parentRef { name } } } }
+    pageInfo { hasNextPage endCursor }
+  }
+}
+```
+
+```json
+{"namespace":"gitstore-test","product":"example-product","variant":"example-variant","category":"example-category","variantsAfter":null,"categoriesAfter":null}
+```
+
+For each connection, follow its own `endCursor` while `hasNextPage` is true;
+use `variantsAfter` and `categoriesAfter` independently. Compare
+owner-reference UIDs and `blockOwnerDeletion`, not just names, to find blockers.
+Point lookups for unrelated example names can return not-found errors; check
+the error path and the affected resource. Authorization or operational errors
+are not evidence of deletion.
+
+If work remains stalled, check API readiness, controller health and logs. For
+local Compose from the repository root, use the deployment's original
+`DATASTORE`, `PROFILE` and other selectors on `make` commands when applicable,
+and adjust host ports if customized:
+
+```bash
+make ps
+curl -sS http://localhost:4000/ready | jq .
+curl -sS http://localhost:5001/health | jq .
+make logs SERVICE=controller-manager
+```
+
+Logs follow until Ctrl-C. Use the resource-specific actions below, then rerun
+the query and health checks. Successful deletion is a not-found result for the
+original resource after blockers drain; readiness recovery is the relevant
+conditions returning `TRUE`. A deletion timestamp alone is expected while
+foreground reconciliation proceeds.
+
 ## Product deletion
 
 Git push and GraphQL mutations use the same admission pipeline and emit Product
@@ -15,6 +80,9 @@ A ProductVariant with a blocking Product owner reference prevents termination.
 After deletion starts, the Product controller makes a fresh indexed blocker
 check before completing deletion. Resolve or remove blocking ProductVariants
 through their normal desired-state path and let reconciliation retry.
+Use the paginated variant query above to identify blocking references. After
+removing them, verify they are gone and retry the Product deletion if it was
+rejected; then query the Product until final removal.
 
 Completion conflicts are normal at-least-once work: consume the newer watch
 event and retry, rather than forcing deletion.
@@ -34,14 +102,20 @@ the controller calls `completeCategoryDeletion`, requiring
 
 If termination stops progressing:
 
-1. Query child categories and reparent or remove any blocking child.
+1. Use the paginated category query above to find blocking child owner
+   references. Reparent or remove the children through their desired-state path.
 2. Verify the controller is running and receiving watches. Replica replacement
-   retains optimistic resource versions and idempotent Product decoupling.
+   retains optimistic resource versions and idempotent Product decoupling. For
+   watch failures, use [watch diagnostics](controller-watch-status.md#diagnostic-steps-watch-disconnects).
 3. Inspect controller errors and the Scylla `owner_reference_dependents`
    projection. [Audit and repair](scylla-projection-repair.md) stale projections
    before retrying completion; never remove the finalizer manually.
 4. For slow Product draining, retain bounded page sizes and allow continuation
    reconciles rather than enlarging request timeouts.
+
+Repeat the category query to verify final removal. For affected Products,
+inspect `CategoryResolved` with the Product query above; after decoupling it
+reports `FALSE` with reason `CategoryDeleted`.
 
 Pre-receive checks category removal against the complete old and proposed
 trees. A parent-only removal rejects; atomically deleting or reparenting its
@@ -72,6 +146,10 @@ Diagnose a variant that is not ready from its conditions:
 | `ProductReplaced` | A different Product now holds the referenced name. Re-resolution runs against the new Product; no action is normally needed. |
 | `OptionsNotAccepted` | The selections no longer match the Product's keyed options (for example a removed choice). Fix the variant or restore the option in Git. |
 | `PricingNotCurrent` / `AdmissionNotCurrent` | Pricing or admission evidence is older than the stored resource. The controller re-evaluates it; investigate only if it does not clear. |
+
+Use the variant query above to inspect the condition's status, reason and
+message. After fixing the authored state or restoring controller health, repeat
+the query until the relevant conditions converge.
 
 Reads withhold a positive parent resolution or readiness when current parent
 evidence cannot be verified, and persisted conditions converge asynchronously.

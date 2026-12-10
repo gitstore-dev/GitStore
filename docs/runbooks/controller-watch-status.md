@@ -4,6 +4,23 @@
 
 A controller's `watchCategories`/`watchResources` subscription disconnects and reconnects (a normal occurrence), or its `updateCategoryStatus`/`updateResourceStatus` writes are being rejected. This runbook helps distinguish a transient, self-healing disconnect from a cursor that has actually expired (requiring a re-list), and helps interpret a sustained status-write-conflict rate.
 
+## Start with these checks
+
+Check the watch and status-write signals for the affected controller:
+
+```promql
+sum by (reason) (rate(gitstore_resource_watch_expired_total[5m]))
+rate(gitstore_resource_watch_overflow_total[5m])
+rate(gitstore_status_write_conflicts_total{kind="<Kind>"}[5m])
+```
+
+For `WATCH_UNAVAILABLE`, check the API's `GET /ready` response and materializer
+logs. Keep the cursor for unavailable or discontinuous journals; an expired
+cursor is handled by the controller's automatic re-list. For sustained
+conflicts, inspect the matching resource entries in `gitstore-api` logs and
+restore watch progress before requeueing or changing controller settings.
+Confirm recovery using the checks in [Verification](#verification).
+
 Every watched kind (Namespace, Repository, CategoryTaxonomy, Product and File) is
 served from the same durable, replica-safe watch journal, so one set of signals
 covers all of them. A cursor issued by one API replica can be resumed on any
