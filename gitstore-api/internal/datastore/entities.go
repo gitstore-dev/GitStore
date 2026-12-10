@@ -201,23 +201,25 @@ type NamespaceCDCProgress = ResourceCDCProgress
 // for what the author wrote; the datastore is the authoritative source for
 // what consumers read.
 type Product struct {
-	// Identity (primary key: Namespace + Name)
-	UID       string // UUID assigned on first admission
-	Namespace string
-	Name      string
+	// Identity (display key: Namespace + Name; durable scope: Namespace UID + Product UID)
+	UID          string // UUID assigned on first admission
+	Namespace    string
+	NamespaceUID string
+	Name         string
 
 	// Resource envelope
 	APIVersion string
 	Kind       string
 
 	// Versioning
-	Generation        int64
-	ResourceVersion   string
-	CreationTimestamp time.Time
-	CreationActor     string
-	UpdateTimestamp   time.Time
-	UpdateActor       string
-	Revision          string // e.g. "main@sha1:abc123"
+	Generation          int64
+	ResourceVersion     string
+	MutationOperationID string
+	CreationTimestamp   time.Time
+	CreationActor       string
+	UpdateTimestamp     time.Time
+	UpdateActor         string
+	Revision            string // e.g. "main@sha1:abc123"
 
 	// Author-supplied classification
 	Labels      map[string]string

@@ -22,9 +22,27 @@ func translationMaterialView(resource any) (*datastore.Product, *datastore.Trans
 	case *datastore.Product:
 		return resource, &resource.TranslationTargetSource
 	case *datastore.File:
-		return (*datastore.Product)(resource), &resource.TranslationTargetSource
+		return &datastore.Product{
+			UID: resource.UID, Namespace: resource.Namespace, Name: resource.Name,
+			APIVersion: resource.APIVersion, Kind: resource.Kind, Generation: resource.Generation,
+			ResourceVersion: resource.ResourceVersion, CreationTimestamp: resource.CreationTimestamp,
+			CreationActor: resource.CreationActor, Revision: resource.Revision,
+			Labels: resource.Labels, Annotations: resource.Annotations,
+			OwnerReferences: resource.OwnerReferences, Finalizers: resource.Finalizers, DeletionTimestamp: resource.DeletionTimestamp,
+			RepositoryID: resource.RepositoryID, SourcePath: resource.SourcePath, GitCommitSHA: resource.GitCommitSHA, GitRef: resource.GitRef,
+			Spec: resource.Spec, Body: resource.Body,
+		}, &resource.TranslationTargetSource
 	case *datastore.Collection:
-		return (*datastore.Product)(resource), &resource.TranslationTargetSource
+		return &datastore.Product{
+			UID: resource.UID, Namespace: resource.Namespace, Name: resource.Name,
+			APIVersion: resource.APIVersion, Kind: resource.Kind, Generation: resource.Generation,
+			ResourceVersion: resource.ResourceVersion, CreationTimestamp: resource.CreationTimestamp,
+			CreationActor: resource.CreationActor, Revision: resource.Revision,
+			Labels: resource.Labels, Annotations: resource.Annotations,
+			OwnerReferences: resource.OwnerReferences, Finalizers: resource.Finalizers, DeletionTimestamp: resource.DeletionTimestamp,
+			RepositoryID: resource.RepositoryID, SourcePath: resource.SourcePath, GitCommitSHA: resource.GitCommitSHA, GitRef: resource.GitRef,
+			Spec: resource.Spec, Body: resource.Body,
+		}, &resource.TranslationTargetSource
 	case *datastore.CategoryTaxonomy:
 		return &datastore.Product{
 			UID: resource.UID, Namespace: resource.Namespace, Name: resource.Name,
@@ -53,7 +71,8 @@ func translationMaterialView(resource any) (*datastore.Product, *datastore.Trans
 }
 
 func sameTranslationMaterial(before, after *datastore.Product) bool {
-	return before.UID == after.UID && before.Namespace == after.Namespace && before.Name == after.Name &&
+	return before.UID == after.UID && before.NamespaceUID == after.NamespaceUID &&
+		before.Namespace == after.Namespace && before.Name == after.Name &&
 		before.APIVersion == after.APIVersion && before.Kind == after.Kind &&
 		before.Generation == after.Generation && before.Revision == after.Revision &&
 		before.CreationTimestamp.Equal(after.CreationTimestamp) && before.CreationActor == after.CreationActor &&

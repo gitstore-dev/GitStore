@@ -135,15 +135,19 @@ func decodeCursor(cursor string) (*datastore.PageCursor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid base64: %w", err)
 	}
-	parts := strings.SplitN(string(decoded), "|", 3)
-	if len(parts) != 3 || parts[0] != "keyset" {
+	parts := strings.Split(string(decoded), "|")
+	if (len(parts) != 3 && len(parts) != 4) || parts[0] != "keyset" {
 		return nil, fmt.Errorf("invalid cursor format")
 	}
-	ts, err := time.Parse(time.RFC3339Nano, parts[1])
+	namespaceUID, timestamp, id := "", parts[1], parts[2]
+	if len(parts) == 4 {
+		namespaceUID, timestamp, id = parts[1], parts[2], parts[3]
+	}
+	ts, err := time.Parse(time.RFC3339Nano, timestamp)
 	if err != nil {
 		return nil, fmt.Errorf("invalid timestamp: %w", err)
 	}
-	return &datastore.PageCursor{CreatedAt: ts, ID: parts[2]}, nil
+	return &datastore.PageCursor{CreatedAt: ts, ID: id, NamespaceUID: namespaceUID}, nil
 }
 
 // memdbDatastore implements datastore.Datastore using hashicorp/go-memdb.
@@ -568,32 +572,164 @@ func (m *memdbDatastore) GetProductByName(_ context.Context, namespace, name str
 	return cloneProduct(raw.(*datastore.Product)), nil
 }
 
-func (m *memdbDatastore) ListProducts(_ context.Context, namespace string, page datastore.PageParams) (*datastore.PageResult[datastore.Product], error) {
-	page, err := page.BoundedProductPage()
-	if err != nil {
+func (m *memdbDatastore) ListProducts(ctx context.Context, namespace string, page datastore.PageParams) (*datastore.PageResult[datastore.Product], error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	page, err := page.BoundedProductPage()
+	if err != nil || strings.ContainsRune(namespace, 0) {
+		return nil, datastore.ErrInvalidArgument
+	}
+	backward := page.Last > 0
+	var after, before *datastore.PageCursor
+	for _, bound := range []struct {
+		value string
+		dest  **datastore.PageCursor
+	}{{page.After, &after}, {page.Before, &before}} {
+		if bound.value == "" {
+			continue
+		}
+		*bound.dest, err = decodeCursor(bound.value)
+		if err != nil || uuid.Validate((*bound.dest).ID) != nil || (*bound.dest).NamespaceUID != page.NamespaceUID {
+			return nil, fmt.Errorf("%w: invalid product page cursor", datastore.ErrInvalidArgument)
+		}
+	}
+	if namespace == "" && page.NamespaceUID != "" {
+		return nil, datastore.ErrInvalidArgument
+	}
+	position := after
+	if backward {
+		position = before
 	}
 	txn := m.db.Txn(false)
 	defer txn.Abort()
 
+	if namespace == "" {
+		it, err := txn.Get("product", "id")
+		if err != nil {
+			return nil, fmt.Errorf("memdb: list products: %w", err)
+		}
+		items := make([]*datastore.Product, 0)
+		for obj := it.Next(); obj != nil; obj = it.Next() {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			items = append(items, obj.(*datastore.Product))
+		}
+		result := paginateSlice(items, page, func(product *datastore.Product) (time.Time, string) {
+			return product.CreationTimestamp, product.UID
+		})
+		if position != nil && len(items) > 0 {
+			if backward {
+				oldest := items[len(items)-1]
+				result.HasNext = compareKeyset(oldest.CreationTimestamp, oldest.UID, position.CreatedAt, position.ID) <= 0
+			} else {
+				newest := items[0]
+				result.HasPrevious = compareKeyset(newest.CreationTimestamp, newest.UID, position.CreatedAt, position.ID) >= 0
+			}
+		}
+		for i, product := range result.Items {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			result.Items[i] = cloneProduct(product)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return result, nil
+	}
+
+	prefix := namespace + "\x00"
+	start := prefix
+	if backward {
+		start += "\xff"
+	}
+	if position != nil {
+		start = string(namespaceOrderKey(namespace, position.CreatedAt, position.ID))
+	}
 	var it gomemdb.ResultIterator
-	if namespace != "" {
-		it, err = txn.Get("product", "namespace", namespace)
+	if backward {
+		it, err = txn.ReverseLowerBound("product", "namespace_order", start)
 	} else {
-		it, err = txn.Get("product", "id")
+		it, err = txn.LowerBound("product", "namespace_order", start)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("memdb: list products: %w", err)
 	}
 
-	var all []*datastore.Product
-	for obj := it.Next(); obj != nil; obj = it.Next() {
-		all = append(all, cloneProduct(obj.(*datastore.Product)))
+	items := make([]*datastore.Product, 0, page.Limit()+1)
+	for obj := it.Next(); obj != nil && len(items) <= page.Limit(); obj = it.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		product := obj.(*datastore.Product)
+		if product.Namespace != namespace {
+			break
+		}
+		if page.NamespaceUID != "" && product.NamespaceUID != page.NamespaceUID {
+			continue
+		}
+		if after != nil && compareKeyset(product.CreationTimestamp, product.UID, after.CreatedAt, after.ID) >= 0 {
+			if backward {
+				break
+			}
+			continue
+		}
+		if before != nil && compareKeyset(product.CreationTimestamp, product.UID, before.CreatedAt, before.ID) <= 0 {
+			if !backward {
+				break
+			}
+			continue
+		}
+		items = append(items, cloneProduct(product))
 	}
 
-	return paginateSlice(all, page, func(p *datastore.Product) (time.Time, string) {
-		return p.CreationTimestamp, p.UID
-	}), nil
+	result := &datastore.PageResult[datastore.Product]{Items: items}
+	if backward {
+		if len(items) > page.Limit() {
+			result.Items = result.Items[:page.Limit()]
+			result.HasPrevious = true
+		}
+		for i, j := 0, len(result.Items)-1; i < j; i, j = i+1, j-1 {
+			result.Items[i], result.Items[j] = result.Items[j], result.Items[i]
+		}
+	} else {
+		if len(items) > page.Limit() {
+			result.Items = result.Items[:page.Limit()]
+			result.HasNext = true
+		}
+	}
+	// Cursor flags reflect rows outside the filtered window, while the
+	// direction's other flag reflects truncation inside that window.
+	for _, bound := range []struct {
+		position *datastore.PageCursor
+		reverse  bool
+		flag     *bool
+	}{{after, true, &result.HasPrevious}, {before, false, &result.HasNext}} {
+		if bound.position == nil || (!bound.reverse && !backward) {
+			continue
+		}
+		key := string(namespaceOrderKey(namespace, bound.position.CreatedAt, bound.position.ID))
+		var opposite gomemdb.ResultIterator
+		if bound.reverse {
+			opposite, err = txn.ReverseLowerBound("product", "namespace_order", key)
+		} else {
+			opposite, err = txn.LowerBound("product", "namespace_order", key)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("memdb: list products: %w", err)
+		}
+		if obj := opposite.Next(); obj != nil {
+			product := obj.(*datastore.Product)
+			*bound.flag = *bound.flag || (product.Namespace == namespace &&
+				(page.NamespaceUID == "" || product.NamespaceUID == page.NamespaceUID))
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (m *memdbDatastore) UpdateProduct(ctx context.Context, p *datastore.Product, expectedResourceVersion string) error {
@@ -609,6 +745,10 @@ func (m *memdbDatastore) UpdateProduct(ctx context.Context, p *datastore.Product
 	if raw == nil {
 		txn.Abort()
 		return fmt.Errorf("%w: product uid %s", datastore.ErrNotFound, p.UID)
+	}
+	if err := datastore.ValidateProductMutationIdentity(raw.(*datastore.Product), p); err != nil {
+		txn.Abort()
+		return err
 	}
 	if err := datastore.ValidateCatalogUpdateVersion(raw.(*datastore.Product).ResourceVersion, expectedResourceVersion, p.ResourceVersion); err != nil {
 		txn.Abort()

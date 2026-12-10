@@ -117,3 +117,25 @@ func TestKeysetCursorRoundtrip(t *testing.T) {
 		})
 	}
 }
+
+func TestProductKeysetCursorRoundtripKeepsNamespaceAndPipeDelimitedLegacyIDs(t *testing.T) {
+	createdAt := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	namespaceUID := "11111111-1111-4111-8111-111111111111"
+	productUID := "22222222-2222-4222-8222-222222222222"
+
+	product, err := DecodeKeysetCursor(EncodeProductKeysetCursor(namespaceUID, createdAt, productUID))
+	require.NoError(t, err)
+	assert.Equal(t, namespaceUID, product.NamespaceUID)
+	assert.Equal(t, createdAt, product.CreatedAt)
+	assert.Equal(t, productUID, product.ID)
+
+	legacy, err := DecodeKeysetCursor(EncodeKeysetCursor(createdAt, "diagnostic|scope|cursor"))
+	require.NoError(t, err)
+	assert.Empty(t, legacy.NamespaceUID)
+	assert.Equal(t, "diagnostic|scope|cursor", legacy.ID)
+
+	unscoped, err := DecodeKeysetCursor(EncodeProductKeysetCursor("", createdAt, productUID))
+	require.NoError(t, err)
+	assert.Empty(t, unscoped.NamespaceUID)
+	assert.Equal(t, productUID, unscoped.ID)
+}

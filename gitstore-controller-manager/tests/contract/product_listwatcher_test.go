@@ -339,6 +339,7 @@ func TestProductList_EmptyDatasetReturnsNonEmptySentinelResourceVersion(t *testi
 		if serveProductBootstrapBookmark(t, w, r, "0") {
 			return
 		}
+
 		var req struct {
 			Query string `json:"query"`
 		}
@@ -365,4 +366,394 @@ func TestProductList_EmptyDatasetReturnsNonEmptySentinelResourceVersion(t *testi
 	if resp.ResourceVersion == "" {
 		t.Error("ResourceVersion must not be empty even for a zero-item list")
 	}
+}
+
+func TestProductRecoveryWatchWaitsForPostSnapshotBookmark(t *testing.T) {
+	upgrader := websocket.Upgrader{Subprotocols: []string{"graphql-transport-ws"}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		var init map[string]any
+		if conn.ReadJSON(&init) != nil {
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "connection_ack"})
+		var subscribe struct {
+			ID      string `json:"id"`
+			Payload struct {
+				Variables map[string]any `json:"variables"`
+			} `json:"payload"`
+		}
+		if conn.ReadJSON(&subscribe) != nil {
+			return
+		}
+		send := func(event map[string]any) {
+			_ = conn.WriteJSON(map[string]any{"id": subscribe.ID, "type": "next",
+				"payload": map[string]any{"data": map[string]any{"watchProducts": event}}})
+		}
+		if subscribe.Payload.Variables["resourceVersion"] == "__product_watch_bootstrap__" {
+			// The API sends a synthetic bookmark at bootstrap before the
+			// subscription streams later journal events and progress bookmarks.
+			send(map[string]any{"type": "BOOKMARK", "resourceVersion": "initial"})
+			send(map[string]any{"type": "MODIFIED", "namespace": "shop", "name": "item",
+				"resourceVersion": "intervening", "product": productNodeJSON("uid", "item", "shop", "1", "")})
+			send(map[string]any{"type": "BOOKMARK", "resourceVersion": "barrier"})
+			return
+		}
+		if subscribe.Payload.Variables["resourceVersion"] != "snapshot" {
+			t.Errorf("unexpected resume cursor: %v", subscribe.Payload.Variables)
+		}
+		send(map[string]any{"type": "BOOKMARK", "resourceVersion": "old"})
+		send(map[string]any{"type": "MODIFIED", "namespace": "shop", "name": "item",
+			"resourceVersion": "change", "product": productNodeJSON("uid", "item", "shop", "2", "")})
+		send(map[string]any{"type": "BOOKMARK", "resourceVersion": "barrier"})
+	}))
+	defer srv.Close()
+	lw := listwatch.NewProductListWatcher(graphqlclient.New(srv.URL, graphqlclient.NewStaticToken("test")))
+	watch, err := lw.WatchRecovery(t.Context(), "snapshot")
+	require.NoError(t, err)
+	defer watch.Stop()
+	event, ok := <-watch.Events()
+	require.True(t, ok)
+	require.Equal(t, listwatch.Modified, event.Type)
+	require.Equal(t, "2", event.Object.ResourceVersion)
+	event, ok = <-watch.Events()
+	require.True(t, ok)
+	require.Equal(t, listwatch.Bookmark, event.Type)
+	require.Equal(t, "barrier", event.ResourceVersion)
+}
+
+func TestProductBootstrapReplaysMutationsBeforePageCursors(t *testing.T) {
+	upgrader := websocket.Upgrader{Subprotocols: []string{"graphql-transport-ws"}}
+	var namespaceInserted, productInserted atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			var init map[string]any
+			if conn.ReadJSON(&init) != nil {
+				return
+			}
+			_ = conn.WriteJSON(map[string]any{"type": "connection_ack"})
+			var subscribe struct {
+				ID      string `json:"id"`
+				Payload struct {
+					Variables map[string]any `json:"variables"`
+				} `json:"payload"`
+			}
+			if conn.ReadJSON(&subscribe) != nil {
+				return
+			}
+			send := func(event map[string]any) {
+				_ = conn.WriteJSON(map[string]any{"id": subscribe.ID, "type": "next",
+					"payload": map[string]any{"data": map[string]any{"watchProducts": event}}})
+			}
+			if subscribe.Payload.Variables["resourceVersion"] == "__product_watch_bootstrap__" {
+				send(map[string]any{"type": "BOOKMARK", "resourceVersion": "start"})
+				return
+			}
+			if subscribe.Payload.Variables["resourceVersion"] != "start" {
+				t.Errorf("unexpected replay cursor %v", subscribe.Payload.Variables)
+			}
+			if !namespaceInserted.Load() || !productInserted.Load() {
+				t.Error("replay started before the paged mutations")
+			}
+			for i, ns := range []string{"ns000", "new-namespace"} {
+				name := fmt.Sprintf("new-%d", i)
+				send(map[string]any{"type": "ADDED", "name": name, "namespace": ns,
+					"resourceVersion": fmt.Sprintf("event-%d", i), "product": productNodeJSON(name, name, ns, "2", "")})
+			}
+			send(map[string]any{"type": "MODIFIED", "name": "product-000", "namespace": "ns000",
+				"resourceVersion": "event-2", "product": productNodeJSON("product-000", "product-000", "ns000", "2", "")})
+			send(map[string]any{"type": "DELETED", "name": "product-001", "namespace": "ns000",
+				"resourceVersion": "event-3", "product": nil})
+			_ = conn.WriteJSON(map[string]any{"id": subscribe.ID, "type": "complete"})
+			return
+		}
+		var req struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		var edges []any
+		var hasNext bool
+		var end string
+		connection := "products"
+		if strings.Contains(req.Query, "namespaces(") {
+			connection = "namespaces"
+			start, stop := 0, 100
+			if req.Variables["after"] != nil {
+				if req.Variables["after"] != "namespace-boundary" {
+					t.Errorf("namespace continuation changed: %v", req.Variables["after"])
+				}
+				start, stop = 100, 101
+			}
+			for i := start; i < stop; i++ {
+				edges = append(edges, map[string]any{"node": map[string]any{"metadata": map[string]any{"name": fmt.Sprintf("ns%03d", i)}}})
+			}
+			if stop == 100 {
+				namespaceInserted.Store(true)
+			}
+			hasNext, end = stop == 100, "namespace-boundary"
+		} else if req.Variables["namespace"] == "ns000" {
+			start, stop := 0, 250
+			if req.Variables["after"] != nil {
+				if req.Variables["after"] != "product-boundary" {
+					t.Errorf("product continuation changed: %v", req.Variables["after"])
+				}
+				start, stop = 250, 251
+			}
+			for i := start; i < stop; i++ {
+				name := fmt.Sprintf("product-%03d", i)
+				edges = append(edges, map[string]any{"node": productNodeJSON(name, name, "ns000", "1", "")})
+			}
+			if stop == 250 {
+				productInserted.Store(true)
+			}
+			hasNext, end = stop == 250, "product-boundary"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{connection: map[string]any{
+			"edges": edges, "pageInfo": map[string]any{"hasNextPage": hasNext, "endCursor": end},
+		}}})
+	}))
+	defer srv.Close()
+	lw := listwatch.NewProductListWatcher(graphqlclient.New(srv.URL, graphqlclient.NewStaticToken("test")))
+	seen := map[string]string{}
+	cursor, err := lw.ListPages(t.Context(), func(products []categorytaxonomy.Product) error {
+		for _, product := range products {
+			seen[product.Namespace+"/"+product.Name] = product.ResourceVersion
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, "start", cursor)
+	require.Len(t, seen, 251)
+	watch, err := lw.Watch(t.Context(), cursor)
+	require.NoError(t, err)
+	defer watch.Stop()
+	for event := range watch.Events() {
+		key := event.Object.Namespace + "/" + event.Object.Name
+		if event.Type == listwatch.Deleted {
+			delete(seen, key)
+		} else {
+			seen[key] = event.Object.ResourceVersion
+		}
+	}
+	require.NoError(t, watch.Err())
+	require.Equal(t, "2", seen["ns000/new-0"])
+	require.Equal(t, "2", seen["new-namespace/new-1"])
+	require.Equal(t, "2", seen["ns000/product-000"])
+	require.NotContains(t, seen, "ns000/product-001")
+}
+
+func TestProductBootstrapRejectsRepeatedPageBoundary(t *testing.T) {
+	for _, stalled := range []string{"namespaces", "products"} {
+		t.Run(stalled, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serveProductBootstrapBookmark(t, w, r, "start") {
+					return
+				}
+
+				var req struct {
+					Query string `json:"query"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					return
+				}
+				if strings.Contains(req.Query, "namespaces(") {
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"namespaces": map[string]any{
+						"edges":    []any{map[string]any{"node": map[string]any{"metadata": map[string]any{"name": "shop"}}}},
+						"pageInfo": map[string]any{"hasNextPage": stalled == "namespaces", "endCursor": "same"},
+					}}})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"products": map[string]any{
+					"edges": []any{}, "pageInfo": map[string]any{"hasNextPage": stalled == "products", "endCursor": "same"},
+				}}})
+			}))
+			defer srv.Close()
+			lw := listwatch.NewProductListWatcher(graphqlclient.New(srv.URL, graphqlclient.NewStaticToken("test")))
+			cursor, err := lw.ListPages(t.Context(), func([]categorytaxonomy.Product) error { return nil })
+			require.ErrorContains(t, err, "pagination did not advance")
+			require.Empty(t, cursor)
+		})
+	}
+}
+
+func TestProductRecoveryWatchPropagatesExpiredResume(t *testing.T) {
+	upgrader := websocket.Upgrader{Subprotocols: []string{"graphql-transport-ws"}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		var init map[string]any
+		if conn.ReadJSON(&init) != nil {
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "connection_ack"})
+		var subscribe struct {
+			ID      string `json:"id"`
+			Payload struct {
+				Variables map[string]any `json:"variables"`
+			} `json:"payload"`
+		}
+		if conn.ReadJSON(&subscribe) != nil {
+			return
+		}
+		if subscribe.Payload.Variables["resourceVersion"] == "__product_watch_bootstrap__" {
+			for _, cursor := range []string{"initial", "barrier"} {
+				_ = conn.WriteJSON(map[string]any{"id": subscribe.ID, "type": "next",
+					"payload": map[string]any{"data": map[string]any{"watchProducts": map[string]any{
+						"type": "BOOKMARK", "resourceVersion": cursor,
+					}}}})
+			}
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"id": subscribe.ID, "type": "error",
+			"payload": []any{map[string]any{"message": "expired", "extensions": map[string]any{"code": "WATCH_EXPIRED"}}}})
+	}))
+	defer srv.Close()
+	lw := listwatch.NewProductListWatcher(graphqlclient.New(srv.URL, graphqlclient.NewStaticToken("test")))
+	watch, err := lw.WatchRecovery(t.Context(), "expired")
+	require.NoError(t, err)
+	defer watch.Stop()
+	_, ok := <-watch.Events()
+	require.False(t, ok)
+	require.ErrorIs(t, watch.Err(), listwatch.ErrWatchExpired)
+}
+
+func TestProductListPagesFailureDiscardsCursorAndRetryReplaysChanges(t *testing.T) {
+	upgrader := websocket.Upgrader{Subprotocols: []string{"graphql-transport-ws"}}
+	var bootstrapCalls, productPages atomic.Int32
+	var racingChangeObserved atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			var init map[string]any
+			if conn.ReadJSON(&init) != nil {
+				return
+			}
+			_ = conn.WriteJSON(map[string]any{"type": "connection_ack"})
+			var subscribe struct {
+				ID      string `json:"id"`
+				Payload struct {
+					Variables map[string]any `json:"variables"`
+				} `json:"payload"`
+			}
+			if conn.ReadJSON(&subscribe) != nil {
+				return
+			}
+			cursor, _ := subscribe.Payload.Variables["resourceVersion"].(string)
+			if cursor == "__product_watch_bootstrap__" {
+				bootstraps := bootstrapCalls.Add(1)
+				snapshotCursor := "failed-snapshot-cursor"
+				if bootstraps == 2 {
+					snapshotCursor = "retry-snapshot-cursor"
+				}
+				_ = conn.WriteJSON(map[string]any{"id": subscribe.ID, "type": "next",
+					"payload": map[string]any{"data": map[string]any{"watchProducts": map[string]any{
+						"type": "BOOKMARK", "resourceVersion": snapshotCursor,
+					}}}})
+				return
+			}
+			if cursor != "retry-snapshot-cursor" {
+				t.Errorf("watch used unexpected cursor %q", cursor)
+			}
+			_ = conn.WriteJSON(map[string]any{"id": subscribe.ID, "type": "next",
+				"payload": map[string]any{"data": map[string]any{"watchProducts": map[string]any{
+					"type": "MODIFIED", "namespace": "shop", "name": "item",
+					"resourceVersion": "3", "product": productNodeJSON("uid", "item", "shop", "3", ""),
+				}}}})
+			_ = conn.WriteJSON(map[string]any{"id": subscribe.ID, "type": "complete"})
+			return
+		}
+
+		var req struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if strings.Contains(req.Query, "namespaces(") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"namespaces": map[string]any{
+				"edges":    []any{map[string]any{"node": map[string]any{"metadata": map[string]any{"name": "shop"}}}},
+				"pageInfo": map[string]any{"hasNextPage": false, "endCursor": "namespace-end"},
+			}}})
+			return
+		}
+		if !strings.Contains(req.Query, "products(") || req.Variables["namespace"] != "shop" {
+			t.Errorf("unexpected Product page request: %s (%v)", req.Query, req.Variables)
+			return
+		}
+		if !strings.Contains(req.Query, "first: 250,") {
+			t.Errorf("Product page size changed: %s", req.Query)
+		}
+		if productPages.Add(1) == 1 {
+			// A Product changes while this snapshot is being abandoned. The retry
+			// must take a new snapshot rather than publish this attempt's cursor.
+			racingChangeObserved.Store(true)
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{
+				map[string]any{"message": "Product page snapshot failed"},
+			}})
+			return
+		}
+		if !racingChangeObserved.Load() {
+			t.Error("retry began before the failed snapshot's racing change")
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"products": map[string]any{
+			"edges":    []any{map[string]any{"node": productNodeJSON("uid", "item", "shop", "2", "")}},
+			"pageInfo": map[string]any{"hasNextPage": false, "endCursor": "product-end"},
+		}}})
+	}))
+	defer srv.Close()
+
+	lw := listwatch.NewProductListWatcher(graphqlclient.New(srv.URL, graphqlclient.NewStaticToken("test")))
+	failedCursor, err := lw.ListPages(t.Context(), func([]categorytaxonomy.Product) error { return nil })
+	require.Error(t, err)
+	require.Empty(t, failedCursor, "a partial Product snapshot must not publish its bootstrap cursor")
+
+	var retriedProducts []categorytaxonomy.Product
+	retryCursor, err := lw.ListPages(t.Context(), func(items []categorytaxonomy.Product) error {
+		retriedProducts = append(retriedProducts, items...)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, "retry-snapshot-cursor", retryCursor, "retry must capture a fresh cursor")
+	require.Len(t, retriedProducts, 1)
+	require.Equal(t, "2", retriedProducts[0].ResourceVersion, "retry snapshot must include the change racing the failed snapshot")
+
+	watch, err := lw.Watch(t.Context(), retryCursor)
+	require.NoError(t, err)
+	defer watch.Stop()
+	var events []listwatch.WatchEvent[categorytaxonomy.Product]
+	for event := range watch.Events() {
+		events = append(events, event)
+	}
+	require.Len(t, events, 1)
+	require.Equal(t, listwatch.Modified, events[0].Type)
+	require.Equal(t, "3", events[0].Object.ResourceVersion)
+	require.NoError(t, watch.Err())
+	require.EqualValues(t, 2, bootstrapCalls.Load())
 }

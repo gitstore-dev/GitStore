@@ -158,8 +158,16 @@ for a bookmark on the resumed watch, not merely a successful asynchronous
 WebSocket open. Cancellation does not reopen admission or discard the old
 checkpoint cursor while listing is incomplete.
 
-Product enumeration streams 250-row pages without a controller exemption:
-five million rows require 20,000 Product requests.
+For Product recovery, the controller obtains a watch cursor before listing,
+pages through Namespaces, and streams Product pages of up to 250 rows within
+each Namespace. It resumes the Product watch from that cursor to replay changes
+that occurred during listing. Recovery therefore depends on the cursor still
+being within the journal's replay window; an expired cursor triggers another
+relist. Request counts depend on the distribution of Products across
+Namespaces and include retries and Namespace-list requests.
+Controller replay covers only Products returned by the listing projection; it
+does not repair or recover missing Scylla Product listing rows (see
+[Category products membership](scylla-projection-repair.md#category-products-membership)).
 Successful enumeration pages report a
 high-water count; revisiting the same pages after a failed list does not reset
 the no-progress watchdog. The existing stall threshold still applies to a

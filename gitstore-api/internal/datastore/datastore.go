@@ -131,10 +131,11 @@ func MarkCategoryTaxonomyTerminating(category *CategoryTaxonomy, at time.Time) e
 
 // PageParams defines keyset pagination parameters for any list operation.
 type PageParams struct {
-	First  int    // forward page size (0 = DefaultPageSize)
-	After  string // opaque cursor for forward pagination (items older than this)
-	Last   int    // backward page size (0 = unused)
-	Before string // opaque cursor for backward pagination (items newer than this)
+	First        int    // forward page size (0 = DefaultPageSize)
+	After        string // opaque cursor for forward pagination (items older than this)
+	Last         int    // backward page size (0 = unused)
+	Before       string // opaque cursor for backward pagination (items newer than this)
+	NamespaceUID string // immutable Namespace incarnation for Product listing
 }
 
 // Limit returns the effective page size.
@@ -160,8 +161,9 @@ func (p PageParams) BoundedProductPage() (PageParams, error) {
 
 // PageCursor is a decoded keyset cursor position.
 type PageCursor struct {
-	CreatedAt time.Time
-	ID        string
+	CreatedAt    time.Time
+	ID           string
+	NamespaceUID string
 }
 
 // PageResult wraps a paginated result from the datastore.
@@ -474,6 +476,22 @@ type ProductStore interface {
 	UpdateProductStatus(ctx context.Context, namespace, name string, patch ProductStatusPatch) (*Product, error)
 	DeleteProduct(ctx context.Context, uid string) error
 	DeleteProductWithResourceVersion(ctx context.Context, uid, expectedResourceVersion string) error
+}
+
+// ValidateProductMutationIdentity preserves the immutable Namespace incarnation
+// and prevents one completed operation token from authorizing a second update.
+func ValidateProductMutationIdentity(current, candidate *Product) error {
+	if current == nil || candidate == nil {
+		return ErrInvalidArgument
+	}
+	if current.UID != candidate.UID || current.Namespace != candidate.Namespace || current.NamespaceUID != candidate.NamespaceUID {
+		return ErrConflict
+	}
+	if current.MutationOperationID != "" &&
+		(candidate.MutationOperationID == "" || candidate.MutationOperationID == current.MutationOperationID) {
+		return ErrConflict
+	}
+	return nil
 }
 
 // CategoryProductIndex is the materialized membership projection used by

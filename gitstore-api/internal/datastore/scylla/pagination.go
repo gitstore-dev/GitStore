@@ -21,24 +21,37 @@ func encodeKeysetCursor(ts time.Time, id string) string {
 	return base64.StdEncoding.EncodeToString([]byte(payload))
 }
 
+func encodeProductKeysetCursor(namespaceUID string, ts time.Time, id string) string {
+	payload := fmt.Sprintf("keyset|%s|%s|%s", namespaceUID, ts.Format(time.RFC3339Nano), id)
+	return base64.StdEncoding.EncodeToString([]byte(payload))
+}
+
 // parsePageCursor decodes an opaque base64 keyset cursor into a PageCursor.
 func parsePageCursor(cursor string) (*datastore.PageCursor, error) {
 	decoded, err := base64.StdEncoding.DecodeString(cursor)
 	if err != nil {
 		return nil, fmt.Errorf("invalid base64: %w", err)
 	}
-	parts := strings.SplitN(string(decoded), "|", 3)
-	if len(parts) != 3 || parts[0] != "keyset" {
+	parts := strings.SplitN(string(decoded), "|", 4)
+	if len(parts) < 3 || parts[0] != "keyset" {
 		return nil, fmt.Errorf("invalid cursor format")
 	}
-	ts, err := time.Parse(time.RFC3339Nano, parts[1])
+	namespaceUID, timestamp, id := "", parts[1], parts[2]
+	if len(parts) == 4 {
+		if parsed, err := gocql.ParseUUID(parts[1]); err == nil {
+			namespaceUID, timestamp, id = parsed.String(), parts[2], parts[3]
+		} else {
+			id = strings.Join(parts[2:], "|")
+		}
+	}
+	ts, err := time.Parse(time.RFC3339Nano, timestamp)
 	if err != nil {
 		return nil, fmt.Errorf("invalid timestamp: %w", err)
 	}
-	if _, err := gocql.ParseUUID(parts[2]); err != nil {
+	if _, err := gocql.ParseUUID(id); err != nil {
 		return nil, fmt.Errorf("invalid cursor id: %w", err)
 	}
-	return &datastore.PageCursor{CreatedAt: ts, ID: parts[2]}, nil
+	return &datastore.PageCursor{CreatedAt: ts, ID: id, NamespaceUID: namespaceUID}, nil
 }
 
 // paginatedQuery holds the CQL statement and positional bind values

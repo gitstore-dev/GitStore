@@ -194,6 +194,7 @@ func TestScyllaSchemaIsPerResourceBaseline(t *testing.T) {
 		"020_category_ancestor_index_recovery.cql",
 		"021_category_product_projection_recovery.cql",
 		"022_category_taxonomy_locator_claims.cql",
+		"023_product_authority_listing.cql",
 	}, names)
 }
 

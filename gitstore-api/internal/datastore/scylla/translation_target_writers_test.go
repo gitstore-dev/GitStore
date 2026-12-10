@@ -1161,10 +1161,10 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, newOwner, afterRepair, "retired old source cleanup must not vacate replacement evidence")
 	})
-	file := datastore.File(*newProduct(namespace.Name, "failed-file"))
+	file := fileFromProduct(newProduct(namespace.Name, "failed-file"))
 	file.APIVersion, file.Kind, file.Generation, file.ResourceVersion = "storage.gitstore.dev/v1beta1", "File", 1, "1"
 	file.OwnerReferences = json.RawMessage("{")
-	require.Error(t, first.CreateFile(t.Context(), &file))
+	require.Error(t, first.CreateFile(t.Context(), file))
 	fileFence, err := fences.GetTranslationTargetFence(t.Context(), datastore.TranslationTargetKey{
 		NamespaceUID: namespace.UID, APIVersion: file.APIVersion, Kind: file.Kind, Name: file.Name,
 	})
@@ -1697,17 +1697,17 @@ func writeNativeTranslationTarget(ctx context.Context, store datastore.Datastore
 		}
 		return store.UpdateProduct(ctx, product, expected)
 	case "Collection":
-		resource := datastore.Collection(*product)
+		resource := collectionFromProduct(product)
 		if creating {
-			return store.CreateCollection(ctx, &resource)
+			return store.CreateCollection(ctx, resource)
 		}
-		return store.UpdateCollection(ctx, &resource, expected)
+		return store.UpdateCollection(ctx, resource, expected)
 	case "File":
-		resource := datastore.File(*product)
+		resource := fileFromProduct(product)
 		if creating {
-			return store.CreateFile(ctx, &resource)
+			return store.CreateFile(ctx, resource)
 		}
-		return store.UpdateFile(ctx, &resource, expected)
+		return store.UpdateFile(ctx, resource, expected)
 	case "CategoryTaxonomy":
 		resource := &datastore.CategoryTaxonomy{
 			UID: product.UID, Namespace: product.Namespace, Name: product.Name, Kind: product.Kind, APIVersion: product.APIVersion,
@@ -1728,6 +1728,34 @@ func writeNativeTranslationTarget(ctx context.Context, store datastore.Datastore
 			return store.CreateProductVariant(ctx, resource)
 		}
 		return store.UpdateProductVariant(ctx, resource, expected)
+	}
+}
+
+func fileFromProduct(product *datastore.Product) *datastore.File {
+	return &datastore.File{
+		UID: product.UID, Namespace: product.Namespace, Name: product.Name,
+		APIVersion: product.APIVersion, Kind: product.Kind, Generation: product.Generation,
+		ResourceVersion: product.ResourceVersion, CreationTimestamp: product.CreationTimestamp,
+		CreationActor: product.CreationActor, UpdateTimestamp: product.UpdateTimestamp, UpdateActor: product.UpdateActor,
+		Revision: product.Revision, Labels: product.Labels, Annotations: product.Annotations,
+		OwnerReferences: product.OwnerReferences, Finalizers: product.Finalizers, DeletionTimestamp: product.DeletionTimestamp,
+		RepositoryID: product.RepositoryID, SourcePath: product.SourcePath, GitCommitSHA: product.GitCommitSHA, GitRef: product.GitRef,
+		Spec: product.Spec, Body: product.Body, Status: product.Status,
+		TranslationTargetSource: product.TranslationTargetSource,
+	}
+}
+
+func collectionFromProduct(product *datastore.Product) *datastore.Collection {
+	return &datastore.Collection{
+		UID: product.UID, Namespace: product.Namespace, Name: product.Name,
+		APIVersion: product.APIVersion, Kind: product.Kind, Generation: product.Generation,
+		ResourceVersion: product.ResourceVersion, CreationTimestamp: product.CreationTimestamp,
+		CreationActor: product.CreationActor, UpdateTimestamp: product.UpdateTimestamp, UpdateActor: product.UpdateActor,
+		Revision: product.Revision, Labels: product.Labels, Annotations: product.Annotations,
+		OwnerReferences: product.OwnerReferences, Finalizers: product.Finalizers, DeletionTimestamp: product.DeletionTimestamp,
+		RepositoryID: product.RepositoryID, SourcePath: product.SourcePath, GitCommitSHA: product.GitCommitSHA, GitRef: product.GitRef,
+		Spec: product.Spec, Body: product.Body, Status: product.Status,
+		TranslationTargetSource: product.TranslationTargetSource,
 	}
 }
 

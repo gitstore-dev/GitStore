@@ -81,6 +81,10 @@ func TestRunMigrations_AppliesSchema(t *testing.T) {
 		"products_by_key",
 		"products_by_identity",
 		"products_by_namespace_shard",
+		"products_by_namespace_uid_shard",
+		"product_name_claims_by_key",
+		"product_uid_claims_by_uid",
+		"product_mutation_intents_by_shard",
 		"namespace_catalog_fences_by_uid",
 		"products_by_uid",
 		"category_taxonomies_by_uid",
@@ -122,6 +126,111 @@ func TestRunMigrations_AppliesSchema(t *testing.T) {
 	for _, expectedTable := range expectedTables {
 		assert.Contains(t, foundTables, expectedTable, "expected table %s to exist", expectedTable)
 	}
+
+	for _, tc := range []struct {
+		table, column, columnType, kind string
+	}{
+		{"products_by_namespace_uid_shard", "namespace_uid", "uuid", "partition_key"},
+		{"products_by_namespace_uid_shard", "shard", "tinyint", "partition_key"},
+		{"products_by_namespace_uid_shard", "creation_timestamp", "timestamp", "clustering"},
+		{"products_by_namespace_uid_shard", "uid", "uuid", "clustering"},
+		{"products_by_namespace_uid_shard", "namespace_state", "text", "static"},
+		{"products_by_namespace_uid_shard", "fence_generation", "bigint", "static"},
+		{"products_by_namespace_uid_shard", "body", "text", "regular"},
+		{"products_by_namespace_uid_shard", "mutation_operation_id", "text", "regular"},
+		{"product_name_claims_by_key", "generation", "bigint", "regular"},
+		{"product_uid_claims_by_uid", "uid", "uuid", "partition_key"},
+		{"product_uid_claims_by_uid", "namespace_uid", "uuid", "regular"},
+		{"product_uid_claims_by_uid", "generation", "bigint", "regular"},
+		{"product_mutation_intents_by_shard", "queue_shard", "tinyint", "partition_key"},
+		{"product_mutation_intents_by_shard", "operation_id", "text", "clustering"},
+		{"product_mutation_intents_by_shard", "phase", "text", "regular"},
+	} {
+		t.Run(tc.table+"/"+tc.column, func(t *testing.T) {
+			var columnType, kind string
+			require.NoError(t, session.Query(
+				`SELECT type, kind FROM system_schema.columns WHERE keyspace_name = ? AND table_name = ? AND column_name = ?`,
+				keyspace, tc.table, tc.column,
+			).Scan(&columnType, &kind))
+			assert.Equal(t, tc.columnType, columnType)
+			assert.Equal(t, tc.kind, kind)
+		})
+	}
+}
+
+func TestProductAuthorityShardLifecycleFenceLWT(t *testing.T) {
+	keyspace := scyllaKeyspace + "_" + uuid.NewString()[:8]
+	provisionKeyspace(scyllaAddr, keyspace)
+	t.Cleanup(func() { dropKeyspace(scyllaAddr, keyspace) })
+	session := newRawSessionForKeyspace(t, keyspace)
+	require.NoError(t, scylla.RunMigrations(context.Background(), session, keyspace, uuid.NewString(), zap.NewNop()))
+
+	namespaceUID := gocql.UUID(uuid.New())
+	require.NoError(t, session.Query(
+		`UPDATE products_by_namespace_uid_shard
+		 SET namespace_state='ACTIVE', fence_generation=1
+		 WHERE namespace_uid=? AND shard=?`,
+	).Bind(namespaceUID, int8(0)).Exec())
+
+	insert := func(uid uuid.UUID, name string) (bool, error) {
+		applied, err := session.Query(
+			`UPDATE products_by_namespace_uid_shard
+			 SET namespace=?,name=?
+			 WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?
+			 IF namespace_state='ACTIVE'`,
+		).Bind("shop", name, namespaceUID, int8(0), time.Now().UTC(), gocql.UUID(uid)).MapScanCAS(make(map[string]interface{}))
+		return applied, err
+	}
+	applied, err := insert(uuid.New(), "before-retirement")
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	applied, err = session.Query(
+		`UPDATE products_by_namespace_uid_shard
+		 SET namespace_state='RETIRED', fence_generation=2
+		 WHERE namespace_uid=? AND shard=? IF namespace_state='ACTIVE' AND fence_generation=1`,
+	).Bind(namespaceUID, int8(0)).MapScanCAS(make(map[string]interface{}))
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	applied, err = insert(uuid.New(), "after-retirement")
+	require.NoError(t, err)
+	require.False(t, applied, "a retired Namespace shard must reject delayed Product writes")
+}
+
+func TestProductAuthorityMigrationLeavesRetainedKeyspaceUntouched(t *testing.T) {
+	retainedKeyspace := scyllaKeyspace + "_retained_" + uuid.NewString()[:8]
+	activeKeyspace := scyllaKeyspace + "_active_" + uuid.NewString()[:8]
+	provisionKeyspace(scyllaAddr, retainedKeyspace)
+	provisionKeyspace(scyllaAddr, activeKeyspace)
+	t.Cleanup(func() {
+		dropKeyspace(scyllaAddr, activeKeyspace)
+		dropKeyspace(scyllaAddr, retainedKeyspace)
+	})
+
+	retainedSession := newRawSessionForKeyspace(t, retainedKeyspace)
+	require.NoError(t, retainedSession.Query(
+		`CREATE TABLE products_by_key (
+			namespace text, creation_timestamp timestamp, uid uuid,
+			PRIMARY KEY ((namespace, creation_timestamp, uid))
+		)`,
+	).Exec())
+	activeSession := newRawSessionForKeyspace(t, activeKeyspace)
+	require.NoError(t, scylla.RunMigrations(context.Background(), activeSession, activeKeyspace, uuid.NewString(), zap.NewNop()))
+
+	hasAuthorityTable := func(keyspace string) bool {
+		iter := activeSession.Query(
+			`SELECT table_name FROM system_schema.tables
+			 WHERE keyspace_name=? AND table_name='products_by_namespace_uid_shard'`,
+			keyspace,
+		).Iter()
+		var tableName string
+		found := iter.Scan(&tableName)
+		require.NoError(t, iter.Close())
+		return found
+	}
+	assert.False(t, hasAuthorityTable(retainedKeyspace), "the fresh-keyspace migration must not modify the retained keyspace")
+	assert.True(t, hasAuthorityTable(activeKeyspace))
 }
 
 func TestRunMigrations_TranslationStorageContract(t *testing.T) {

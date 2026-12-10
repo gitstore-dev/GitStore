@@ -46,6 +46,18 @@ func TestMain(m *testing.M) {
 	scyllaKeyspace = fmt.Sprintf("gitstore_scylla_test_%d", os.Getpid())
 
 	provisionKeyspace(scyllaAddr, scyllaKeyspace)
+	session, err := openRootSession(scyllaAddr)
+	if err != nil {
+		panic("TestMain: open Scylla session for build identification: " + err.Error())
+	}
+	var releaseVersion string
+	if err := session.Query("SELECT release_version FROM system.local").Scan(&releaseVersion); err != nil {
+		session.Close()
+		panic("TestMain: read Scylla release version: " + err.Error())
+	}
+	fmt.Fprintf(os.Stderr, "Scylla integration server release_version=%s keyspace=%s\n", releaseVersion, scyllaKeyspace)
+	session.Close()
+
 	code := m.Run()
 	dropKeyspace(scyllaAddr, scyllaKeyspace)
 
@@ -1286,6 +1298,10 @@ func TestScylla_UpdateCollection_NotFound(t *testing.T) {
 func productCursor(p *datastore.Product) string {
 	raw := fmt.Sprintf("keyset|%s|%s",
 		p.CreationTimestamp.UTC().Format(time.RFC3339Nano), p.UID)
+	if p.NamespaceUID != "" {
+		raw = fmt.Sprintf("keyset|%s|%s|%s",
+			p.NamespaceUID, p.CreationTimestamp.UTC().Format(time.RFC3339Nano), p.UID)
+	}
 	return base64Encode(raw)
 }
 

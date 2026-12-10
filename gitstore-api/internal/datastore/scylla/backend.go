@@ -78,6 +78,8 @@ func (s *scyllaDatastore) ProductVariantOperationBudget() *datastore.ProductVari
 type productRow struct {
 	TranslationSourceIdentity string            `db:"translation_source_identity"`
 	TranslationRetired        *bool             `db:"translation_retired"`
+	NamespaceUID              gocql.UUID        `db:"namespace_uid"`
+	Shard                     int8              `db:"shard"`
 	Namespace                 string            `db:"namespace"`
 	CreationTimestamp         time.Time         `db:"creation_timestamp"`
 	UID                       gocql.UUID        `db:"uid"`
@@ -102,6 +104,10 @@ type productRow struct {
 	Spec                      string            `db:"spec"`
 	Body                      string            `db:"body"`
 	Status                    string            `db:"status"`
+	MutationOperationID       string            `db:"mutation_operation_id"`
+	NamespaceState            string            `db:"namespace_state"`
+	FenceGeneration           int64             `db:"fence_generation"`
+	LifecycleOperationID      string            `db:"lifecycle_operation_id"`
 }
 
 // productNameRow mirrors products_by_identity (index only).
@@ -637,6 +643,9 @@ func (s *scyllaDatastore) ListProducts(ctx context.Context, namespace string, pa
 	if err != nil {
 		return nil, err
 	}
+	if page.NamespaceUID != "" {
+		return s.listProductsByNamespaceUID(ctx, namespace, page)
+	}
 	limit := page.Limit()
 	shardPageSize := min(limit+1, 2*((limit+productNamespaceShardCount)/productNamespaceShardCount))
 	order, relation, cursor := "DESC", "<", page.After
@@ -681,6 +690,174 @@ func (s *scyllaDatastore) ListProducts(ctx context.Context, namespace string, pa
 		return nil, err
 	}
 	return buildPageResult(items, limit, page), nil
+}
+
+const productAuthorityColumns = "namespace_uid,shard,namespace,creation_timestamp,uid,name,api_version,kind,generation,resource_version,revision,creation_actor,update_timestamp,update_actor,labels,annotations,owner_references,finalizers,deletion_timestamp,repository_id,source_path,git_commit_sha,git_ref,spec,body,status,mutation_operation_id,namespace_state,fence_generation,lifecycle_operation_id"
+
+func (s *scyllaDatastore) listProductsByNamespaceUID(ctx context.Context, namespace string, page datastore.PageParams) (*datastore.PageResult[datastore.Product], error) {
+	namespaceUID, err := gocql.ParseUUID(page.NamespaceUID)
+	if err != nil || namespace == "" {
+		return nil, fmt.Errorf("%w: invalid Product Namespace UID", datastore.ErrInvalidArgument)
+	}
+	if err := s.requireActiveProductNamespaceShards(ctx, namespaceUID); err != nil {
+		return nil, err
+	}
+
+	limit := page.Limit()
+	shardPageSize := min(limit+1, 2*((limit+productNamespaceShardCount)/productNamespaceShardCount))
+	order, relation, cursor := "DESC", "<", page.After
+	if page.Last > 0 {
+		order, relation, cursor = "ASC", ">", page.Before
+	}
+	var position *categoryProductRow
+	if cursor != "" {
+		parsed, err := parsePageCursor(cursor)
+		if err != nil || parsed.NamespaceUID != page.NamespaceUID {
+			return nil, fmt.Errorf("%w: invalid Product page cursor", datastore.ErrInvalidArgument)
+		}
+		position = &categoryProductRow{CreationTimestamp: parsed.CreatedAt, ProductUID: mustParseUUID(parsed.ID)}
+	}
+
+	initial, err := s.readInitialProductAuthorityShards(ctx, namespaceUID, order, relation, position, shardPageSize)
+	if err != nil {
+		return nil, err
+	}
+	items, err := collectProductProjectionPage(ctx, namespace, page.Last > 0, limit, position, productNamespaceShardCount, shardPageSize,
+		func(ctx context.Context, shard int8, after *categoryProductRow) ([]categoryProductRow, error) {
+			if after == position {
+				return initial[shard], nil
+			}
+			statement := "SELECT shard,creation_timestamp,uid AS product_uid FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=?"
+			args := []any{namespaceUID, shard}
+			if after != nil {
+				statement += " AND (creation_timestamp,uid) " + relation + " (?,?)"
+				args = append(args, after.CreationTimestamp, after.ProductUID)
+			}
+			statement += " ORDER BY creation_timestamp " + order + ",uid " + order + " LIMIT ?"
+			args = append(args, shardPageSize)
+			var rows []categoryProductRow
+			if err := s.session.Query(statement, nil).WithContext(ctx).Bind(args...).SelectRelease(&rows); err != nil {
+				return nil, fmt.Errorf("scylla: list authoritative Product shard: %w", err)
+			}
+			return rows, nil
+		}, func(ctx context.Context, key categoryProductRow) (*datastore.Product, error) {
+			shard := key.Shard
+			if shard < 0 || int(shard) >= productNamespaceShardCount ||
+				productNamespaceShard(key.ProductUID.String()) != shard {
+				return nil, datastore.ErrProjectionNotReady
+			}
+			product, err := s.getProductAuthorityByKey(ctx, namespaceUID, shard, key.CreationTimestamp, key.ProductUID)
+			if err != nil {
+				return nil, err
+			}
+			if product.Namespace != namespace {
+				return nil, datastore.ErrProjectionNotReady
+			}
+			return product, nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	return buildPageResult(items, limit, page), nil
+}
+
+func (s *scyllaDatastore) requireActiveProductNamespaceShards(ctx context.Context, namespaceUID gocql.UUID) error {
+	shards := make([]int8, productNamespaceShardCount)
+	for shard := range shards {
+		shards[shard] = int8(shard)
+	}
+	var rows []struct {
+		Shard           int8   `db:"shard"`
+		NamespaceState  string `db:"namespace_state"`
+		FenceGeneration int64  `db:"fence_generation"`
+	}
+	statement := "SELECT shard,namespace_state,fence_generation FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard IN ?"
+	if err := s.session.Query(statement, nil).WithContext(ctx).Bind(namespaceUID, shards).PageSize(0).SelectRelease(&rows); err != nil {
+		return fmt.Errorf("scylla: read Product Namespace shard fences: %w", err)
+	}
+	seen := make([]bool, productNamespaceShardCount)
+	var fenceGeneration int64
+	for _, row := range rows {
+		if row.Shard < 0 || int(row.Shard) >= productNamespaceShardCount ||
+			row.NamespaceState != "ACTIVE" || row.FenceGeneration < 1 {
+			return datastore.ErrProjectionNotReady
+		}
+		if fenceGeneration == 0 {
+			fenceGeneration = row.FenceGeneration
+		} else if row.FenceGeneration != fenceGeneration {
+			return datastore.ErrProjectionNotReady
+		}
+		seen[row.Shard] = true
+	}
+	for _, active := range seen {
+		if !active {
+			return datastore.ErrProjectionNotReady
+		}
+	}
+	return nil
+}
+
+func (s *scyllaDatastore) readInitialProductAuthorityShards(
+	ctx context.Context,
+	namespaceUID gocql.UUID,
+	order, relation string,
+	position *categoryProductRow,
+	shardPageSize int,
+) (pages [productNamespaceShardCount][]categoryProductRow, err error) {
+	if err := ctx.Err(); err != nil {
+		return pages, err
+	}
+	shards := make([]int8, productNamespaceShardCount)
+	for shard := range shards {
+		shards[shard] = int8(shard)
+	}
+	statement := "SELECT shard,creation_timestamp,uid AS product_uid FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard IN ?"
+	args := []any{namespaceUID, shards}
+	if position != nil {
+		statement += " AND (creation_timestamp,uid) " + relation + " (?,?)"
+		args = append(args, position.CreationTimestamp, position.ProductUID)
+	}
+	statement += " ORDER BY creation_timestamp " + order + ",uid " + order + " PER PARTITION LIMIT ?"
+	args = append(args, shardPageSize)
+	var rows []struct {
+		Shard             int8       `db:"shard"`
+		CreationTimestamp time.Time  `db:"creation_timestamp"`
+		ProductUID        gocql.UUID `db:"product_uid"`
+	}
+	if err := s.session.Query(statement, nil).WithContext(ctx).Bind(args...).PageSize(0).SelectRelease(&rows); err != nil {
+		return pages, fmt.Errorf("scylla: list initial authoritative Product shards: %w", err)
+	}
+	for _, row := range rows {
+		if row.Shard < 0 || int(row.Shard) >= productNamespaceShardCount ||
+			productNamespaceShard(row.ProductUID.String()) != row.Shard {
+			return pages, datastore.ErrProjectionNotReady
+		}
+		pages[row.Shard] = append(pages[row.Shard], categoryProductRow{
+			CreationTimestamp: row.CreationTimestamp, ProductUID: row.ProductUID, Shard: row.Shard,
+		})
+	}
+	return pages, nil
+}
+
+func (s *scyllaDatastore) getProductAuthorityByKey(
+	ctx context.Context,
+	namespaceUID gocql.UUID,
+	shard int8,
+	createdAt time.Time,
+	uid gocql.UUID,
+) (*datastore.Product, error) {
+	statement := "SELECT " + productAuthorityColumns + " FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?"
+	var row productRow
+	if err := s.session.Query(statement, nil).WithContext(ctx).Bind(namespaceUID, shard, createdAt, uid).GetRelease(&row); err != nil {
+		if errors.Is(err, gocql.ErrNotFound) {
+			return nil, fmt.Errorf("%w: Product namespace UID=%s uid=%s", datastore.ErrNotFound, namespaceUID, uid)
+		}
+		return nil, fmt.Errorf("scylla: get Product authority row: %w", err)
+	}
+	if row.NamespaceUID != namespaceUID || row.Shard != shard || row.NamespaceState != "ACTIVE" || row.FenceGeneration < 1 {
+		return nil, datastore.ErrProjectionNotReady
+	}
+	return fromProductRow(&row), nil
 }
 
 func (s *scyllaDatastore) readInitialProductShards(ctx context.Context, namespace, order, relation string, position *categoryProductRow, shardPageSize int) (pages [productNamespaceShardCount][]categoryProductRow, err error) {
@@ -3727,6 +3904,66 @@ func (s *scyllaDatastore) catalogParentsActive(ctx context.Context, namespace, r
 
 // ── row conversion helpers ────────────────────────────────────────────────────
 
+func fileRowFromProductRow(r *productRow) *fileRow {
+	if r == nil {
+		return nil
+	}
+	return &fileRow{
+		TranslationSourceIdentity: r.TranslationSourceIdentity, TranslationRetired: r.TranslationRetired,
+		Namespace: r.Namespace, CreationTimestamp: r.CreationTimestamp, UID: r.UID, Name: r.Name,
+		APIVersion: r.APIVersion, Kind: r.Kind, Generation: r.Generation, ResourceVersion: r.ResourceVersion,
+		Revision: r.Revision, CreationActor: r.CreationActor, UpdateTimestamp: r.UpdateTimestamp,
+		UpdateActor: r.UpdateActor, Labels: r.Labels, Annotations: r.Annotations, OwnerReferences: r.OwnerReferences,
+		Finalizers: r.Finalizers, DeletionTimestamp: r.DeletionTimestamp, RepositoryID: r.RepositoryID,
+		SourcePath: r.SourcePath, GitCommitSHA: r.GitCommitSHA, GitRef: r.GitRef, Spec: r.Spec, Body: r.Body, Status: r.Status,
+	}
+}
+
+func collectionRowFromProductRow(r *productRow) *collectionRow {
+	if r == nil {
+		return nil
+	}
+	return &collectionRow{
+		TranslationSourceIdentity: r.TranslationSourceIdentity, TranslationRetired: r.TranslationRetired,
+		Namespace: r.Namespace, CreationTimestamp: r.CreationTimestamp, UID: r.UID, Name: r.Name,
+		APIVersion: r.APIVersion, Kind: r.Kind, Generation: r.Generation, ResourceVersion: r.ResourceVersion,
+		Revision: r.Revision, CreationActor: r.CreationActor, UpdateTimestamp: r.UpdateTimestamp,
+		UpdateActor: r.UpdateActor, Labels: r.Labels, Annotations: r.Annotations, OwnerReferences: r.OwnerReferences,
+		Finalizers: r.Finalizers, DeletionTimestamp: r.DeletionTimestamp, RepositoryID: r.RepositoryID,
+		SourcePath: r.SourcePath, GitCommitSHA: r.GitCommitSHA, GitRef: r.GitRef, Spec: r.Spec, Body: r.Body, Status: r.Status,
+	}
+}
+
+func productRowFromFileRow(r *fileRow) *productRow {
+	if r == nil {
+		return nil
+	}
+	return &productRow{
+		TranslationSourceIdentity: r.TranslationSourceIdentity, TranslationRetired: r.TranslationRetired,
+		Namespace: r.Namespace, CreationTimestamp: r.CreationTimestamp, UID: r.UID, Name: r.Name,
+		APIVersion: r.APIVersion, Kind: r.Kind, Generation: r.Generation, ResourceVersion: r.ResourceVersion,
+		Revision: r.Revision, CreationActor: r.CreationActor, UpdateTimestamp: r.UpdateTimestamp,
+		UpdateActor: r.UpdateActor, Labels: r.Labels, Annotations: r.Annotations, OwnerReferences: r.OwnerReferences,
+		Finalizers: r.Finalizers, DeletionTimestamp: r.DeletionTimestamp, RepositoryID: r.RepositoryID,
+		SourcePath: r.SourcePath, GitCommitSHA: r.GitCommitSHA, GitRef: r.GitRef, Spec: r.Spec, Body: r.Body, Status: r.Status,
+	}
+}
+
+func productRowFromCollectionRow(r *collectionRow) *productRow {
+	if r == nil {
+		return nil
+	}
+	return &productRow{
+		TranslationSourceIdentity: r.TranslationSourceIdentity, TranslationRetired: r.TranslationRetired,
+		Namespace: r.Namespace, CreationTimestamp: r.CreationTimestamp, UID: r.UID, Name: r.Name,
+		APIVersion: r.APIVersion, Kind: r.Kind, Generation: r.Generation, ResourceVersion: r.ResourceVersion,
+		Revision: r.Revision, CreationActor: r.CreationActor, UpdateTimestamp: r.UpdateTimestamp,
+		UpdateActor: r.UpdateActor, Labels: r.Labels, Annotations: r.Annotations, OwnerReferences: r.OwnerReferences,
+		Finalizers: r.Finalizers, DeletionTimestamp: r.DeletionTimestamp, RepositoryID: r.RepositoryID,
+		SourcePath: r.SourcePath, GitCommitSHA: r.GitCommitSHA, GitRef: r.GitRef, Spec: r.Spec, Body: r.Body, Status: r.Status,
+	}
+}
+
 func toProductRow(p *datastore.Product) *productRow {
 	ownerReferences := ""
 	if len(p.OwnerReferences) > 0 {
@@ -3769,32 +4006,37 @@ func toProductRow(p *datastore.Product) *productRow {
 }
 
 func fromProductRow(r *productRow) *datastore.Product {
-	return &datastore.Product{
-		Namespace:         r.Namespace,
-		Name:              r.Name,
-		UID:               r.UID.String(),
-		APIVersion:        r.APIVersion,
-		Kind:              r.Kind,
-		Generation:        r.Generation,
-		ResourceVersion:   r.ResourceVersion,
-		CreationTimestamp: r.CreationTimestamp,
-		Revision:          r.Revision,
-		CreationActor:     r.CreationActor,
-		UpdateTimestamp:   r.UpdateTimestamp,
-		UpdateActor:       r.UpdateActor,
-		Labels:            r.Labels,
-		Annotations:       r.Annotations,
-		OwnerReferences:   jsonOrNil(r.OwnerReferences),
-		Finalizers:        append([]string(nil), r.Finalizers...),
-		DeletionTimestamp: r.DeletionTimestamp,
-		RepositoryID:      uuidString(r.RepositoryID),
-		SourcePath:        r.SourcePath,
-		GitCommitSHA:      r.GitCommitSHA,
-		GitRef:            r.GitRef,
-		Spec:              jsonOrNil(r.Spec),
-		Body:              r.Body,
-		Status:            jsonOrNil(r.Status),
+	product := &datastore.Product{
+		Namespace:           r.Namespace,
+		Name:                r.Name,
+		UID:                 r.UID.String(),
+		APIVersion:          r.APIVersion,
+		Kind:                r.Kind,
+		Generation:          r.Generation,
+		ResourceVersion:     r.ResourceVersion,
+		CreationTimestamp:   r.CreationTimestamp,
+		Revision:            r.Revision,
+		CreationActor:       r.CreationActor,
+		UpdateTimestamp:     r.UpdateTimestamp,
+		UpdateActor:         r.UpdateActor,
+		Labels:              r.Labels,
+		Annotations:         r.Annotations,
+		OwnerReferences:     jsonOrNil(r.OwnerReferences),
+		Finalizers:          append([]string(nil), r.Finalizers...),
+		DeletionTimestamp:   r.DeletionTimestamp,
+		RepositoryID:        uuidString(r.RepositoryID),
+		SourcePath:          r.SourcePath,
+		GitCommitSHA:        r.GitCommitSHA,
+		GitRef:              r.GitRef,
+		Spec:                jsonOrNil(r.Spec),
+		Body:                r.Body,
+		Status:              jsonOrNil(r.Status),
+		MutationOperationID: r.MutationOperationID,
 	}
+	if r.NamespaceUID != (gocql.UUID{}) {
+		product.NamespaceUID = r.NamespaceUID.String()
+	}
+	return product
 }
 
 func jsonOrNil(s string) []byte {

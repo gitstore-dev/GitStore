@@ -36,6 +36,7 @@ func catalogUIDShard(uid string, count uint32) int8 {
 type categoryProductRow struct {
 	CreationTimestamp time.Time  `db:"creation_timestamp"`
 	ProductUID        gocql.UUID `db:"product_uid"`
+	Shard             int8       `db:"shard"`
 }
 type categoryProductReverseRow struct {
 	CategoryUID     string  `db:"category_uid"`

@@ -225,8 +225,20 @@ func TestAllTargetKindsCommitMaterialUpdatesAndRetirementFences(t *testing.T) {
 		}
 	}
 	product := makeProduct("Product")
-	file := datastore.File(makeProduct("File"))
-	collection := datastore.Collection(makeProduct("Collection"))
+	fileBase := makeProduct("File")
+	file := datastore.File{
+		UID: fileBase.UID, Namespace: fileBase.Namespace, Name: fileBase.Name,
+		APIVersion: fileBase.APIVersion, Kind: fileBase.Kind, Generation: fileBase.Generation,
+		ResourceVersion: fileBase.ResourceVersion, CreationTimestamp: fileBase.CreationTimestamp,
+		Spec: fileBase.Spec, Body: fileBase.Body,
+	}
+	collectionBase := makeProduct("Collection")
+	collection := datastore.Collection{
+		UID: collectionBase.UID, Namespace: collectionBase.Namespace, Name: collectionBase.Name,
+		APIVersion: collectionBase.APIVersion, Kind: collectionBase.Kind, Generation: collectionBase.Generation,
+		ResourceVersion: collectionBase.ResourceVersion, CreationTimestamp: collectionBase.CreationTimestamp,
+		Spec: collectionBase.Spec, Body: collectionBase.Body,
+	}
 	categoryBase, variantBase := makeProduct("CategoryTaxonomy"), makeProduct("ProductVariant")
 	category := datastore.CategoryTaxonomy{
 		UID: categoryBase.UID, Namespace: source.Namespace, Name: categoryBase.Name,

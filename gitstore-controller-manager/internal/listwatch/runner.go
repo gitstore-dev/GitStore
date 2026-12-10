@@ -400,7 +400,14 @@ func (r *Runner[T]) runDisk(ctx context.Context) error {
 	reconnect.MaxInterval = r.MaxBackoff
 	reconnect.Reset()
 	for ctx.Err() == nil {
-		watcher, err := lw.Watch(ctx, r.currentRV)
+		var watcher Watcher[T]
+		if recovery, ok := lw.(interface {
+			WatchRecovery(context.Context, string) (Watcher[T], error)
+		}); ok && r.WaitForWatchBookmark && r.Cache.RecoveryState().Recovering {
+			watcher, err = recovery.WatchRecovery(ctx, r.currentRV)
+		} else {
+			watcher, err = lw.Watch(ctx, r.currentRV)
+		}
 		if err == nil {
 			if !r.WaitForWatchBookmark {
 				r.Cache.EndRecovery()

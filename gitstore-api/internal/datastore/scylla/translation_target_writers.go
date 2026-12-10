@@ -791,9 +791,9 @@ func translationTargetSourceRow(row any) (string, *productRow, *string) {
 	case *productRow:
 		return "Product", resource, &resource.TranslationSourceIdentity
 	case *fileRow:
-		return "File", (*productRow)(resource), &resource.TranslationSourceIdentity
+		return "File", productRowFromFileRow(resource), &resource.TranslationSourceIdentity
 	case *collectionRow:
-		return "Collection", (*productRow)(resource), &resource.TranslationSourceIdentity
+		return "Collection", productRowFromCollectionRow(resource), &resource.TranslationSourceIdentity
 	case *categoryTaxonomyRow:
 		return "CategoryTaxonomy", &productRow{
 			Namespace: resource.Namespace, Name: resource.Name, UID: resource.UID, CreationTimestamp: resource.CreationTimestamp,

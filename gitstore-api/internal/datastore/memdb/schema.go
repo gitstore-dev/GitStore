@@ -17,6 +17,24 @@ import (
 // without materializing and sorting all repositories in the namespace.
 type repositoryNamespaceOrderIndex struct{}
 
+type productNamespaceOrderIndex struct{}
+
+func (productNamespaceOrderIndex) FromObject(raw interface{}) (bool, []byte, error) {
+	product := raw.(*datastore.Product)
+	return true, namespaceOrderKey(product.Namespace, product.CreationTimestamp, product.UID), nil
+}
+
+func (productNamespaceOrderIndex) FromArgs(args ...interface{}) ([]byte, error) {
+	if len(args) != 1 {
+		return nil, datastore.ErrInvalidArgument
+	}
+	key, ok := args[0].(string)
+	if !ok {
+		return nil, datastore.ErrInvalidArgument
+	}
+	return []byte(key), nil
+}
+
 func (repositoryNamespaceOrderIndex) FromObject(raw interface{}) (bool, []byte, error) {
 	repository := raw.(*datastore.Repository)
 	return true, namespaceOrderKey(repository.Namespace, repository.CreationTimestamp, repository.UID), nil
@@ -90,7 +108,8 @@ var schema = &memdb.DBSchema{
 			},
 		},
 		"product": resourceTableSchema("product", map[string]*memdb.IndexSchema{
-			"repository_id": optionalStringIndex("repository_id", "RepositoryID"),
+			"repository_id":   optionalStringIndex("repository_id", "RepositoryID"),
+			"namespace_order": {Name: "namespace_order", Unique: true, Indexer: productNamespaceOrderIndex{}},
 		}),
 		"product_variant_relation_head": {
 			Name: "product_variant_relation_head",

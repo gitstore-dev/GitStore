@@ -208,6 +208,12 @@ separate from filtered requests, which remain scoped to one ancestor partition.
 
 ### Category products membership
 
+Recovery of the Scylla Product listing projection is not implemented. Missing
+listing rows can prevent Product enumeration and Category.products membership
+recovery from seeing affected Products. Do not treat a completed membership
+sweep as proof that the Product listing is complete; escalate suspected missing
+listing rows.
+
 The API automatically recovers Category.products membership from authoritative
 Product status, with Category status paths checked for freshness. Recovery
 resumes through durable paging state, enumerates the sharded Product namespace

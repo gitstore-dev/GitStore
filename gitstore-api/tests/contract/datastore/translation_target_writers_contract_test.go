@@ -646,10 +646,26 @@ func createTranslationMaterialTargetWithVersion(ctx context.Context, backend dat
 			CreationActor: "target-owner",
 		})
 	case "Collection":
-		collection := datastore.Collection(base)
+		collection := datastore.Collection{
+			UID: base.UID, Namespace: base.Namespace, Name: base.Name, APIVersion: base.APIVersion, Kind: base.Kind,
+			Generation: base.Generation, ResourceVersion: base.ResourceVersion, CreationTimestamp: base.CreationTimestamp,
+			CreationActor: base.CreationActor, UpdateTimestamp: base.UpdateTimestamp, UpdateActor: base.UpdateActor,
+			Revision: base.Revision, Labels: base.Labels, Annotations: base.Annotations, OwnerReferences: base.OwnerReferences,
+			Finalizers: base.Finalizers, DeletionTimestamp: base.DeletionTimestamp, RepositoryID: base.RepositoryID,
+			SourcePath: base.SourcePath, GitCommitSHA: base.GitCommitSHA, GitRef: base.GitRef, Spec: base.Spec,
+			Body: base.Body, Status: base.Status, TranslationTargetSource: base.TranslationTargetSource,
+		}
 		return backend.CreateCollection(ctx, &collection)
 	default:
-		file := datastore.File(base)
+		file := datastore.File{
+			UID: base.UID, Namespace: base.Namespace, Name: base.Name, APIVersion: base.APIVersion, Kind: base.Kind,
+			Generation: base.Generation, ResourceVersion: base.ResourceVersion, CreationTimestamp: base.CreationTimestamp,
+			CreationActor: base.CreationActor, UpdateTimestamp: base.UpdateTimestamp, UpdateActor: base.UpdateActor,
+			Revision: base.Revision, Labels: base.Labels, Annotations: base.Annotations, OwnerReferences: base.OwnerReferences,
+			Finalizers: base.Finalizers, DeletionTimestamp: base.DeletionTimestamp, RepositoryID: base.RepositoryID,
+			SourcePath: base.SourcePath, GitCommitSHA: base.GitCommitSHA, GitRef: base.GitRef, Spec: base.Spec,
+			Body: base.Body, Status: base.Status, TranslationTargetSource: base.TranslationTargetSource,
+		}
 		file.APIVersion, file.Spec = "storage.gitstore.dev/v1beta1", json.RawMessage(`{}`)
 		return backend.CreateFile(ctx, &file)
 	}

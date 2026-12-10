@@ -202,6 +202,12 @@ const categoryWatchBootstrapCursor = "__category_watch_bootstrap__"
 
 const productWatchBootstrapCursor = "__product_watch_bootstrap__"
 
+// The API's default periodic bookmark interval is 30 seconds; bound recovery
+// if the materializer stops advancing an otherwise-open subscription.
+const productRecoveryBookmarkTimeout = 2 * time.Minute
+
+var errProductRecoveryBookmarkTimeout = errors.New("listwatch: timed out waiting for product recovery bookmark")
+
 // List establishes a durable journal cursor before enumerating every
 // namespace, then paginates the categories query for each to completion.
 // Changes that race with the snapshot are replayed by the subsequent Watch
@@ -623,6 +629,83 @@ func (lw *ProductListWatcher) Watch(ctx context.Context, resourceVersion string)
 	w := &productWatcher{watchStop: newWatchStop(sub.Stop), sub: sub, events: make(chan WatchEvent[categorytaxonomy.Product], 16)}
 	go w.run()
 	return w, nil
+}
+
+// WatchRecovery skips the bootstrap subscription's synthetic high-water
+// bookmark, then waits for a later journal bookmark to prove catch-up from the
+// snapshot (or checkpoint resume). Older replay bookmarks cannot establish
+// catch-up.
+func (lw *ProductListWatcher) WatchRecovery(ctx context.Context, resourceVersion string) (Watcher[categorytaxonomy.Product], error) {
+	barrier, err := lw.Watch(ctx, productWatchBootstrapCursor)
+	if err != nil {
+		return nil, err
+	}
+	defer barrier.Stop()
+	target, err := waitForProductRecoveryBookmark(ctx, barrier, productRecoveryBookmarkTimeout)
+	if err != nil {
+		return nil, err
+	}
+	watch, err := lw.Watch(ctx, resourceVersion)
+	if err != nil {
+		return nil, err
+	}
+	filtered := &productRecoveryWatcher{
+		watchStop: newWatchStop(watch.Stop), source: watch,
+		events: make(chan WatchEvent[categorytaxonomy.Product], 16),
+	}
+	go filtered.run(target)
+	return filtered, nil
+}
+
+func waitForProductRecoveryBookmark(ctx context.Context, barrier Watcher[categorytaxonomy.Product], timeout time.Duration) (string, error) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	initial := false
+	for {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-timer.C:
+			return "", fmt.Errorf("%w after %s", errProductRecoveryBookmarkTimeout, timeout)
+		case event, ok := <-barrier.Events():
+			if !ok {
+				return "", errors.Join(errors.New("listwatch: product recovery barrier closed"), barrier.Err())
+			}
+			if event.Type == Bookmark && event.ResourceVersion != "" {
+				if initial {
+					return event.ResourceVersion, nil
+				}
+				initial = true
+			}
+		}
+	}
+}
+
+type productRecoveryWatcher struct {
+	*watchStop
+	source Watcher[categorytaxonomy.Product]
+	events chan WatchEvent[categorytaxonomy.Product]
+}
+
+func (w *productRecoveryWatcher) Events() <-chan WatchEvent[categorytaxonomy.Product] {
+	return w.events
+}
+func (w *productRecoveryWatcher) Err() error { return w.source.Err() }
+
+func (w *productRecoveryWatcher) run(target string) {
+	defer close(w.events)
+	reached := false
+	for event := range w.source.Events() {
+		if event.Type == Bookmark && !reached {
+			if event.ResourceVersion != target {
+				continue
+			}
+			reached = true
+		}
+		if !sendWatchEvent(w.watchStop, w.events, event) {
+			return
+		}
+	}
 }
 
 type watchProductsEventJSON struct {

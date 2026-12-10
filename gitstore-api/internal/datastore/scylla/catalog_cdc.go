@@ -48,12 +48,12 @@ var catalogCDCSources = map[string]catalogCDCSource{
 		return marshalCDCImage(productVariantCDCRow(rows), fromProductVariantRow)
 	}},
 	"Collection": {table: "collections_by_namespace", payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
-		return marshalCDCImage((*collectionRow)(catalogCDCRow(rows)), fromCollectionRow)
+		return marshalCDCImage(collectionRowFromProductRow(catalogCDCRow(rows)), fromCollectionRow)
 	}},
 	"File": {table: "files_by_namespace", payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
 		// Both authoritative tables share the same column layout. Convert
 		// through fileRow so File payloads keep their own representation.
-		return marshalCDCImage((*fileRow)(catalogCDCRow(rows)), fromFileRow)
+		return marshalCDCImage(fileRowFromProductRow(catalogCDCRow(rows)), fromFileRow)
 	}},
 	"CategoryTaxonomy": {table: "category_taxonomies_by_namespace", payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
 		return marshalCDCImage(categoryTaxonomyCDCRow(rows), fromCategoryTaxonomyRow)

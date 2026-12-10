@@ -110,13 +110,15 @@ func BuildProductConnection(result *datastore.PageResult[datastore.Product]) *mo
 	edges := make([]*model.ProductEdge, len(result.Items))
 	for i, p := range result.Items {
 		edges[i] = &model.ProductEdge{
-			Cursor: EncodeKeysetCursor(p.CreationTimestamp, p.UID),
+			Cursor: EncodeProductKeysetCursor(p.NamespaceUID, p.CreationTimestamp, p.UID),
 			Node:   DatastoreProductToGraphQL(p),
 		}
 	}
 	return &model.ProductConnection{
-		Edges:    edges,
-		PageInfo: buildPageInfo(result, func(p *datastore.Product) string { return EncodeKeysetCursor(p.CreationTimestamp, p.UID) }),
+		Edges: edges,
+		PageInfo: buildPageInfo(result, func(p *datastore.Product) string {
+			return EncodeProductKeysetCursor(p.NamespaceUID, p.CreationTimestamp, p.UID)
+		}),
 	}
 }
 

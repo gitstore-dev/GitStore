@@ -147,9 +147,22 @@ func (s *Service) SetGitWriter(w GitWriter) {
 
 // GetProducts retrieves all products in a namespace from the datastore.
 func (s *Service) GetProducts(ctx context.Context, namespace string, params datastore.PageParams) (*datastore.PageResult[datastore.Product], error) {
+	ns, err := s.store.GetNamespaceByName(ctx, namespace)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve Product Namespace: %w", err)
+	}
+	if params.NamespaceUID != "" && params.NamespaceUID != ns.UID {
+		return nil, fmt.Errorf("%w: Product cursor Namespace UID does not match the current Namespace", datastore.ErrInvalidArgument)
+	}
+	params.NamespaceUID = ns.UID
 	result, err := s.store.ListProducts(ctx, namespace, params)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list products: %w", err)
+	}
+	for _, product := range result.Items {
+		if product.NamespaceUID != ns.UID {
+			return nil, fmt.Errorf("%w: Product Namespace identity is unproven", datastore.ErrProjectionNotReady)
+		}
 	}
 	return result, nil
 }
