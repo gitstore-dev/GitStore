@@ -1,0 +1,166 @@
+# Tasks: Collection Lifecycle
+
+**Input**: Design documents in `specs/068-collection-lifecycle/`
+**Prerequisites**: `plan.md`, `spec.md`, `research.md`, `data-model.md`, `contracts/`
+
+**Tests**: Test-first is required by the plan and project constitution. Add focused failing tests before implementation at each changed boundary.
+
+**Delivery constraint**: Deliver the work as focused, independently reviewable PRs. Do not accumulate the feature in one branch or PR. If a proposed slice spans unrelated subsystems or becomes too large to review, split it while preserving the dependencies below. No new service, public Make target, Git HA, global lease framework, or production storage choice is assumed.
+
+## Focused PR boundaries
+
+| PR slice | Tasks | Scope |
+|---|---:|---|
+| A. Target type and authoring contract | T002–T007 | Rewrite the incorrect frontmatter contract; define a type-only Product target; align documentation and Go validation. |
+| B. GraphQL read/create/update | T008–T011 | Typed Collection contract, round-trip conversion, and Git-backed create/update admission. |
+| C. Durable observation | T012–T015 | Collection watch source and Product label observations using existing durable watch infrastructure. |
+| D. Evaluation and status | T016–T021 | Bounded asynchronous reconciliation, durable scheduling, complete count/status, and recovery. |
+| E. Evidence gate | T022–T025 | Compare all candidates on the same workload and record a reviewed storage decision before production storage changes. |
+| F. Selected membership storage | T026 | Implement only the evidence-selected storage design, including retained-data and automatic-repair behavior. Split this further if it crosses independent access patterns. |
+| G. Pinned traversal | T027–T032 | Evaluation-bound pages, cursors, authorization, expiry, and invalidation. |
+| H. Foreground deletion | T033–T037 | GraphQL termination outcome, finalizer cleanup, and a shared attachment/removal fence. |
+| I. Authorization closure | T038–T041 | Verify and close authorization gaps across the completed Collection surfaces; authorization checks are also required in each earlier PR. |
+| J. Docs and qualification | T042–T051 | User/operator guidance, ADR reconciliation at implementation time, ordinary PR readiness, and separately tracked production qualification. |
+
+These are delivery boundaries, not a requirement to use one long-lived feature branch. Merge each slice before beginning work that depends on it.
+
+## Phase 1: Setup
+
+**Purpose**: Make the focused delivery sequence executable without adding new infrastructure.
+
+- [ ] T001 Update `specs/068-collection-lifecycle/quickstart.md` with the PR boundaries above, prerequisites between slices, and the focused verification commands for each slice.
+
+## Phase 2: Foundational
+
+**Purpose**: Reuse the existing admission, authorization, datastore, durable watch journal, generic controller, status-CAS, and checkpoint infrastructure. No separate foundation PR or new runtime dependency is required; the shared contract work is in US1 and the durable observation prerequisites are in US5.
+
+## Phase 3: User Story 1 — Authors manage Collections through one lifecycle (Priority: P1)
+
+**Goal**: Align the authored target declaration and support equivalent Git and GraphQL create/update behavior without losing provenance or claiming evaluation completion.
+
+**Independent Test**: Author equivalent valid and invalid Collections through Git and GraphQL; verify target-type validation, admitted revision, original repository/path on update, and exact mutation outcome.
+
+- [ ] T002 [P] [US1] Add failing frontmatter and JSON-schema contract cases in `gitstore-api/internal/validate/validator_test.go` and `gitstore-api/internal/validate/schema_contract_test.go` proving `targetRef` accepts only `apiVersion` and `kind`, only Product is supported, omission means Product, and `selector` may coexist with the target declaration.
+- [ ] T003 [P] [US1] Add failing GraphQL schema contract cases in `gitstore-api/internal/admin/graph/resolver/collection_schema_contract_test.go` for target input/output and Collection spec round-tripping.
+- [ ] T004 [US1] Rewrite `schemas/catalog.gitstore.dev/v1beta1/collection.schema.json` so `spec.targetRef` describes a Resource type using only `apiVersion` and `kind`; remove manual single-Product membership and selector exclusivity rather than preserving the incorrect schema shape.
+- [ ] T005 [US1] Replace the Collection use of `ObjectReference` in `gitstore-api/internal/catalog/collection.go` with a type-only target model, and update `gitstore-api/internal/validate/validator.go` to reject unsupported kinds, API versions, and extra fields according to the authored contract.
+- [ ] T006 [P] [US1] Rewrite the `targetRef` section of `docs/collections/collection-spec.md` to explain that it constrains selector resource type, defaults to Product when omitted, and never creates explicit membership.
+- [ ] T007 [US1] Align `specs/068-collection-lifecycle/contracts/graphql.md` and `specs/068-collection-lifecycle/contracts/authoring-and-observation.md` with the type-only target model; remove the compatibility gate and all instance-reference fields from the proposal.
+- [ ] T008 [US1] Add failing round-trip and mutation contract tests in `gitstore-api/internal/admin/graph/resolver/converters_test.go` and `gitstore-api/internal/admin/graph/resolver/service_mutations_test.go` for target conversion, create/update parity, own-revision admission, body preservation, and conflict behavior.
+- [ ] T009 [US1] Add `CollectionTargetType` and `CollectionTargetTypeInput` with only `apiVersion` and `kind` to `shared/schemas/admin/collection.graphqls`, expose the target consistently on Collection spec input/output, and add create/update input and payload types following existing resource conventions.
+- [ ] T010 [US1] Implement target conversion and Collection read/write mapping in `gitstore-api/internal/admin/graph/resolver/converters.go` and `gitstore-api/internal/admin/graph/resolver/collection.resolvers.go`; regenerate gqlgen sources with the repository API generation command.
+- [ ] T011 [US1] Implement Git-backed Collection create/update mutations in `gitstore-api/internal/admin/graph/resolver/collection.resolvers.go` and `gitstore-api/internal/admin/graph/resolver/service.go`, preserving omitted-body semantics and admitted provenance, enforcing compare-and-set, and returning only the request's own admitted revision.
+
+## Phase 4: User Story 5 — Consumers securely observe and resume Collection changes (Priority: P1; prerequisite to US2)
+
+**Goal**: Reuse the durable journal for Collection lifecycle changes and make Product label changes available to reconciliation across controller replacement.
+
+**Independent Test**: Bootstrap Collection observation during concurrent writes, resume through another API instance, and verify Product label changes are delivered after controller restart without a list-to-watch gap.
+
+- [ ] T012 [P] [US5] Add failing Collection list/watch bootstrap, bookmark, expiry, and cross-replica tests in `gitstore-api/internal/admin/graph/resolver/collection_durable_watch_test.go` and `gitstore-api/internal/datastore/scylla/collection_cdc_test.go`, plus Product-label observation and memdb journal contract tests in `gitstore-controller-manager/internal/product/graphql_client_test.go` and `gitstore-api/internal/datastore/memdb/collection_watch_test.go`.
+- [ ] T013 [US5] Register the authoritative Collection table as a source in `gitstore-api/internal/datastore/scylla/catalog_cdc.go` and verify Collection events use the shared resource-watch journal in `gitstore-api/internal/datastore/scylla/collection_cdc_test.go`.
+- [ ] T014 [US5] Implement Collection watch parity for the development/contract backend in `gitstore-api/internal/datastore/memdb/collection_watch.go` and `gitstore-api/internal/datastore/memdb/collection_watch_test.go`.
+- [ ] T015 [US5] Extend typed Product observation with labels and relevant identity/version/final-deletion facts in `gitstore-controller-manager/internal/product/graphql_client.go` and verify replay/resume behavior in `gitstore-controller-manager/internal/product/graphql_client_test.go`; do not introduce a process-local event fan-out.
+
+## Phase 5: User Story 2 — Merchandisers receive converged membership and counts (Priority: P1)
+
+**Goal**: Reconcile selector membership asynchronously, publish a complete count and evaluation status, and recover accepted work after replay or restart.
+
+**Independent Test**: Exercise every selector operator, missing-key semantics, label changes entering/leaving matches, duplicate/reordered events, and restart recovery; compare completed member counts with an independent expected result.
+
+- [ ] T016 [P] [US2] Add failing evaluator and publication tests in `gitstore-controller-manager/internal/collection/reconciler_test.go` and `gitstore-api/internal/datastore/collection_membership_test.go` for all selector operators, empty selectors, negative-only selectors, same-push Product/Collection changes, complete counts, status-field preservation, CAS conflicts, and stale concurrent results.
+- [ ] T017 [US2] Implement the Collection reconciler in `gitstore-controller-manager/internal/collection/reconciler.go` using the existing `types.Reconciler`, `manager.Manager`, bounded workers, and disk checkpoint patterns.
+- [ ] T018 [US2] Persist Product/Collection invalidations and bounded fan-out progress in `gitstore-controller-manager/internal/collection/observer.go`; advance observation cursors only after work is durably scheduled.
+- [ ] T019 [US2] Add a controller-owned Collection status update surface in `shared/schemas/admin/collection.graphqls` and `gitstore-api/internal/admin/graph/resolver/collection.resolvers.go`, guarded by current UID/resource version and preserving conditions and resolved fields owned by other writers.
+- [ ] T020 [US2] Define the backend-neutral complete-evaluation and `status.resolved.memberCount` contract in `gitstore-api/internal/datastore/collection_membership.go` and implement its development/contract behavior in `gitstore-api/internal/datastore/memdb/collection_membership.go`.
+- [ ] T021 [US2] Add replay, interruption, stale-writer, zero-member, and status-ownership tests in `gitstore-controller-manager/internal/collection/reconciler_test.go` and `gitstore-api/internal/datastore/collection_membership_test.go`; ensure no resolver performs a live aggregate query.
+
+## Phase 6: User Story 7 — Teams select and operate membership storage with evidence (Priority: P2; gate for production traversal)
+
+**Goal**: Compare all specified candidates under equivalent conditions, record an evidence-backed decision, then implement only the selected production access pattern.
+
+**Independent Test**: Run all candidates on the same acknowledged dataset and workload with an independent membership/count verifier; review correctness, latency, freshness, resource use, bounds, repair, and migration evidence before accepting a design.
+
+- [ ] T022 [P] [US7] Add failing selector/profile dispatch tests in `tests/capacity/` for `TARGET=collection PROFILE=lifecycle MODE=diagnostic|alpha|production`, then wire that pair into the existing capacity selector family in `Makefile`, `tests/capacity/profiles/collection-lifecycle.js`, and `tests/capacity/README.md`; do not add a feature-specific public Make target.
+- [ ] T023 [US7] Implement same-dataset live-scan, inverted/secondary-index, controller-projection, and external-search comparison runners in `tests/capacity/profiles/collection-lifecycle.js` plus an independent selector/membership/count verifier in `tests/capacity/verifiers/collection-lifecycle.sh`, reusing existing collectors.
+- [ ] T024 [US7] Execute and review the four candidate comparisons against the workload in `specs/068-collection-lifecycle/contracts/storage-evidence.md`, then record workload identity, results, limitations, and disqualifications in `specs/068-collection-lifecycle/storage-decision.md` without storing credentials or private runtime evidence.
+- [ ] T025 [US7] After the evidence review, update `specs/068-collection-lifecycle/research.md` and `specs/068-collection-lifecycle/plan.md` with the selected access patterns, derivation owner, boundedness, authorization scope, automatic drift recovery, migration/activation, and fix-forward decision.
+- [ ] T026 [US7] Add failing selected-design storage, drift-recovery, and migration tests in `gitstore-api/internal/datastore/collection_membership_test.go` and `gitstore-api/internal/datastore/scylla/collection_membership_test.go` before implementing only the evidence-selected production membership storage in `gitstore-api/internal/datastore/scylla/collection_membership.go` and its next incremental migration under `gitstore-api/internal/datastore/scylla/migrations/`; include retained-data conversion or explicitly approved fresh-keyspace activation, verification, interruption recovery, and bounded automatic repair without editing applied migration history.
+
+## Phase 7: User Story 3 — Readers page a stable, authorized membership result (Priority: P1; requires T025–T026)
+
+**Goal**: Serve bounded pages from one complete evaluation with explicit freshness and cursors bound to identity, namespace, evaluation, ordering, and authorized scope.
+
+**Independent Test**: Continue forward/backward pages across API instances while Product labels and the selector change; verify no duplicate/omitted members, evaluation switching, authorization leak, or silent restart.
+
+- [ ] T027 [P] [US3] Add failing traversal contract tests in `gitstore-api/internal/admin/graph/resolver/collection_membership_test.go` for page bounds, both directions, stable ordering, pending/stale/failed state, and evaluation pinning.
+- [ ] T028 [US3] Add backend-neutral evaluation-pinned page access in `gitstore-api/internal/datastore/collection_membership.go` and implement it for memdb and the evidence-selected Scylla access pattern, enforcing the 250-member page limit.
+- [ ] T029 [US3] Add Collection-specific cursor encoding and validation in `gitstore-api/internal/admin/graph/resolver/collection_cursor.go`, binding Collection UID, namespace, evaluation, order position, and authorized scope with explicit expiry/error behavior.
+- [ ] T030 [US3] Replace `Collection.products`'s generic `ProductConnection` with `CollectionProductsConnection` in `shared/schemas/admin/collection.graphqls` and implement explicit state/evaluation metadata in `gitstore-api/internal/admin/graph/resolver/collection.resolvers.go`.
+- [ ] T031 [US3] Enforce complete membership authorization before count/page selection in `gitstore-api/internal/admin/graph/resolver/collection.resolvers.go`; fail closed for partial scopes and never filter unauthorized rows after pagination.
+- [ ] T032 [US3] Verify cross-replica continuation, cursor expiry, authorization revocation, Collection deletion invalidation, and unsafe Product-removal invalidation in `gitstore-api/internal/admin/graph/resolver/collection_membership_test.go` and `gitstore-api/internal/admin/graph/resolver/collection_durable_watch_test.go`.
+
+## Phase 8: User Story 4 — Operators delete Collections safely without deleting Products (Priority: P1)
+
+**Goal**: Implement foreground, finalizer-governed Collection termination with retryable derived-state cleanup and a fence against dependent attachment racing final removal.
+
+**Independent Test**: Delete a populated Collection through Git and GraphQL, interrupt cleanup, retry deletion, race dependent attachment against final removal, and verify Products and unrelated finalizers remain unchanged.
+
+- [ ] T033 [P] [US4] Add failing termination and attachment/removal race tests in `gitstore-api/internal/admin/graph/resolver/collection_deletion_test.go` and `gitstore-controller-manager/internal/collection/deletion_test.go`.
+- [ ] T034 [US4] Add `deleteCollection` and its shared `ResourceDeletionOutcome` payload to `shared/schemas/admin/collection.graphqls` and implement the Git-backed request in `gitstore-api/internal/admin/graph/resolver/collection.resolvers.go`, returning termination-started/already-terminating without waiting for final removal.
+- [ ] T035 [US4] Implement retryable Collection-owned membership/evaluation cleanup and finalizer completion in `gitstore-controller-manager/internal/collection/deletion.go`, preserving unrelated finalizers and rejecting updates while terminating.
+- [ ] T036 [US4] Implement a shared conditional attachment/removal fence for blocking dependents in `gitstore-api/internal/datastore/owner_reference_fence.go`, `gitstore-api/internal/datastore/scylla/owner_references.go`, `gitstore-api/internal/datastore/memdb/owner_reference_fence.go`, and `gitstore-controller-manager/internal/collection/deletion.go`; do not add a global lease framework.
+- [ ] T037 [US4] Verify restart/replay cleanup, fresh final blocker checks, repository/namespace owner protection, name reuse with a new UID, and no Product mutation in `gitstore-controller-manager/internal/collection/deletion_test.go` and `gitstore-api/internal/admin/graph/resolver/collection_deletion_test.go`.
+
+## Phase 9: User Story 6 — Teams receive least-privilege Collection access (Priority: P1)
+
+**Goal**: Enforce configured provider authorization at every read, authoring, watch, status, cursor, count, and final-removal boundary.
+
+**Independent Test**: Exercise reader, author, controller, and denied identities across namespaces and repositories; denied requests disclose no payload/count/cursor and change no protected state.
+
+- [ ] T038 [P] [US6] Add the Collection authorization matrix in `gitstore-api/internal/admin/graph/resolver/collection_authorization_test.go` for lookup, list, watch, mutation, status, count, and membership-page access.
+- [ ] T039 [US6] Enforce distinct read/author/watch/controller/final-removal actions in `gitstore-api/internal/admin/graph/resolver/collection.resolvers.go` and `gitstore-api/internal/admin/graph/resolver/watch_authorization.go` using configured providers and existing authorization catalogs.
+- [ ] T040 [US6] Verify denied and revoked access yields no protected payload, count, cursor, or side effect in `gitstore-api/internal/admin/graph/resolver/collection_authorization_test.go`, including cursor continuation after revocation.
+- [ ] T041 [US6] Verify controller-only status/finalizer authority and status-field preservation in `gitstore-api/internal/admin/graph/resolver/collection_status_test.go` across memdb contract tests and the shared production write path.
+
+## Phase 10: Polish and cross-cutting delivery
+
+**Purpose**: Keep operational guidance, decision records, PR checks, and production claims scoped to evidence actually collected.
+
+- [ ] T042 [P] Update `docs/collections/collection-spec.md`, `docs/runbooks/catalog-lifecycle.md`, and `tests/capacity/README.md` with supported authoring, evaluation freshness, bounded recovery, and capacity selector guidance; keep private run IDs and experiment diaries out of runbooks.
+- [ ] T043 In the PR that implements ADR 0007's core decision, reconcile `docs/ADRs/0007-collection-lifecycle.md`, change its status/date only when the decision is in force, and update `docs/ADRs/README.md` in that same PR; leave ADR 0018 Proposed unless its separate core decision is implemented.
+- [ ] T044 Run focused checks for each PR slice and the full default `make pr-ready` as documented in `specs/068-collection-lifecycle/quickstart.md`; record only the checks actually run in the corresponding PR description.
+- [ ] T045 Run PR-001 replica-safety qualification against an explicitly owned deployment with at least two API and two controller replicas, concurrent writes, stale writers, replay, and rolling replacement; replace the singleton Git service only with retained storage and no overlapping writers, and record attributable results in `specs/068-collection-lifecycle/qualification/replica-safety.md`.
+- [ ] T046 Run PR-002 multi-user qualification against an explicitly owned deployment with reader, author, controller, and denied identities across two namespaces and differently authorized repositories; record count, node, cursor-replay, revocation, and controller-write outcomes in `specs/068-collection-lifecycle/qualification/multi-user-security.md`.
+- [ ] T047 Run PR-003 capacity qualification with 5,000,000 Products, 10,000 Collections, 20 labels/Product, positive and negative 1–8-term selectors, one all-member Collection, and a 1,000-Collection hot label; sustain the specified 60-minute workload from `specs/068-collection-lifecycle/spec.md` and record topology, cardinalities, p50/p95/p99/max membership volume, offered/accepted/rejected/late/retried counts, and thresholds in `specs/068-collection-lifecycle/qualification/capacity.md`.
+- [ ] T048 Run PR-004 backpressure qualification for finite admission, observation, evaluation, fan-out, snapshot, cleanup, retry, and repair limits; verify unexpected errors below 0.1%, warmed memory growth below 10%, CPU p95 below 80%, and healthy-namespace objectives during hot-label load, recording results in `specs/068-collection-lifecycle/qualification/backpressure.md`.
+- [ ] T049 Run PR-005 capacity-evidence qualification with the independent verifier and same-dataset candidate comparison; record the source/config identity, acknowledged dataset, actual topology, offered load, verifier outcome, and all threshold results in `specs/068-collection-lifecycle/qualification/evidence-summary.md`.
+- [ ] T050 Run PR-006 fault-recovery qualification with `make chaos CHAOS_PROFILE=api-restart`, `controller-restart`, and `api-pause-5s` against one explicitly owned target with `CHAOS_CONFIRM=1`; verify readiness within 30 seconds, accepted-work convergence within 5 minutes, and cold rebuild within 30 minutes, recording results in `specs/068-collection-lifecycle/qualification/fault-recovery.md`.
+- [ ] T051 Run PR-007 freshness/integrity qualification for page latency p95/p99 <=150/500 ms, membership freshness <=5/15 seconds, durable transition visibility <=1/3 seconds, 10,000-transition replay p95 <=5 seconds, burst drain within 5 minutes, and broad-Collection cleanup within 5 minutes; record percentiles and fault/rebuild windows separately in `specs/068-collection-lifecycle/qualification/freshness-integrity.md`.
+
+## Dependencies and execution order
+
+- T001 is planning setup and has no code prerequisites.
+- PR A precedes PR B. PR B establishes admitted Collection state; PR C establishes durable Product/Collection input for reconciliation.
+- PR D depends on PR B and PR C. Complete evaluation and count tests before storage comparison.
+- PR E depends on PR D. The decision in T025 is a hard gate: do not make production storage changes or implement production pinned traversal before evidence is reviewed.
+- PR F depends on PR E. PR G depends on PR F. PR H depends on PR D and PR F and must remove the selected design's derived state safely.
+- PR I closes the cross-surface authorization matrix; authorization checks and focused tests remain required in every earlier PR, not deferred to this phase.
+- PR J documentation/ADR changes accompany the implementation that makes them accurate. Production qualification in T045–T051 follows implementation and is separate from ordinary PR readiness.
+- The evidence gate (US7) appears before US3 despite its P2 label because FR-027–FR-029 prohibit selecting or shipping a production traversal layout without that evidence.
+
+## Parallel opportunities
+
+- In PR A, T002, T003, and T006 touch separate test/schema/doc files and can start in parallel; implementation T004–T005 follows the tests.
+- In PR C, T013 and T014 can proceed independently; T015 is a separate Product-observation path.
+- In PR D, selector test cases and the guarded status contract can be developed in parallel after the Collection event input contract is fixed.
+- In PR E, workload/verifier implementation can be split by candidate only if every candidate uses the same acknowledged dataset, limits, and independent correctness oracle.
+- In PR H, GraphQL deletion contract tests and controller cleanup tests can be prepared in parallel; the shared attachment/removal fence must be integrated before finalization is considered complete.
+
+## Implementation strategy
+
+1. **MVP**: Complete PR A and PR B for type-only target authoring and Git/GraphQL create/update parity. Do not imply membership is ready or deletion is complete.
+2. **Lifecycle foundation**: Complete PR C and PR D for durable observations and independently observable asynchronous evaluation/counts.
+3. **Evidence before production layout**: Complete PR E, review the written candidate decision, then implement PR F. A diagnostic live scan is not an eligible production fallback unless it meets every bounded and pinned-traversal contract.
+4. **Read and deletion surfaces**: Complete PR G and PR H as separate focused PRs, preserving authorization and cross-replica behavior.
+5. **Close and qualify**: Complete PR I and PR J. Run ordinary `make pr-ready` before landing implementation slices; perform T045–T051 before corresponding production claims.
