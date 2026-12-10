@@ -7,29 +7,15 @@ GitStore, Scylla or OIDC containers, install secrets, enroll controllers, perfor
 migrations, or certify production capacity. Public ingress stays unhealthy until
 the application and reverse proxy are configured.
 
-## Provisioned topology
-
-| Resource | Purpose |
-| --- | --- |
-| Two application Droplets | One API, one controller and one copy of the OIDC serving components per host |
-| One Git Droplet | Exactly one active Git service |
-| Three dedicated-CPU Scylla Droplets | One Scylla node per host, with local data storage |
-| One VPC and three role firewalls | Private communication with restricted service ingress |
-| One regional load balancer | HTTPS termination, forwarding to application hosts on port 8080 |
-| One Git volume | Retained repositories, operation receipts and UID tombstones |
-| Two checkpoint volumes | Separate retained storage for the controller replicas |
-| One managed PostgreSQL cluster | Primary and standby, separate Hydra/Kratos databases and users |
-| Optional DNS records | Three names in an existing operator-selected zone |
-| Optional private versioned Spaces bucket | Backup destination in another region; no backup jobs |
-
-Host sizes are initial defaults, not validated workload capacity. Confirm image,
-size, PostgreSQL engine/version/layout and quota availability for the account and
-region. PostgreSQL defaults to Advanced Edition with one standby; account
-eligibility for Standard Edition standby nodes varies.
+Start with [prerequisites](#prerequisites-and-private-configuration), then
+[validate, plan and provision](#validate-plan-and-provision). After checking
+host readiness, continue with [application configuration](#application-configuration-after-provisioning).
+For replacement or recovery, see [storage, rollout and recovery](#storage-rollout-and-recovery).
 
 ## Prerequisites and private configuration
 
-- OpenTofu 1.13 or later and access to download the pinned DigitalOcean provider.
+- OpenTofu 1.13 or later, but earlier than 2.0, and access to download the pinned
+  DigitalOcean provider.
 - An existing DigitalOcean SSH key and an explicit operator IPv4 CIDR allowlist.
 - An existing DigitalOcean certificate covering the base domain and its `api`
   and `id` names. A wildcard on the parent of a nested base domain is not
@@ -37,6 +23,10 @@ eligibility for Standard Edition standby nodes varies.
 - An existing private S3-compatible state bucket with versioning, encryption,
   restricted access and verified locking. Provision it separately from this
   stack. The supplied backend example uses Spaces and enables lockfiles.
+- Available image, host sizes, PostgreSQL engine/version/layout and quota for
+  the account and region. Host sizes are initial defaults, not validated
+  workload capacity. PostgreSQL defaults to Advanced Edition with one standby;
+  account eligibility for Standard Edition standby nodes varies.
 
 Copy `terraform.tfvars.example` and `backend.hcl.example` to private locations
 and replace their generic values. Do not commit actual deployment names,
@@ -82,15 +72,15 @@ make bootstrap TARGET=infrastructure PROFILE=digitalocean ACTION=show
 ```
 
 The saved plan is under `.gitstore/infrastructure/digitalocean/deployment.tfplan`.
-Review every change before executing it:
+Review every change in the `show` output. **Applying a saved plan does not
+prompt.** Only after review and approval, execute:
 
 ```bash
 make bootstrap TARGET=infrastructure PROFILE=digitalocean ACTION=apply
 ```
 
-**Applying a saved plan does not prompt.** Run that action only after reviewing
-the saved plan. There is no automatic apply or destroy path. After changing
-inputs, create and review a fresh plan. The default action is `plan`.
+There is no automatic apply or destroy path. After changing inputs, create and
+review a fresh plan. The default action is `plan`.
 
 Export the configuration-management inventory to a protected file:
 
@@ -104,6 +94,21 @@ Inventory includes private/SSH addresses, API and CatalogService upstreams, the
 Git endpoint, Scylla contact points, PostgreSQL connection metadata and storage
 paths. It contains no passwords. Treat it as private deployment metadata.
 Check `cloud-init status --wait` on every host before installing services.
+
+## Provisioned topology
+
+| Resource | Purpose |
+| --- | --- |
+| Two application Droplets | One API, one controller and one copy of the OIDC serving components per host |
+| One Git Droplet | Exactly one active Git service |
+| Three dedicated-CPU Scylla Droplets | One Scylla node per host, with local data storage |
+| One VPC and three role firewalls | Private communication with restricted service ingress |
+| One regional load balancer | HTTPS termination, forwarding to application hosts on port 8080 |
+| One Git volume | Retained repositories, operation receipts and UID tombstones |
+| Two checkpoint volumes | Separate retained storage for the controller replicas |
+| One managed PostgreSQL cluster | Primary and standby, separate Hydra/Kratos databases and users |
+| Optional DNS records | Three names in an existing operator-selected zone |
+| Optional private versioned Spaces bucket | Backup destination in another region; no backup jobs |
 
 ## Application configuration after provisioning
 

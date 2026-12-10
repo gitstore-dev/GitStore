@@ -1,18 +1,115 @@
-# Controller signing-material rotation
+# Rotate controller signing material
 
-The controller resolves its bootstrap key at startup and again on each token
-exchange. No parsed private signer is retained between exchanges. The existing
-access-token cache, 30-second refresh margin and single-flight exchange remain;
-acquisition has a two-second budget inside the total ten-second exchange budget.
-Retries are caller-driven and capped at 30 seconds including jitter. A canceled
-caller does not impose a retry delay on other callers.
+## Rotate the enrolled key
 
-## Formats and canonical configuration
+Resolve the active file from the deployed controller configuration:
+`<controller.secret_providers.bootstrap.base_path>/<controller.serviceaccount.key_ref.name>.json`.
+Use the effective deployed values, including environment overrides; neither
+`/run/secrets` nor a sample `key_ref.name` is a safe assumption. The record
+name is logical, not a path. If the provider type is `env`, there is no file
+path to replace; update the configured complete-record variable through the
+deployment's secret-injection mechanism and replace the controller processes.
 
-Controllers require an atomic JSON signing record containing both the private
-key and its enrolled ID. Raw-key configuration, `bootstrap.format`,
-`serviceaccount.key_id` and `key_ref.key` are no longer accepted.
-Use a whole-record reference:
+For file mode, prepare a fresh key and complete signing record with a new key
+ID. Keep the active record untouched. Set the following paths and identifiers
+from the deployment: `CANDIDATE_KEY_PATH` outside the provider directory,
+`ACTIVE_RECORD_PATH` from the configuration above, `STAGED_RECORD_PATH` to an
+fresh, unused absolute path beside the active record in the same writable
+provider mount, `NEW_KEY_ID`, and the controller's actual numeric UID/GID.
+Both output paths must be unused so the command creates a new key rather than
+preserving old material. Run as the controller service user and omit the
+ownership flags if appropriate. This creates a mode-0600 candidate record with
+the requested ownership; it does not replace the active record:
+
+```bash
+set -eu
+api gitctl bootstrap controller \
+  --private-key-path "$CANDIDATE_KEY_PATH" \
+  --record-output-path "$STAGED_RECORD_PATH" \
+  --key-id "$NEW_KEY_ID" \
+  --owner-uid "$CONTROLLER_UID" \
+  --owner-gid "$CONTROLLER_GID"
+```
+
+Inject administrator authentication into the enrollment process through the
+deployment's protected environment mechanism, using either `BOOTSTRAP_TOKEN`
+or both `GITSTORE_BOOTSTRAP_ADMIN_USERNAME` and
+`GITSTORE_BOOTSTRAP_ADMIN_PASSWORD` (use one method; `BOOTSTRAP_TOKEN` takes
+precedence if both are set). Do not pass credentials as flags or other process
+arguments, print them, or copy them into command output. Enroll the candidate
+public key against the existing cluster-scoped ServiceAccount using the same
+new ID; this retains its UID:
+
+```bash
+set -eu
+api gitctl enroll-serviceaccount \
+  --api-url "$API_URL" \
+  --name "$CONTROLLER_SERVICEACCOUNT_NAME" \
+  --key-id "$NEW_KEY_ID" \
+  --replace-existing-key \
+  --private-key-path "$CANDIDATE_KEY_PATH"
+```
+
+Before replacing the active record, verify the staged record is readable by
+every controller under its actual runtime identity and mount namespace, and
+that its ownership and permissions preserve that access. A mode check or a
+host-side readability test alone does not establish access for a containerized
+or otherwise isolated controller. If staging, enrollment, or any access check
+fails, stop; do not replace the active record.
+
+GitStore does not provide a deployment-independent command to test access in
+each controller's actual runtime context or atomically replace a deployed
+record. Use only a deployment-specific mechanism that preserves controller
+ownership/readability and performs the replacement atomically on the same
+filesystem after all checks succeed. If the deployment cannot provide those
+guarantees, stop and do not replace the record; do not use a generic
+`install`/`test`/`mv` sequence or rewrite the active file in place. Keep
+controller mounts read-only and preserve the configured checkpoint directory.
+
+Observe every controller replica immediately after replacement:
+
+```text
+gitstore_controller_credential_exchange_total{result="success"}
+gitstore_controller_credential_retry_max_seconds
+```
+
+Confirm successful exchanges increase on each replica and authenticated
+reconciliation resumes. A successful
+`gitstore_secret_resolution_total` read alone does not prove parsing or token
+issuance. Require explicit `credentialReady:true` and resumed authenticated
+work; HTTP 200 alone is insufficient. Process-local gauges reset on replacement,
+so correlate them with process identity and do not compare counters across a
+reset. Replace a process and verify fresh issuance there as well.
+
+Retire the old public key only after every replica has renewed with the new
+record and the assertion-lifetime/clock-skew overlap has elapsed. Do not fall
+back to the old key or inject a static token to restore readiness.
+
+## Verify the credential source
+
+The controller requires a whole-record JSON value containing both the private
+key and its enrolled ID:
+
+```json
+{
+  "format": "serviceaccount-signing-key/v1",
+  "values": {
+    "privateKey": "<base64 of one PKCS#8 Ed25519 or ECDSA P-256 PEM key>",
+    "keyID": "<base64 of the corresponding enrolled key ID>"
+  }
+}
+```
+
+`key_ref` identifies the record, not a path. For file mode, configure
+`controller.secret_providers.bootstrap.base_path`; for environment mode, use
+`type = "env"` and `env_variable` naming the variable that contains the complete
+JSON record. Environment changes require process replacement. Do not mount
+controller signing material into the API or Git service, put it in Git, or pass
+real values through shared configuration, command arguments, screenshots, or
+logs.
+
+For file mode, the controller configuration identifies the cluster-scoped
+ServiceAccount and the logical record name:
 
 ```toml
 [controller.serviceaccount]
@@ -27,26 +124,12 @@ type = "file"
 base_path = "/run/secrets"
 ```
 
-The record is `<base_path>/controller-signing-key.json`:
+For file mode, the active record path is derived from the effective deployed
+`base_path` and `key_ref.name`; the values in this example are illustrative,
+not the deployed target. ServiceAccounts are cluster-scoped; do not configure
+a namespace.
 
-```json
-{
-  "format": "serviceaccount-signing-key/v1",
-  "values": {
-    "privateKey": "<base64 of one PKCS#8 Ed25519 or ECDSA P-256 PEM key>",
-    "keyID": "<base64 of the corresponding enrolled key ID>"
-  }
-}
-```
-
-Provision this record outside GitStore; never put real values in Git, shared
-config, command-line arguments, screenshots or evidence bundles. The record is
-provider-owned, not a Git-backed resource. Whole-record environment mode uses
-`type = "env"` and an explicit `env_variable` naming the variable holding the JSON.
-Environment changes require process replacement.
-
-For separately started native services, prepare credentials before launching
-the controller. With a local API already listening, use this setup sequence:
+The local native-service setup is:
 
 ```bash
 make secret TARGET=signing-key
@@ -54,85 +137,16 @@ make enroll-controller-serviceaccount
 make controller
 ```
 
-Generation creates or preserves the matching controller PEM and JSON record;
-it needs no API connection. Enrollment uses the existing PEM, registers its
-public key and saves the API-assigned ServiceAccount UID. It does not generate
-private material or JSON. ServiceAccounts are cluster-scoped; do not configure
-a namespace.
+Use the same `CONTROLLER_*` overrides across those commands. Generation
+preserves matching material and refuses a differing existing record; it does
+not rotate an active key. `make controller` only consumes the record and
+enrolled UID. `make dev` handles local generation and enrollment automatically;
+these workflows use development fixtures and are not deployed rotation
+procedures.
 
-`make controller` is launch-only: it consumes the existing JSON record and
-enrolled UID (or an explicitly supplied `CONTROLLER_SERVICEACCOUNT_UID`) and
-fails if either is missing. Keep `CONTROLLER_*` overrides consistent across
-the sequence. `DESTINATION_PATH` and `RECORD_OUTPUT_PATH` affect generation
-only; they do not reconfigure enrollment or startup.
-
-`make dev` instead prepares the local files, starts Git and the API, waits for
-API health, and enrolls the controller before launching it. An explicit
-`CONTROLLER_SERVICEACCOUNT_UID` skips enrollment. These local workflows use
-development identity/policy fixtures, not a deployed rotation procedure.
-Repeated generation preserves matching material; a differing existing record
-is refused rather than silently rotated. For rotation, stage new material and
-follow the order below; do not generate over the active record.
-
-## Safe rotation order
-
-1. Generate a new PEM and matching JSON record with `make secret
-   TARGET=signing-key`, selecting fresh `DESTINATION_PATH` and
-   `RECORD_OUTPUT_PATH` values and a **distinct**
-   `CONTROLLER_SERVICEACCOUNT_KEY_ID`. Stage the new record in the same provider
-   directory as the active record. Enroll the new PEM's public key with that
-   same ID using `gitctl enroll-serviceaccount --replace-existing-key`, pointing
-   `--private-key-path` at the new PEM and `--key-id` at the distinct ID. This
-   updates the existing ServiceAccount without changing its UID; keep the old
-   public key enrolled during overlap.
-   The ID is the enrolled identifier, not an inferred hash of private material.
-2. Verify the complete new record is mode `0600`, then atomically rename it
-   over the old record only after enrollment succeeds.
-   Do not rewrite it in place or replace the pinned root directory. The
-   provisioner writes; controllers retain read-only mounts.
-3. Observe successful renewal on every replica. A cached access token may
-   remain in use until renewal is due. Exercise a replacement process too.
-4. Retire the old public key only after every replica uses the new record and
-   the assertion-lifetime/clock-skew overlap window has elapsed.
-
-Never silently fall back to an old key after resolution fails. Missing,
-malformed, oversized, unsupported or incomplete records fail closed. A wrong
-key/ID pair fails the normal API assertion verification. Do not restore
-readiness by injecting a static token.
-
-## Failure diagnosis and verification
-
-If the provider record becomes unavailable, a previously issued token remains
-usable only until its expiry. The affected controller then becomes unready.
-Restore the complete valid record and confirm fresh issuance and reconciliation
-progress on every affected replica. Do not inject faults into real credentials
-as a diagnostic step.
-
-For renewal, require increases in
-`gitstore_controller_credential_exchange_total{result="success"}` on each
-controller, together with authenticated reconciliation progress. A successful
-`gitstore_secret_resolution_total` read alone does not prove key parsing or
-token issuance. Monitor `gitstore_controller_credential_exchange_peak_inflight`
-(one with the current single-source process) and
-`gitstore_controller_credential_retry_max_seconds` (at most 30). These gauges
-reset on process replacement; correlate them with the process-instance identity,
-not just the endpoint. A canceled waiter is not an exchange attempt, and
-caller cancellation does not schedule shared retry backoff.
-
-A replacement must have its own process identity and positive exchange and
-reconciliation counters; do not subtract the old process's counters across a
-reset. Require explicit `credentialReady:true` plus resumed authenticated work,
-not HTTP 200 alone or a successful secret read. Measure outage and recovery
-times separately from before/after snapshots.
-
-Preserve deployment/group-specific checkpoint roots during replacement.
-Changing config names must not change effective checkpoint paths, related replay
-keys or final-flush behavior. Existing conditional/idempotent writes protect
-replay; atomic checkpoint files and datastore materializer leases are not
-controller-write fencing. ServiceAccount ownership remains audit-only.
-
-Contributor test setup and capacity evidence requirements are maintained in
-[shared secret material](../development/secret-material.md),
-[integration test instructions](../../tests/AGENTS.md) and the
-[capacity guide](../../tests/capacity/README.md). Functional rotation checks do
-not establish sustained-load, dataset-scale or production fault acceptance.
+If resolution fails, a previously issued token remains usable only until
+expiry; the controller then becomes unready. Restore the complete valid record
+and verify fresh issuance and reconciliation on each affected replica. Missing,
+malformed, oversized, unsupported, or incomplete records fail closed. A
+wrong key/ID pair fails API assertion verification. Do not inject faults into
+live credentials as a diagnostic.

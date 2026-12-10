@@ -1,31 +1,79 @@
 # Runbook: Controller Authentication
 
-Use this runbook when `gitstore-controller-manager` cannot obtain or renew its
-service-account credential, after an identity/key change, or when revoking a
-controller credential. Controller authentication uses only the service-account
-flow.
+Use this runbook when a controller cannot obtain or renew its ServiceAccount
+credential, after an identity or key change, or when revoking a controller
+credential.
 
-## Safety rules
+## Safety and first check
 
-- Never copy an access token, signed assertion, or private key into a ticket,
-  command history, config file, or log.
-- The API issuer signing key and the controller enrollment private key are
-  different secrets. Mount each read-only into its owning service only.
-- Treat a suspected controller private-key disclosure as a key compromise:
-  remove its `kid` or disable the ServiceAccount before investigating.
+- Never print or copy an access token, signed assertion, private key, or signing
+  record into a ticket, command history, configuration file, or log.
+- The API issuer key and controller enrollment key are different secrets. Mount
+  each read-only into its owning service only.
+- If a controller private key may be exposed, treat it as compromised: remove
+  its enrolled `kid` or disable the ServiceAccount before investigating.
 
-## Enroll a controller identity
+Check the controller from its host or container:
 
-Enrollment is an installation-time administrative operation. It registers only
-public material; controller startup and renewal must not require an
-administrator-issued bearer token.
+```sh
+curl -sS -i http://localhost:5001/health
+```
 
-### Prepare API and controller hosts independently
+Use the deployed controller host and port if they differ from the defaults.
+`HTTP 200` with `"credentialReady":true` confirms a usable credential.
+`HTTP 503` with `"credentialReady":false` means none is available; continue
+below. If the response is `HTTP 503` but credential readiness is true, the
+credential is usable; investigate controller readiness and watch progress
+instead. A healthy credential does not prove authorization is healthy.
 
-The existing API executable includes offline preparation commands. They also run
-directly as `/app/api gitctl ...` in the regular API image; no shell, debug image,
-Docker installation on a native host, or running API is required for preparation.
-Each command receives only its own component's credential paths.
+## Diagnose a missing or expired credential
+
+1. **Check API connectivity and authentication configuration.** Confirm the
+   configured `controller.api_uri` is reachable and the API authentication
+   chain includes both `serviceaccount-assertion` and `serviceaccount-jwt`.
+   Compare the configured assertion and access-token audiences with the API
+   settings. See [service-account configuration](../configuration.md#service-account-authentication).
+2. **Check identity metadata without revealing secrets.** Compare the configured
+   ServiceAccount name and UID, signing-record `keyID` (the enrolled `kid`),
+   and audiences with the enabled account and enrolled public key. ServiceAccounts
+   are cluster-scoped; do not configure a namespace.
+3. **Check the signing-record reference and access.** The controller requires a
+   whole-record `SecretRef` (`kind = "SecretRef"` and a logical `name`; do not
+   set `key`). With the file provider, derive the active record path from the
+   effective controller configuration as `<base_path>/<key_ref.name>.json`.
+   Do not assume a fixed filename. For the shipped local Compose configuration,
+   `base_path = "/run/secrets"` and
+   `key_ref.name = "gitstore-controller-manager-signing-key"`, so the path is
+   `/run/secrets/gitstore-controller-manager-signing-key.json`. Check that
+   configured path as the controller service identity; for this Compose example:
+
+   ```sh
+   test -r /run/secrets/gitstore-controller-manager-signing-key.json
+   ```
+
+   Exit status 0 confirms only that the file is readable. Verify the record
+   privately, without displaying it: it must be a complete atomic JSON
+   `serviceaccount-signing-key/v1` record containing base64-encoded `privateKey`
+   and `keyID`, with one supported PKCS#8 Ed25519 or ECDSA P-256 PEM key and
+   the matching enrolled ID. Raw PEM by itself is not accepted. For the `env`
+   provider, verify that the explicitly configured variable contains the
+   complete record in the controller process environment; do not print it.
+   See [signing-record format](secret-material-rotation.md#verify-the-credential-source).
+4. **If credentials are ready but watches fail,** diagnose watch and replay
+   progress using [controller watch status](controller-watch-status.md) and
+   [expired-cursor recovery](controller-recovery.md#expired-replay-cursor).
+   Credential renewal and cursor recovery are separate failure modes.
+
+The controller signs a fresh 45-second proof-of-possession assertion and
+exchanges it for a short-lived access token. It refreshes before expiry and
+backs off after failed exchanges, up to 30 seconds. Do not copy tokens or
+manually retry exchanges as a recovery method.
+
+## Bootstrap and enroll an identity
+
+Run the offline preparation commands on the owning hosts. Each command handles
+only that component's credential; neither requires a running API or the other
+host's private key. Existing keys are preserved, not rotated.
 
 On the API host, prepare its issuer key:
 
@@ -35,19 +83,17 @@ api gitctl bootstrap api \
   --owner-uid 65532 --owner-gid 65532
 ```
 
-Start the API with `--serviceaccount-signing-key-file` pointing to that file.
-The UID/GID above match the API image; use the native API service's numeric
-identity instead when appropriate. Ownership options are optional and require
-permission to assign the requested owner. Missing directories are created with
-mode 0700 and the requested ownership; existing directories are left unchanged
-and must permit the service to traverse them. Validated credential files are
-made mode 0600. Existing keys are reused, never regenerated or rotated.
-For API replicas, provision the same issuer key through the deployment's secret
-management system before preparation. These local commands do not distribute or
-synchronize keys between hosts.
+Success prints `Component credentials prepared; existing keys preserved.`
+Start the API with `--serviceaccount-signing-key-file` pointing to this file.
+The UID/GID above match the API image; use the native service's numeric identity
+when appropriate. Ownership options are optional and require permission to
+assign that owner. Newly created directories use mode 0700 and validated
+credential files mode 0600. Existing directories are not changed and must
+allow the service to traverse them. For API replicas, provision the same issuer
+key through secret management before preparation; this command does not
+distribute keys.
 
-On each controller host, independently prepare its enrollment key and atomic
-signing record. Choose a key ID appropriate for that controller identity:
+On each controller host, prepare its enrollment key and signing record:
 
 ```sh
 api gitctl bootstrap controller \
@@ -56,18 +102,17 @@ api gitctl bootstrap controller \
   --key-id controller-key
 ```
 
-Run preparation as the controller's service user, or supply `--owner-uid` and
-`--owner-gid` for its identity. Neither command accesses the other host's private
-key. Valid existing records are retained, including records generated by earlier
-Compose initialization. A missing private key alongside an existing record,
-malformed material, symlink destinations, or a different key ID fails without
-replacing credentials. Recover the original material or perform explicit rotation.
+Success prints the same preservation message. Run as the controller service
+user or supply its numeric `--owner-uid` and `--owner-gid`. A missing key beside
+an existing record, malformed material, symlink destination, or different key
+ID fails without replacing credentials; recover the original material or use
+the explicit rotation procedure below.
 
-Once the API is ready, enroll from the controller host using its configured
-remote Admin endpoint. Supply administrative authentication through
+After the API is ready, enroll from the controller host. Inject administrator
+authentication through the deployment's protected mechanism using
 `BOOTSTRAP_TOKEN` or `GITSTORE_BOOTSTRAP_ADMIN_USERNAME` and
-`GITSTORE_BOOTSTRAP_ADMIN_PASSWORD` using the deployment's protected credential
-injection mechanism:
+`GITSTORE_BOOTSTRAP_ADMIN_PASSWORD`. Do not put credentials in command-line
+arguments:
 
 ```sh
 api gitctl enroll-serviceaccount \
@@ -78,196 +123,65 @@ api gitctl enroll-serviceaccount \
   --identity-output-format toml
 ```
 
-The identity file is a mode-0600 `[controller.serviceaccount]` TOML overlay with
-the API-assigned UID. Run enrollment as the controller service user, or arrange
-private read access for that user. Load it after the controller's base config
-using a second `--config-file` argument. Configure the logical key reference and
-provider directory to resolve `controller-manager.json` as described below.
-The enrollment job does not need the API issuer key. Serialize enrollment for
-each identity output file, and keep administrative credentials out of the
+Success prints `ServiceAccount enrollment created.` The mode-0600 identity file
+contains the API-assigned UID in a `[controller.serviceaccount]` TOML overlay.
+Load it after the controller's base configuration using a second
+`--config-file` argument. Configure the `SecretRef` name and provider directory
+so they resolve the intended record path described above, and mount that record
+read-only into the controller only. Then repeat the `/health` check above; require
+`"credentialReady":true`. Keep administrator credentials out of the
 controller's steady-state environment.
 
-The default identity output format remains `env` for existing callers. A saved
-UID mismatch is an error unless `--replace-identity` is explicitly supplied;
-even that option refuses malformed files. The development Compose profile uses
-this option because restarting memdb recreates the ServiceAccount UID while
-retaining its keys. It is not an automatic production identity recovery policy.
+Enrollment does not grant authorization. Bind the ServiceAccount subject
+`system:serviceaccount:<name>` to the controller role, and grant the separate
+`serviceAccount/token` issue role restricted by `resourceNames: [<name>]`.
+For policy changes, validate before installing:
 
-### Configure authorization and start the controller
+```sh
+make check TARGET=config CONFIG_FILE=/path/to/config.toml POLICY_FILE=/path/to/candidate-policy.yaml
+```
 
-Approved external tooling can also provision Ed25519 (preferred) or ECDSA P-256
-PKCS#8 private keys. Register public material through `createServiceAccount` or
-`rotateServiceAccountKey` when using those administrative workflows instead of
-the enrollment command. Keep private keys out of shared configuration.
+After validation, send SIGHUP to each intended API process. Confirm
+`auth providers reloaded atomically`; when using `rbac-local`, also confirm
+`rbac-local policy reloaded` with the candidate `policy_digest`. Then test the
+expected allow and deny decisions on each replica. A reload failure leaves the
+previous configuration active; fix the candidate and retry rather than
+restarting to discard the valid snapshot. Changing a file or receiving HTTP
+200 alone does not verify the active policy.
 
-1. In a v1beta1 policy, bind `{kind: ServiceAccount, name: <name>}` to the
-   controller role and a separate `serviceAccount/token` issue role restricted
-   by `resourceNames: [<name>]`. The authenticated subject is
-   `system:serviceaccount:<name>`. Enrollment does not grant authorization.
-2. Configure `controller.serviceaccount.name` and `.uid`, plus
-   a complete `controller.serviceaccount.key_ref` (`kind = "SecretRef"`,
-   `name = "<logical-secret-name>"`; `key` must be omitted — the resolver
-   reads one atomic JSON signing record, not an individual field). For the
-   `file` bootstrap resolver, a `key_ref.name` of `controller-manager`
-   resolves `<base_path>/controller-manager.json` (default base path
-   `/run/secrets`).
-3. Mount the resolved signing-record path read-only into the
-   controller-manager alone. Configure the API issuer key independently with
-   `--serviceaccount-signing-key-file` or
-   `GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY`; no other service may receive
-   that mount.
-4. Roll out the controller and check `GET /health`. A working credential source
-   returns HTTP 200 with `"credentialReady":true`. The response intentionally
-   contains no credential value or exchange error.
+## Rotate or revoke credentials
 
-The controller requires `controller.serviceaccount.key_ref`; static controller
-API tokens are not supported.
+**Controller key:** keep the ServiceAccount UID unchanged. Enroll a replacement
+public key under a distinct `kid` while retaining the old key. Roll controllers
+one at a time with the new key and matching signing record; require
+`"credentialReady":true` and resumed watches on every replica. Remove the old
+`kid` only after all replicas have renewed and the old access-token lifetime
+has elapsed. For suspected compromise, remove the `kid` or disable the account
+immediately; affected controllers remain unready until rolled to a valid key.
+For record replacement details, see [signing-material rotation](secret-material-rotation.md#rotate-the-enrolled-key).
 
-ServiceAccounts are cluster-scoped; enroll and configure them by name without
-a namespace.
-Old v1 policies and namespaced token subjects are rejected; there is no
-translation or dual-format period. The shipped Compose enrollment job uses
-name-only enrollment and keeps the existing isolated key/UID mounts.
+**API issuer key:** use the deployment's secret provisioning and provider
+reload procedure. Install an old-then-new PEM bundle on every API replica first,
+then a new-then-old bundle, verifying renewal and reconnects. The first PEM
+signs new tokens; all blocks verify tokens. Remove the old block only after the
+maximum old-token lifetime plus clock skew has elapsed since the last replica
+stopped signing with it. Never paste the bundle into arguments or logs.
+Replacing an old-only bundle directly with a new-only bundle invalidates
+still-live tokens.
 
-## Renewal, readiness, and backoff
+**Deleted ServiceAccount:** deletion invalidates its UID; recreating the same
+name does not restore the old identity. Keep the controller stopped or out of
+service while unready. Create and enroll a new account, update its new UID,
+key reference, and `kid` together, then roll controllers one at a time and
+verify readiness and watch resume. Remove the old private-key secret under the
+deployment's incident process.
 
-### Policy reload diagnostics
+For multiple API replicas, use the same production datastore so a replayed
+assertion accepted by one replica is rejected by every other replica. Verify
+revocation and account-change invalidation on every API replica; token expiry
+is the hard fallback boundary. A replica that cannot enforce the current
+ServiceAccount contract must not receive controller watch traffic.
 
-Validate the replacement with
-`make check TARGET=config CONFIG_FILE=<config-path> POLICY_FILE=<candidate-policy-path>`
-before installing it. Send SIGHUP to each intended API process to rebuild and
-atomically swap its complete authentication/authorization provider set. A local
-signal does not update another replica, and editing a mounted file alone does
-not prove the running policy changed.
-
-The API's `auth providers reloaded atomically` message confirms publication.
-`rbac-local policy reloaded` carries the candidate `policy_digest`; correlate it
-with the registry success message because construction precedes publication.
-On `auth provider reload failed; previous configuration remains active`, fix the
-candidate and retry: do not restart merely to discard the valid old snapshot.
-Malformed/v1 policy, legacy settings and ineffective local-user grants fail
-validation. Decision logs include provider, request ID, action, canonical kind,
-outcome and reason; rbac-local reasons identify the policy digest and matching
-binding/role/rule or bounded denial category. Compare exact allow/deny probes on
-each replica after success, not just HTTP status or a matching file on disk.
-Do not copy tokens, assertions, private material or arbitrary resource attributes
-into diagnostics. Sustained-load/replacement acceptance is tracked in
-[#451](https://github.com/gitstore-dev/GitStore/issues/451), not established by
-these operator checks.
-
-### Dynamic RBAC startup and readiness
-
-Selecting `opa` starts the dynamic runtime and enables dynamic RBAC writes and
-AccessReview by default; explicit `writes_enabled = false` opts out of both.
-A configuration change alone does not establish readiness or grant permissions.
-Alpha review is not gated on production-capacity or cutover acceptance.
-Do not work around unavailable
-authorization by granting broader static authority; see
-[dynamic RBAC configuration](../configuration.md#dynamic-rbac-configuration).
-
-Credential readiness and authorization readiness are separate checks. A
-controller can have a valid token while the API lacks a complete, fresh policy
-snapshot. Diagnose API readiness and durable watch progress before rotating
-healthy keys. Do not treat retryable authorization unavailability as a policy
-denial or recreate a ServiceAccount to recover missing policy state.
-
-Do not mix static and dynamic authorization providers during a live rollout
-or restore a static file that omits admitted grants or revocations. Preserve
-Git history, bootstrap receipts and each controller's private checkpoints.
-Keep exactly one Git process active; any replacement must stop before its
-successor starts on retained storage.
-
-### Token lifecycle
-
-The controller signs a fresh, 45-second proof-of-possession assertion and
-exchanges it for a short-lived access token. It reuses an access token only
-until 30 seconds before expiry, then renews automatically. Concurrent requests
-share one exchange attempt. A failed exchange uses jittered exponential backoff
-capped at 30 seconds.
-
-1. Alert on `GET /health` returning HTTP 503 with
-   `"credentialReady":false`; this means no usable credential is available.
-   Do not derive a token or private-key value from application logs.
-2. Confirm the API is reachable at `controller.api_uri`, then verify the API
-   authentication chain includes both `serviceaccount-assertion` and
-   `serviceaccount-jwt`.
-3. Compare only non-secret identity metadata: name, UID, `kid`, and
-   both configured audiences. Confirm the `kid` remains enrolled and the
-   ServiceAccount is enabled.
-4. For a file resolver, verify the mounted directory and logical
-   `SecretRef` components, ownership, and read permission from the controller
-   container. Verify it is a complete atomic JSON signing record containing
-   base64-encoded `privateKey` and `keyID` values, with one supported PKCS#8 PEM
-   key and the matching enrolled ID, without printing it. Raw PEM alone is not
-   accepted. For an environment resolver, verify the configured variable
-   contains the complete record without displaying its value. See
-   [signing-record format](secret-material-rotation.md#formats-and-canonical-configuration).
-5. If credential readiness is true but a watch still reconnects, diagnose the
-   watch/replay layer with
-   [controller-watch-status](controller-watch-status.md) and
-   [expired-cursor recovery](controller-recovery.md#expired-replay-cursor).
-   Credential backoff and cursor-expiry recovery are separate failure modes.
-
-## Controller public-key rotation and re-enrollment
-
-Use overlapping enrolled keys to rotate a controller key without interrupting
-work:
-
-1. Generate and securely mount the replacement private key. Add its public
-   key with a new `kid`, retaining the old `kid`.
-2. Roll controller replicas one at a time with the replacement key, `kid`, and
-   unchanged ServiceAccount UID. Verify each replica reports
-   `"credentialReady":true` and resumes watches from its checkpoint.
-3. Wait for the old access-token maximum lifetime and for all replicas to
-   renew. Remove the old `kid` only after no replica uses it.
-4. If the old private key is compromised, disable the account or remove that
-   `kid` immediately. Expect affected controllers to become unready until they
-   are rolled to another enrolled key.
-
-API issuer signing-key rotation uses concatenated private PEM blocks in
-`api.auth.serviceaccount.signing_key`; the first block signs new tokens and all
-blocks supply verification keys. First install an old-then-new bundle on every
-API replica, preserving the old signer while adding the new verifier. Then
-install a new-then-old bundle on every replica and verify controller renewal
-and reconnects. Remove the old block only after the maximum old-token lifetime
-plus clock skew has elapsed since the last replica stopped signing with it.
-Use the deployment's secret provisioning and provider reload procedure; never
-paste the bundle into shell arguments or logs. Replacing an old-only bundle
-directly with a new-only bundle invalidates still-live tokens.
-
-## Replay, revocation, and multiple replicas
-
-- Assertion `jti` values are consumed once in the shared datastore. All API
-  replicas must use the same production datastore so a replay accepted by one
-  replica is rejected by every other replica. Do not use independent in-memory
-  stores for a multi-replica deployment.
-- Disabling or deleting a ServiceAccount prevents new exchanges and API
-  authentication. Each API replica owns its in-memory WebSocket registry, so
-  revocation rollout must ensure every replica receives the account-change
-  invalidation and closes its local sockets. Verify this on every replica;
-  expiry remains the hard fallback boundary.
-- A token-expiry or revoked-socket reconnect resumes from the persisted
-  `resourceVersion`. If the replay window has expired, the controller must
-  re-list and rebuild its cache; do not manually advance a checkpoint.
-- During rolling changes, keep identity/key state and replay storage compatible
-  across the entire API fleet. A replica that cannot enforce the current
-  service-account contract must not receive controller watch traffic.
-
-## Recover an accidentally deleted ServiceAccount
-
-Deletion invalidates the old UID. Recreating the same name does not
-restore the old identity.
-
-1. Keep the controller stopped or remove it from service while it is not ready.
-2. Create a new ServiceAccount, enroll a new public key, and record its new
-   UID. Do not attempt to reuse the deleted UID, old assertion, or old access
-   token.
-3. Update the controller's key reference, `kid`, and UID together; roll
-   replicas one at a time and confirm readiness plus watch resume.
-4. Remove the old private-key secret according to the deployment's incident
-   process, then audit access and policy changes using non-secret identity
-   metadata only.
-
-If recovery repeatedly returns to backoff, stop retrying manual token copies
-and repeat the readiness diagnosis above. Escalate suspected key disclosure or
+If recovery returns to backoff, repeat the readiness checks rather than copying
+tokens or recreating a healthy account. Escalate suspected key disclosure or
 unexpected cross-replica assertion acceptance as a security incident.
