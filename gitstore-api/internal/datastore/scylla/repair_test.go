@@ -16,6 +16,23 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
 )
 
+func TestCategoryTaxonomyLocatorRepairRequiresFencedMaintenance(t *testing.T) {
+	uid := "00000000-0000-4000-8000-000000000001"
+	created := time.Unix(1, 0).UTC()
+	projection := ProjectionRecord{
+		Table: "category_taxonomies_by_name", Namespace: "shop", Name: "electronics",
+		UID: uid, CreationTimestamp: created,
+	}
+	err := ValidateRepairPlan(RepairPlan{Actions: []RepairAction{{
+		Type: RepairInsert, Kind: "CategoryTaxonomy", UID: uid,
+		ResourceNamespace: "shop", ResourceCreationTimestamp: created,
+		ExpectedResourceVersion: "1", After: &projection,
+	}}})
+	if err == nil || !strings.Contains(err.Error(), "fenced CategoryTaxonomy locator maintenance") {
+		t.Fatalf("expected locator repair to require fenced maintenance, got %v", err)
+	}
+}
+
 func TestReadRBACWriteResourcesOverlapsReadsAndPreservesAbsence(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

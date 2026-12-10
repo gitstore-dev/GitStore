@@ -1041,6 +1041,9 @@ func (s *scyllaDatastore) CreateCategoryTaxonomy(ctx context.Context, c *datasto
 }
 
 func (s *scyllaDatastore) createCategoryTaxonomy(ctx context.Context, c *datastore.CategoryTaxonomy) (retErr error) {
+	if err := s.requireCategoryTaxonomyLocatorsReady(ctx); err != nil {
+		return err
+	}
 	if c != nil {
 		if err := s.catalogParentsActive(ctx, c.Namespace, c.RepositoryID); err != nil {
 			return err
@@ -1075,37 +1078,33 @@ func (s *scyllaDatastore) createCategoryTaxonomy(ctx context.Context, c *datasto
 		return err
 	}
 	var (
-		existed      bool
-		nameReserved bool
-		uidReserved  bool
+		existed bool
 	)
 	err = s.mutations.execute(ctx,
 		mutationAction{
-			Step: catalogueStep("create", "CategoryTaxonomy", c.UID, "category_taxonomies_by_name", c.Namespace+"/"+c.Name, "reserve-name"),
+			Step: catalogueStep("create", "CategoryTaxonomy", c.UID, categoryTaxonomyNameClaimTable, c.Namespace+"/"+c.Name, "claim-name"),
 			Apply: func(ctx context.Context) error {
-				var reserveErr error
-				nameReserved, reserveErr = s.reserveNameOwned(ctx, "CategoryTaxonomy", "category_taxonomies_by_name", row.Namespace, row.Name, uid, row.CreationTimestamp)
-				return reserveErr
+				return s.claimCategoryTaxonomyName(ctx, categoryTaxonomyLocatorAuthorityRow{
+					Namespace: row.Namespace, Name: row.Name, UID: uid, CreationTimestamp: row.CreationTimestamp,
+				})
 			},
 			Compensate: func(ctx context.Context) error {
-				if !nameReserved {
-					return nil
-				}
-				return s.releaseName(ctx, "category_taxonomies_by_name", row.Namespace, row.Name, uid)
+				return s.releaseCategoryTaxonomyNameClaim(ctx, categoryTaxonomyNameClaim{
+					Namespace: row.Namespace, Name: row.Name, UID: uid, CreationTimestamp: row.CreationTimestamp,
+				})
 			},
 		},
 		mutationAction{
-			Step: catalogueStep("create", "CategoryTaxonomy", c.UID, "category_taxonomies_by_uid", c.UID, "reserve-uid"),
+			Step: catalogueStep("create", "CategoryTaxonomy", c.UID, categoryTaxonomyUIDClaimTable, c.UID, "claim-uid"),
 			Apply: func(ctx context.Context) error {
-				var reserveErr error
-				uidReserved, reserveErr = s.reserveUIDOwned(ctx, "CategoryTaxonomy", "category_taxonomies_by_uid", row.Namespace, uid, row.CreationTimestamp)
-				return reserveErr
+				return s.claimCategoryTaxonomyUID(ctx, categoryTaxonomyLocatorAuthorityRow{
+					Namespace: row.Namespace, Name: row.Name, UID: uid, CreationTimestamp: row.CreationTimestamp,
+				})
 			},
 			Compensate: func(ctx context.Context) error {
-				if !uidReserved {
-					return nil
-				}
-				return s.releaseUID(ctx, "category_taxonomies_by_uid", row.Namespace, uid, row.CreationTimestamp)
+				return s.releaseCategoryTaxonomyUIDClaim(ctx, categoryTaxonomyUIDClaim{
+					Namespace: row.Namespace, UID: uid, CreationTimestamp: row.CreationTimestamp,
+				})
 			},
 		},
 		mutationAction{
@@ -1132,6 +1131,36 @@ func (s *scyllaDatastore) createCategoryTaxonomy(ctx context.Context, c *datasto
 					return nil
 				}
 				return s.deleteCategoryTaxonomyAuthoritative(ctx, row, row.ResourceVersion)
+			},
+		},
+		mutationAction{
+			Step: catalogueStep("create", "CategoryTaxonomy", c.UID, "category_taxonomies_by_name", c.Namespace+"/"+c.Name, "write-name-locator"),
+			Apply: func(ctx context.Context) error {
+				_, err := s.upsertCategoryTaxonomyNameLocator(ctx, categoryTaxonomyLocatorAuthorityRow{
+					Namespace: row.Namespace, Name: row.Name, UID: uid, CreationTimestamp: row.CreationTimestamp,
+				})
+				return err
+			},
+			Compensate: func(ctx context.Context) error {
+				_, err := s.deleteCategoryTaxonomyNameLocator(ctx, categoryTaxonomyNameLocator{
+					Namespace: row.Namespace, Name: row.Name, UID: uid, CreationTimestamp: row.CreationTimestamp,
+				})
+				return err
+			},
+		},
+		mutationAction{
+			Step: catalogueStep("create", "CategoryTaxonomy", c.UID, "category_taxonomies_by_uid", c.UID, "write-uid-locator"),
+			Apply: func(ctx context.Context) error {
+				_, err := s.upsertCategoryTaxonomyUIDLocator(ctx, categoryTaxonomyLocatorAuthorityRow{
+					Namespace: row.Namespace, Name: row.Name, UID: uid, CreationTimestamp: row.CreationTimestamp,
+				})
+				return err
+			},
+			Compensate: func(ctx context.Context) error {
+				_, err := s.deleteCategoryTaxonomyUIDLocator(ctx, categoryTaxonomyUIDLocator{
+					Namespace: row.Namespace, UID: uid, CreationTimestamp: row.CreationTimestamp,
+				})
+				return err
 			},
 		},
 		mutationAction{
@@ -1171,25 +1200,35 @@ func (s *scyllaDatastore) getCategoryTaxonomyByKey(ctx context.Context, namespac
 }
 
 func (s *scyllaDatastore) GetCategoryTaxonomy(ctx context.Context, uid string) (*datastore.CategoryTaxonomy, error) {
+	if err := s.requireCategoryTaxonomyLocatorsReady(ctx); err != nil {
+		return nil, err
+	}
 	parsedUID, err := gocql.ParseUUID(uid)
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid category_taxonomy uid %s", datastore.ErrNotFound, uid)
 	}
-	// Step 1: uid -> (namespace, creation_timestamp)
-	stmt, names := s.categoryTaxonomyByUIDTable.Get()
-	var uidRow categoryTaxonomyUIDRow
-	if err := s.session.Query(stmt, names).BindMap(qb.M{
-		"uid": parsedUID,
-	}).GetRelease(&uidRow); err != nil {
-		if errors.Is(err, gocql.ErrNotFound) {
-			return nil, fmt.Errorf("%w: category_taxonomy uid %s", datastore.ErrNotFound, uid)
-		}
-		return nil, fmt.Errorf("scylla: get category_taxonomy by uid: %w", err)
+	claim, err := s.loadCategoryTaxonomyUIDClaim(ctx, parsedUID)
+	if err != nil {
+		return nil, fmt.Errorf("scylla: get category_taxonomy uid claim: %w", err)
 	}
-	category, err := s.getCategoryTaxonomyByKey(ctx, uidRow.Namespace, uidRow.CreationTimestamp, uidRow.UID)
+	if claim == nil {
+		return nil, fmt.Errorf("%w: category_taxonomy uid %s", datastore.ErrNotFound, uid)
+	}
+	_, found, retired, err := s.readCategoryTaxonomyIdentity(ctx, claim.Namespace, claim.CreationTimestamp, claim.UID)
+	if err != nil {
+		return nil, err
+	}
+	if !found || retired {
+		s.reportFinding(ctx, datastore.ProjectionFinding{
+			ResourceKind: "CategoryTaxonomy", ResourceUID: uid, Projection: categoryTaxonomyUIDClaimTable,
+			LookupKey: uid, Operation: "get", Type: datastore.FindingDangling,
+		})
+		return nil, fmt.Errorf("%w: category_taxonomy uid %s", datastore.ErrNotFound, uid)
+	}
+	category, err := s.getCategoryTaxonomyByKey(ctx, claim.Namespace, claim.CreationTimestamp, claim.UID)
 	if errors.Is(err, datastore.ErrNotFound) {
 		s.reportFinding(ctx, datastore.ProjectionFinding{
-			ResourceKind: "CategoryTaxonomy", ResourceUID: uid, Projection: "category_taxonomies_by_uid",
+			ResourceKind: "CategoryTaxonomy", ResourceUID: uid, Projection: categoryTaxonomyUIDClaimTable,
 			LookupKey: uid, Operation: "get", Type: datastore.FindingDangling,
 		})
 	}
@@ -1197,29 +1236,38 @@ func (s *scyllaDatastore) GetCategoryTaxonomy(ctx context.Context, uid string) (
 }
 
 func (s *scyllaDatastore) GetCategoryTaxonomyByName(ctx context.Context, namespace, name string) (*datastore.CategoryTaxonomy, error) {
-	// Step 1: (namespace, name) -> (uid, creation_timestamp)
-	stmt, names := s.categoryTaxonomyByNameTable.Get()
-	var nameRow categoryTaxonomyNameRow
-	if err := s.session.Query(stmt, names).BindMap(qb.M{
-		"namespace": namespace,
-		"name":      name,
-	}).GetRelease(&nameRow); err != nil {
-		if errors.Is(err, gocql.ErrNotFound) {
-			return nil, fmt.Errorf("%w: category_taxonomy %s/%s", datastore.ErrNotFound, namespace, name)
-		}
-		return nil, fmt.Errorf("scylla: get category_taxonomy by name: %w", err)
+	if err := s.requireCategoryTaxonomyLocatorsReady(ctx); err != nil {
+		return nil, err
 	}
-	category, err := s.getCategoryTaxonomyByKey(ctx, namespace, nameRow.CreationTimestamp, nameRow.UID)
+	claim, err := s.loadCategoryTaxonomyNameClaim(ctx, namespace, name)
+	if err != nil {
+		return nil, fmt.Errorf("scylla: get category_taxonomy name claim: %w", err)
+	}
+	if claim == nil {
+		return nil, fmt.Errorf("%w: category_taxonomy %s/%s", datastore.ErrNotFound, namespace, name)
+	}
+	_, found, retired, err := s.readCategoryTaxonomyIdentity(ctx, claim.Namespace, claim.CreationTimestamp, claim.UID)
+	if err != nil {
+		return nil, err
+	}
+	if !found || retired {
+		s.reportFinding(ctx, datastore.ProjectionFinding{
+			ResourceKind: "CategoryTaxonomy", ResourceUID: claim.UID.String(), Projection: categoryTaxonomyNameClaimTable,
+			LookupKey: namespace + "/" + name, Operation: "get_by_name", Type: datastore.FindingDangling,
+		})
+		return nil, fmt.Errorf("%w: category_taxonomy %s/%s", datastore.ErrNotFound, namespace, name)
+	}
+	category, err := s.getCategoryTaxonomyByKey(ctx, namespace, claim.CreationTimestamp, claim.UID)
 	if errors.Is(err, datastore.ErrNotFound) {
 		s.reportFinding(ctx, datastore.ProjectionFinding{
-			ResourceKind: "CategoryTaxonomy", ResourceUID: nameRow.UID.String(), Projection: "category_taxonomies_by_name",
+			ResourceKind: "CategoryTaxonomy", ResourceUID: claim.UID.String(), Projection: categoryTaxonomyNameClaimTable,
 			LookupKey: namespace + "/" + name, Operation: "get_by_name", Type: datastore.FindingDangling,
 		})
 		return nil, err
 	}
 	if err == nil && (category.Name != name || category.Namespace != namespace) {
 		s.reportFinding(ctx, datastore.ProjectionFinding{
-			ResourceKind: "CategoryTaxonomy", ResourceUID: nameRow.UID.String(), Projection: "category_taxonomies_by_name",
+			ResourceKind: "CategoryTaxonomy", ResourceUID: claim.UID.String(), Projection: categoryTaxonomyNameClaimTable,
 			LookupKey: namespace + "/" + name, Operation: "get_by_name", Type: datastore.FindingStale,
 		})
 		return nil, fmt.Errorf("%w: stale category taxonomy name projection %s/%s", datastore.ErrNotFound, namespace, name)
@@ -1266,6 +1314,9 @@ func (s *scyllaDatastore) UpdateCategoryTaxonomy(ctx context.Context, c *datasto
 }
 
 func (s *scyllaDatastore) updateCategoryTaxonomy(ctx context.Context, c *datastore.CategoryTaxonomy, expectedResourceVersion string) (retErr error) {
+	if err := s.requireCategoryTaxonomyLocatorsReady(ctx); err != nil {
+		return err
+	}
 	if c != nil {
 		if err := s.catalogParentsActive(ctx, c.Namespace, c.RepositoryID); err != nil {
 			return err
@@ -1321,6 +1372,12 @@ func (s *scyllaDatastore) updateCategoryTaxonomy(ctx context.Context, c *datasto
 	row := toCategoryTaxonomyRow(c)
 	row.CreationTimestamp = existing.CreationTimestamp
 	existingUID := mustParseUUID(existing.UID)
+	identity := categoryTaxonomyLocatorAuthorityRow{
+		Namespace: row.Namespace, Name: row.Name, UID: existingUID, CreationTimestamp: row.CreationTimestamp,
+	}
+	if err := s.assertCategoryTaxonomyClaims(ctx, identity); err != nil {
+		return err
+	}
 
 	actions := []mutationAction{
 		{
@@ -1332,13 +1389,15 @@ func (s *scyllaDatastore) updateCategoryTaxonomy(ctx context.Context, c *datasto
 		{
 			Step: catalogueStep("update", "CategoryTaxonomy", c.UID, "category_taxonomies_by_name", c.Namespace+"/"+c.Name, "converge-name"),
 			Apply: func(ctx context.Context) error {
-				return s.reserveName(ctx, "CategoryTaxonomy", "category_taxonomies_by_name", row.Namespace, row.Name, existingUID, row.CreationTimestamp)
+				_, err := s.upsertCategoryTaxonomyNameLocator(ctx, identity)
+				return err
 			},
 		},
 		{
 			Step: catalogueStep("update", "CategoryTaxonomy", c.UID, "category_taxonomies_by_uid", c.UID, "converge-uid"),
 			Apply: func(ctx context.Context) error {
-				return s.reserveUID(ctx, "CategoryTaxonomy", "category_taxonomies_by_uid", row.Namespace, existingUID, row.CreationTimestamp)
+				_, err := s.upsertCategoryTaxonomyUIDLocator(ctx, identity)
+				return err
 			},
 		},
 		{
@@ -1510,6 +1569,12 @@ func (s *scyllaDatastore) deleteCategoryTaxonomyWithResourceVersion(ctx context.
 
 func (s *scyllaDatastore) deleteCategoryTaxonomyFenced(ctx context.Context, c *datastore.CategoryTaxonomy, expectedResourceVersion string) (retErr error) {
 	parsedUID := mustParseUUID(c.UID)
+	identity := categoryTaxonomyLocatorAuthorityRow{
+		Namespace: c.Namespace, Name: c.Name, UID: parsedUID, CreationTimestamp: c.CreationTimestamp,
+	}
+	if err := s.assertCategoryTaxonomyClaims(ctx, identity); err != nil {
+		return err
+	}
 	if err := s.invalidateCategoryAncestorNamespaceState(ctx, c.Namespace); err != nil {
 		return fmt.Errorf("scylla: invalidate category ancestor coverage before delete: %w", err)
 	}
@@ -1551,21 +1616,27 @@ func (s *scyllaDatastore) deleteCategoryTaxonomyFenced(ctx context.Context, c *d
 			},
 		},
 		mutationAction{
-			Step: catalogueStep("delete", "CategoryTaxonomy", c.UID, "category_taxonomies_by_name", c.Namespace+"/"+c.Name, "delete-name"),
+			Step: catalogueStep("delete", "CategoryTaxonomy", c.UID, categoryTaxonomyNameClaimTable, c.Namespace+"/"+c.Name, "release-name-claim"),
 			Apply: func(ctx context.Context) error {
-				return s.releaseName(ctx, "category_taxonomies_by_name", c.Namespace, c.Name, parsedUID)
+				return s.releaseCategoryTaxonomyNameClaim(ctx, categoryTaxonomyNameClaim{
+					Namespace: c.Namespace, Name: c.Name, UID: parsedUID, CreationTimestamp: c.CreationTimestamp,
+				})
 			},
 			Compensate: func(ctx context.Context) error {
-				return s.reserveName(ctx, "CategoryTaxonomy", "category_taxonomies_by_name", c.Namespace, c.Name, parsedUID, c.CreationTimestamp)
+				_, err := s.ensureCategoryTaxonomyIdentityClaimsAndLocators(ctx, identity, "", c.Namespace)
+				return err
 			},
 		},
 		mutationAction{
-			Step: catalogueStep("delete", "CategoryTaxonomy", c.UID, "category_taxonomies_by_uid", c.UID, "delete-uid"),
+			Step: catalogueStep("delete", "CategoryTaxonomy", c.UID, categoryTaxonomyUIDClaimTable, c.UID, "release-uid-claim"),
 			Apply: func(ctx context.Context) error {
-				return s.releaseUID(ctx, "category_taxonomies_by_uid", c.Namespace, parsedUID, c.CreationTimestamp)
+				return s.releaseCategoryTaxonomyUIDClaim(ctx, categoryTaxonomyUIDClaim{
+					Namespace: c.Namespace, UID: parsedUID, CreationTimestamp: c.CreationTimestamp,
+				})
 			},
 			Compensate: func(ctx context.Context) error {
-				return s.reserveUID(ctx, "CategoryTaxonomy", "category_taxonomies_by_uid", c.Namespace, parsedUID, c.CreationTimestamp)
+				_, err := s.ensureCategoryTaxonomyIdentityClaimsAndLocators(ctx, identity, "", c.Namespace)
+				return err
 			},
 		},
 	)

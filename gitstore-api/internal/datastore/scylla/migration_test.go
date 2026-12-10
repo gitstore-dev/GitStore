@@ -61,20 +61,23 @@ func newRawSessionForKeyspace(t *testing.T, keyspace string) *gocql.Session {
 }
 
 func TestRunMigrations_AppliesSchema(t *testing.T) {
-	session := newRawSession(t)
+	keyspace := scyllaKeyspace + "_" + uuid.NewString()[:8]
+	provisionKeyspace(scyllaAddr, keyspace)
+	t.Cleanup(func() { dropKeyspace(scyllaAddr, keyspace) })
+	session := newRawSessionForKeyspace(t, keyspace)
 	log := zap.NewNop()
 
-	err := scylla.RunMigrations(context.Background(), session, scyllaKeyspace, uuid.New().String(), log)
+	err := scylla.RunMigrations(context.Background(), session, keyspace, uuid.New().String(), log)
 	require.NoError(t, err)
 
 	// Verify keyspace exists.
 	var ksName string
-	err = session.Query(`SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name = ?`, scyllaKeyspace).Scan(&ksName)
+	err = session.Query(`SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name = ?`, keyspace).Scan(&ksName)
 	require.NoError(t, err)
-	assert.Equal(t, scyllaKeyspace, ksName)
+	assert.Equal(t, keyspace, ksName)
 
 	// Verify representative lookup tables exist.
-	for _, expectedTable := range []string{
+	expectedTables := []string{
 		"products_by_key",
 		"products_by_identity",
 		"products_by_namespace_shard",
@@ -90,6 +93,9 @@ func TestRunMigrations_AppliesSchema(t *testing.T) {
 		"service_accounts_by_cluster_bucket",
 		"category_ancestor_index",
 		"category_ancestor_index_recovery_by_id",
+		"category_taxonomy_name_claims_by_key",
+		"category_taxonomy_uid_claims_by_uid",
+		"category_taxonomy_locator_recovery_by_id",
 		"translations_by_key",
 		"translations_by_name",
 		"translations_by_uid",
@@ -101,14 +107,20 @@ func TestRunMigrations_AppliesSchema(t *testing.T) {
 		"translation_index_reservations_by_token",
 		"translation_maintenance_by_bucket",
 		"translation_target_fences_by_name",
-	} {
-		var tblName string
-		err = session.Query(
-			`SELECT table_name FROM system_schema.tables WHERE keyspace_name = ? AND table_name = ?`,
-			scyllaKeyspace, expectedTable,
-		).Scan(&tblName)
-		require.NoError(t, err, "expected table %s to exist", expectedTable)
-		assert.Equal(t, expectedTable, tblName)
+	}
+	iter := session.Query(
+		`SELECT table_name FROM system_schema.tables WHERE keyspace_name = ?`,
+		keyspace,
+	).Iter()
+	foundTables := make(map[string]struct{}, len(expectedTables))
+	var tableName string
+	for iter.Scan(&tableName) {
+		foundTables[tableName] = struct{}{}
+	}
+	require.NoError(t, iter.Close())
+
+	for _, expectedTable := range expectedTables {
+		assert.Contains(t, foundTables, expectedTable, "expected table %s to exist", expectedTable)
 	}
 }
 
