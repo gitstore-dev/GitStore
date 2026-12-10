@@ -497,11 +497,25 @@ func BuildRepairPlan(snapshot ProjectionSnapshot) (RepairPlan, error) {
 		actual, exists := actualByKey[key]
 		switch {
 		case !exists:
-			plan.Findings = append(plan.Findings, finding(FindingMissing, resource.Kind, expected.UID, expected, ProjectionRecord{}, true, "projection row is absent"))
-			plan.Actions = append(plan.Actions, insertAction(resource, expected))
+			repairable := !categoryTaxonomyLocatorRequiresMaintenance(expected.Table)
+			reason := "projection row is absent"
+			if !repairable {
+				reason = "CategoryTaxonomy locators are repaired by fenced locator maintenance"
+			}
+			plan.Findings = append(plan.Findings, finding(FindingMissing, resource.Kind, expected.UID, expected, ProjectionRecord{}, repairable, reason))
+			if repairable {
+				plan.Actions = append(plan.Actions, insertAction(resource, expected))
+			}
 		case actual.UID == expected.UID && !actual.Equal(expected):
-			plan.Findings = append(plan.Findings, finding(FindingStale, resource.Kind, expected.UID, expected, actual, true, "projection values do not match the authoritative row"))
-			plan.Actions = append(plan.Actions, updateAction(resource, actual, expected))
+			repairable := !categoryTaxonomyLocatorRequiresMaintenance(expected.Table)
+			reason := "projection values do not match the authoritative row"
+			if !repairable {
+				reason = "CategoryTaxonomy locators are repaired by fenced locator maintenance"
+			}
+			plan.Findings = append(plan.Findings, finding(FindingStale, resource.Kind, expected.UID, expected, actual, repairable, reason))
+			if repairable {
+				plan.Actions = append(plan.Actions, updateAction(resource, actual, expected))
+			}
 		case actual.UID != expected.UID:
 			competingKind := actual.resourceKind()
 			competing, competingExists := resources[resourceKey(competingKind, actual.UID)]
@@ -518,6 +532,8 @@ func BuildRepairPlan(snapshot ProjectionSnapshot) (RepairPlan, error) {
 			reason := "projection key points to a different resource"
 			if competingClaimsKey {
 				reason = "a valid competing authoritative resource claims this unique key"
+			} else if categoryTaxonomyLocatorRequiresMaintenance(actual.Table) {
+				reason = "CategoryTaxonomy locators are repaired by fenced locator maintenance"
 			} else if !projectionDeleteRepairable(actual.Table) {
 				reason = "projection participates in write reservation and cannot be deleted safely online"
 			}
@@ -544,12 +560,15 @@ func BuildRepairPlan(snapshot ProjectionSnapshot) (RepairPlan, error) {
 		resource, exists := resources[resourceKey(kind, actual.UID)]
 		if !exists {
 			retired := snapshot.retiredTargets[resourceKey(kind, actual.UID)]
-			repairable := retired || (projectionDeleteRepairable(actual.Table) && actual.Table != productsByNamespaceShard)
+			repairable := !categoryTaxonomyLocatorRequiresMaintenance(actual.Table) &&
+				(retired || (projectionDeleteRepairable(actual.Table) && actual.Table != productsByNamespaceShard))
 			reason := "projection owner has no authoritative row"
 			if retired {
 				reason = "projection owner UID is permanently retired"
 			}
-			if !repairable {
+			if !repairable && categoryTaxonomyLocatorRequiresMaintenance(actual.Table) {
+				reason = "CategoryTaxonomy locators are repaired by fenced locator maintenance"
+			} else if !repairable {
 				reason = "projection may be an in-flight write reservation and cannot be deleted safely online"
 			}
 			plan.Findings = append(plan.Findings, finding(FindingDangling, kind, actual.UID, ProjectionRecord{}, actual, repairable, reason))
@@ -572,7 +591,11 @@ func BuildRepairPlan(snapshot ProjectionSnapshot) (RepairPlan, error) {
 		}
 		repairable := projectionDeleteRepairable(actual.Table)
 		if !repairable {
-			reason = "projection participates in write reservation and cannot be deleted safely online"
+			if categoryTaxonomyLocatorRequiresMaintenance(actual.Table) {
+				reason = "CategoryTaxonomy locators are repaired by fenced locator maintenance"
+			} else {
+				reason = "projection participates in write reservation and cannot be deleted safely online"
+			}
 		}
 		expectedForFinding := firstProjection(owned)
 		if actual.Table == "category_ancestor_index" {
@@ -682,6 +705,9 @@ func ValidateRepairPlan(plan RepairPlan) error {
 		}
 		if projection == nil || !knownProjectionTable(projection.Table) {
 			return fmt.Errorf("action %d has an invalid projection table", i)
+		}
+		if categoryTaxonomyLocatorRequiresMaintenance(projection.Table) {
+			return fmt.Errorf("action %d must be repaired by fenced CategoryTaxonomy locator maintenance", i)
 		}
 		if action.Type == RepairDelete && !projectionDeleteRepairable(projection.Table) && !action.RequireRetiredTargetUID {
 			return fmt.Errorf("action %d cannot delete reservation projection %s safely online", i, projection.Table)
@@ -1111,6 +1137,10 @@ func projectionDeleteRepairable(table string) bool {
 	default:
 		return true
 	}
+}
+
+func categoryTaxonomyLocatorRequiresMaintenance(table string) bool {
+	return table == "category_taxonomies_by_name" || table == "category_taxonomies_by_uid"
 }
 
 type scyllaProjectionRepairStore struct {

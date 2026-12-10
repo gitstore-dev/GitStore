@@ -35,6 +35,7 @@ func TestCategoryAncestorRecoveryResumesAndReverifiesCoverage(t *testing.T) {
 	openStore := func() datastore.Datastore {
 		store, err := scylla.New(cfg, zap.NewNop(), 0)
 		require.NoError(t, err)
+		ensureCategoryTaxonomyLocatorTestReadiness(t, store)
 		t.Cleanup(func() { _ = store.Close() })
 		return store
 	}
@@ -142,6 +143,7 @@ func TestCategoryAncestorRecoveryAfterCategoryUpdateChangesStatus(t *testing.T) 
 	store, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
+	ensureCategoryTaxonomyLocatorTestReadiness(t, store)
 	raw := newRawSessionForKeyspace(t, cfg.Keyspace)
 	namespace := "ancestor-update-" + uuid.NewString()[:8]
 	require.NoError(t, store.CreateNamespace(t.Context(), &datastore.Namespace{
@@ -219,6 +221,7 @@ func TestCategoryAncestorReadFailsWhenCategoryChangesDuringQuery(t *testing.T) {
 	writer, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = writer.Close() })
+	ensureCategoryTaxonomyLocatorTestReadiness(t, writer)
 
 	namespace := "ancestor-race-" + uuid.NewString()[:8]
 	require.NoError(t, writer.CreateNamespace(t.Context(), &datastore.Namespace{
@@ -237,6 +240,7 @@ func TestCategoryAncestorReadFailsWhenCategoryChangesDuringQuery(t *testing.T) {
 	reader, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reader.Close() })
+	ensureCategoryTaxonomyLocatorTestReadiness(t, reader)
 
 	type result struct {
 		page *datastore.PageResult[datastore.CategoryDescendant]

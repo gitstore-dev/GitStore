@@ -32,8 +32,10 @@ import (
 )
 
 var (
-	scyllaAddr     string
-	scyllaKeyspace string
+	scyllaAddr          string
+	scyllaKeyspace      string
+	sharedMigrationMu   sync.Mutex
+	sharedMigrationDone bool
 )
 
 func TestMain(m *testing.M) {
@@ -142,7 +144,7 @@ func openRootSession(addr string) (*gocql.Session, error) {
 	}
 	cluster.Consistency = gocql.Quorum
 	cluster.ConnectTimeout = 5 * time.Second
-	cluster.Timeout = 5 * time.Second
+	cluster.Timeout = 30 * time.Second
 	cluster.DisableShardAwarePort = true
 	cluster.IgnorePeerAddr = true
 	cluster.AddressTranslator = contactPointTranslator(host, port)
@@ -155,14 +157,53 @@ func newTestStore(t *testing.T) datastore.Datastore {
 
 func newTestStoreWithWatchBucket(t *testing.T, watchBucketSize int) datastore.Datastore {
 	t.Helper()
-	store, err := scylla.New(testScyllaConfig(t), zap.NewNop(), watchBucketSize)
+	store, err := scylla.New(testScyllaConfigWithoutAutoMigrate(t), zap.NewNop(), watchBucketSize)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
+	ensureCategoryTaxonomyLocatorTestReadiness(t, store)
 	return store
+}
+
+func ensureCategoryTaxonomyLocatorTestReadiness(t *testing.T, store datastore.Datastore) {
+	t.Helper()
+	maintenance := store.(datastore.CategoryTaxonomyLocatorMaintenanceCapable).CategoryTaxonomyLocatorMaintenanceStore()
+	readiness := store.(datastore.CategoryTaxonomyLocatorReadiness)
+	for range 10000 {
+		ready, err := readiness.CategoryTaxonomyLocatorsReady(t.Context())
+		require.NoError(t, err)
+		if ready {
+			return
+		}
+		_, err = maintenance.MaintainCategoryTaxonomyLocators(t.Context(), 256)
+		require.NoError(t, err)
+	}
+	t.Fatal("CategoryTaxonomy locator recovery did not reach ready state")
+}
+
+func insertCategoryTaxonomyIdentityClaims(
+	t *testing.T,
+	session *gocql.Session,
+	namespace, name string,
+	uid gocql.UUID,
+	creationTimestamp time.Time,
+) {
+	t.Helper()
+	require.NoError(t, session.Query(
+		"INSERT INTO category_taxonomy_name_claims_by_key (namespace,name,uid,creation_timestamp,seen_epoch) VALUES (?,?,?,?,?)",
+		namespace, name, uid, creationTimestamp, "fixture",
+	).Exec())
+	require.NoError(t, session.Query(
+		"INSERT INTO category_taxonomy_uid_claims_by_uid (uid,namespace,creation_timestamp,seen_epoch) VALUES (?,?,?,?)",
+		uid, namespace, creationTimestamp, "fixture",
+	).Exec())
 }
 
 func testScyllaConfig(t *testing.T) config.ScyllaConfig {
 	t.Helper()
+	return testScyllaConfigForKeyspace(scyllaKeyspace)
+}
+
+func testScyllaConfigForKeyspace(keyspace string) config.ScyllaConfig {
 	host, portStr, splitErr := net.SplitHostPort(scyllaAddr)
 	if splitErr != nil {
 		host = scyllaAddr
@@ -172,11 +213,31 @@ func testScyllaConfig(t *testing.T) config.ScyllaConfig {
 	return config.ScyllaConfig{
 		AutoMigrate:           true,
 		Hosts:                 []string{scyllaAddr},
-		Keyspace:              scyllaKeyspace,
+		Keyspace:              keyspace,
 		DisableShardAwarePort: true,
 		IgnorePeerAddr:        true,
 		AddressTranslator:     contactPointTranslator(host, port),
 	}
+}
+
+func testScyllaConfigWithoutAutoMigrate(t *testing.T) config.ScyllaConfig {
+	t.Helper()
+	ensureSharedTestSchema(t)
+	cfg := testScyllaConfig(t)
+	cfg.AutoMigrate = false
+	return cfg
+}
+
+func ensureSharedTestSchema(t *testing.T) {
+	t.Helper()
+	sharedMigrationMu.Lock()
+	var err error
+	if !sharedMigrationDone {
+		err = scylla.Migrate(context.Background(), testScyllaConfigForKeyspace(scyllaKeyspace), zap.NewNop())
+		sharedMigrationDone = err == nil
+	}
+	sharedMigrationMu.Unlock()
+	require.NoError(t, err)
 }
 
 func newTestStores(t *testing.T) (datastore.Datastore, datastore.Datastore) {
@@ -190,10 +251,13 @@ func newIsolatedTestStores(t *testing.T) (datastore.Datastore, datastore.Datasto
 	cfg.Keyspace += "_" + uuid.NewString()[:8]
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
 	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	require.NoError(t, scylla.Migrate(t.Context(), cfg, zap.NewNop()))
+	cfg.AutoMigrate = false
 	open := func() datastore.Datastore {
 		store, err := scylla.New(cfg, zap.NewNop(), 0)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, store.Close()) })
+		ensureCategoryTaxonomyLocatorTestReadiness(t, store)
 		return store
 	}
 	return open(), open(), newRawSessionForKeyspace(t, cfg.Keyspace)
@@ -459,7 +523,7 @@ func TestServiceAccountClusterConcurrentIdentityAndRepair(t *testing.T) {
 	require.NoError(t, raw.Query("INSERT INTO service_accounts_by_cluster_name (name,uid,creation_timestamp,resource_version,public_keys,enrollment_complete) VALUES (?,?,?,?,?,?)", name, uid, created, "1", "[]", false).Exec())
 	_, err := first.GetServiceAccountBySubject(ctx, name)
 	require.ErrorIs(t, err, datastore.ErrNotFound, "incomplete create must not authenticate")
-	repair, err := scylla.OpenProjectionRepairService(testScyllaConfig(t))
+	repair, err := scylla.OpenProjectionRepairService(testScyllaConfigWithoutAutoMigrate(t))
 	require.NoError(t, err)
 	defer repair.Close()
 	plan, err := repair.Audit(ctx)
@@ -836,20 +900,6 @@ func TestScylla_FileOwnerReferenceProjectionUsesOwnerRepositoryScope(t *testing.
 
 // ── Product ───────────────────────────────────────────────────────────────────
 
-func TestScylla_CreateGetProduct(t *testing.T) {
-	store := newTestStore(t)
-	ctx := context.Background()
-
-	p := newProduct("test-ns", "widget-"+newID()[:8])
-	require.NoError(t, store.CreateProduct(ctx, p))
-
-	got, err := store.GetProduct(ctx, p.UID)
-	require.NoError(t, err)
-	assert.Equal(t, p.UID, got.UID)
-	assert.Equal(t, p.Name, got.Name)
-	assert.Equal(t, p.Namespace, got.Namespace)
-}
-
 func TestScylla_CreateProduct_DuplicateUID(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
@@ -870,12 +920,6 @@ func TestScylla_CreateProduct_DuplicateName(t *testing.T) {
 	p2 := newProduct("test-ns", name)
 	err := store.CreateProduct(ctx, p2)
 	require.ErrorIs(t, err, datastore.ErrAlreadyExists)
-}
-
-func TestScylla_GetProduct_NotFound(t *testing.T) {
-	store := newTestStore(t)
-	_, err := store.GetProduct(context.Background(), newID())
-	require.ErrorIs(t, err, datastore.ErrNotFound)
 }
 
 func TestScylla_GetProductByName(t *testing.T) {

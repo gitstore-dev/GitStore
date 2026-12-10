@@ -105,3 +105,25 @@ go run ./cmd/server gitctl scylla-projection-audit   # expect zero findings
 
 An audit without findings does not require repair. Schema validation and
 projection repair do not authorize resetting or reseeding persistent data.
+
+### CategoryTaxonomy locator claims
+
+The first release that separates CategoryTaxonomy identity claims from its
+rebuildable name and UID locators requires a coordinated API activation. Stop
+all API replicas before applying the migration or starting the new version;
+older API writers do not use the new claims and must not run alongside it.
+Retain the Scylla keyspace and a verified backup.
+
+Apply the migration with automatic migration enabled, or run
+`/app/api gitctl migrate` from the matching API image before starting the new
+replicas. The new API performs bounded, resumable recovery from authoritative
+CategoryTaxonomy rows. Name/UID reads and writes remain fail-closed until the
+initial claim coverage completes. Wait for the
+`CategoryTaxonomy locator maintenance sweep complete` log before considering
+the activation complete. Do not manually edit or drop claim, locator, or
+recovery tables.
+
+If recovery reports an authoritative conflict or remains not ready, keep the
+new version active and resolve the conflicting authoritative identities before
+letting maintenance resume. Do not roll back to a writer that ignores identity
+claims; after activation, use a fix-forward release with the retained keyspace.

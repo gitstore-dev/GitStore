@@ -213,7 +213,7 @@ func TestTranslationTargetAuditOperatorPreviewsWithoutBackfillAndResumes(t *test
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
 	}
 	require.NoError(t, first.CreateNamespace(t.Context(), namespace))
-	service, err := scylla.OpenProjectionRepairService(testScyllaConfig(t))
+	service, err := scylla.OpenProjectionRepairService(testScyllaConfigWithoutAutoMigrate(t))
 	require.NoError(t, err)
 	defer service.Close()
 	inspection, err := service.InspectTranslationTargetAuditTurn(t.Context(), namespace.UID, 256)
@@ -386,7 +386,7 @@ func TestTranslationAuditOperatorServiceInspectsWithoutMutationAndResumes(t *tes
 	first, second := newTestStores(t)
 	source := newTranslationCreationSource(t, first)
 	require.NoError(t, first.(datastore.TranslationStore).CreateTranslation(t.Context(), source))
-	service, err := scylla.OpenProjectionRepairService(testScyllaConfig(t))
+	service, err := scylla.OpenProjectionRepairService(testScyllaConfigWithoutAutoMigrate(t))
 	require.NoError(t, err)
 	defer service.Close()
 	before, err := service.InspectTranslationAuditTurn(t.Context(), source.NamespaceID, 1)
@@ -404,7 +404,7 @@ func TestTranslationAuditOperatorServiceInspectsWithoutMutationAndResumes(t *tes
 	stored, err := auditor.GetTranslationAuditProgress(t.Context(), source.NamespaceID)
 	require.NoError(t, err)
 	require.Equal(t, progress, stored)
-	replacement, err := scylla.OpenProjectionRepairService(testScyllaConfig(t))
+	replacement, err := scylla.OpenProjectionRepairService(testScyllaConfigWithoutAutoMigrate(t))
 	require.NoError(t, err)
 	defer replacement.Close()
 	for range 2048 {
@@ -491,7 +491,7 @@ func TestTranslationAuditProgressSurvivesReplacementAndDoesNotCertify(t *testing
 }
 
 func TestTranslationAuditFailedPageDoesNotAdvanceOwnedCursor(t *testing.T) {
-	first, _ := newTestStores(t)
+	first := newTestStore(t)
 	source := newTranslationCreationSource(t, first)
 	require.NoError(t, first.(datastore.TranslationStore).CreateTranslation(t.Context(), source))
 	auditor, ok := first.(datastore.TranslationAuditRepairStore)
@@ -519,7 +519,7 @@ func TestTranslationAuditFailedPageDoesNotAdvanceOwnedCursor(t *testing.T) {
 }
 
 func TestTranslationAuditPreservesUnownedPreparingAllocation(t *testing.T) {
-	first, _ := newTestStores(t)
+	first := newTestStore(t)
 	source := newTranslationCreationSource(t, first)
 	require.NoError(t, first.(datastore.TranslationStore).CreateTranslation(t.Context(), source))
 	binding, err := first.(datastore.TranslationBindingStore).GetTranslationBinding(t.Context(), source.UID)

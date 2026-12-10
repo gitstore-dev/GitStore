@@ -964,7 +964,6 @@ func (m *memdbDatastore) CreateCategoryTaxonomy(ctx context.Context, c *datastor
 	if c == nil {
 		return fmt.Errorf("%w: category taxonomy is nil", datastore.ErrInvalidArgument)
 	}
-	stored := cloneCategoryTaxonomy(c)
 	m.categoryMutationMu.Lock()
 	defer m.categoryMutationMu.Unlock()
 	txn := m.db.Txn(true)
@@ -984,6 +983,11 @@ func (m *memdbDatastore) CreateCategoryTaxonomy(ctx context.Context, c *datastor
 		txn.Abort()
 		return fmt.Errorf("%w: category_taxonomy %s/%s", datastore.ErrAlreadyExists, c.Namespace, c.Name)
 	}
+	if c.CreationTimestamp.IsZero() {
+		c.CreationTimestamp = time.Now().UTC().Truncate(time.Millisecond)
+	}
+	stored := cloneCategoryTaxonomy(c)
+	stored.CreationTimestamp = stored.CreationTimestamp.UTC().Truncate(time.Millisecond)
 	if err := insertTranslationMaterialTarget(ctx, txn, "category_taxonomy", stored); err != nil {
 		txn.Abort()
 		return fmt.Errorf("memdb: insert category_taxonomy: %w", err)
@@ -1063,7 +1067,17 @@ func (m *memdbDatastore) UpdateCategoryTaxonomy(ctx context.Context, c *datastor
 		txn.Abort()
 		return fmt.Errorf("%w: category_taxonomy uid %s", datastore.ErrNotFound, c.UID)
 	}
-	if err := datastore.ValidateCatalogUpdateVersion(previous.(*datastore.CategoryTaxonomy).ResourceVersion, expectedResourceVersion, c.ResourceVersion); err != nil {
+	existing := previous.(*datastore.CategoryTaxonomy)
+	if !c.CreationTimestamp.IsZero() && (existing.Namespace != c.Namespace ||
+		!existing.CreationTimestamp.Truncate(time.Millisecond).Equal(c.CreationTimestamp.Truncate(time.Millisecond))) {
+		txn.Abort()
+		return fmt.Errorf("%w: category_taxonomy %s/%s", datastore.ErrNotFound, c.Namespace, c.UID)
+	}
+	if existing.Namespace != c.Namespace || existing.Name != c.Name {
+		txn.Abort()
+		return fmt.Errorf("%w: category taxonomy identity is immutable", datastore.ErrConflict)
+	}
+	if err := datastore.ValidateCatalogUpdateVersion(existing.ResourceVersion, expectedResourceVersion, c.ResourceVersion); err != nil {
 		txn.Abort()
 		return err
 	}
@@ -1072,6 +1086,7 @@ func (m *memdbDatastore) UpdateCategoryTaxonomy(ctx context.Context, c *datastor
 		return fmt.Errorf("%w: category_taxonomy %s/%s", datastore.ErrAlreadyExists, c.Namespace, c.Name)
 	}
 	stored := cloneCategoryTaxonomy(c)
+	stored.CreationTimestamp = existing.CreationTimestamp
 	if err := insertTranslationMaterialTarget(ctx, txn, "category_taxonomy", stored); err != nil {
 		txn.Abort()
 		return fmt.Errorf("memdb: update category_taxonomy: %w", err)

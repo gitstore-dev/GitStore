@@ -599,6 +599,7 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 	store, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
+	ensureCategoryTaxonomyLocatorTestReadiness(t, store)
 	namespace := &datastore.Namespace{
 		UID: newID(), Name: "identity-" + newID(), Tier: datastore.NamespaceTierOrganization,
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
@@ -863,6 +864,7 @@ func TestTranslationNativeCreationPublishesSourceOwnedEvidence(t *testing.T) {
 	store, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
+	ensureCategoryTaxonomyLocatorTestReadiness(t, store)
 	namespace := &datastore.Namespace{
 		UID: newID(), Name: "birth-" + newID(), Tier: datastore.NamespaceTierOrganization,
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
@@ -943,6 +945,7 @@ func TestTranslationNativeLegacyWritersDoNotInferNamespaceOwnership(t *testing.T
 	backend, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backend.Close() })
+	ensureCategoryTaxonomyLocatorTestReadiness(t, backend)
 	raw := newRawSessionForKeyspace(t, cfg.Keyspace)
 	fences := backend.(datastore.TranslationTargetWriteFenceStore)
 	for _, target := range []struct{ kind, table, uidTable, nameTable string }{
@@ -989,6 +992,9 @@ func TestTranslationNativeLegacyWritersDoNotInferNamespaceOwnership(t *testing.T
 					"INSERT INTO "+target.nameTable+" (namespace,name,uid,creation_timestamp) VALUES (?,?,?,?)",
 					namespace.Name, product.Name, uid, product.CreationTimestamp,
 				).Exec())
+				if target.kind == "CategoryTaxonomy" {
+					insertCategoryTaxonomyIdentityClaims(t, raw, namespace.Name, product.Name, uid, product.CreationTimestamp)
+				}
 				product.Generation, product.ResourceVersion, product.Body = 2, "2", "updated legacy material"
 				var err error
 				if target.kind == "ProductVariant" {
@@ -1046,9 +1052,11 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 	first, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = first.Close() })
+	ensureCategoryTaxonomyLocatorTestReadiness(t, first)
 	second, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = second.Close() })
+	ensureCategoryTaxonomyLocatorTestReadiness(t, second)
 	recovery := second.(interface {
 		RecoverTranslationTargetWrite(context.Context, datastore.TranslationTargetKey) error
 	})
@@ -1884,6 +1892,7 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 	backend, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backend.Close() })
+	ensureCategoryTaxonomyLocatorTestReadiness(t, backend)
 	raw := newRawSessionForKeyspace(t, cfg.Keyspace)
 	namespace := &datastore.Namespace{
 		UID: newID(), Name: "point-" + newID(), Tier: datastore.NamespaceTierOrganization,
@@ -1915,6 +1924,9 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 			require.NoError(t, raw.Query(
 				"INSERT INTO "+target.nameTable+" (namespace,name,uid,creation_timestamp) VALUES (?,?,?,?)", namespace.Name, name, key, created,
 			).Exec())
+			if target.kind == "CategoryTaxonomy" {
+				insertCategoryTaxonomyIdentityClaims(t, raw, namespace.Name, name, key, created)
+			}
 			read := func() (byUID, byName error) {
 				switch target.kind {
 				case "Product":
@@ -1955,6 +1967,14 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 				"UPDATE "+target.table+" SET translation_retired=true WHERE namespace=? AND creation_timestamp=? AND uid=?",
 				namespace.Name, created, key,
 			).Exec())
+			if target.kind == "CategoryTaxonomy" {
+				maintenance := backend.(datastore.CategoryTaxonomyLocatorMaintenanceCapable).CategoryTaxonomyLocatorMaintenanceStore()
+				runCategoryTaxonomyLocatorRecoveryUntilReady(
+					t,
+					backend.(datastore.CategoryTaxonomyLocatorReadiness),
+					maintenance,
+				)
+			}
 			require.NoError(t, raw.Query(
 				"DELETE FROM translation_target_tombstones_by_uid WHERE kind=? AND uid=?", target.kind, key,
 			).Exec())
