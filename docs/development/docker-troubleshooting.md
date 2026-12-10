@@ -1,4 +1,4 @@
-# Docker Deployment Troubleshooting
+# Local Docker Compose Troubleshooting
 
 This page covers common local Docker Compose issues for the current GitStore stack.
 
@@ -255,7 +255,7 @@ Check that:
 
 Push the intended commit if needed, then repeat the namespaced query. For
 resources that exist but have not converged, check their conditions and
-controller logs using [catalog lifecycle](catalog-lifecycle.md).
+controller logs using [catalog lifecycle](../runbooks/catalog-lifecycle.md).
 
 ### Admin shows a blank page
 

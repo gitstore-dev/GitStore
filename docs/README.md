@@ -39,6 +39,7 @@ proposed designs and historical plans are not supported-feature references.
 ## Contributors and design provenance
 
 - [Developer guide](developer-guide.md)
+- [Local Docker Compose troubleshooting](development/docker-troubleshooting.md)
 - [Make command reference](development/make-reference.md)
 - [Production-readiness testing](development/production-readiness-testing.md)
 - [Release process](development/release-process.md)

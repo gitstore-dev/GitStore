@@ -57,7 +57,7 @@ an unrelated checkout.
 
 The opt-in `debug` build target retains Alpine and a shell using the same API
 binary. It is not automatically published by CD. See the
-[container troubleshooting runbook](../runbooks/docker-troubleshooting.md#basic-health-checks)
+[local Docker troubleshooting guide](docker-troubleshooting.md#basic-health-checks)
 for build and probe commands. Only credential-volume initialization and
 enrollment override the runtime user; keep long-running APIs non-root.
 
@@ -181,4 +181,4 @@ Adding the `PR Title Lint` workflow only makes the check run and report — it d
 - `.github/workflows/pr-title-lint.yml` — Conventional Commits enforcement on PR titles.
 - `release-please-config.json` / `.release-please-manifest.json` — repo root, the source of truth for the current version and per-file sync targets.
 - [Upgrade compatibility](../runbooks/upgrades.md)
-- [Docker Deployment Troubleshooting](../runbooks/docker-troubleshooting.md)
+- [Local Docker Compose Troubleshooting](docker-troubleshooting.md)

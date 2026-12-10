@@ -37,17 +37,17 @@ non-overlapping replacement, not concurrent Git replicas.
 | Translation activation refusal or retained proof requiring maintenance | [Translation safety and recovery](translations.md) |
 | Namespace admission rejection or termination blocked | [Namespace admission](namespace-admission.md) |
 | Product or Category deletion not completing | [Catalog lifecycle](catalog-lifecycle.md) |
-| Containers, ports, Compose, or local startup failing | [Docker troubleshooting](docker-troubleshooting.md) |
 
 Repair and requeue procedures are exception handling. Diagnose the cause first;
 do not routinely rewrite projections, delete checkpoints, remove finalizers,
 or reset persistent data.
 
-## Contributor procedures
+## Development and contributor support
 
-Building a release and proving production readiness are contributor work,
-not deployment maintenance:
+Local-stack troubleshooting, release work, and production-readiness testing
+are development and contributor procedures, not runtime operations:
 
+- [Local Docker Compose troubleshooting](../development/docker-troubleshooting.md)
 - [Release process](../development/release-process.md)
 - [Production-readiness testing](../development/production-readiness-testing.md)
 - [Capacity profiles and benchmark observations](../../tests/capacity/README.md)
