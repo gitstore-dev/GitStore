@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.1.0-alpha.14](https://github.com/gitstore-dev/GitStore/compare/v0.1.0-alpha.13...v0.1.0-alpha.14) (2026-12-10)
+
+
+### Features
+
+* **auth:** enable OPA RBAC writes and access reviews by default ([#658](https://github.com/gitstore-dev/GitStore/issues/658)) ([3776562](https://github.com/gitstore-dev/GitStore/commit/3776562a35bca3c1a79ae18570d5c55ec8150b92))
+* **auth:** enable OPA startup and document standard groups ([#657](https://github.com/gitstore-dev/GitStore/issues/657)) ([682c9e0](https://github.com/gitstore-dev/GitStore/commit/682c9e0801ad0b8fa448399244be78e266923936))
+
+
+### Bug Fixes
+
+* **api:** admit a Translation whose target is created in the same push ([#651](https://github.com/gitstore-dev/GitStore/issues/651)) ([9d77579](https://github.com/gitstore-dev/GitStore/commit/9d77579425d130d75eb3d3136e19ec412144ca2b))
+* **api:** automatically recover category ancestor index ([#659](https://github.com/gitstore-dev/GitStore/issues/659)) ([7141128](https://github.com/gitstore-dev/GitStore/commit/71411280d91bbf422d558f16d2f5cdaa927af08d))
+* **api:** automatically recover category product membership ([#660](https://github.com/gitstore-dev/GitStore/issues/660)) ([14b8e43](https://github.com/gitstore-dev/GitStore/commit/14b8e438ecc6e1c7aa146a92d1ba6a44b59b3bf1))
+* **api:** automatically restore ServiceAccount listings ([#656](https://github.com/gitstore-dev/GitStore/issues/656)) ([ed288cf](https://github.com/gitstore-dev/GitStore/commit/ed288cf4fdb08163f657460e7188d721dc893447))
+* **api:** recover category taxonomy locators ([#662](https://github.com/gitstore-dev/GitStore/issues/662)) ([558b195](https://github.com/gitstore-dev/GitStore/commit/558b195763011f01650552bb1f43fc71c172e66e))
+* **auth:** publish memdb source frontiers for OPA startup ([#661](https://github.com/gitstore-dev/GitStore/issues/661)) ([a23c107](https://github.com/gitstore-dev/GitStore/commit/a23c1073237d78551d685c819280d14389d52f01))
+
+
+### Documentation
+
+* **adr:** tie the by-name existence disclosure to the [@authorize](https://github.com/authorize) migration ([#649](https://github.com/gitstore-dev/GitStore/issues/649)) ([2a8b6c1](https://github.com/gitstore-dev/GitStore/commit/2a8b6c11bdc8a0edc5d26499b04101dc8b20f54e))
+* **development:** move local Docker troubleshooting guide ([#664](https://github.com/gitstore-dev/GitStore/issues/664)) ([092c63b](https://github.com/gitstore-dev/GitStore/commit/092c63b7050a923a9ddb759555c470d8b4a8be5d))
+* **runbooks:** lead troubleshooting with commands ([#663](https://github.com/gitstore-dev/GitStore/issues/663)) ([8da3063](https://github.com/gitstore-dev/GitStore/commit/8da30630807b4036840238bc8794fc6199f88f29))
+* **spec:** mark T104 retained-state recovery fixtures done ([#654](https://github.com/gitstore-dev/GitStore/issues/654)) ([404077b](https://github.com/gitstore-dev/GitStore/commit/404077b5983439eef6be6998a2d6d9bb9d615727))
+* **spec:** record 067 task status for T090, T095, T098, T104, T105 and T115 ([#653](https://github.com/gitstore-dev/GitStore/issues/653)) ([2680543](https://github.com/gitstore-dev/GitStore/commit/2680543c631dc5255180062de9a0047151ddca90))
+* **spec:** update Status for specs 067 and 071 ([#655](https://github.com/gitstore-dev/GitStore/issues/655)) ([4c3afd0](https://github.com/gitstore-dev/GitStore/commit/4c3afd07a8a389f2d56b0720fde7574d15840914))
+
 ## [0.1.0-alpha.13](https://github.com/gitstore-dev/GitStore/compare/v0.1.0-alpha.12...v0.1.0-alpha.13) (2026-12-04)
 
 
