@@ -150,21 +150,6 @@ type categoryTaxonomyRow struct {
 	Status                    string            `db:"status"`
 }
 
-// categoryTaxonomyNameRow mirrors category_taxonomies_by_name (index only).
-type categoryTaxonomyNameRow struct {
-	Namespace         string     `db:"namespace"`
-	Name              string     `db:"name"`
-	UID               gocql.UUID `db:"uid"`
-	CreationTimestamp time.Time  `db:"creation_timestamp"`
-}
-
-// categoryTaxonomyUIDRow mirrors category_taxonomies_by_uid (index only).
-type categoryTaxonomyUIDRow struct {
-	UID               gocql.UUID `db:"uid"`
-	Namespace         string     `db:"namespace"`
-	CreationTimestamp time.Time  `db:"creation_timestamp"`
-}
-
 type collectionRow struct {
 	TranslationSourceIdentity string            `db:"translation_source_identity"`
 	TranslationRetired        *bool             `db:"translation_retired"`
