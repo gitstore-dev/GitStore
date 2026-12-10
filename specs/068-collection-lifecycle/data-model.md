@@ -13,7 +13,11 @@ those decisions follow the #359 evidence gate in
 - **Ownership/provenance**: Owning repository identity, original source path, and
   admitted revision; path moves preserve identity.
 - **Authored spec**: Title, Product selector, supported Product-only
-  `spec.targetRef`, media declarations, labels/annotations, and Markdown body.
+  `spec.targetRef` Resource-type descriptor (`apiVersion` and `kind` only),
+  media declarations, labels/annotations, and Markdown body. It identifies no
+  individual Product, may coexist with the selector, and never creates manual
+  membership. Do not model it as `CatalogObjectReference`, whose required
+  `name` identifies an individual object.
 - **Validation**: Selector operators and missing-key behavior follow the
   existing contract; absent/empty selector matches zero; unsupported targets,
   cross-namespace targeting, and authored system state are rejected.

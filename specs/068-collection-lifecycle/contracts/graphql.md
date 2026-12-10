@@ -13,8 +13,10 @@ traversal).
   Node lookup, and `watchCollections` entry points.
 - `CollectionSpec` exposes `title`, `selector`, `targetRef`, and `media`.
   `CollectionSpecInput` exposes the same authored declaration. The
-  `targetRef` is Product-only and must round-trip; it does not create manual
-  membership or override selector semantics.
+  `targetRef` is a Product resource-type descriptor containing only
+  `apiVersion` and `kind`; it must round-trip, may coexist with `selector`, and
+  does not create single-Product membership or override selector semantics.
+  Omitting it means Product.
 - Keep `CollectionStatus.conditions` as the lifecycle/readiness surface.
   `resolved.memberCount` and its evaluation summary refer to one complete
   evaluation, not the last admission.
@@ -47,35 +49,25 @@ extend type Mutation {
 input CollectionSpecInput {
   title: String!
   selector: LabelSelectorInput
-  targetRef: CollectionTargetReferenceInput
+  targetRef: CollectionTargetTypeInput
   media: [MediaDefinitionInput!]
 }
 
 type CollectionSpec {
   title: String!
   selector: LabelSelector
-  targetRef: CollectionTargetReference
+  targetRef: CollectionTargetType
   media: [MediaDefinition!]!
 }
 
-input CollectionTargetReferenceInput {
+input CollectionTargetTypeInput {
   apiVersion: String
-  kind: String
-  name: String!
-  namespace: String
-  uid: ID
-  resourceVersion: String
-  fieldPath: String
+  kind: String!
 }
 
-type CollectionTargetReference {
+type CollectionTargetType {
   apiVersion: String
-  kind: String
-  name: String!
-  namespace: String
-  uid: ID
-  resourceVersion: String
-  fieldPath: String
+  kind: String!
 }
 
 type ResolvedCollectionDefinition {
@@ -174,26 +166,31 @@ they meet these requirements.
   status/finalization pattern or an existing generic equivalent; do not expose
   those controls as author inputs.
 
-## `targetRef` compatibility gate
+## `targetRef` Resource type contract
 
-The current Collection JSON schema accepts `apiVersion`, `kind`, `name`,
-`namespace`, `uid`, `resourceVersion`, and `fieldPath` on `targetRef`; the
-current shared `CatalogObjectReferenceInput` does not represent the last three.
-If those fields remain supported by the frontmatter contract, use a
-Collection-specific GraphQL reference input/output that round-trips them rather
-than silently dropping them.
+`Collection.spec.targetRef` describes the Resource type that the Collection
+selector applies to. Product is the only supported type. The declaration
+contains only `apiVersion` and `kind`; it identifies no individual Resource and
+does not create explicit membership. It may coexist with `selector`, which
+remains the sole membership rule. If `targetRef` is omitted, Product is implied.
+An explicit `kind` must be `Product`; a supplied `apiVersion` must identify a
+supported Product API version.
 
-The current JSON schema also describes `targetRef` as manual single-Product
-membership mutually exclusive with `selector`. That meaning conflicts with
-spec-068. Before implementation, align the JSON schema, validation, docs, and
-GraphQL contract on Product-only declaration semantics, and ensure the
-declaration never creates explicit membership. Do not copy the existing
-conflicting description into GraphQL.
+Use the Collection-specific `CollectionTargetTypeInput` and
+`CollectionTargetType` rather than `CatalogObjectReference`. The latter
+requires `name`, so it describes an individual object and cannot represent a
+Resource type without weakening a shared object-reference contract.
+
+The current Collection JSON schema's object-reference fields and manual,
+selector-exclusive membership semantics are incorrect. Rewrite that schema to
+the type-only contract; do not retain or accept the incorrect shape as a
+compatibility layer. The schema, Go model and validator, documentation, and
+GraphQL input/output must agree.
 
 ## Review points retained
 
-1. Confirm the full `targetRef` field set and the GraphQL representation of
-   `uid`/`resourceVersion`/`fieldPath` against the authored schema and validators.
+1. Confirm the supported Product API version/defaulting for the type-only
+   `targetRef` consistently across the authored schema, validator, and GraphQL.
 2. Confirm payload nullability and the exact stable error-code/diagnostic
    mapping against neighboring resource mutations.
 3. Confirm whether controller status and finalizer completion use typed
