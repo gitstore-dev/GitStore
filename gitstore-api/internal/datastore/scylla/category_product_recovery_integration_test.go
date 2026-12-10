@@ -30,6 +30,7 @@ func TestCategoryProductRecoveryResumesAndRepairsBothIndexes(t *testing.T) {
 	openStore := func() datastore.Datastore {
 		store, err := scylla.New(cfg, zap.NewNop(), 0)
 		require.NoError(t, err)
+		ensureCategoryTaxonomyLocatorTestReadiness(t, store)
 		return store
 	}
 	store := openStore()

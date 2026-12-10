@@ -147,6 +147,11 @@ func newScyllaTestKeyspace(t *testing.T) string {
 
 func newScyllaDatastoreInKeyspace(t *testing.T, keyspace string) datastore.Datastore {
 	t.Helper()
+	return newScyllaDatastoreWithMigration(t, keyspace, true)
+}
+
+func newScyllaDatastoreWithMigration(t *testing.T, keyspace string, autoMigrate bool) datastore.Datastore {
+	t.Helper()
 	host, portStr, splitErr := net.SplitHostPort(scyllaAddr)
 	if splitErr != nil {
 		host = scyllaAddr
@@ -154,7 +159,7 @@ func newScyllaDatastoreInKeyspace(t *testing.T, keyspace string) datastore.Datas
 	}
 	port, _ := strconv.Atoi(portStr)
 	cfg := config.ScyllaConfig{
-		AutoMigrate:           true,
+		AutoMigrate:           autoMigrate,
 		Hosts:                 []string{scyllaAddr},
 		Keyspace:              keyspace,
 		DisableShardAwarePort: true,
@@ -164,13 +169,30 @@ func newScyllaDatastoreInKeyspace(t *testing.T, keyspace string) datastore.Datas
 	store, err := scylla.New(cfg, zap.NewNop())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
+	maintenance := store.(datastore.CategoryTaxonomyLocatorMaintenanceCapable).CategoryTaxonomyLocatorMaintenanceStore()
+	readiness := store.(datastore.CategoryTaxonomyLocatorReadiness)
+	for range 10000 {
+		ready, readinessErr := readiness.CategoryTaxonomyLocatorsReady(t.Context())
+		require.NoError(t, readinessErr)
+		if ready {
+			break
+		}
+		_, maintenanceErr := maintenance.MaintainCategoryTaxonomyLocators(t.Context(), 256)
+		require.NoError(t, maintenanceErr)
+	}
+	ready, err := readiness.CategoryTaxonomyLocatorsReady(t.Context())
+	require.NoError(t, err)
+	require.True(t, ready, "CategoryTaxonomy locator recovery should finish before contract tests")
 	return store
 }
 
 func newScyllaDatastores(t *testing.T) (datastore.Datastore, datastore.Datastore) {
 	t.Helper()
 	keyspace := newScyllaTestKeyspace(t)
-	return newScyllaDatastoreInKeyspace(t, keyspace), newScyllaDatastoreInKeyspace(t, keyspace)
+	first := newScyllaDatastoreInKeyspace(t, keyspace)
+	// New still validates schema agreement and migration history without migrating.
+	second := newScyllaDatastoreWithMigration(t, keyspace, false)
+	return first, second
 }
 
 func TestContractScylla(t *testing.T) {

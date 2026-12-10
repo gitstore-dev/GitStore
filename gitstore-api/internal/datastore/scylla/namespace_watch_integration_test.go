@@ -84,6 +84,7 @@ func TestCDCCheckpointBatchPreservesProgressAndLeaseFencing(t *testing.T) {
 }
 
 func TestNamespaceWatchBatchAppendPublishesContiguousRangesAcrossBuckets(t *testing.T) {
+	ensureSharedTestSchema(t)
 	raw := newRawSession(t)
 	require.NoError(t, raw.Query("TRUNCATE resource_watch_events").Exec())
 	require.NoError(t, raw.Query("TRUNCATE resource_watch_clock").Exec())

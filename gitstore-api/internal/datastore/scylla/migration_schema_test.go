@@ -92,6 +92,26 @@ func TestOnlyWatchedAuthoritativeTablesEnableCDC(t *testing.T) {
 	assert.Equal(t, 12, count, "only active/shadow authoritative tables and the internal ServiceAccount source enable CDC")
 }
 
+func TestCategoryTaxonomyClaimsAreSeparateFromLookupLocators(t *testing.T) {
+	const file = "022_category_taxonomy_locator_claims.cql"
+	name := strings.Join(strings.Fields(createStatement(t, file, "category_taxonomy_name_claims_by_key")), " ")
+	assert.Contains(t, name, "primary key ((namespace), name)")
+	assert.Contains(t, name, "uid uuid")
+	assert.Contains(t, name, "creation_timestamp timestamp")
+	uid := strings.Join(strings.Fields(createStatement(t, file, "category_taxonomy_uid_claims_by_uid")), " ")
+	assert.Contains(t, uid, "uid uuid primary key")
+	assert.Contains(t, uid, "namespace text")
+	recovery := strings.Join(strings.Fields(createStatement(t, file, "category_taxonomy_locator_recovery_by_id")), " ")
+	assert.Contains(t, recovery, "id text primary key")
+	assert.Contains(t, recovery, "paging_state blob")
+
+	raw, err := migrations.Files.ReadFile(file)
+	require.NoError(t, err)
+	assert.NotContains(t, strings.ToLower(string(raw)), "drop ")
+	assert.NotContains(t, strings.ToLower(string(raw)), "truncate")
+	assert.NotContains(t, strings.ToLower(string(raw)), "alter table category_taxonomies_by_")
+}
+
 func TestRBACMigrationKeepsTransactionsWithinOnePartition(t *testing.T) {
 	authority := strings.Join(strings.Fields(createStatement(t, "014_rbac.cql", "rbac_resources_by_scope")), " ")
 	assert.Contains(t, authority, "primary key ((tier), entry)")

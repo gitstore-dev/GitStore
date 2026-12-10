@@ -1014,6 +1014,33 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 		assert.Equal(t, c.Name, got.Name)
 	})
 
+	t.Run("CategoryTaxonomy/CreateTimestamp", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			timestamp time.Time
+		}{
+			{"zero", time.Time{}},
+			{"explicit", time.Date(2026, 12, 8, 12, 34, 56, 123456789, time.FixedZone("offset", 3600))},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c := newCategoryTaxonomy()
+				c.CreationTimestamp = tc.timestamp
+				require.NoError(t, ds.CreateCategoryTaxonomy(ctx, c))
+				byUID, err := ds.GetCategoryTaxonomy(ctx, c.UID)
+				require.NoError(t, err)
+				byName, err := ds.GetCategoryTaxonomyByName(ctx, c.Namespace, c.Name)
+				require.NoError(t, err)
+				assert.False(t, byUID.CreationTimestamp.IsZero())
+				assert.Equal(t, time.UTC, byUID.CreationTimestamp.Location())
+				assert.Zero(t, byUID.CreationTimestamp.Nanosecond()%int(time.Millisecond))
+				assert.Equal(t, byUID.CreationTimestamp, byName.CreationTimestamp)
+				if !tc.timestamp.IsZero() {
+					assert.Equal(t, tc.timestamp.UTC().Truncate(time.Millisecond), byUID.CreationTimestamp)
+				}
+			})
+		}
+	})
+
 	t.Run("CategoryTaxonomy/GetByUID", func(t *testing.T) {
 		c := newCategoryTaxonomy()
 		require.NoError(t, ds.CreateCategoryTaxonomy(ctx, c))
@@ -1062,6 +1089,81 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 		c := newCategoryTaxonomy()
 		err := ds.UpdateCategoryTaxonomy(ctx, c, "1")
 		assert.ErrorIs(t, err, datastore.ErrNotFound)
+	})
+
+	t.Run("CategoryTaxonomy/UpdateIdentity", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			change func(*datastore.CategoryTaxonomy)
+			want   error
+		}{
+			{"name", func(c *datastore.CategoryTaxonomy) { c.Name += "-changed" }, datastore.ErrConflict},
+			{"name-without-timestamp", func(c *datastore.CategoryTaxonomy) {
+				c.Name += "-changed"
+				c.CreationTimestamp = time.Time{}
+			}, datastore.ErrConflict},
+			{"namespace", func(c *datastore.CategoryTaxonomy) { c.Namespace += "-changed" }, datastore.ErrNotFound},
+			{"namespace-without-timestamp", func(c *datastore.CategoryTaxonomy) {
+				c.Namespace += "-changed"
+				c.CreationTimestamp = time.Time{}
+			}, datastore.ErrConflict},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				original := newCategoryTaxonomy()
+				require.NoError(t, ds.CreateCategoryTaxonomy(ctx, original))
+				updated := *original
+				tc.change(&updated)
+				datastore.AdvanceCategoryTaxonomySystemVersion(&updated)
+				require.ErrorIs(t, ds.UpdateCategoryTaxonomy(ctx, &updated, "1"), tc.want)
+
+				got, err := ds.GetCategoryTaxonomy(ctx, original.UID)
+				require.NoError(t, err)
+				assert.Equal(t, original.Name, got.Name)
+				assert.Equal(t, original.Namespace, got.Namespace)
+				assert.Equal(t, original.ResourceVersion, got.ResourceVersion)
+				got, err = ds.GetCategoryTaxonomyByName(ctx, original.Namespace, original.Name)
+				require.NoError(t, err)
+				assert.Equal(t, original.UID, got.UID)
+				_, err = ds.GetCategoryTaxonomyByName(ctx, updated.Namespace, updated.Name)
+				assert.ErrorIs(t, err, datastore.ErrNotFound)
+			})
+		}
+	})
+
+	t.Run("CategoryTaxonomy/UpdateCreationTimestamp", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			change  func(time.Time) time.Time
+			wantErr error
+		}{
+			{"incorrect", func(ts time.Time) time.Time { return ts.Add(time.Second) }, datastore.ErrNotFound},
+			{"omitted", func(time.Time) time.Time { return time.Time{} }, nil},
+			{"same-millisecond", func(ts time.Time) time.Time { return ts.Add(time.Microsecond) }, nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				original := newCategoryTaxonomy()
+				original.CreationTimestamp = original.CreationTimestamp.UTC().Truncate(time.Millisecond)
+				require.NoError(t, ds.CreateCategoryTaxonomy(ctx, original))
+				updated := *original
+				updated.CreationTimestamp = tc.change(original.CreationTimestamp)
+				datastore.AdvanceCategoryTaxonomySystemVersion(&updated)
+				err := ds.UpdateCategoryTaxonomy(ctx, &updated, original.ResourceVersion)
+				if tc.wantErr != nil {
+					require.ErrorIs(t, err, tc.wantErr)
+				} else {
+					require.NoError(t, err)
+				}
+				got, err := ds.GetCategoryTaxonomyByName(ctx, original.Namespace, original.Name)
+				require.NoError(t, err)
+				assert.True(t, original.CreationTimestamp.Equal(got.CreationTimestamp))
+				byUID, err := ds.GetCategoryTaxonomy(ctx, original.UID)
+				require.NoError(t, err)
+				assert.True(t, original.CreationTimestamp.Equal(byUID.CreationTimestamp))
+				if tc.wantErr != nil {
+					assert.Equal(t, original.ResourceVersion, got.ResourceVersion)
+				}
+			})
+		}
 	})
 
 	t.Run("Collection/CreateAndGet", func(t *testing.T) {

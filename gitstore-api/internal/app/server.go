@@ -92,6 +92,7 @@ type Server struct {
 	serviceAccountProjectionMaintenanceDone   chan struct{}
 	categoryAncestorProjectionMaintenanceDone chan struct{}
 	categoryProductProjectionMaintenanceDone  chan struct{}
+	categoryTaxonomyLocatorMaintenanceDone    chan struct{}
 	rbacEvidence                              *rbacRuntimeEvidence
 }
 
@@ -919,6 +920,15 @@ func (s *Server) Start() {
 			}()
 		}
 	}
+	if capable, ok := s.store.(datastore.CategoryTaxonomyLocatorMaintenanceCapable); ok {
+		if maintenance := capable.CategoryTaxonomyLocatorMaintenanceStore(); maintenance != nil {
+			s.categoryTaxonomyLocatorMaintenanceDone = make(chan struct{})
+			go func() {
+				defer close(s.categoryTaxonomyLocatorMaintenanceDone)
+				runCategoryTaxonomyLocatorMaintenance(runCtx, maintenance, s.log)
+			}()
+		}
+	}
 	if maintenance, ok := s.store.(datastore.AdmissionReportMaintenanceCapable); ok {
 		s.reportMaintenanceDone = make(chan struct{})
 		go func() {
@@ -1051,6 +1061,17 @@ func (s *Server) Close() {
 			s.log.Warn("Category product projection maintenance shutdown timed out")
 			categoryMaintenanceTimedOut = true
 			categoryMaintenanceWait = append(categoryMaintenanceWait, s.categoryProductProjectionMaintenanceDone)
+		}
+		timer.Stop()
+	}
+	if s.categoryTaxonomyLocatorMaintenanceDone != nil {
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-s.categoryTaxonomyLocatorMaintenanceDone:
+		case <-timer.C:
+			s.log.Warn("CategoryTaxonomy locator maintenance shutdown timed out")
+			categoryMaintenanceTimedOut = true
+			categoryMaintenanceWait = append(categoryMaintenanceWait, s.categoryTaxonomyLocatorMaintenanceDone)
 		}
 		timer.Stop()
 	}

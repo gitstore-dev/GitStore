@@ -108,7 +108,7 @@ func TestCategoryTaxonomyCompletionFencesSameNameReplacement(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	ctx := t.Context()
 	lifecycle := store.(datastore.CategoryTaxonomyDeletionStore)
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Millisecond)
 	old := &datastore.CategoryTaxonomy{
 		UID: "00000000-0000-0000-0000-000000000060", Namespace: "acme", Name: "child", RepositoryID: "catalog",
 		ResourceVersion: "7", CreationTimestamp: now, DeletionTimestamp: &now,
