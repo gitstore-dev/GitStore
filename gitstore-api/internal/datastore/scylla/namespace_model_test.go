@@ -59,7 +59,7 @@ func TestAuthoritativeTablesUseCanonicalResourceEnvelope(t *testing.T) {
 		"Namespace":        NamespaceByUID.Metadata().Columns,
 		"Repository":       RepositoryByUID.Metadata().Columns,
 		"Product":          ProductByNamespace.Metadata().Columns,
-		"ProductVariant":   ProductVariantByNamespace.Metadata().Columns,
+		"ProductVariant":   productVariantByKeyTable.Metadata().Columns,
 		"Collection":       Collection.Metadata().Columns,
 		"CategoryTaxonomy": CategoryTaxonomy.Metadata().Columns,
 		"File":             FileByNamespace.Metadata().Columns,

@@ -993,7 +993,7 @@ func TestTranslationNativeLegacyWritersDoNotInferNamespaceOwnership(t *testing.T
 	fences := backend.(datastore.TranslationTargetWriteFenceStore)
 	for _, target := range []struct{ kind, table, uidTable, nameTable string }{
 		{"Product", "products_by_key", "products_by_uid", "products_by_identity"},
-		{"ProductVariant", "product_variants_by_key", "product_variants_by_uid", "product_variants_by_name"},
+		{"ProductVariant", "product_variants_by_key", "product_variants_by_uid", ""}, // name claims are owned
 		{"CategoryTaxonomy", "category_taxonomies_by_namespace", "category_taxonomies_by_uid", "category_taxonomies_by_name"},
 		{"Collection", "collections_by_namespace", "collections_by_uid", "collections_by_name"},
 		{"File", "files_by_namespace", "files_by_uid", "files_by_name"},
@@ -1031,10 +1031,12 @@ func TestTranslationNativeLegacyWritersDoNotInferNamespaceOwnership(t *testing.T
 					"INSERT INTO "+target.uidTable+" (uid,namespace,creation_timestamp) VALUES (?,?,?)",
 					uid, namespace.Name, product.CreationTimestamp,
 				).Exec())
-				require.NoError(t, raw.Query(
-					"INSERT INTO "+target.nameTable+" (namespace,name,uid,creation_timestamp) VALUES (?,?,?,?)",
-					namespace.Name, product.Name, uid, product.CreationTimestamp,
-				).Exec())
+				if target.nameTable != "" {
+					require.NoError(t, raw.Query(
+						"INSERT INTO "+target.nameTable+" (namespace,name,uid,creation_timestamp) VALUES (?,?,?,?)",
+						namespace.Name, product.Name, uid, product.CreationTimestamp,
+					).Exec())
+				}
 				if target.kind == "CategoryTaxonomy" {
 					insertCategoryTaxonomyIdentityClaims(t, raw, namespace.Name, product.Name, uid, product.CreationTimestamp)
 				}
@@ -1962,7 +1964,7 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 	var retiredRows []scylla.AuthoritativeResource
 	for _, target := range []struct{ kind, table, uidTable, nameTable string }{
 		{"Product", "products_by_key", "products_by_uid", "products_by_identity"},
-		{"ProductVariant", "product_variants_by_key", "product_variants_by_uid", "product_variants_by_name"},
+		{"ProductVariant", "product_variants_by_key", "product_variants_by_uid", ""}, // name claims are owned
 		{"CategoryTaxonomy", "category_taxonomies_by_namespace", "category_taxonomies_by_uid", "category_taxonomies_by_name"},
 		{"Collection", "collections_by_namespace", "collections_by_uid", "collections_by_name"},
 		{"File", "files_by_namespace", "files_by_uid", "files_by_name"},
@@ -1989,9 +1991,11 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 			require.NoError(t, raw.Query(
 				"INSERT INTO "+target.uidTable+" (uid,namespace,creation_timestamp) VALUES (?,?,?)", key, namespace.Name, created,
 			).Exec())
-			require.NoError(t, raw.Query(
-				"INSERT INTO "+target.nameTable+" (namespace,name,uid,creation_timestamp) VALUES (?,?,?,?)", namespace.Name, name, key, created,
-			).Exec())
+			if target.nameTable != "" {
+				require.NoError(t, raw.Query(
+					"INSERT INTO "+target.nameTable+" (namespace,name,uid,creation_timestamp) VALUES (?,?,?,?)", namespace.Name, name, key, created,
+				).Exec())
+			}
 			if target.kind == "CategoryTaxonomy" {
 				insertCategoryTaxonomyIdentityClaims(t, raw, namespace.Name, name, key, created)
 			}

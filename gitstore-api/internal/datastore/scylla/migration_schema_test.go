@@ -93,7 +93,9 @@ func TestProductVariantHasOneAuthoritativeEnvelopeAndCDC(t *testing.T) {
 	raw, err := migrations.Files.ReadFile(file)
 	require.NoError(t, err)
 	cql := strings.ToLower(string(raw))
-	assert.NotContains(t, cql, "create table if not exists product_variants_by_namespace (")
+	for _, legacy := range []string{"product_variants_by_namespace", "product_variants_by_name", "product_variants_by_sku", "product_variants_by_product_ref"} {
+		assert.NotContains(t, cql, "create table if not exists "+legacy+" (", "name and SKU are owned claims")
+	}
 	assert.Equal(t, 1, strings.Count(cql, "cdc = {"))
 }
 

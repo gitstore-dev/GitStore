@@ -45,10 +45,7 @@ type scyllaDatastore struct {
 	fileByNamespaceTable              *table.Table
 	fileByNameTable                   *table.Table
 	fileByUIDTable                    *table.Table
-	productVariantByNameTable         *table.Table
 	productVariantByUIDTable          *table.Table
-	productVariantBySKUTable          *table.Table
-	productVariantByProductRefTable   *table.Table
 	namespaceByUIDTable               *table.Table
 	namespaceByNameTable              *table.Table
 	namespaceByBucketTable            *table.Table
@@ -352,10 +349,7 @@ func New(cfg config.ScyllaConfig, log *zap.Logger, watchBucketSize ...int) (data
 		fileByNamespaceTable:              FileByNamespace,
 		fileByNameTable:                   FileByName,
 		fileByUIDTable:                    FileByUID,
-		productVariantByNameTable:         ProductVariantByName,
 		productVariantByUIDTable:          ProductVariantByUID,
-		productVariantBySKUTable:          ProductVariantBySKU,
-		productVariantByProductRefTable:   ProductVariantByProductRef,
 		namespaceByUIDTable:               NamespaceByUID,
 		namespaceByNameTable:              NamespaceByName,
 		namespaceByBucketTable:            NamespaceByBucket,

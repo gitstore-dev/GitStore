@@ -427,8 +427,7 @@ func resourceKindForProjection(tableName string) string {
 		return "CategoryTaxonomy"
 	case "collections_by_name", "collections_by_uid", "collections_by_namespace":
 		return "Collection"
-	case "product_variants_by_name", "product_variants_by_uid", "product_variants_by_sku",
-		"product_variants_by_product_ref", "product_variants_by_namespace":
+	case "product_variants_by_uid":
 		return "ProductVariant"
 	case "namespace_mappings":
 		return "Repository"
