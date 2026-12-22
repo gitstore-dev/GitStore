@@ -18,6 +18,7 @@ import (
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -154,7 +155,7 @@ func runOwnerReferenceLifecycleContract(t *testing.T, ds datastore.Datastore) {
 		ProductRefName: product.Name, ResourceVersion: "1", CreationTimestamp: now,
 		OwnerReferences: encoded(repositoryOwner, productOwner),
 	}
-	require.NoError(t, ds.CreateProductVariant(ctx, variant))
+	require.NoError(t, ds.CreateProductVariant(ctx, testutil.ProductVariantSource(variant)))
 	child := &datastore.CategoryTaxonomy{
 		UID: newID(), Namespace: namespaceName, RepositoryID: repositoryUID,
 		Name: "child-" + newID()[:8], ResourceVersion: "1", CreationTimestamp: now,
@@ -568,7 +569,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 
 	t.Run("ProductVariant/OwnerCAS", func(t *testing.T) {
 		original := &datastore.ProductVariant{SKU: newID(), ProductRefName: "parent", UID: newID(), Namespace: "cas-ns", Name: "cas-" + newID()[:8], ResourceVersion: "1", CreationTimestamp: time.Now(), Annotations: map[string]string{"gitstore.dev/owner": "alice"}, Body: "original"}
-		require.NoError(t, ds.CreateProductVariant(ctx, original))
+		require.NoError(t, ds.CreateProductVariant(ctx, testutil.ProductVariantSource(original)))
 		winner := *original
 		winner.ResourceVersion = "2"
 		winner.Status = json.RawMessage(`{"phase":"new-owner"}`)
@@ -807,7 +808,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 			RepositoryID: catalogRepository.UID, SourcePath: "variants/item.md", GitCommitSHA: "variant-sha", GitRef: "refs/heads/main",
 			Spec: spec, Body: "# Variant body\n", Status: status,
 		}
-		require.NoError(t, ds.CreateProductVariant(ctx, variant))
+		require.NoError(t, ds.CreateProductVariant(ctx, testutil.ProductVariantSource(variant)))
 		gotVariant, err := ds.GetProductVariant(ctx, variant.UID)
 		require.NoError(t, err)
 		assert.Equal(t, variant, gotVariant)
@@ -943,7 +944,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 			APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "ProductVariant", ResourceVersion: "2",
 			SKU: "sku-" + newID()[:8], ProductRefName: "product-" + newID()[:8],
 		}
-		require.NoError(t, ds.CreateProductVariant(ctx, variant))
+		require.NoError(t, ds.CreateProductVariant(ctx, testutil.ProductVariantSource(variant)))
 		require.ErrorIs(t, ds.DeleteProductVariantWithResourceVersion(ctx, variant.UID, "1"), datastore.ErrConflict)
 		_, err = ds.GetProductVariant(ctx, variant.UID)
 		require.NoError(t, err)
@@ -1714,7 +1715,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 			ProductRefName:    "product-" + newID()[:8],
 			RepositoryID:      repo.UID,
 		}
-		require.NoError(t, ds.CreateProductVariant(ctx, v))
+		require.NoError(t, ds.CreateProductVariant(ctx, testutil.ProductVariantSource(v)))
 		has, err = ds.HasCatalogResources(ctx, repo.UID)
 		require.NoError(t, err)
 		assert.True(t, has)
@@ -1967,7 +1968,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 				case "ProductVariant":
 					r := &datastore.ProductVariant{UID: uid, Namespace: ns.Name, Name: "child", SKU: "child", ProductRefName: "parent", ResourceVersion: "1", CreationTimestamp: now}
 					repositoryID = &r.RepositoryID
-					create = func() error { return ds.CreateProductVariant(ctx, r) }
+					create = func() error { return ds.CreateProductVariant(ctx, testutil.ProductVariantSource(r)) }
 					update = func() error { return ds.UpdateProductVariant(ctx, r, "1") }
 				case "CategoryTaxonomy":
 					r := &datastore.CategoryTaxonomy{UID: uid, Namespace: ns.Name, Name: "child", ResourceVersion: "1", CreationTimestamp: now}

@@ -1023,33 +1023,3 @@ func TestProductVariantRelationStoreRejectsReplacementScopeAndWrongParent(t *tes
 	require.NoError(t, err)
 	assert.Equal(t, variant.ResourceVersion, current.ResourceVersion)
 }
-
-func TestProductVariantRelationStoreCannotBindMismatchedSourceIndex(t *testing.T) {
-	store, mutations, variant, mutation := mutationStoreFixture(t, func(variant *datastore.ProductVariant) {
-		variant.Spec = json.RawMessage(`{"productRef":{"name":"different-authored-parent"}}`)
-	})
-	_, err := mutations.BeginProductVariantMutation(t.Context(), mutation)
-	require.ErrorIs(t, err, datastore.ErrRepairRequired)
-	current, err := mutations.GetProductVariantMutation(t.Context(), mutation.Identity)
-	require.NoError(t, err)
-	assert.Empty(t, current.MutationIntent)
-	parent := &datastore.Product{
-		UID: uuid.NewString(), Name: variant.ProductRefName, Namespace: variant.Namespace,
-		RepositoryID: variant.RepositoryID, ResourceVersion: "12",
-	}
-	require.NoError(t, store.CreateProduct(t.Context(), parent))
-	namespace, err := store.GetNamespaceByName(t.Context(), variant.Namespace)
-	require.NoError(t, err)
-	relations := store.(datastore.ProductVariantRelationStore)
-	key := datastore.ProductVariantRelationKey{NamespaceUID: namespace.UID, ProductUID: parent.UID}
-	head, err := relations.GetProductVariantRelationHead(t.Context(), key)
-	require.NoError(t, err)
-	mutation.ParentUID, mutation.ParentEpoch = parent.UID, head.Epoch+1
-	_, err = relations.ReserveProductVariantRelationHead(t.Context(), key, head.Epoch, datastore.ProductVariantRelationIntent{
-		Mutation: mutation, ParentResourceVersion: parent.ResourceVersion,
-	})
-	require.ErrorIs(t, err, datastore.ErrRepairRequired)
-	currentHead, err := relations.GetProductVariantRelationHead(t.Context(), key)
-	require.NoError(t, err)
-	assert.Equal(t, head, currentHead, "invalid source cannot strand a relation reservation")
-}

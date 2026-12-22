@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -258,7 +259,7 @@ func TestMemdb_TerminalRepositoryRejectsCatalogCreatesAndUpdates(t *testing.T) {
 			return ds.UpdateProduct(ctx, &datastore.Product{UID: "00000000-0000-0000-0000-000000000221", Namespace: "terminal", Name: "catalog", RepositoryID: repo}, "1")
 		}},
 		{"variant", func(ds datastore.Datastore, repo string) error {
-			return ds.CreateProductVariant(ctx, &datastore.ProductVariant{UID: "00000000-0000-0000-0000-000000000221", Namespace: "terminal", Name: "catalog", RepositoryID: repo, SKU: "sku", ProductRefName: "product"})
+			return ds.CreateProductVariant(ctx, testutil.ProductVariantSource(&datastore.ProductVariant{UID: "00000000-0000-0000-0000-000000000221", Namespace: "terminal", Name: "catalog", RepositoryID: repo, SKU: "sku", ProductRefName: "product"}))
 		}, func(ds datastore.Datastore, repo string) error {
 			return ds.UpdateProductVariant(ctx, &datastore.ProductVariant{UID: "00000000-0000-0000-0000-000000000221", Namespace: "terminal", Name: "catalog", RepositoryID: repo, SKU: "sku", ProductRefName: "product"}, "1")
 		}},

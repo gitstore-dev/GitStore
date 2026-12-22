@@ -12,6 +12,7 @@ import (
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -294,7 +295,9 @@ func runTranslationTargetSourceBackfillContract(t *testing.T, backend datastore.
 		_, err = datastore.ReadTranslationTargetAuditCoverage(t.Context(), store, namespace.UID)
 		require.ErrorIs(t, err, datastore.ErrNotFound, "an old lifetime's coverage cannot adopt its replacement")
 	})
-	for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
+	// ProductVariant is absent: its owned create publishes target evidence at
+	// birth, so an unversioned, evidence-less source cannot exist to backfill.
+	for _, kind := range []string{"Product", "CategoryTaxonomy", "Collection", "File"} {
 		t.Run(kind, func(t *testing.T) {
 			namespace := newNamespace(datastore.NamespaceTierOrganization)
 			require.NoError(t, backend.CreateNamespace(t.Context(), namespace))
@@ -633,12 +636,12 @@ func createTranslationMaterialTargetWithVersion(ctx context.Context, backend dat
 	case "Product":
 		return backend.CreateProduct(ctx, &base)
 	case "ProductVariant":
-		return backend.CreateProductVariant(ctx, &datastore.ProductVariant{
+		return backend.CreateProductVariant(ctx, testutil.ProductVariantSource(&datastore.ProductVariant{
 			UID: uid, Namespace: namespace, Name: name, Kind: kind, APIVersion: base.APIVersion,
 			CreationTimestamp: createdAt, Generation: generation, ResourceVersion: version,
 			CreationActor: "target-owner",
 			Spec:          base.Spec, Body: base.Body, SKU: "sku-" + uid, ProductRefName: "parent",
-		})
+		}))
 	case "CategoryTaxonomy":
 		return backend.CreateCategoryTaxonomy(ctx, &datastore.CategoryTaxonomy{
 			UID: uid, Namespace: namespace, Name: name, Kind: kind, APIVersion: base.APIVersion,

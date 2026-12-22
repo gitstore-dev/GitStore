@@ -19,6 +19,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/lifecycle"
 	"github.com/gitstore-dev/gitstore/lifecycle/productvariant"
+	"github.com/google/uuid"
 )
 
 const MaxProductVariantIntentBytes = 64 << 10
@@ -275,6 +276,31 @@ func ProductVariantMutationDigest(variant *ProductVariant) (string, error) {
 		return "", fmt.Errorf("%w: malformed ProductVariant candidate", ErrInvalidArgument)
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+// ValidateProductVariantCreate rejects a create candidate before any backend
+// reserves identity, claims or translation targets for it. SKU is optional
+// (#500): empty means unassigned and is never claimed.
+func ValidateProductVariantCreate(variant *ProductVariant) error {
+	if variant == nil || variant.UID == "" || variant.Namespace == "" || variant.Name == "" {
+		return fmt.Errorf("%w: product variant uid, namespace and name are required", ErrInvalidArgument)
+	}
+	if parsed, err := uuid.Parse(variant.UID); err != nil || parsed.String() != variant.UID {
+		return fmt.Errorf("%w: invalid product variant uid %q", ErrInvalidArgument, variant.UID)
+	}
+	if variant.Generation < 1 {
+		return fmt.Errorf("%w: product variant generation must be positive", ErrInvalidArgument)
+	}
+	if _, err := AdvanceTranslationIndexVersion(variant.ResourceVersion); err != nil {
+		return fmt.Errorf("%w: invalid product variant resourceVersion %q", ErrInvalidArgument, variant.ResourceVersion)
+	}
+	if variant.SKU != "" && strings.TrimSpace(variant.SKU) == "" {
+		return fmt.Errorf("%w: product variant sku must not be blank", ErrInvalidArgument)
+	}
+	if err := ValidateProductVariantSourceIndexes(variant); err != nil {
+		return fmt.Errorf("%w: product variant spec must carry productRef.name and match sku", ErrInvalidArgument)
+	}
+	return nil
 }
 
 // ValidateProductVariantSourceIndexes prevents lookup/claim guards from using

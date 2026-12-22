@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -65,8 +66,12 @@ func TestScyllaConcurrentSKUReservationHasOneWinner(t *testing.T) {
 		right := hardeningVariant(namespace, "right", sku, trial)
 
 		assertOneReservationWinner(t,
-			func() error { return first.CreateProductVariant(context.Background(), left) },
-			func() error { return second.CreateProductVariant(context.Background(), right) },
+			func() error {
+				return first.CreateProductVariant(context.Background(), testutil.ProductVariantSource(left))
+			},
+			func() error {
+				return second.CreateProductVariant(context.Background(), testutil.ProductVariantSource(right))
+			},
 		)
 	}
 }

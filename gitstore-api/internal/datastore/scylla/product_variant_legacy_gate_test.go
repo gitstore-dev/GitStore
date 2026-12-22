@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// CREATE runs the owned Namespace protocol; the remaining writers stay gated
+// until their owned sequences are wired.
 func TestLegacyProductVariantWritesFailBeforeSideEffects(t *testing.T) {
 	store := &scyllaDatastore{}
 	require.False(t, datastore.ProductVariantAuthoringSupported(store))
@@ -25,7 +27,6 @@ func TestLegacyProductVariantWritesFailBeforeSideEffects(t *testing.T) {
 	require.False(t, called)
 
 	variant := &datastore.ProductVariant{UID: "uid", Namespace: "namespace", Name: "variant"}
-	require.ErrorIs(t, store.CreateProductVariant(ctx, variant), datastore.ErrProjectionNotReady)
 	require.ErrorIs(t, store.UpdateProductVariant(ctx, variant, "1"), datastore.ErrProjectionNotReady)
 	require.ErrorIs(t, store.DeleteProductVariant(ctx, variant.UID), datastore.ErrProjectionNotReady)
 	require.ErrorIs(t, store.DeleteProductVariantWithResourceVersion(ctx, variant.UID, "1"), datastore.ErrProjectionNotReady)
@@ -42,6 +43,5 @@ func TestLegacyProductVariantWritesFailBeforeSideEffects(t *testing.T) {
 
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	require.ErrorIs(t, store.CreateProductVariant(cancelled, variant), context.Canceled)
 	require.ErrorIs(t, store.AbortProductVariantMutation(cancelled, identity, "1", "fence"), context.Canceled)
 }

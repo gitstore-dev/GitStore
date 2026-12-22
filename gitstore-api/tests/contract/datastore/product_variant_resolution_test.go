@@ -12,6 +12,7 @@ import (
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -54,7 +55,7 @@ func newResolutionFixture(t *testing.T, ds datastore.Datastore, count int) resol
 			Spec:   json.RawMessage(`{"productRef":{"name":"parent"},"selectedOptions":[{"optionKey":"color","valueKey":"black"}]}`),
 			Status: json.RawMessage(`{"conditions":[{"type":"AdmissionAccepted","status":"True","observedGeneration":1}]}`),
 		}
-		require.NoError(t, ds.CreateProductVariant(t.Context(), variant))
+		require.NoError(t, ds.CreateProductVariant(t.Context(), testutil.ProductVariantSource(variant)))
 		stored, err := ds.GetProductVariant(t.Context(), variant.UID)
 		require.NoError(t, err)
 		fixture.variants = append(fixture.variants, stored)

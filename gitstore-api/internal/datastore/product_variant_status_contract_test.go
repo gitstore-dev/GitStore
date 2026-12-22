@@ -582,16 +582,11 @@ func TestProductVariantStatusPersistenceRejectsUnprovedPositiveState(t *testing.
 }
 
 func TestProductVariantStatusPersistenceRejectsStaleIdentityAndPendingMutation(t *testing.T) {
-	for _, field := range []string{"namespace", "name", "uid", "version", "malformed version", "pending", "cancelled", "source indexes", "foreign condition"} {
+	// Malformed versions and mismatched source indexes cannot be persisted; see
+	// TestProductVariantCreateRejectsInvalidSource.
+	for _, field := range []string{"namespace", "name", "uid", "version", "pending", "cancelled", "foreign condition"} {
 		t.Run(field, func(t *testing.T) {
-			store, coordinator, variant, intent := mutationStoreFixture(t, func(variant *datastore.ProductVariant) {
-				if field == "source indexes" {
-					variant.Spec = json.RawMessage(`{"productRef":{"name":"other"}}`)
-				}
-				if field == "malformed version" {
-					variant.ResourceVersion = "invalid"
-				}
-			})
+			store, coordinator, variant, intent := mutationStoreFixture(t)
 			writer, ok := store.(variantStatusStore)
 			require.True(t, ok)
 			ctx := t.Context()

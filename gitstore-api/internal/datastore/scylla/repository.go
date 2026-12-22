@@ -370,7 +370,7 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 		OperationID: uuid.NewString(), Kind: datastore.ProductVariantMutationCreate,
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("owned ProductVariant create reserve-operation: %w", err)
 	}
 	reserved := *owner
 	defer func() {
@@ -388,31 +388,31 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 	}()
 	owner, err = s.FreezeProductVariantNamespaceInitialClaims(ctx, *owner, variant)
 	if err != nil {
-		return err
+		return fmt.Errorf("owned ProductVariant create freeze-initial-claims: %w", err)
 	}
 	bound, err := datastore.ProductVariantBoundProductUID(owner.InitialCreate.Candidate.OwnerReferences)
 	if err != nil {
-		return err
+		return fmt.Errorf("owned ProductVariant create bound-product: %w", err)
 	}
 	if bound != "" {
 		head, _, err := s.readProductVariantRelationHead(ctx, datastore.ProductVariantRelationKey{
 			NamespaceUID: owner.Source.NamespaceUID, ProductUID: bound,
 		})
 		if err != nil {
-			return err
+			return fmt.Errorf("owned ProductVariant create read-relation-head: %w", err)
 		}
 		owner, err = s.FreezeProductVariantNamespaceRelation(ctx, *owner, head)
 		if err != nil {
-			return err
+			return fmt.Errorf("owned ProductVariant create freeze-relation: %w", err)
 		}
 		owner, err = s.FreezeProductVariantNamespaceCombinationClaim(ctx, *owner)
 		if err != nil {
-			return err
+			return fmt.Errorf("owned ProductVariant create freeze-combination: %w", err)
 		}
 	}
 	digest, err := datastore.ProductVariantMutationDigest(owner.InitialCreate.Candidate)
 	if err != nil {
-		return err
+		return fmt.Errorf("owned ProductVariant create digest: %w", err)
 	}
 	intent := datastore.ProductVariantMutationIntent{
 		OperationID: owner.OperationID, Identity: owner.Source.Identity,
@@ -425,31 +425,31 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 	}
 	owner, err = s.FreezeProductVariantNamespaceMutation(ctx, *owner, intent)
 	if err != nil {
-		return err
+		return fmt.Errorf("owned ProductVariant create freeze-mutation: %w", err)
 	}
 	for _, freeze := range []func(context.Context, datastore.ProductVariantNamespaceOperation) (*datastore.ProductVariantNamespaceOperation, error){
 		s.FreezeProductVariantNamespaceSourceClock, s.FreezeProductVariantNamespaceTarget,
 	} {
 		owner, err = freeze(ctx, *owner)
 		if err != nil {
-			return err
+			return fmt.Errorf("owned ProductVariant create freeze-clock-or-target: %w", err)
 		}
 	}
 	candidate := owner.InitialCreate.Candidate
 	contentDigest, err := translation.TargetContentDigestStringSpec(ctx, candidate.APIVersion, candidate.Kind, string(candidate.Spec), candidate.Body)
 	if err != nil {
-		return err
+		return fmt.Errorf("owned ProductVariant create content-digest: %w", err)
 	}
 	owner, err = s.FreezeProductVariantNamespaceTargetWrite(ctx, *owner, datastore.TranslationTargetWriteIntent{
 		ID: owner.OperationID, NextUID: owner.Source.Identity.UID,
 		SourceDigest: contentDigest, CreationTimestamp: owner.Source.CreationTimestamp,
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("owned ProductVariant create freeze-target-write: %w", err)
 	}
 	owner, err = s.AdvanceProductVariantNamespaceOperation(ctx, *owner)
 	if err != nil {
-		return err
+		return fmt.Errorf("owned ProductVariant create advance: %w", err)
 	}
 	if bound != "" {
 		_, err = s.ReserveProductVariantNamespaceRelation(ctx, *owner, datastore.ProductVariantRelationIntent{
@@ -457,31 +457,31 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 			BlockingDelta: 1,
 		})
 		if err != nil {
-			return err
+			return fmt.Errorf("owned ProductVariant create reserve-relation: %w", err)
 		}
 		if err := s.ReserveProductVariantNamespaceCombinationClaim(ctx, *owner); err != nil {
-			return err
+			return fmt.Errorf("owned ProductVariant create reserve-combination: %w", err)
 		}
 	}
 	for _, grant := range []func(context.Context, datastore.ProductVariantNamespaceOperation) error{
 		s.ReserveProductVariantNamespaceInitialClaims, s.ReserveProductVariantNamespaceSourceClock,
 	} {
 		if err := grant(ctx, *owner); err != nil {
-			return err
+			return fmt.Errorf("owned ProductVariant create grant: %w", err)
 		}
 	}
 	if _, err := s.ReserveProductVariantNamespaceTarget(ctx, *owner); err != nil {
-		return err
+		return fmt.Errorf("owned ProductVariant create reserve-target: %w", err)
 	}
 	if err := s.PublishProductVariantNamespaceInitialSource(ctx, *owner); err != nil {
-		return err
+		return fmt.Errorf("owned ProductVariant create publish-source: %w", err)
 	}
 	if err := s.RecoverProductVariantNamespaceOperation(ctx, owner.Source.NamespaceUID, owner.Epoch, owner.OperationID); err != nil {
-		return err
+		return fmt.Errorf("owned ProductVariant create recover: %w", err)
 	}
 	verified, err := verify(ctx, *owner)
 	if err != nil {
-		return err
+		return fmt.Errorf("owned ProductVariant create verify: %w", err)
 	}
 	if verified == nil {
 		return datastore.ErrProjectionNotReady

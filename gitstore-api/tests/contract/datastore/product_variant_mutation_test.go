@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -53,7 +54,7 @@ func (f mutationFixture) variant(t *testing.T, name, sku string) *datastore.Prod
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
 		ResourceVersion:   "7", Generation: 3, ProductRefName: "not-created-yet", SKU: sku, Spec: skuSpec(sku),
 	}
-	require.NoError(t, f.store.CreateProductVariant(t.Context(), variant))
+	require.NoError(t, f.store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(variant)))
 	return variant
 }
 

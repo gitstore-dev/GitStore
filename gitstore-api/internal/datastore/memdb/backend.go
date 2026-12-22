@@ -756,8 +756,8 @@ func (m *memdbDatastore) deleteProduct(uid, expectedResourceVersion string, chec
 // ── ProductVariant ────────────────────────────────────────────────────────────
 
 func (m *memdbDatastore) CreateProductVariant(ctx context.Context, v *datastore.ProductVariant) error {
-	if v == nil {
-		return fmt.Errorf("%w: product variant is nil", datastore.ErrInvalidArgument)
+	if err := datastore.ValidateProductVariantCreate(v); err != nil {
+		return err
 	}
 	stored := cloneProductVariant(v)
 	m.targetWatchMutationMu.Lock()

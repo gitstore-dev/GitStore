@@ -2025,9 +2025,42 @@ func (s *scyllaDatastore) CreateProductVariant(ctx context.Context, v *datastore
 	if v == nil {
 		return datastore.ErrInvalidArgument
 	}
-	return s.legacyProductVariantWrite(ctx, func(ctx context.Context) error {
-		return s.catalogMutation(ctx, "ProductVariant", v.Namespace, v.RepositoryID, v.UID, false, func() error { return s.createProductVariant(ctx, v) })
-	})
+	if err := datastore.ValidateProductVariantCreate(v); err != nil {
+		return err
+	}
+	if v.CreationTimestamp.IsZero() {
+		v.CreationTimestamp = time.Now().UTC().Truncate(time.Millisecond)
+	}
+	return s.createProductVariantWithNamespaceCatalogOperation(ctx, v, s.verifyProductVariantCreate)
+}
+
+// verifyProductVariantCreate is the post-close verifier for owned CREATE: after
+// owned recovery closed the operation, the published source must be the exact
+// frozen candidate with no retained mutation intent.
+func (s *scyllaDatastore) verifyProductVariantCreate(ctx context.Context, owner datastore.ProductVariantNamespaceOperation) (*datastore.ProductVariant, error) {
+	if owner.InitialCreate == nil || owner.InitialCreate.Candidate == nil {
+		return nil, datastore.ErrProjectionNotReady
+	}
+	uid, err := gocql.ParseUUID(owner.Source.Identity.UID)
+	if err != nil {
+		return nil, datastore.ErrInvalidArgument
+	}
+	current, err := s.getProductVariantByKey(ctx, owner.Source.Identity.Namespace, owner.Source.CreationTimestamp, uid)
+	if err != nil {
+		return nil, err
+	}
+	want, err := datastore.ProductVariantMutationDigest(owner.InitialCreate.Candidate)
+	if err != nil {
+		return nil, err
+	}
+	got, err := datastore.ProductVariantMutationDigest(current)
+	if err != nil {
+		return nil, err
+	}
+	if got != want || len(current.MutationIntent) != 0 || current.ResourceVersion != owner.Source.ResourceVersion {
+		return nil, fmt.Errorf("%w: ProductVariant %s create did not publish the frozen candidate", datastore.ErrConflict, current.UID)
+	}
+	return current, nil
 }
 
 func (s *scyllaDatastore) createProductVariant(ctx context.Context, v *datastore.ProductVariant) error {
@@ -2256,22 +2289,20 @@ func (s *scyllaDatastore) GetProductVariantBySKU(ctx context.Context, namespace,
 }
 
 func (s *scyllaDatastore) getProductVariantByKey(ctx context.Context, namespace string, createdAt time.Time, uid gocql.UUID) (*datastore.ProductVariant, error) {
-	cols := strings.Join(productVariantByKeyTable.Metadata().Columns, ", ")
-	stmt := fmt.Sprintf(
-		"SELECT %s FROM product_variants_by_key WHERE namespace = ? AND creation_timestamp = ? AND uid = ?",
-		cols,
-	)
-	var row productVariantRow
-	if err := s.session.Query(stmt, nil).WithContext(ctx).Consistency(gocql.Serial).Bind(namespace, createdAt, uid).GetRelease(&row); err != nil {
-		if errors.Is(err, gocql.ErrNotFound) {
+	row, err := s.readProductVariantSourceAuthority(ctx, namespace, createdAt, uid.String())
+	if err != nil {
+		if errors.Is(err, datastore.ErrNotFound) {
 			return nil, fmt.Errorf("%w: product_variant namespace=%s uid=%s", datastore.ErrNotFound, namespace, uid)
 		}
-		return nil, fmt.Errorf("scylla: get product_variant by key: %w", err)
-	}
-	if err := s.checkLiveTranslationTargetUID(ctx, "ProductVariant", uid, row.TranslationRetired); err != nil {
 		return nil, err
 	}
-	return fromProductVariantRow(&row), nil
+	if row.TranslationRetired == nil {
+		// Pre-owned rows carry no birth receipt in the source; the UID tombstone decides.
+		if err := s.checkLiveTranslationTargetUID(ctx, "ProductVariant", uid, nil); err != nil {
+			return nil, err
+		}
+	}
+	return row.source()
 }
 
 func (s *scyllaDatastore) ListProductVariants(ctx context.Context, namespace string, page datastore.PageParams) (*datastore.PageResult[datastore.ProductVariant], error) {

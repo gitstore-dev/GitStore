@@ -23,6 +23,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gocql/gocql"
 	"github.com/google/uuid"
 	"github.com/scylladb/gocqlx/v3/table"
@@ -164,7 +165,22 @@ func newTestStoreWithWatchBucket(t *testing.T, watchBucketSize int) datastore.Da
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, store)
+	ensureProductVariantProjectionTestReadiness(t, store)
 	return store
+}
+
+// ensureProductVariantProjectionTestReadiness drives the production projection
+// maintenance turn until owned ProductVariant writes can qualify their domain.
+func ensureProductVariantProjectionTestReadiness(t *testing.T, store datastore.Datastore) {
+	t.Helper()
+	for range 1000 {
+		ready, err := scylla.AdvanceProductVariantProjectionGenerationForTest(t.Context(), store)
+		require.NoError(t, err)
+		if ready {
+			return
+		}
+	}
+	t.Fatal("ProductVariant projection generation did not reach VERIFYING")
 }
 
 func ensureCategoryTaxonomyLocatorTestReadiness(t *testing.T, store datastore.Datastore) {
@@ -269,6 +285,7 @@ func newIsolatedTestStores(t *testing.T) (datastore.Datastore, datastore.Datasto
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, store.Close()) })
 		ensureCategoryTaxonomyLocatorTestReadiness(t, store)
+		ensureProductVariantProjectionTestReadiness(t, store)
 		return store
 	}
 	return open(), open(), newRawSessionForKeyspace(t, cfg.Keyspace)
@@ -624,16 +641,14 @@ func newCollection(namespace, name string) *datastore.Collection {
 }
 
 func newProductVariant(namespace, name, sku, productRefName string) *datastore.ProductVariant {
-	return &datastore.ProductVariant{
+	return testutil.ProductVariantSource(&datastore.ProductVariant{
 		UID:               newID(),
 		Namespace:         namespace,
 		Name:              name,
-		APIVersion:        "catalog.gitstore.dev/v1beta1",
-		Kind:              "ProductVariant",
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
 		SKU:               sku,
 		ProductRefName:    productRefName,
-	}
+	})
 }
 
 func newRepository() *datastore.Repository {
@@ -1007,7 +1022,7 @@ func TestScylla_ProductVariantCRUDUsesKeyAuthority(t *testing.T) {
 	namespaceUID := newID()
 	orphan := newProductVariant(namespace, "orphan", "orphan-"+newID(), "parent")
 	orphan.ResourceVersion = "1"
-	require.ErrorIs(t, store.CreateProductVariant(ctx, orphan), datastore.ErrRepairRequired)
+	require.ErrorIs(t, store.CreateProductVariant(ctx, orphan), datastore.ErrNotFound) // owned create needs the Namespace fence
 	_, err := store.GetProductVariant(ctx, orphan.UID)
 	require.ErrorIs(t, err, datastore.ErrNotFound)
 	_, err = store.GetProductVariantByName(ctx, namespace, orphan.Name)
@@ -1019,7 +1034,7 @@ func TestScylla_ProductVariantCRUDUsesKeyAuthority(t *testing.T) {
 	}))
 	variant := newProductVariant(namespace, "shirt", "sku-"+newID(), "parent")
 	variant.ResourceVersion, variant.Generation = "1", 1
-	variant.Spec = json.RawMessage(`{"displayName":"shirt"}`)
+	variant.Spec = json.RawMessage(`{"displayName":"shirt","sku":"` + variant.SKU + `","productRef":{"name":"parent"}}`)
 	variant.Body = "body"
 	variant.Labels = map[string]string{"label": "value"}
 	variant.Annotations = map[string]string{"annotation": "value"}
