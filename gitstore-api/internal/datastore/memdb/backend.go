@@ -756,7 +756,7 @@ func (m *memdbDatastore) deleteProduct(uid, expectedResourceVersion string, chec
 // ── ProductVariant ────────────────────────────────────────────────────────────
 
 func (m *memdbDatastore) CreateProductVariant(ctx context.Context, v *datastore.ProductVariant) error {
-	if err := datastore.ValidateProductVariantCreate(v); err != nil {
+	if err := datastore.ValidateProductVariantSource(v); err != nil {
 		return err
 	}
 	stored := cloneProductVariant(v)
@@ -858,8 +858,8 @@ func (m *memdbDatastore) ListProductVariantsByProductRef(_ context.Context, name
 }
 
 func (m *memdbDatastore) UpdateProductVariant(ctx context.Context, v *datastore.ProductVariant, expectedResourceVersion string) error {
-	if v == nil {
-		return fmt.Errorf("%w: product variant is nil", datastore.ErrInvalidArgument)
+	if err := datastore.ValidateProductVariantSource(v); err != nil {
+		return err
 	}
 	m.targetWatchMutationMu.Lock()
 	defer m.targetWatchMutationMu.Unlock()

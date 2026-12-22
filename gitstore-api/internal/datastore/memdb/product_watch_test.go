@@ -32,7 +32,7 @@ func TestTranslationAdditionalTargetWritesPublishCommittedEvents(t *testing.T) {
 				}
 				require.NoError(t, store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(resource)))
 				resource.Spec, resource.Generation, resource.ResourceVersion = json.RawMessage(`{"title":"after"}`), 2, "2"
-				require.NoError(t, store.UpdateProductVariant(t.Context(), resource, "1"))
+				require.NoError(t, store.UpdateProductVariant(t.Context(), testutil.ProductVariantSource(resource), "1"))
 				require.ErrorIs(t, store.UpdateProductVariant(t.Context(), resource, "1"), datastore.ErrConflict)
 				require.NoError(t, store.DeleteProductVariant(t.Context(), uid))
 			case "Collection":

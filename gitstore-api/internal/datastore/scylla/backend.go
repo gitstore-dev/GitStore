@@ -2025,7 +2025,7 @@ func (s *scyllaDatastore) CreateProductVariant(ctx context.Context, v *datastore
 	if v == nil {
 		return datastore.ErrInvalidArgument
 	}
-	if err := datastore.ValidateProductVariantCreate(v); err != nil {
+	if err := datastore.ValidateProductVariantSource(v); err != nil {
 		return err
 	}
 	if v.CreationTimestamp.IsZero() {
@@ -2232,60 +2232,60 @@ func (s *scyllaDatastore) GetProductVariant(ctx context.Context, uid string) (*d
 }
 
 func (s *scyllaDatastore) GetProductVariantByName(ctx context.Context, namespace, name string) (*datastore.ProductVariant, error) {
-	stmt, names := s.productVariantByNameTable.Get()
-	var nameRow productVariantNameRow
-	if err := s.session.Query(stmt, names).BindMap(qb.M{"namespace": namespace, "name": name}).GetRelease(&nameRow); err != nil {
-		if errors.Is(err, gocql.ErrNotFound) {
-			return nil, fmt.Errorf("%w: product_variant %s/%s", datastore.ErrNotFound, namespace, name)
-		}
-		return nil, fmt.Errorf("scylla: get product_variant by name: %w", err)
+	if namespace == "" || name == "" {
+		return nil, datastore.ErrInvalidArgument
 	}
-	variant, err := s.getProductVariantByKey(ctx, nameRow.Namespace, nameRow.CreationTimestamp, nameRow.UID)
-	if errors.Is(err, datastore.ErrNotFound) {
-		s.reportFinding(ctx, datastore.ProjectionFinding{
-			ResourceKind: "ProductVariant", ResourceUID: nameRow.UID.String(), Projection: "product_variants_by_name",
-			LookupKey: namespace + "/" + name, Operation: "get_by_name", Type: datastore.FindingDangling,
-		})
-		return nil, err
-	}
-	if err == nil && (variant.Name != name || variant.Namespace != namespace) {
-		s.reportFinding(ctx, datastore.ProjectionFinding{
-			ResourceKind: "ProductVariant", ResourceUID: nameRow.UID.String(), Projection: "product_variants_by_name",
-			LookupKey: namespace + "/" + name, Operation: "get_by_name", Type: datastore.FindingStale,
-		})
-		return nil, fmt.Errorf("%w: stale product variant name projection %s/%s", datastore.ErrNotFound, namespace, name)
-	}
-	return variant, err
+	return s.getProductVariantByClaim(ctx, namespace, name, false)
 }
 
 func (s *scyllaDatastore) GetProductVariantBySKU(ctx context.Context, namespace, sku string) (*datastore.ProductVariant, error) {
-	if sku == "" {
+	if namespace == "" || sku == "" { // #500: unassigned variants are never addressable by SKU
 		return nil, datastore.ErrInvalidArgument
 	}
-	stmt, names := s.productVariantBySKUTable.Get()
-	var skuRow productVariantSKURow
-	if err := s.session.Query(stmt, names).WithContext(ctx).BindMap(qb.M{"namespace": namespace, "sku": sku}).GetRelease(&skuRow); err != nil {
-		if errors.Is(err, gocql.ErrNotFound) {
-			return nil, fmt.Errorf("%w: product_variant sku %s/%s", datastore.ErrNotFound, namespace, sku)
-		}
-		return nil, fmt.Errorf("scylla: get product_variant by sku: %w", err)
+	return s.getProductVariantByClaim(ctx, namespace, sku, true)
+}
+
+// getProductVariantByClaim resolves an exact name or SKU locator through its
+// owned claim, then reads the by-key source authority. A claim whose source is
+// unpublished, retired or no longer carries the value is not a live match.
+func (s *scyllaDatastore) getProductVariantByClaim(ctx context.Context, namespace, value string, sku bool) (*datastore.ProductVariant, error) {
+	kind := "name"
+	if sku {
+		kind = "sku"
 	}
-	variant, err := s.getProductVariantByKey(ctx, skuRow.Namespace, skuRow.CreationTimestamp, skuRow.UID)
+	notFound := fmt.Errorf("%w: product_variant %s %s/%s", datastore.ErrNotFound, kind, namespace, value)
+	namespaceUID, err := s.getNamespaceUIDByName(ctx, namespace)
 	if errors.Is(err, datastore.ErrNotFound) {
-		s.reportFinding(ctx, datastore.ProjectionFinding{
-			ResourceKind: "ProductVariant", ResourceUID: skuRow.UID.String(), Projection: "product_variants_by_sku",
-			LookupKey: namespace + "/" + sku, Operation: "get_by_sku", Type: datastore.FindingDangling,
-		})
+		return nil, notFound
+	}
+	if err != nil {
 		return nil, err
 	}
-	if err == nil && (variant.SKU != sku || variant.Namespace != namespace) {
-		s.reportFinding(ctx, datastore.ProjectionFinding{
-			ResourceKind: "ProductVariant", ResourceUID: skuRow.UID.String(), Projection: "product_variants_by_sku",
-			LookupKey: namespace + "/" + sku, Operation: "get_by_sku", Type: datastore.FindingStale,
-		})
-		return nil, fmt.Errorf("%w: stale product variant sku projection %s/%s", datastore.ErrNotFound, namespace, sku)
+	owner, err := s.readProductVariantClaimOwner(ctx, namespaceUID.String(), value, sku)
+	if errors.Is(err, datastore.ErrNotFound) {
+		return nil, notFound
 	}
-	return variant, err
+	if err != nil {
+		return nil, err
+	}
+	if owner.Closed {
+		return nil, notFound
+	}
+	uid, err := gocql.ParseUUID(owner.VariantUID)
+	if err != nil {
+		return nil, datastore.ErrRepairRequired
+	}
+	variant, err := s.getProductVariantByKey(ctx, namespace, owner.CreationTimestamp, uid)
+	if errors.Is(err, datastore.ErrNotFound) {
+		return nil, notFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if variant.Namespace != namespace || (!sku && variant.Name != value) || (sku && variant.SKU != value) {
+		return nil, notFound
+	}
+	return variant, nil
 }
 
 func (s *scyllaDatastore) getProductVariantByKey(ctx context.Context, namespace string, createdAt time.Time, uid gocql.UUID) (*datastore.ProductVariant, error) {
@@ -2362,12 +2362,24 @@ func (s *scyllaDatastore) ListProductVariantsByProductRef(ctx context.Context, n
 }
 
 func (s *scyllaDatastore) UpdateProductVariant(ctx context.Context, v *datastore.ProductVariant, expectedResourceVersion string) error {
-	if v == nil {
-		return datastore.ErrInvalidArgument
+	if err := datastore.ValidateProductVariantSource(v); err != nil {
+		return err
 	}
-	return s.legacyProductVariantWrite(ctx, func(ctx context.Context) error {
-		return s.catalogMutation(ctx, "ProductVariant", v.Namespace, v.RepositoryID, v.UID, false, func() error { return s.updateProductVariant(ctx, v, expectedResourceVersion) })
-	})
+	existing, err := s.readProductVariantForMutation(ctx, datastore.ProductVariantIdentity{Namespace: v.Namespace, Name: v.Name, UID: v.UID})
+	if err != nil {
+		return err
+	}
+	if existing.DeletionTimestamp != nil || len(existing.MutationIntent) != 0 {
+		return datastore.ErrConflict
+	}
+	if err := datastore.ValidateCatalogUpdateVersion(existing.ResourceVersion, expectedResourceVersion, v.ResourceVersion); err != nil {
+		return err
+	}
+	// #500: an unassigned SKU may be assigned once; an assigned SKU is immutable.
+	if existing.SKU != "" && v.SKU != existing.SKU {
+		return datastore.ErrConflict
+	}
+	return s.runProductVariantSourceMutation(ctx, existing, v, datastore.ProductVariantMutationUpdate)
 }
 
 func (s *scyllaDatastore) updateProductVariant(ctx context.Context, v *datastore.ProductVariant, expectedResourceVersion string) error {

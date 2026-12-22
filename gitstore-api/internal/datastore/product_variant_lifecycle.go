@@ -278,10 +278,10 @@ func ProductVariantMutationDigest(variant *ProductVariant) (string, error) {
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
-// ValidateProductVariantCreate rejects a create candidate before any backend
-// reserves identity, claims or translation targets for it. SKU is optional
+// ValidateProductVariantSource rejects a create or update candidate before any
+// backend reserves identity, claims or translation targets for it. SKU is optional
 // (#500): empty means unassigned and is never claimed.
-func ValidateProductVariantCreate(variant *ProductVariant) error {
+func ValidateProductVariantSource(variant *ProductVariant) error {
 	if variant == nil || variant.UID == "" || variant.Namespace == "" || variant.Name == "" {
 		return fmt.Errorf("%w: product variant uid, namespace and name are required", ErrInvalidArgument)
 	}
@@ -763,7 +763,7 @@ func RequireUnresolvedProductVariantStatus(variant *ProductVariant) error {
 	if variant == nil {
 		return ErrInvalidArgument
 	}
-	if len(variant.Status) == 0 {
+	if len(variant.Status) == 0 || bytes.Equal(bytes.TrimSpace(variant.Status), []byte("null")) {
 		return nil
 	}
 	var status map[string]json.RawMessage

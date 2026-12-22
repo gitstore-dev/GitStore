@@ -261,7 +261,7 @@ func TestMemdb_TerminalRepositoryRejectsCatalogCreatesAndUpdates(t *testing.T) {
 		{"variant", func(ds datastore.Datastore, repo string) error {
 			return ds.CreateProductVariant(ctx, testutil.ProductVariantSource(&datastore.ProductVariant{UID: "00000000-0000-0000-0000-000000000221", Namespace: "terminal", Name: "catalog", RepositoryID: repo, SKU: "sku", ProductRefName: "product"}))
 		}, func(ds datastore.Datastore, repo string) error {
-			return ds.UpdateProductVariant(ctx, &datastore.ProductVariant{UID: "00000000-0000-0000-0000-000000000221", Namespace: "terminal", Name: "catalog", RepositoryID: repo, SKU: "sku", ProductRefName: "product"}, "1")
+			return ds.UpdateProductVariant(ctx, testutil.ProductVariantSource(&datastore.ProductVariant{UID: "00000000-0000-0000-0000-000000000221", Namespace: "terminal", Name: "catalog", RepositoryID: repo, SKU: "sku", ProductRefName: "product"}), "1")
 		}},
 		{"category", func(ds datastore.Datastore, repo string) error {
 			return ds.CreateCategoryTaxonomy(ctx, &datastore.CategoryTaxonomy{UID: "00000000-0000-0000-0000-000000000221", Namespace: "terminal", Name: "catalog", RepositoryID: repo})

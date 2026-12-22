@@ -1002,7 +1002,8 @@ func TestScylla_UpdateProductVariant_AssignedSKUIsImmutable(t *testing.T) {
 	v.SKU = newSKU
 	v.Generation = 2
 	v.ResourceVersion = "2"
-	require.ErrorIs(t, store.UpdateProductVariant(ctx, v, "1"), datastore.ErrConflict)
+	v.Spec = nil // admission re-derives spec.sku from the authored source
+	require.ErrorIs(t, store.UpdateProductVariant(ctx, testutil.ProductVariantSource(v), "1"), datastore.ErrConflict)
 
 	got, err := store.GetProductVariantBySKU(ctx, ns, oldSKU)
 	require.NoError(t, err)
@@ -1011,8 +1012,8 @@ func TestScylla_UpdateProductVariant_AssignedSKUIsImmutable(t *testing.T) {
 
 	_, err = store.GetProductVariantBySKU(ctx, ns, newSKU)
 	require.ErrorIs(t, err, datastore.ErrNotFound)
-	v.SKU = ""
-	require.ErrorIs(t, store.UpdateProductVariant(ctx, v, "1"), datastore.ErrConflict)
+	v.SKU, v.Spec = "", nil // #500: clearing an assigned SKU is not allowed
+	require.ErrorIs(t, store.UpdateProductVariant(ctx, testutil.ProductVariantSource(v), "1"), datastore.ErrConflict)
 }
 
 func TestScylla_ProductVariantCRUDUsesKeyAuthority(t *testing.T) {
@@ -1207,7 +1208,7 @@ func TestScylla_UnassignedVariantsDoNotCreateEmptySKUClaims(t *testing.T) {
 	_, err := store.GetProductVariantBySKU(ctx, ns, "")
 	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
 	first.SKU, first.ResourceVersion, first.Generation = "first-"+newID(), "2", 2
-	require.NoError(t, store.UpdateProductVariant(ctx, first, "1"),
+	require.NoError(t, store.UpdateProductVariant(ctx, testutil.ProductVariantSource(first), "1"),
 		"first assignment reserves the namespace SKU before publishing")
 	got, err := store.GetProductVariant(ctx, first.UID)
 	require.NoError(t, err)
