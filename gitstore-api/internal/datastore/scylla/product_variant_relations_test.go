@@ -709,13 +709,11 @@ func TestProductVariantNativeHeadCurrentParentMetadata(t *testing.T) {
 	}
 }
 
-func nativeVariantMutationFixture(t *testing.T) (datastore.Datastore, datastore.Datastore, datastore.ProductVariantMutationStore, datastore.ProductVariantMutationStore, *datastore.ProductVariant, datastore.ProductVariantMutationIntent) {
-	t.Helper()
+// Two replicas race the same authored update: the owned Namespace operation
+// and the version CAS admit exactly one, and the loser leaves no intent, fence
+// or published change behind.
+func TestProductVariantNativeOnlyOneReplicaUpdates(t *testing.T) {
 	first, second := newTestStores(t)
-	actorA, ok := first.(datastore.ProductVariantMutationStore)
-	require.True(t, ok, "native storage must implement authoritative version/write-fence CAS")
-	actorB, ok := second.(datastore.ProductVariantMutationStore)
-	require.True(t, ok)
 	namespace := "pv-native-" + uuid.NewString()
 	require.NoError(t, first.CreateNamespace(t.Context(), &datastore.Namespace{
 		UID: uuid.NewString(), Name: namespace, ResourceVersion: "1",
@@ -730,33 +728,15 @@ func nativeVariantMutationFixture(t *testing.T) (datastore.Datastore, datastore.
 		Spec: json.RawMessage(`{"productRef":{"name":"not-created-yet"}}`), Body: "original",
 	}
 	require.NoError(t, first.CreateProductVariant(t.Context(), variant))
-	candidate := *variant
-	candidate.ResourceVersion, candidate.Body = "8", "committed"
-	digest, err := datastore.ProductVariantMutationDigest(&candidate)
-	require.NoError(t, err)
-	intent := datastore.ProductVariantMutationIntent{
-		OperationID: uuid.NewString(),
-		Identity: datastore.ProductVariantIdentity{
-			Namespace: variant.Namespace, Name: variant.Name, UID: variant.UID,
-		},
-		Kind: datastore.ProductVariantMutationUpdate, ExpectedResourceVersion: "7", NextResourceVersion: "8",
-		CandidateDigest: digest,
-	}
-	return first, second, actorA, actorB, variant, intent
-}
-
-func TestProductVariantNativeOnlyOneReplicaReserves(t *testing.T) {
-	_, _, actorA, actorB, _, intent := nativeVariantMutationFixture(t)
 	start := make(chan struct{})
 	results := make(chan error, 2)
 	var wait sync.WaitGroup
-	for _, actor := range []datastore.ProductVariantMutationStore{actorA, actorB} {
+	for i, replica := range []datastore.Datastore{first, second} {
 		wait.Go(func() {
-			operation := intent
-			operation.OperationID = uuid.NewString()
+			candidate := *variant
+			candidate.ResourceVersion, candidate.Body = "8", "replica-"+string(rune('a'+i))
 			<-start
-			_, err := actor.BeginProductVariantMutation(t.Context(), operation)
-			results <- err
+			results <- replica.UpdateProductVariant(t.Context(), &candidate, "7")
 		})
 	}
 	close(start)
@@ -770,50 +750,14 @@ func TestProductVariantNativeOnlyOneReplicaReserves(t *testing.T) {
 			require.ErrorIs(t, err, datastore.ErrConflict)
 		}
 	}
-	assert.Equal(t, 1, successes)
-}
-
-func TestProductVariantNativeAbortFencesDelayedReplica(t *testing.T) {
-	first, second, actorA, actorB, original, intent := nativeVariantMutationFixture(t)
-	reserved, err := actorA.BeginProductVariantMutation(t.Context(), intent)
-	require.NoError(t, err)
-	ordinary, err := second.GetProductVariant(t.Context(), original.UID)
-	require.NoError(t, err)
-	assert.Empty(t, ordinary.WriteFence)
-	assert.Empty(t, ordinary.MutationIntent)
-	candidate := *original
-	candidate.ResourceVersion, candidate.Body = "8", "committed"
-	require.ErrorIs(t, second.UpdateProductVariant(t.Context(), &candidate, "7"), datastore.ErrConflict)
-	require.NoError(t, actorB.AbortProductVariantMutation(t.Context(), intent.Identity, "7", reserved.WriteFence))
-	require.ErrorIs(t, actorA.CommitProductVariantMutation(t.Context(), &candidate, "7", reserved.WriteFence), datastore.ErrConflict)
-	current, err := first.GetProductVariant(t.Context(), original.UID)
-	require.NoError(t, err)
-	assert.Equal(t, original.ResourceVersion, current.ResourceVersion)
-	assert.Equal(t, original.Body, current.Body)
-	closed, err := actorA.GetProductVariantMutation(t.Context(), intent.Identity)
-	require.NoError(t, err)
-	assert.Empty(t, closed.MutationIntent)
-	assert.NotEqual(t, reserved.WriteFence, closed.WriteFence)
-}
-
-func TestProductVariantNativeLostCommitResponseDoesNotPermitCompensation(t *testing.T) {
-	_, second, actorA, actorB, original, intent := nativeVariantMutationFixture(t)
-	reserved, err := actorA.BeginProductVariantMutation(t.Context(), intent)
-	require.NoError(t, err)
-	candidate := *original
-	candidate.ResourceVersion, candidate.Body = "8", "committed"
-	// The second actor has no acknowledgement; it must inspect authority,
-	// not interpret that transport uncertainty as permission to abort.
-	require.NoError(t, actorA.CommitProductVariantMutation(t.Context(), &candidate, "7", reserved.WriteFence))
-	current, err := second.GetProductVariant(t.Context(), original.UID)
+	require.Equal(t, 1, successes)
+	current, err := second.GetProductVariant(t.Context(), variant.UID)
 	require.NoError(t, err)
 	assert.Equal(t, "8", current.ResourceVersion)
-	assert.Equal(t, "committed", current.Body)
-	assert.Equal(t, original.Generation+1, current.Generation)
-	require.ErrorIs(t, actorB.AbortProductVariantMutation(t.Context(), intent.Identity, "7", reserved.WriteFence), datastore.ErrConflict)
-	require.ErrorIs(t, actorB.CommitProductVariantMutation(t.Context(), &candidate, "7", reserved.WriteFence), datastore.ErrConflict)
-	confirmed, err := second.GetProductVariant(t.Context(), original.UID)
-	require.NoError(t, err)
-	assert.Equal(t, current.ResourceVersion, confirmed.ResourceVersion)
-	assert.Equal(t, current.Body, confirmed.Body)
+	assert.Contains(t, []string{"replica-a", "replica-b"}, current.Body)
+	assert.Equal(t, variant.Generation+1, current.Generation)
+	assert.Empty(t, current.MutationIntent, "the winner's owned operation closed")
+	stale := *variant
+	stale.ResourceVersion, stale.Body = "8", "late"
+	require.ErrorIs(t, first.UpdateProductVariant(t.Context(), &stale, "7"), datastore.ErrConflict, "the loser's version is stale")
 }

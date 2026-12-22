@@ -237,30 +237,9 @@ var productVariantByKeyTable = table.New(table.Metadata{
 	PartKey: []string{"namespace", "creation_timestamp", "uid"},
 })
 
-type productVariantNameRow struct {
-	Namespace         string     `db:"namespace"`
-	Name              string     `db:"name"`
-	UID               gocql.UUID `db:"uid"`
-	CreationTimestamp time.Time  `db:"creation_timestamp"`
-}
-
 type productVariantUIDRow struct {
 	UID               gocql.UUID `db:"uid"`
 	Namespace         string     `db:"namespace"`
-	CreationTimestamp time.Time  `db:"creation_timestamp"`
-}
-
-type productVariantSKURow struct {
-	Namespace         string     `db:"namespace"`
-	SKU               string     `db:"sku"`
-	UID               gocql.UUID `db:"uid"`
-	CreationTimestamp time.Time  `db:"creation_timestamp"`
-}
-
-type productVariantProductRefRow struct {
-	Namespace         string     `db:"namespace"`
-	ProductRefName    string     `db:"product_ref_name"`
-	UID               gocql.UUID `db:"uid"`
 	CreationTimestamp time.Time  `db:"creation_timestamp"`
 }
 
@@ -2068,151 +2047,6 @@ func (s *scyllaDatastore) verifyProductVariantCreate(ctx context.Context, owner 
 	return current, nil
 }
 
-func (s *scyllaDatastore) createProductVariant(ctx context.Context, v *datastore.ProductVariant) error {
-	if v != nil {
-		if err := s.catalogParentsActive(ctx, v.Namespace, v.RepositoryID); err != nil {
-			return err
-		}
-	}
-	if v == nil || v.UID == "" || v.Namespace == "" || v.Name == "" {
-		return fmt.Errorf("%w: product variant uid, namespace, and name are required", datastore.ErrInvalidArgument)
-	}
-	uid, err := gocql.ParseUUID(v.UID)
-	if err != nil {
-		return fmt.Errorf("%w: invalid product variant uid %s", datastore.ErrInvalidArgument, v.UID)
-	}
-	if v.CreationTimestamp.IsZero() {
-		v.CreationTimestamp = time.Now().UTC().Truncate(time.Millisecond)
-	}
-	row := toProductVariantRow(v)
-	if err := s.freezeTranslationTargetBirth(ctx, row); err != nil {
-		return err
-	}
-	if err := setProductVariantDiscovery(row); err != nil {
-		return err
-	}
-	var (
-		existed        bool
-		sourceMayExist bool
-		nameReserved   bool
-		uidReserved    bool
-		skuReserved    bool
-	)
-	actions := []mutationAction{
-		{
-			Step: catalogueStep("create", "ProductVariant", v.UID, "product_variants_by_name", v.Namespace+"/"+v.Name, "reserve-name"),
-			Apply: func(ctx context.Context) error {
-				var reserveErr error
-				nameReserved, reserveErr = s.reserveNameOwned(ctx, "ProductVariant", "product_variants_by_name", row.Namespace, row.Name, uid, row.CreationTimestamp)
-				return reserveErr
-			},
-			Compensate: func(ctx context.Context) error {
-				if !nameReserved || sourceMayExist {
-					return nil
-				}
-				return s.releaseName(ctx, "product_variants_by_name", row.Namespace, row.Name, uid)
-			},
-		},
-		{
-			Step: catalogueStep("create", "ProductVariant", v.UID, "product_variants_by_uid", v.UID, "reserve-uid"),
-			Apply: func(ctx context.Context) error {
-				var reserveErr error
-				uidReserved, reserveErr = s.reserveUIDOwned(ctx, "ProductVariant", "product_variants_by_uid", row.Namespace, uid, row.CreationTimestamp)
-				return reserveErr
-			},
-			Compensate: func(ctx context.Context) error {
-				if !uidReserved || sourceMayExist {
-					return nil
-				}
-				return s.releaseUID(ctx, "product_variants_by_uid", row.Namespace, uid, row.CreationTimestamp)
-			},
-		},
-	}
-	if row.SKU != "" {
-		actions = append(actions, mutationAction{
-			Step: catalogueStep("create", "ProductVariant", v.UID, "product_variants_by_sku", v.Namespace+"/"+v.SKU, "reserve-sku"),
-			Apply: func(ctx context.Context) error {
-				var reserveErr error
-				skuReserved, reserveErr = s.reserveSKUOwned(ctx, row.Namespace, row.SKU, uid, row.CreationTimestamp)
-				return reserveErr
-			},
-			Compensate: func(ctx context.Context) error {
-				if !skuReserved || sourceMayExist {
-					return nil
-				}
-				return s.releaseSKU(ctx, row.Namespace, row.SKU, uid)
-			},
-		})
-	}
-	actions = append(actions, mutationAction{
-		Step: catalogueStep("create", "ProductVariant", v.UID, "product_variants_by_key", v.UID, "write-authoritative"),
-		Apply: func(ctx context.Context) error {
-			applied, applyErr := s.insertAuthoritative(ctx, productVariantByKeyTable, row)
-			if applyErr != nil {
-				sourceMayExist = applied
-				return applyErr
-			}
-			if !applied {
-				current, getErr := s.getProductVariantByKey(ctx, row.Namespace, row.CreationTimestamp, uid)
-				if getErr != nil {
-					return getErr
-				}
-				if current.UID != v.UID || current.Name != v.Name {
-					return fmt.Errorf("%w: product variant uid %s already has a different authoritative row", datastore.ErrAlreadyExists, v.UID)
-				}
-				existed = true
-			} else {
-				sourceMayExist = true
-			}
-			return nil
-		},
-		Compensate: func(ctx context.Context) error {
-			if existed {
-				return nil
-			}
-			if err := s.deleteProductVariantAuthoritative(ctx, row, row.ResourceVersion); err != nil {
-				return err
-			}
-			sourceMayExist = false
-			return nil
-		},
-	})
-	if row.ProductRefName != "" {
-		refRow := &productVariantProductRefRow{
-			Namespace: row.Namespace, ProductRefName: row.ProductRefName,
-			UID: uid, CreationTimestamp: row.CreationTimestamp,
-		}
-		actions = append(actions, mutationAction{
-			Step: catalogueStep("create", "ProductVariant", v.UID, "product_variants_by_product_ref", v.Namespace+"/"+v.ProductRefName, "write-product-ref"),
-			Apply: func(ctx context.Context) error {
-				return s.insertProjection(ctx, s.productVariantByProductRefTable, refRow)
-			},
-			Compensate: func(ctx context.Context) error {
-				if existed {
-					return nil
-				}
-				return s.deleteProductRefProjection(ctx, refRow)
-			},
-		})
-	}
-	actions = append(actions, mutationAction{
-		Step: catalogueStep("create", "ProductVariant", v.UID, ownerReferenceDependentsTable, v.UID, "write-owner-references"),
-		Apply: func(ctx context.Context) error {
-			return s.syncOwnerReferenceDependents(ctx, v.Namespace, v.RepositoryID, "ProductVariant", v.UID, v.Name, v.ResourceVersion, nil, v.OwnerReferences)
-		},
-		Compensate: func(ctx context.Context) error {
-			return s.syncOwnerReferenceDependents(ctx, v.Namespace, v.RepositoryID, "ProductVariant", v.UID, v.Name, v.ResourceVersion, v.OwnerReferences, nil)
-		},
-	})
-	if err := s.mutations.execute(ctx, actions...); err != nil {
-		return fmt.Errorf("scylla: create product_variant: %w", err)
-	}
-	if existed {
-		return fmt.Errorf("%w: product variant uid %s", datastore.ErrAlreadyExists, v.UID)
-	}
-	return nil
-}
-
 func (s *scyllaDatastore) GetProductVariant(ctx context.Context, uid string) (*datastore.ProductVariant, error) {
 	parsedUID, err := gocql.ParseUUID(uid)
 	if err != nil {
@@ -2387,160 +2221,6 @@ func (s *scyllaDatastore) UpdateProductVariant(ctx context.Context, v *datastore
 	return s.runProductVariantSourceMutation(ctx, existing, v, datastore.ProductVariantMutationUpdate)
 }
 
-func (s *scyllaDatastore) updateProductVariant(ctx context.Context, v *datastore.ProductVariant, expectedResourceVersion string) error {
-	if v != nil {
-		if err := s.catalogParentsActive(ctx, v.Namespace, v.RepositoryID); err != nil {
-			return err
-		}
-	}
-	if v == nil {
-		return fmt.Errorf("%w: product variant is nil", datastore.ErrInvalidArgument)
-	}
-	uid, err := gocql.ParseUUID(v.UID)
-	if err != nil {
-		return fmt.Errorf("%w: invalid product variant uid %s", datastore.ErrInvalidArgument, v.UID)
-	}
-	var existing *datastore.ProductVariant
-	if v.CreationTimestamp.IsZero() {
-		existing, err = s.GetProductVariant(ctx, v.UID)
-	} else {
-		existing, err = s.getProductVariantByKey(ctx, v.Namespace, v.CreationTimestamp, uid)
-	}
-	if err != nil {
-		return err
-	}
-	if existing.DeletionTimestamp != nil {
-		return datastore.ErrConflict
-	}
-	if existing.Namespace != v.Namespace || existing.Name != v.Name {
-		return fmt.Errorf("%w: product variant identity is immutable", datastore.ErrConflict)
-	}
-	if err := datastore.ValidateCatalogUpdateVersion(existing.ResourceVersion, expectedResourceVersion, v.ResourceVersion); err != nil {
-		return err
-	}
-	if existing.SKU != "" && v.SKU != existing.SKU {
-		return datastore.ErrConflict
-	}
-	firstSKU := existing.SKU == "" && v.SKU != ""
-	if firstSKU && strings.TrimSpace(v.SKU) == "" {
-		return datastore.ErrInvalidArgument
-	}
-	row := toProductVariantRow(v)
-	row.CreationTimestamp = existing.CreationTimestamp
-	existingUID := mustParseUUID(existing.UID)
-	if firstSKU {
-		// Reserve before publishing so only one contender can reach the CAS.
-		if err := s.reserveSKU(ctx, row.Namespace, row.SKU, existingUID, row.CreationTimestamp); err != nil {
-			if owner, lookup := s.GetProductVariantBySKU(ctx, row.Namespace, row.SKU); lookup == nil && owner.UID != existing.UID {
-				return datastore.ErrAlreadyExists
-			}
-			return err
-		}
-	}
-	skuConverged := row.SKU == ""
-	productRefConverged := row.ProductRefName == ""
-
-	projections := []mutationAction{
-		{
-			Step: catalogueStep("update", "ProductVariant", v.UID, "product_variants_by_name", v.Namespace+"/"+v.Name, "converge-name"),
-			Apply: func(ctx context.Context) error {
-				return s.reserveName(ctx, "ProductVariant", "product_variants_by_name", row.Namespace, row.Name, existingUID, row.CreationTimestamp)
-			},
-		},
-		{
-			Step: catalogueStep("update", "ProductVariant", v.UID, "product_variants_by_uid", v.UID, "converge-uid"),
-			Apply: func(ctx context.Context) error {
-				return s.reserveUID(ctx, "ProductVariant", "product_variants_by_uid", row.Namespace, existingUID, row.CreationTimestamp)
-			},
-		},
-	}
-	if row.SKU != "" {
-		projections = append(projections, mutationAction{
-			Step: catalogueStep("update", "ProductVariant", v.UID, "product_variants_by_sku", v.Namespace+"/"+v.SKU, "converge-sku"),
-			Apply: func(ctx context.Context) error {
-				if err := s.reserveSKU(ctx, row.Namespace, row.SKU, existingUID, row.CreationTimestamp); err != nil {
-					return err
-				}
-				skuConverged = true
-				return nil
-			},
-		})
-	}
-	if existing.SKU != "" && existing.SKU != row.SKU {
-		projections = append(projections, mutationAction{
-			Step: catalogueStep("update", "ProductVariant", v.UID, "product_variants_by_sku", v.Namespace+"/"+existing.SKU, "delete-old-sku"),
-			Apply: func(ctx context.Context) error {
-				if !skuConverged {
-					return errors.New("new sku reservation has not converged")
-				}
-				return s.releaseSKU(ctx, row.Namespace, existing.SKU, existingUID)
-			},
-		})
-	}
-	if row.ProductRefName != "" {
-		refRow := &productVariantProductRefRow{
-			Namespace: row.Namespace, ProductRefName: row.ProductRefName,
-			UID: existingUID, CreationTimestamp: row.CreationTimestamp,
-		}
-		projections = append(projections, mutationAction{
-			Step: catalogueStep("update", "ProductVariant", v.UID, "product_variants_by_product_ref", v.Namespace+"/"+v.ProductRefName, "converge-product-ref"),
-			Apply: func(ctx context.Context) error {
-				if err := s.insertProjection(ctx, s.productVariantByProductRefTable, refRow); err != nil {
-					return err
-				}
-				productRefConverged = true
-				return nil
-			},
-		})
-	}
-	if existing.ProductRefName != "" && existing.ProductRefName != row.ProductRefName {
-		oldRef := &productVariantProductRefRow{
-			Namespace: row.Namespace, ProductRefName: existing.ProductRefName,
-			UID: existingUID, CreationTimestamp: row.CreationTimestamp,
-		}
-		projections = append(projections, mutationAction{
-			Step: catalogueStep("update", "ProductVariant", v.UID, "product_variants_by_product_ref", v.Namespace+"/"+existing.ProductRefName, "delete-old-product-ref"),
-			Apply: func(ctx context.Context) error {
-				if !productRefConverged {
-					return errors.New("new product reference projection has not converged")
-				}
-				return s.deleteProductRefProjection(ctx, oldRef)
-			},
-		})
-	}
-	projections = append(projections, mutationAction{
-		Step: catalogueStep("update", "ProductVariant", v.UID, ownerReferenceDependentsTable, v.UID, "converge-owner-references"),
-		Apply: func(ctx context.Context) error {
-			if existing.RepositoryID != v.RepositoryID {
-				if err := s.syncOwnerReferenceDependents(ctx, v.Namespace, existing.RepositoryID, "ProductVariant", v.UID, v.Name, existing.ResourceVersion, existing.OwnerReferences, nil); err != nil {
-					return err
-				}
-				return s.syncOwnerReferenceDependents(ctx, v.Namespace, v.RepositoryID, "ProductVariant", v.UID, v.Name, v.ResourceVersion, nil, v.OwnerReferences)
-			}
-			return s.syncOwnerReferenceDependents(ctx, v.Namespace, v.RepositoryID, "ProductVariant", v.UID, v.Name, v.ResourceVersion, existing.OwnerReferences, v.OwnerReferences)
-		},
-	})
-	err = s.mutations.executeUpdate(ctx, row.ResourceVersion,
-		mutationAction{
-			Step: catalogueStep("update", "ProductVariant", v.UID, "product_variants_by_key", v.UID, "update-authoritative"),
-			Apply: func(ctx context.Context) error {
-				return s.updateProductVariantAuthoritative(ctx, row, expectedResourceVersion)
-			},
-		},
-		projections...,
-	)
-	if err != nil {
-		if firstSKU && errors.Is(err, datastore.ErrConflict) {
-			// Definitively unpublished: release only this variant's reservation.
-			if releaseErr := s.releaseSKU(ctx, row.Namespace, row.SKU, existingUID); releaseErr != nil {
-				err = errors.Join(err, releaseErr)
-			}
-		}
-		return fmt.Errorf("scylla: update product_variant: %w", err)
-	}
-	return nil
-}
-
 func (s *scyllaDatastore) DeleteProductVariant(ctx context.Context, uid string) error {
 	v, err := s.GetProductVariant(ctx, uid)
 	if err != nil {
@@ -2580,83 +2260,6 @@ func (s *scyllaDatastore) deleteProductVariant(ctx context.Context, v *datastore
 		v = terminated
 	}
 	return s.CompleteProductVariantDeletion(ctx, v.UID, v.ResourceVersion)
-}
-
-func (s *scyllaDatastore) deleteProductVariantWithResourceVersion(ctx context.Context, v *datastore.ProductVariant, expectedResourceVersion string) error {
-	return s.catalogMutation(ctx, "ProductVariant", v.Namespace, v.RepositoryID, v.UID, true, func() error {
-		return s.deleteProductVariantFenced(ctx, v, expectedResourceVersion)
-	})
-}
-
-func (s *scyllaDatastore) deleteProductVariantFenced(ctx context.Context, v *datastore.ProductVariant, expectedResourceVersion string) error {
-	uid := v.UID
-	parsedUID := mustParseUUID(uid)
-	projections := []mutationAction{
-		{
-			Step: catalogueStep("delete", "ProductVariant", uid, ownerReferenceDependentsTable, uid, "delete-owner-references"),
-			Apply: func(ctx context.Context) error {
-				return s.syncOwnerReferenceDependents(ctx, v.Namespace, v.RepositoryID, "ProductVariant", v.UID, v.Name, v.ResourceVersion, v.OwnerReferences, nil)
-			},
-			Compensate: func(ctx context.Context) error {
-				return s.syncOwnerReferenceDependents(ctx, v.Namespace, v.RepositoryID, "ProductVariant", v.UID, v.Name, v.ResourceVersion, nil, v.OwnerReferences)
-			},
-		},
-		{
-			Step: catalogueStep("delete", "ProductVariant", uid, "product_variants_by_name", v.Namespace+"/"+v.Name, "delete-name"),
-			Apply: func(ctx context.Context) error {
-				return s.releaseName(ctx, "product_variants_by_name", v.Namespace, v.Name, parsedUID)
-			},
-			Compensate: func(ctx context.Context) error {
-				return s.reserveName(ctx, "ProductVariant", "product_variants_by_name", v.Namespace, v.Name, parsedUID, v.CreationTimestamp)
-			},
-		},
-		{
-			Step: catalogueStep("delete", "ProductVariant", uid, "product_variants_by_uid", uid, "delete-uid"),
-			Apply: func(ctx context.Context) error {
-				return s.releaseUID(ctx, "product_variants_by_uid", v.Namespace, parsedUID, v.CreationTimestamp)
-			},
-			Compensate: func(ctx context.Context) error {
-				return s.reserveUID(ctx, "ProductVariant", "product_variants_by_uid", v.Namespace, parsedUID, v.CreationTimestamp)
-			},
-		},
-	}
-	if v.SKU != "" {
-		projections = append(projections, mutationAction{
-			Step: catalogueStep("delete", "ProductVariant", uid, "product_variants_by_sku", v.Namespace+"/"+v.SKU, "delete-sku"),
-			Apply: func(ctx context.Context) error {
-				return s.releaseSKU(ctx, v.Namespace, v.SKU, parsedUID)
-			},
-			Compensate: func(ctx context.Context) error {
-				return s.reserveSKU(ctx, v.Namespace, v.SKU, parsedUID, v.CreationTimestamp)
-			},
-		})
-	}
-	if v.ProductRefName != "" {
-		refRow := &productVariantProductRefRow{
-			Namespace: v.Namespace, ProductRefName: v.ProductRefName,
-			UID: parsedUID, CreationTimestamp: v.CreationTimestamp,
-		}
-		projections = append(projections, mutationAction{
-			Step: catalogueStep("delete", "ProductVariant", uid, "product_variants_by_product_ref", v.Namespace+"/"+v.ProductRefName, "delete-product-ref"),
-			Apply: func(ctx context.Context) error {
-				return s.deleteProductRefProjection(ctx, refRow)
-			},
-			Compensate: func(ctx context.Context) error {
-				return s.insertProjection(ctx, s.productVariantByProductRefTable, refRow)
-			},
-		})
-	}
-	authoritative := mutationAction{
-		Step: catalogueStep("delete", "ProductVariant", uid, "product_variants_by_key", uid, "delete-authoritative"),
-		Apply: func(ctx context.Context) error {
-			return s.retireTranslationTargetAuthoritative(ctx, "ProductVariant", v.Namespace, v.CreationTimestamp, uid, expectedResourceVersion, nil)
-		},
-	}
-	err := s.mutations.executeConditionalDelete(ctx, expectedResourceVersion, authoritative, projections...)
-	if err != nil {
-		return fmt.Errorf("scylla: delete product_variant: %w", err)
-	}
-	return nil
 }
 
 func catalogueStep(operation, resourceKind, uid, projection, lookupKey, action string) datastore.MutationStep {
@@ -2730,11 +2333,6 @@ func (s *scyllaDatastore) insertAuthoritative(ctx context.Context, target *table
 		return false, nil
 	}
 	return applied, s.finishTranslationTargetSourceUpdate(ctx, row, pending, applied, nil)
-}
-
-func (s *scyllaDatastore) insertProjection(ctx context.Context, target *table.Table, row any) error {
-	statement, names := target.Insert()
-	return s.session.Query(statement, names).WithContext(ctx).BindStruct(row).ExecRelease()
 }
 
 func (s *scyllaDatastore) updateProductAuthoritative(ctx context.Context, row *productRow, expectedResourceVersion string) error {
@@ -2812,75 +2410,6 @@ func (s *scyllaDatastore) updateCollectionAuthoritative(ctx context.Context, row
 	return s.finishTranslationTargetSourceUpdate(ctx, row, pending, applied, err)
 }
 
-func (s *scyllaDatastore) updateProductVariantAuthoritative(ctx context.Context, row *productVariantRow, expectedResourceVersion string) error {
-	return s.updateProductVariantAuthoritativeFenced(ctx, row, expectedResourceVersion, nil, "", "")
-}
-
-// updateProductVariantAuthoritativeFenced replaces the authoritative row. With
-// no saved fence it requires the row to carry no pending intent. With a saved
-// fence it additionally requires that exact fence and intent, then installs
-// nextFence and clears the intent in the same conditional write.
-func (s *scyllaDatastore) updateProductVariantAuthoritativeFenced(ctx context.Context, row *productVariantRow, expectedResourceVersion string, nextFence *string, savedFence, savedIntent string) error {
-	previousIdentity, err := s.prepareTranslationTargetSourceIdentity(ctx, row, false)
-	if err != nil {
-		return err
-	}
-	if err := setProductVariantDiscovery(row); err != nil {
-		return err
-	}
-	var namespaceUID gocql.UUID
-	err = s.session.Session.Query(
-		"SELECT namespace_uid FROM product_variants_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?",
-		row.Namespace, row.CreationTimestamp, row.UID,
-	).WithContext(ctx).Consistency(gocql.Serial).Scan(&namespaceUID)
-	if errors.Is(err, gocql.ErrNotFound) {
-		return datastore.ErrConflict
-	}
-	if err != nil {
-		return err
-	}
-	if namespaceUID != row.NamespaceUID {
-		return datastore.ErrRepairRequired
-	}
-	pending, err := s.beginProvenTranslationTargetUpdate(ctx, row, previousIdentity, expectedResourceVersion)
-	if err != nil {
-		return err
-	}
-	set := "UPDATE product_variants_by_key SET name=?,api_version=?,kind=?,generation=?,resource_version=?,revision=?," +
-		"creation_actor=?,update_timestamp=?,update_actor=?,labels=?,annotations=?,owner_references=?,finalizers=?,deletion_timestamp=?," +
-		"repository_id=?,source_path=?,git_commit_sha=?,git_ref=?,spec=?,body=?,status=?,sku=?,product_ref_name=?,translation_source_identity=?," +
-		"namespace_bucket=?,global_bucket=?,parent_name_bucket=?,parent_uid_bucket=?"
-	condition := " WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=? AND namespace_uid=? AND translation_retired=null AND "
-	fenced := savedFence != ""
-	if fenced {
-		set += ",write_fence=?,mutation_intent=null,pending_bucket=null"
-		condition += "write_fence=? AND mutation_intent=? AND "
-	} else {
-		condition += "mutation_intent=null AND "
-	}
-	statement := set + condition + "translation_source_identity=?"
-	applied, err := s.executeTranslationTargetCAS(ctx, translationTargetRowMutation(row, previousIdentity, false, pending), func() (bool, error) {
-		args := []any{
-			row.Name, row.APIVersion, row.Kind, row.Generation, row.ResourceVersion, row.Revision,
-			row.CreationActor, row.UpdateTimestamp, row.UpdateActor, row.Labels, row.Annotations,
-			row.OwnerReferences, row.Finalizers, row.DeletionTimestamp, row.RepositoryID,
-			row.SourcePath, row.GitCommitSHA, row.GitRef, row.Spec, row.Body, row.Status,
-			row.SKU, row.ProductRefName, row.TranslationSourceIdentity,
-			row.NamespaceBucket, row.GlobalBucket, row.ParentNameBucket, row.ParentUIDBucket,
-		}
-		if fenced {
-			args = append(args, nextFence)
-		}
-		args = append(args, row.Namespace, row.CreationTimestamp, row.UID, expectedResourceVersion, row.NamespaceUID)
-		if fenced {
-			args = append(args, savedFence, savedIntent)
-		}
-		args = append(args, previousIdentity)
-		return s.session.Query(statement, nil).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).Bind(args...).ExecCASRelease()
-	})
-	return s.finishTranslationTargetSourceUpdate(ctx, row, pending, applied, err)
-}
-
 func (s *scyllaDatastore) deleteProductAuthoritative(ctx context.Context, row *productRow, expectedResourceVersion string) error {
 	return s.rollbackTranslationTargetCreation(ctx, row, expectedResourceVersion)
 }
@@ -2893,10 +2422,6 @@ func (s *scyllaDatastore) deleteCollectionAuthoritative(ctx context.Context, row
 	return s.rollbackTranslationTargetCreation(ctx, row, expectedResourceVersion)
 }
 
-func (s *scyllaDatastore) deleteProductVariantAuthoritative(ctx context.Context, row *productVariantRow, expectedResourceVersion string) error {
-	return s.rollbackTranslationTargetCreation(ctx, row, expectedResourceVersion)
-}
-
 func (s *scyllaDatastore) deleteAuthoritative(ctx context.Context, statement string, args ...any) error {
 	applied, err := s.session.Query(statement, nil).WithContext(ctx).Bind(args...).ExecCASRelease()
 	if err != nil {
@@ -2906,13 +2431,6 @@ func (s *scyllaDatastore) deleteAuthoritative(ctx context.Context, statement str
 		return datastore.ErrConflict
 	}
 	return nil
-}
-
-func (s *scyllaDatastore) deleteProductRefProjection(ctx context.Context, row *productVariantProductRefRow) error {
-	return s.session.Query(
-		"DELETE FROM product_variants_by_product_ref WHERE namespace=? AND product_ref_name=? AND creation_timestamp=? AND uid=?",
-		nil,
-	).WithContext(ctx).Bind(row.Namespace, row.ProductRefName, row.CreationTimestamp, row.UID).ExecRelease()
 }
 
 // ── Namespace ─────────────────────────────────────────────────────────────────

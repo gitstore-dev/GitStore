@@ -903,12 +903,11 @@ func ProductVariantAuthoringSupported(store Datastore) bool {
 		}
 		store = instrumented.next
 	}
-	_, mutations := store.(ProductVariantMutationStore)
 	_, lifecycle := store.(ProductVariantLifecycleStore)
 	if gate, ok := store.(ProductVariantAuthoringGate); ok && !gate.ProductVariantAuthoringReady() {
 		return false
 	}
-	return mutations && lifecycle
+	return lifecycle
 }
 
 // ProductVariantAuthoringGate lets a backend implement the guarded stores

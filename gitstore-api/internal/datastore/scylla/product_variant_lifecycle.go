@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
@@ -322,29 +321,6 @@ func (s *scyllaDatastore) CompleteProductVariantDeletion(ctx context.Context, ui
 		return datastore.ErrConflict
 	}
 	return s.runProductVariantRemoval(ctx, variant)
-}
-
-// writeProductVariantLifecycle replaces only authoritative row content. Lifecycle
-// and status writes never change name, UID, SKU, parent-name or owner references,
-// so no projection moves.
-func (s *scyllaDatastore) writeProductVariantLifecycle(ctx context.Context, variant *datastore.ProductVariant, expectedResourceVersion string) error {
-	const authority = "product_variants_by_key"
-	return s.legacyProductVariantWrite(ctx, func(ctx context.Context) error {
-		return s.catalogMutation(ctx, "ProductVariant", variant.Namespace, variant.RepositoryID, variant.UID, false, func() error {
-			row := toProductVariantRow(variant)
-			row.CreationTimestamp = variant.CreationTimestamp
-			err := s.mutations.executeUpdate(ctx, row.ResourceVersion, mutationAction{
-				Step: catalogueStep("update", "ProductVariant", variant.UID, authority, variant.UID, "update-authoritative"),
-				Apply: func(ctx context.Context) error {
-					return s.updateProductVariantAuthoritative(ctx, row, expectedResourceVersion)
-				},
-			})
-			if err != nil {
-				return fmt.Errorf("scylla: update product_variant lifecycle in %s: %w", authority, err)
-			}
-			return nil
-		})
-	})
 }
 
 // loadProductVariantSourceIdentity fills the private Translation source identity
