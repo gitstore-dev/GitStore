@@ -23,18 +23,26 @@ import (
 // prove commit or abort without an ownerless Namespace fence.
 func (s *scyllaDatastore) runProductVariantSourceMutation(ctx context.Context, current, candidate *datastore.ProductVariant,
 	kind datastore.ProductVariantMutationKind) error {
-	return s.runProductVariantOwnedMutation(ctx, current, candidate, kind, nil)
+	return s.runProductVariantOwnedMutation(ctx, current, candidate, kind, productVariantOwnedMutationOptions{})
 }
 
 // productVariantCandidateFinalizer completes a candidate from the frozen relation
 // and combination permissions, before the mutation intent binds its digest.
 type productVariantCandidateFinalizer func(ctx context.Context, owner *datastore.ProductVariantNamespaceOperation, candidate *datastore.ProductVariant) error
 
-// runProductVariantOwnedMutation is runProductVariantSourceMutation with an
-// optional finalizer. ATTACH binds the candidate's Product owner with a +1
-// blocking relation and, when the selections resolve, the combination claim.
+// productVariantOwnedMutationOptions extend an owned mutation. finalize
+// completes the candidate under the frozen permissions; acquireCombination
+// makes a bound UPDATE take its first combination claim.
+type productVariantOwnedMutationOptions struct {
+	finalize           productVariantCandidateFinalizer
+	acquireCombination bool
+}
+
+// runProductVariantOwnedMutation is runProductVariantSourceMutation with
+// options. ATTACH binds the candidate's Product owner with a +1 blocking
+// relation and, when the selections resolve, the combination claim.
 func (s *scyllaDatastore) runProductVariantOwnedMutation(ctx context.Context, current, candidate *datastore.ProductVariant,
-	kind datastore.ProductVariantMutationKind, finalize productVariantCandidateFinalizer) (result error) {
+	kind datastore.ProductVariantMutationKind, options productVariantOwnedMutationOptions) (result error) {
 	if current == nil || candidate == nil {
 		return datastore.ErrInvalidArgument
 	}
@@ -90,6 +98,14 @@ func (s *scyllaDatastore) runProductVariantOwnedMutation(ctx context.Context, cu
 			return step("freeze-relation", err)
 		}
 	}
+	if options.acquireCombination {
+		if kind != datastore.ProductVariantMutationUpdate || owner.RelationPermission == nil {
+			return step("acquire-combination", datastore.ErrInvalidArgument)
+		}
+		if owner, err = s.FreezeProductVariantNamespaceCombinationClaim(ctx, *owner); err != nil {
+			return step("freeze-combination", err)
+		}
+	}
 	if kind == datastore.ProductVariantMutationAttach {
 		if owner.RelationPermission == nil {
 			return step("bound-product", datastore.ErrInvalidArgument)
@@ -111,8 +127,8 @@ func (s *scyllaDatastore) runProductVariantOwnedMutation(ctx context.Context, cu
 			}
 		}
 	}
-	if finalize != nil {
-		if err := finalize(ctx, owner, candidate); err != nil {
+	if options.finalize != nil {
+		if err := options.finalize(ctx, owner, candidate); err != nil {
 			return step("finalize", err)
 		}
 	}
@@ -252,6 +268,8 @@ func (s *scyllaDatastore) publishProductVariantNamespaceSource(ctx context.Conte
 		next = &terminated
 	} else if owner.Kind == datastore.ProductVariantMutationAttach {
 		next, err = s.prepareProductVariantNamespaceAttachment(ctx, owner, reserved, candidate)
+	} else if owner.CombinationClaimPermission != nil {
+		next, err = s.prepareProductVariantNamespaceAcquisition(ctx, owner, reserved, candidate)
 	} else if claim := owner.SKUClaimPermission; claim != nil {
 		next, _, err = datastore.PrepareProductVariantMutationCommitWithSKUClaim(reserved, candidate, mutation.ExpectedResourceVersion,
 			owner.ReservationWriteFence, datastore.ProductVariantSKUClaimEvidence{
@@ -271,7 +289,7 @@ func (s *scyllaDatastore) publishProductVariantNamespaceSource(ctx context.Conte
 	image := toProductVariantRow(next)
 	image.CreationTimestamp = row.CreationTimestamp
 	combinationHash := row.CombinationHash
-	if owner.Kind == datastore.ProductVariantMutationAttach {
+	if owner.Kind == datastore.ProductVariantMutationAttach || owner.CombinationClaimPermission != nil {
 		hash := ""
 		if claim := owner.CombinationClaimPermission; claim != nil {
 			hash = claim.Hash
@@ -334,12 +352,13 @@ func (s *scyllaDatastore) productVariantSelectionsResolve(ctx context.Context, v
 	return err == nil && combination != nil, nil
 }
 
-// prepareProductVariantNamespaceAttachment binds the frozen parent (and claim)
-// onto the reserved source; status stays unresolved until an owned STATUS.
-func (s *scyllaDatastore) prepareProductVariantNamespaceAttachment(ctx context.Context, owner datastore.ProductVariantNamespaceOperation,
-	reserved, candidate *datastore.ProductVariant) (*datastore.ProductVariant, error) {
+// productVariantNamespaceParentEvidence returns the frozen parent's options
+// bound to the head this operation reserved: one epoch past the frozen
+// permission, carrying this operation's intent.
+func (s *scyllaDatastore) productVariantNamespaceParentEvidence(ctx context.Context, owner datastore.ProductVariantNamespaceOperation,
+	reserved *datastore.ProductVariant) (*datastore.ProductVariantParentOptionsEvidence, error) {
 	head := owner.RelationPermission
-	if head == nil {
+	if head == nil || owner.MutationPermission == nil {
 		return nil, datastore.ErrInvalidArgument
 	}
 	parent, err := s.readProductVariantRelationParentOptions(ctx, reserved.Namespace, reserved.ProductRefName, head.Key, head.ResourceVersion)
@@ -347,8 +366,6 @@ func (s *scyllaDatastore) prepareProductVariantNamespaceAttachment(ctx context.C
 		return nil, err
 	}
 	parent.Parent.TranslationTargetSource.NamespaceUID = head.Key.NamespaceUID
-	// The parent evidence is the head this operation reserved: one epoch past
-	// the frozen permission, carrying this operation's intent.
 	reservedHead, _, err := s.readProductVariantRelationHead(ctx, head.Key)
 	if err != nil {
 		return nil, err
@@ -357,17 +374,46 @@ func (s *scyllaDatastore) prepareProductVariantNamespaceAttachment(ctx context.C
 		return nil, err
 	}
 	parent.RelationEpoch = reservedHead.Epoch
-	expected, fence := owner.MutationPermission.ExpectedResourceVersion, owner.ReservationWriteFence
-	var next *datastore.ProductVariant
-	if claim := owner.CombinationClaimPermission; claim != nil {
-		next, err = datastore.PrepareProductVariantAttachmentWithCombination(reserved, candidate, *parent, *claim, expected, fence)
-	} else {
-		next, err = datastore.PrepareProductVariantAttachment(reserved, candidate, parent.Parent, expected, fence)
-	}
+	return parent, nil
+}
+
+// prepareProductVariantNamespaceAttachment binds the frozen parent (and claim)
+// onto the reserved source; status stays unresolved until an owned STATUS.
+func (s *scyllaDatastore) prepareProductVariantNamespaceAttachment(ctx context.Context, owner datastore.ProductVariantNamespaceOperation,
+	reserved, candidate *datastore.ProductVariant) (*datastore.ProductVariant, error) {
+	parent, err := s.productVariantNamespaceParentEvidence(ctx, owner, reserved)
 	if err != nil {
 		return nil, err
 	}
-	return next, nil
+	expected, fence := owner.MutationPermission.ExpectedResourceVersion, owner.ReservationWriteFence
+	if claim := owner.CombinationClaimPermission; claim != nil {
+		return datastore.PrepareProductVariantAttachmentWithCombination(reserved, candidate, *parent, *claim, expected, fence)
+	}
+	return datastore.PrepareProductVariantAttachment(reserved, candidate, parent.Parent, expected, fence)
+}
+
+// prepareProductVariantNamespaceAcquisition assigns a bound, unassigned
+// source the combination claim its unchanged selections resolve to.
+func (s *scyllaDatastore) prepareProductVariantNamespaceAcquisition(ctx context.Context, owner datastore.ProductVariantNamespaceOperation,
+	reserved, candidate *datastore.ProductVariant) (*datastore.ProductVariant, error) {
+	parent, err := s.productVariantNamespaceParentEvidence(ctx, owner, reserved)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.readProductVariantSource(ctx, reserved.Namespace, reserved.CreationTimestamp, reserved.UID)
+	if err != nil {
+		return nil, err
+	}
+	claim := *owner.CombinationClaimPermission
+	expected, fence := owner.MutationPermission.ExpectedResourceVersion, owner.ReservationWriteFence
+	next, _, err := datastore.PrepareProductVariantSelectionAssignmentCommit(reserved, candidate, expected, fence, *parent,
+		datastore.ProductVariantCombinationUnassignedSourceEvidence{
+			NamespaceUID: claim.NamespaceUID, ProductUID: claim.ProductUID, Hash: claim.Hash,
+			VariantUID: reserved.UID, CreationTimestamp: reserved.CreationTimestamp, ResourceVersion: reserved.ResourceVersion,
+			OperationID: owner.OperationID, WriteFence: fence,
+			SourceUnassigned: row.CombinationHash != nil && *row.CombinationHash == "",
+		}, claim, nil)
+	return next, err
 }
 
 // verifyProductVariantMutation is the post-close verifier: after owned recovery

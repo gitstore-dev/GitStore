@@ -562,6 +562,11 @@ func prepareProductVariantMutationCommit(current, candidate *ProductVariant, exp
 	next.Labels, next.Annotations = maps.Clone(candidate.Labels), maps.Clone(candidate.Annotations)
 	next.Spec = bytes.Clone(candidate.Spec)
 	next.Status, next.OwnerReferences = bytes.Clone(current.Status), bytes.Clone(current.OwnerReferences)
+	if intent.Kind == ProductVariantMutationUpdate {
+		if next.Status, err = WithdrawProductVariantResolution(current.Status); err != nil {
+			return nil, intent, err
+		}
+	}
 	next.Finalizers = slices.Clone(current.Finalizers)
 	next.DeletionTimestamp = current.DeletionTimestamp
 	next.TranslationTargetSource = current.TranslationTargetSource
@@ -817,6 +822,77 @@ func RequireUnresolvedProductVariantStatus(variant *ProductVariant) error {
 		}
 	}
 	return nil
+}
+
+// WithdrawProductVariantResolution returns status without the parent
+// resolution an authored update invalidates: parent evidence, the resolved
+// Product and selection hash, and positive Ready/ProductResolved/OptionsAccepted
+// conditions, which become Unknown until the controller re-resolves. Foreign
+// conditions and resolved leaves are preserved byte for byte.
+func WithdrawProductVariantResolution(raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 {
+		return raw, nil
+	}
+	var status map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &status); err != nil || status == nil {
+		return nil, ErrRepairRequired
+	}
+	changed := false
+	if _, ok := status["parentEvidence"]; ok {
+		delete(status, "parentEvidence")
+		changed = true
+	}
+	if leaves, ok := status["resolved"]; ok && !bytes.Equal(bytes.TrimSpace(leaves), []byte("null")) {
+		var resolved map[string]json.RawMessage
+		if err := json.Unmarshal(leaves, &resolved); err != nil || resolved == nil {
+			return nil, ErrRepairRequired
+		}
+		_, product := resolved["product"]
+		_, hash := resolved["selectedOptionsHash"]
+		if product || hash {
+			delete(resolved, "product")
+			delete(resolved, "selectedOptionsHash")
+			encoded, err := json.Marshal(resolved)
+			if err != nil {
+				return nil, err
+			}
+			status["resolved"] = encoded
+			changed = true
+		}
+	}
+	if len(status["conditions"]) != 0 {
+		var conditions []map[string]json.RawMessage
+		if err := json.Unmarshal(status["conditions"], &conditions); err != nil {
+			return nil, ErrRepairRequired
+		}
+		withdrawn := false
+		for _, condition := range conditions {
+			var kind, value string
+			if json.Unmarshal(condition["type"], &kind) != nil || json.Unmarshal(condition["status"], &value) != nil {
+				return nil, ErrRepairRequired
+			}
+			if value != string(catalog.ConditionTrue) || (kind != string(catalog.ConditionReady) &&
+				kind != string(catalog.ConditionProductResolved) && kind != string(catalog.ConditionOptionsAccepted)) {
+				continue
+			}
+			condition["status"] = json.RawMessage(`"` + string(catalog.ConditionUnknown) + `"`)
+			condition["reason"] = json.RawMessage(`"SourceUpdated"`)
+			delete(condition, "message")
+			withdrawn = true
+		}
+		if withdrawn {
+			encoded, err := json.Marshal(conditions)
+			if err != nil {
+				return nil, err
+			}
+			status["conditions"] = encoded
+			changed = true
+		}
+	}
+	if !changed {
+		return bytes.Clone(raw), nil
+	}
+	return json.Marshal(status)
 }
 
 func ProductVariantAuthoringSupported(store Datastore) bool {

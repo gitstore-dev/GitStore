@@ -266,7 +266,8 @@ func encodeNamespaceCatalogOwner(owner datastore.ProductVariantNamespaceOperatio
 		version = 10
 	}
 	if claim := owner.CombinationClaimPermission; claim != nil {
-		if (owner.Kind != datastore.ProductVariantMutationAttach &&
+		// UPDATE carries a claim only to acquire a bound source's first combination.
+		if (owner.Kind != datastore.ProductVariantMutationAttach && owner.Kind != datastore.ProductVariantMutationUpdate &&
 			!(owner.Kind == datastore.ProductVariantMutationCreate && owner.InitialCreate != nil)) || owner.RelationPermission == nil ||
 			validateProductVariantCombinationClaimPermission(*claim) != nil ||
 			claim.NamespaceUID != owner.Source.NamespaceUID || claim.ProductUID != owner.RelationPermission.Key.ProductUID ||
@@ -3353,6 +3354,12 @@ func productVariantNamespaceContentRecovery(owner datastore.ProductVariantNamesp
 		len(owner.MutationPermission.OldClaimKeys) != 0 || owner.TargetWritePermission == nil || owner.TargetWritePermission.Intent == nil ||
 		owner.TargetWritePermission.Intent.Deleting || owner.TargetWritePermission.Intent.Invalidating {
 		return false
+	}
+	if claim := owner.CombinationClaimPermission; claim != nil {
+		// An acquiring UPDATE takes only the bound source's first combination.
+		return owner.Kind == datastore.ProductVariantMutationUpdate && owner.SKUClaimPermission == nil &&
+			owner.RelationPermission != nil && len(owner.MutationPermission.NewClaimKeys) == 1 &&
+			owner.MutationPermission.NewClaimKeys[0] == "combination:"+claim.Hash
 	}
 	if owner.SKUClaimPermission == nil {
 		return len(owner.MutationPermission.NewClaimKeys) == 0

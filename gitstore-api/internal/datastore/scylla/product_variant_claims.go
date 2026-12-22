@@ -1240,6 +1240,11 @@ func (s *scyllaDatastore) readProductVariantNamespaceCommittedSource(ctx context
 		if err := s.qualifyProductVariantNamespaceCommittedSKU(ctx, operation, source); err != nil {
 			return nil, nil, err
 		}
+		if operation.Kind == datastore.ProductVariantMutationUpdate && operation.CombinationClaimPermission != nil {
+			if err := s.qualifyProductVariantNamespaceAcquiredCombination(ctx, operation, row, source); err != nil {
+				return nil, nil, err
+			}
+		}
 		if operation.Kind == datastore.ProductVariantMutationAttach {
 			if err := s.qualifyProductVariantNamespaceAttachment(ctx, operation, row, source); err != nil {
 				return nil, nil, err

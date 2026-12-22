@@ -139,15 +139,38 @@ func (s *scyllaDatastore) updateProductVariantParentStatus(ctx context.Context, 
 		attached.OwnerReferences = owners
 		// Refuse an observation the attachment could not honour before any
 		// owned write, so a refused observation leaves the variant untouched.
-		if err := s.preflightProductVariantAttachStatus(ctx, &attached, patch, parent); err != nil {
+		if _, err := s.preflightProductVariantParentStatus(ctx, &attached, patch, parent.UID, true); err != nil {
 			return nil, err
 		}
 		datastore.AdvanceProductVariantSystemVersion(&attached)
-		if err := s.runProductVariantOwnedMutation(ctx, &current, &attached, datastore.ProductVariantMutationAttach, nil); err != nil {
+		if err := s.runProductVariantOwnedMutation(ctx, &current, &attached, datastore.ProductVariantMutationAttach, productVariantOwnedMutationOptions{}); err != nil {
 			return nil, err
 		}
 		variant = &attached
 		patch.ResourceVersion = attached.ResourceVersion
+	} else {
+		row, err := s.readProductVariantSource(ctx, variant.Namespace, variant.CreationTimestamp, variant.UID)
+		if err != nil {
+			return nil, err
+		}
+		if row.CombinationHash != nil && *row.CombinationHash == "" {
+			// A bound variant without a claim (it was held elsewhere when it
+			// attached) acquires a now-free claim before its status publishes.
+			acquire, err := s.preflightProductVariantParentStatus(ctx, variant, patch, bound, false)
+			if err != nil {
+				return nil, err
+			}
+			if acquire {
+				current, acquired := *variant, *variant
+				datastore.AdvanceProductVariantSystemVersion(&acquired)
+				if err := s.runProductVariantOwnedMutation(ctx, &current, &acquired, datastore.ProductVariantMutationUpdate,
+					productVariantOwnedMutationOptions{acquireCombination: true}); err != nil {
+					return nil, err
+				}
+				variant = &acquired
+				patch.ResourceVersion = acquired.ResourceVersion
+			}
+		}
 	}
 	current, candidate := *variant, *variant
 	identity := datastore.ProductVariantIdentity{Namespace: variant.Namespace, Name: variant.Name, UID: variant.UID}
@@ -185,7 +208,7 @@ func (s *scyllaDatastore) updateProductVariantParentStatus(ctx context.Context, 
 		}
 		return datastore.ValidateCatalogUpdateVersion(patch.ResourceVersion, patch.ResourceVersion, candidate.ResourceVersion)
 	}
-	err = s.runProductVariantOwnedMutation(ctx, &current, &candidate, datastore.ProductVariantMutationStatus, finalize)
+	err = s.runProductVariantOwnedMutation(ctx, &current, &candidate, datastore.ProductVariantMutationStatus, productVariantOwnedMutationOptions{finalize: finalize})
 	if errors.Is(err, errProductVariantStatusUnchanged) {
 		return variant, nil
 	}
@@ -195,57 +218,63 @@ func (s *scyllaDatastore) updateProductVariantParentStatus(ctx context.Context, 
 	return &candidate, nil
 }
 
-// preflightProductVariantAttachStatus qualifies the observation against the
-// head and claim an attachment would settle to: two epochs on, one more
-// blocking dependent, and the combination claim when it is free.
-func (s *scyllaDatastore) preflightProductVariantAttachStatus(ctx context.Context, attached *datastore.ProductVariant, patch datastore.ProductVariantStatusPatch, parent *datastore.Product) error {
-	key := datastore.ProductVariantRelationKey{NamespaceUID: attached.TranslationTargetSource.NamespaceUID, ProductUID: parent.UID}
+// preflightProductVariantParentStatus qualifies the observation against the
+// head and claim the pending owned writes settle to: two epochs on (one more
+// blocking dependent when attaching), holding the combination claim when it
+// is free. It reports whether that claim is free to acquire.
+func (s *scyllaDatastore) preflightProductVariantParentStatus(ctx context.Context, variant *datastore.ProductVariant,
+	patch datastore.ProductVariantStatusPatch, parentUID string, attaching bool) (bool, error) {
+	key := datastore.ProductVariantRelationKey{NamespaceUID: variant.TranslationTargetSource.NamespaceUID, ProductUID: parentUID}
 	head, err := s.ensureProductVariantRelationHead(ctx, key)
 	if err != nil {
-		return err
+		return false, err
 	}
-	fresh, err := s.readProductVariantRelationParentImage(ctx, attached.Namespace, attached.ProductRefName, key, head.ResourceVersion, false, true)
+	fresh, err := s.readProductVariantRelationParentImage(ctx, variant.Namespace, variant.ProductRefName, key, head.ResourceVersion, false, true)
 	if err != nil {
-		return err
+		return false, err
 	}
 	fresh.TranslationTargetSource.NamespaceUID = key.NamespaceUID
 	options, err := catalog.DecodeProductOptionKeySets(fresh.Spec)
 	if err != nil {
-		return datastore.ErrProjectionNotReady
+		return false, datastore.ErrProjectionNotReady
 	}
-	selected, err := catalog.DecodeProductVariantOptionKeyPairs(attached.Spec)
+	selected, err := catalog.DecodeProductVariantOptionKeyPairs(variant.Spec)
 	if err != nil {
-		return datastore.ErrRepairRequired
+		return false, datastore.ErrRepairRequired
 	}
 	assignment := ""
 	var claim *datastore.ProductVariantCombinationClaimEvidence
 	if combination, _, err := catalog.ResolveProductVariantOptionKeys(options, selected); err == nil && combination != nil {
 		slot, err := s.readProductVariantCombinationSlot(ctx, key.NamespaceUID, key.ProductUID, combination.Hash)
 		if err != nil && !errors.Is(err, datastore.ErrNotFound) {
-			return err
+			return false, err
 		}
 		if err != nil || slot.Owner.Closed {
 			assignment = combination.Hash
 			claim = &datastore.ProductVariantCombinationClaimEvidence{
 				NamespaceUID: key.NamespaceUID, ProductUID: key.ProductUID, Hash: combination.Hash, CanonicalBytes: combination.Bytes,
-				VariantUID: attached.UID, CreationTimestamp: attached.CreationTimestamp, OperationID: "preflight", WriteFence: "preflight",
+				VariantUID: variant.UID, CreationTimestamp: variant.CreationTimestamp, OperationID: "preflight", WriteFence: "preflight",
 			}
 		}
 	}
 	settled := *head
 	settled.Epoch += 2
-	settled.BlockingCount++
-	probe := *attached
+	if attaching {
+		settled.BlockingCount++
+	}
+	probe := *variant
 	qualified, err := datastore.QualifyProductVariantParentStatus(&probe, patch, datastore.ProductVariantParentStatusEvidence{
 		Parent: fresh, Head: &settled, AssignmentHash: &assignment, Combination: claim,
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = datastore.ApplyProductVariantStatusPatch(&probe, datastore.ProductVariantIdentity{
-		Namespace: attached.Namespace, Name: attached.Name, UID: attached.UID,
-	}, qualified)
-	return err
+	if _, err := datastore.ApplyProductVariantStatusPatch(&probe, datastore.ProductVariantIdentity{
+		Namespace: variant.Namespace, Name: variant.Name, UID: variant.UID,
+	}, qualified); err != nil {
+		return false, err
+	}
+	return claim != nil, nil
 }
 
 // productVariantCombinationEvidence returns the bound variant's combination
