@@ -105,8 +105,10 @@ gate. Update the storage architecture and upgrade runbook with baseline changes.
   do not claim recovery of existing dangling-corrupt views without an exclusive
   DDL/serving protocol and fresh post-build CDC/scan proof. Direct view deletion,
   synthetic source writes and uncoordinated drop/recreate are not safe substitutes.
-  Populated UID-birth/claim qualification remains incomplete: never weaken
-  authority proof or add isolated receipts around a writer to force readiness.
+  Populated UID-birth/claim qualification of retained data remains incomplete:
+  never weaken authority proof or add isolated receipts around a writer to
+  force readiness. ProductVariant name/SKU locators are the owned claim tables;
+  do not reintroduce unowned `product_variants_by_name`/`_by_sku` tables.
 - Query-first is mechanism-neutral. Evaluate materialized views, global/local
   secondary indexes and explicit query tables per access pattern, independently
   or with their dependencies. Justify consistency, ordering, fan-out, partition

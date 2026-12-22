@@ -42,10 +42,13 @@
   Missing-view recreation does not qualify existing dangling-view reconstruction,
   and populated UID-birth/claim proof remains incomplete; never force readiness
   with synthetic receipts, destructive resets or weakened verification.
-  Ordinary Scylla ProductVariant mutations fail closed with
-  `ErrProjectionNotReady` until the complete owned source/claim protocol is
-  wired and qualified. Do not bypass this gate or infer usable CRUD from
-  empty-family verification or isolated recovery-primitive tests.
+  Scylla ProductVariant create, update, status and delete each run as one
+  owned Namespace catalog operation on `product_variants_by_key`, ending with
+  owned recovery and a post-close verifier; never write a PV source, claim or
+  locator outside that protocol. Name and SKU uniqueness live only in the
+  `product_variant_*_by_key` claim tables. Scylla does not implement the
+  two-phase `ProductVariantMutationStore` (Begin/Commit/Abort, #696); memdb does.
+  Prove recovery changes with crash-after-commit child-process tests.
 - Read `../.claude/rules/scylla-migrations.md` before changing either datastore
   backend. Tables follow `<plural>_by_<key>`; never rewrite applied migration
   history outside an explicitly reviewed alpha re-baseline. Query-first permits

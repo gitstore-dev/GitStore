@@ -188,24 +188,46 @@ Memdb providers and unrelated repair families are unaffected. Feed liveness
 does not qualify populated recovery, production Git-service/AuthN/AuthZ
 integration, sustained load or a deployed multi-replica service.
 
+### ProductVariant writes
+
+Scylla ProductVariant create, update, status, termination and removal each run
+as one owned Namespace catalog operation: reserve the Namespace fence, freeze
+the name, SKU, combination, relation-head, source-clock and translation-target
+permissions, advance, reserve them, publish one CAS on `product_variants_by_key`,
+then drive owned recovery to close the operation and verify the published
+source. The claim tables `product_variant_names_by_key` and
+`product_variant_skus_by_key` are the only name and SKU authority;
+`product_variants_by_uid` remains the UID locator. SKU is optional, unique per
+Namespace when present, never reserved when empty and immutable once assigned.
+
+A writer that fails after its commit point reports success once owned recovery
+proves its frozen candidate committed; one that fails earlier is aborted and
+releases every guard. A writer process that dies mid-operation leaves an owned
+operation that the next API maintenance turn completes or aborts; no operator
+action is needed.
+
+An authored update of a resolved variant withdraws its parent resolution in
+the same CAS: `status.resolved` product and selection, and the parent evidence,
+are removed and True `Ready`, `ProductResolved` and `OptionsAccepted`
+conditions become `Unknown` with reason `SourceUpdated`. The controller's next
+parent observation re-resolves it. The first observation of an unbound variant
+binds its Product owner (owned ATTACH) and then publishes status (owned
+STATUS); a bound variant without a combination claim acquires a released
+combination through an owned UPDATE before its status is published. Each
+binding, status and removal advances the parent's relation head.
+
+Writes require the ProductVariant projection domain generation to be
+verifying; the maintenance turn establishes it and re-verifies an expired
+generation in place, falling back to building only when a view regresses.
+Scylla does not implement the two-phase `ProductVariantMutationStore`
+(Begin/Commit/Abort); see issue #696.
+
 ### Current ProductVariant recovery limits
 
-Populated recovery requires a consistent live UID-birth receipt and name/SKU/
-combination claim protocol. Ordinary Scylla ProductVariant create, update,
-status and delete operations intentionally return `ErrProjectionNotReady`
-without executing their writes while the owned protocol is incomplete.
-Existing data is retained. Empty-family verification and individual recovery
-primitives do not make ordinary CRUD or coverage-dependent reads available;
-there is no enablement switch.
-Verification of retained data can report `UID_UNVERIFIED` and remain not ready.
-The remaining writer protocol must qualify complete envelopes with durable
-intent and fence both the source and initial claim grants against revocation.
-Existing limited create recovery is not a substitute for that protocol.
-Adding an isolated receipt before or after a write cannot safely supply the
-missing deletion and reservation guarantees.
-Previously admitted writes can retain an ownerless namespace catalog
-reservation; automatic hard-restart recovery of such a reservation is not
-qualified. A live UID receipt alone does not resolve claim or reservation gaps.
+Verification of retained data written before the owned protocol can report
+`UID_UNVERIFIED` and remain not ready; do not add isolated receipts to force
+readiness. Ownerless Namespace catalog reservations left by earlier builds or
+by other kinds' unowned writers are not recovered automatically; preserve them.
 
 Missing allowlisted views can be recreated and their builds checked. Existing
 views containing dangling entries do not have a qualified rebuild procedure.
