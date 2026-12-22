@@ -97,8 +97,9 @@ func TestProductVariantNativeLegacyWriteIngressWithoutHandoff(t *testing.T) {
 		UID: uuid.NewString(), Name: namespace, ResourceVersion: "1",
 	}))
 	variant := &datastore.ProductVariant{
-		UID: uuid.NewString(), Namespace: namespace, Name: "legacy-ingress", ResourceVersion: "1",
-		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "ProductVariant", Spec: json.RawMessage(`{}`),
+		UID: uuid.NewString(), Namespace: namespace, Name: "legacy-ingress", ResourceVersion: "1", Generation: 1,
+		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "ProductVariant", ProductRefName: "parent",
+		Spec: json.RawMessage(`{"productRef":{"name":"parent"}}`),
 	}
 	require.NoError(t, first.CreateProductVariant(t.Context(), variant))
 	variant.ResourceVersion = "2"

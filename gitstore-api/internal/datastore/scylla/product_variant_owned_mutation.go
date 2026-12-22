@@ -146,7 +146,7 @@ func (s *scyllaDatastore) runProductVariantSourceMutation(ctx context.Context, c
 		return step("reserve-target", err)
 	}
 	if err := s.publishProductVariantNamespaceSource(ctx, *owner, source, candidate); err != nil {
-		return step("publish-source", err)
+		return step("publish-source product_variants_by_key", err)
 	}
 	if err := s.RecoverProductVariantNamespaceOperation(ctx, owner.Source.NamespaceUID, owner.Epoch, owner.OperationID); err != nil {
 		return step("recover", err)
@@ -367,7 +367,7 @@ func (s *scyllaDatastore) runProductVariantRemoval(ctx context.Context, current 
 		return step("reserve-target", err)
 	}
 	if err := s.PublishProductVariantNamespaceRetirement(ctx, *owner); err != nil {
-		return step("publish-retirement", err)
+		return step("publish-retirement product_variants_by_key", err)
 	}
 	if err := s.RecoverProductVariantNamespaceOperation(ctx, owner.Source.NamespaceUID, owner.Epoch, owner.OperationID); err != nil {
 		return step("recover", err)

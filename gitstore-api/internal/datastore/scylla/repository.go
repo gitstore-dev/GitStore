@@ -474,7 +474,7 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 		return fmt.Errorf("owned ProductVariant create reserve-target: %w", err)
 	}
 	if err := s.PublishProductVariantNamespaceInitialSource(ctx, *owner); err != nil {
-		return fmt.Errorf("owned ProductVariant create publish-source: %w", err)
+		return fmt.Errorf("owned ProductVariant create publish-source product_variants_by_key: %w", err)
 	}
 	if err := s.RecoverProductVariantNamespaceOperation(ctx, owner.Source.NamespaceUID, owner.Epoch, owner.OperationID); err != nil {
 		return fmt.Errorf("owned ProductVariant create recover: %w", err)

@@ -6,6 +6,7 @@
 package scylla_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -153,7 +154,7 @@ func TestProductVariantNativeRetirementClosesDiscoveryBeforeUIDPublication(t *te
 	require.NoError(t, session.Query(`SELECT uid FROM product_variants_by_parent_name
 		WHERE parent_name_bucket=? AND creation_timestamp=? AND uid=? AND namespace=?`,
 		bucket, variant.CreationTimestamp, uid, namespace).Scan(&found))
-	restore := scylla.FailMutationBeforeForTest(store, "publish-target-retirement")
+	restore := scylla.FailMutationAfterForTest(store, "publish-owned-variant-retirement")
 	err := store.DeleteProductVariant(t.Context(), variant.UID)
 	restore()
 	require.Error(t, err)
@@ -182,8 +183,16 @@ func TestProductVariantNativeParentPagesRespectUIDReplacement(t *testing.T) {
 		UID: namespaceUID, Name: namespace, ResourceVersion: "1",
 	}))
 	oldParent, newParent := uuid.NewString(), uuid.NewString()
-	variants := make([]*datastore.ProductVariant, 3)
 	now := time.Now().UTC().Truncate(time.Millisecond)
+	// Owned create binds each variant to its existing owner Product.
+	for name, uid := range map[string]string{"parent": oldParent, "parent-next": newParent} {
+		require.NoError(t, store.CreateProduct(t.Context(), &datastore.Product{
+			UID: uid, Namespace: namespace, Name: name, ResourceVersion: "1", Generation: 1,
+			APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", CreationTimestamp: now,
+			Spec: json.RawMessage(`{"title":"Parent"}`),
+		}))
+	}
+	variants := make([]*datastore.ProductVariant, 3)
 	for index := range variants {
 		variant := newProductVariant(namespace, "variant-"+uuid.NewString(), "", "parent")
 		variant.ResourceVersion, variant.Generation = "1", 1
@@ -352,7 +361,7 @@ func TestProductVariantNativeLifecycleFailureReportsAuthority(t *testing.T) {
 	variant := newProductVariant(namespace, "variant", "", "parent")
 	variant.ResourceVersion, variant.Generation = "1", 1
 	require.NoError(t, store.CreateProductVariant(t.Context(), variant))
-	restore := scylla.FailMutationBeforeForTest(store, "update-authoritative")
+	restore := scylla.FailMutationBeforeForTest(store, "publish-owned-variant-source")
 	_, err := store.(datastore.ProductVariantLifecycleStore).MarkProductVariantTerminating(
 		t.Context(), variant.UID, variant.ResourceVersion, "", time.Now().UTC())
 	restore()

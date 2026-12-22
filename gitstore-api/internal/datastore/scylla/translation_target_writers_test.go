@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"strings"
 	"sync"
 	"testing"
@@ -1782,6 +1783,7 @@ func writeNativeTranslationTarget(ctx context.Context, store datastore.Datastore
 			CreationTimestamp: product.CreationTimestamp, Generation: product.Generation, ResourceVersion: product.ResourceVersion,
 			Spec: product.Spec, Body: product.Body, Status: product.Status, SKU: "sku-" + product.UID, ProductRefName: "parent",
 		}
+		resource = testutil.ProductVariantSource(resource)
 		if creating {
 			return store.CreateProductVariant(ctx, resource)
 		}
