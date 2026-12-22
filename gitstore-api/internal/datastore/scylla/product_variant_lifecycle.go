@@ -14,13 +14,15 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gocql/gocql"
-	"github.com/google/uuid"
 )
 
 var _ datastore.ProductVariantLifecycleStore = (*scyllaDatastore)(nil)
 
-func (s *scyllaDatastore) variantForLifecycle(ctx context.Context, _ string) (*datastore.ProductVariant, error) {
-	return nil, s.legacyProductVariantWrite(ctx, nil)
+func (s *scyllaDatastore) variantForLifecycle(ctx context.Context, uid string) (*datastore.ProductVariant, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.GetProductVariant(ctx, uid)
 }
 
 // MarkProductVariantTerminating makes termination visible with a CAS on the
@@ -33,6 +35,10 @@ func (s *scyllaDatastore) MarkProductVariantTerminating(ctx context.Context, uid
 	if err != nil {
 		return nil, err
 	}
+	if len(variant.MutationIntent) != 0 {
+		return nil, datastore.ErrConflict
+	}
+	current := *variant
 	identity := datastore.ProductVariantIdentity{Namespace: variant.Namespace, Name: variant.Name, UID: variant.UID}
 	changed, err := datastore.ApplyProductVariantTermination(variant, identity, expectedResourceVersion, at)
 	if err != nil {
@@ -41,8 +47,7 @@ func (s *scyllaDatastore) MarkProductVariantTerminating(ctx context.Context, uid
 	if !changed {
 		return variant, nil
 	}
-	variant.WriteFence = uuid.NewString()
-	if err := s.writeProductVariantLifecycle(ctx, variant, expectedResourceVersion); err != nil {
+	if err := s.runProductVariantSourceMutation(ctx, &current, variant, datastore.ProductVariantMutationTerminate); err != nil {
 		return nil, err
 	}
 	return variant, nil
@@ -56,6 +61,10 @@ func (s *scyllaDatastore) UpdateProductVariantStatus(ctx context.Context, namesp
 	if err != nil {
 		return nil, err
 	}
+	if len(variant.MutationIntent) != 0 {
+		return nil, datastore.ErrConflict
+	}
+	current := *variant
 	var supersededHash string
 	var previousOwners json.RawMessage
 	if patch.Parent != nil {
@@ -90,7 +99,7 @@ func (s *scyllaDatastore) UpdateProductVariantStatus(ctx context.Context, namesp
 			return nil, err
 		}
 	}
-	if err := s.writeProductVariantLifecycle(ctx, variant, patch.ResourceVersion); err != nil {
+	if err := s.runProductVariantSourceMutation(ctx, &current, variant, datastore.ProductVariantMutationStatus); err != nil {
 		return nil, err
 	}
 	if !bytes.Equal(previousOwners, variant.OwnerReferences) {
@@ -132,7 +141,7 @@ func (s *scyllaDatastore) CompleteProductVariantDeletion(ctx context.Context, ui
 			return err
 		}
 	}
-	return s.DeleteProductVariantWithResourceVersion(ctx, uid, expectedResourceVersion)
+	return s.runProductVariantRemoval(ctx, variant)
 }
 
 // writeProductVariantLifecycle replaces only authoritative row content. Lifecycle

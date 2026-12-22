@@ -27,8 +27,6 @@ func TestLegacyProductVariantWritesFailBeforeSideEffects(t *testing.T) {
 	require.False(t, called)
 
 	variant := &datastore.ProductVariant{UID: "uid", Namespace: "namespace", Name: "variant"}
-	require.ErrorIs(t, store.DeleteProductVariant(ctx, variant.UID), datastore.ErrProjectionNotReady)
-	require.ErrorIs(t, store.DeleteProductVariantWithResourceVersion(ctx, variant.UID, "1"), datastore.ErrProjectionNotReady)
 	_, err = store.BeginProductVariantMutation(ctx, datastore.ProductVariantMutationIntent{})
 	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
 	identity := datastore.ProductVariantIdentity{Namespace: variant.Namespace, Name: variant.Name, UID: "87f35d8b-85a0-4bdf-b82f-c81f66c647d4"}

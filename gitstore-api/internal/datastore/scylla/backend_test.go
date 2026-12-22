@@ -1043,7 +1043,6 @@ func TestScylla_ProductVariantCRUDUsesKeyAuthority(t *testing.T) {
 	variant.UpdateTimestamp = variant.CreationTimestamp
 	variant.SourcePath, variant.GitCommitSHA, variant.GitRef = "catalog/shirt.yaml", "commit", "refs/heads/main"
 	variant.OwnerReferences = json.RawMessage(`[]`)
-	variant.Finalizers = []string{"example.test/finalizer"}
 	require.NoError(t, store.CreateProductVariant(ctx, variant))
 	target := datastore.TranslationTargetKey{
 		NamespaceUID: namespaceUID, APIVersion: variant.APIVersion, Kind: variant.Kind, Name: variant.Name,
@@ -1137,6 +1136,15 @@ func TestScylla_ProductVariantCRUDUsesKeyAuthority(t *testing.T) {
 	require.ErrorIs(t, store.(interface {
 		DeleteProductVariantWithResourceVersion(context.Context, string, string) error
 	}).DeleteProductVariantWithResourceVersion(ctx, variant.UID, "2"), datastore.ErrConflict)
+	// A non-foreground finalizer blocks the one-shot delete without terminating.
+	finalized := newProductVariant(namespace, "finalized-"+newID(), "", variant.ProductRefName)
+	finalized.Finalizers = []string{"example.test/finalizer"}
+	require.NoError(t, store.CreateProductVariant(ctx, finalized))
+	require.ErrorIs(t, store.DeleteProductVariant(ctx, finalized.UID), datastore.ErrConflict)
+	finalized, err = store.GetProductVariant(ctx, finalized.UID)
+	require.NoError(t, err)
+	require.Nil(t, finalized.DeletionTimestamp)
+	require.Equal(t, []string{"example.test/finalizer"}, finalized.Finalizers)
 	require.NoError(t, store.DeleteProductVariant(ctx, variant.UID))
 	fence, err = fences.GetTranslationTargetFence(ctx, target)
 	require.NoError(t, err)

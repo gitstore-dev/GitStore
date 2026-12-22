@@ -4,6 +4,7 @@
 package scylla
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2028,6 +2029,9 @@ func (s *scyllaDatastore) CreateProductVariant(ctx context.Context, v *datastore
 	if err := datastore.ValidateProductVariantSource(v); err != nil {
 		return err
 	}
+	// Fence, intent and translation source identity are storage-owned; a
+	// candidate copied from a read never carries them into a new incarnation.
+	v.WriteFence, v.MutationIntent, v.TranslationTargetSource = "", nil, datastore.TranslationTargetSourceIdentity{}
 	if v.CreationTimestamp.IsZero() {
 		v.CreationTimestamp = time.Now().UTC().Truncate(time.Millisecond)
 	}
@@ -2537,23 +2541,44 @@ func (s *scyllaDatastore) updateProductVariant(ctx context.Context, v *datastore
 }
 
 func (s *scyllaDatastore) DeleteProductVariant(ctx context.Context, uid string) error {
-	return s.legacyProductVariantWrite(ctx, func(ctx context.Context) error {
-		v, err := s.GetProductVariant(ctx, uid)
-		if err != nil {
-			return err
-		}
-		return s.deleteProductVariantWithResourceVersion(ctx, v, v.ResourceVersion)
-	})
+	v, err := s.GetProductVariant(ctx, uid)
+	if err != nil {
+		return err
+	}
+	return s.deleteProductVariant(ctx, v, v.ResourceVersion)
 }
 
 func (s *scyllaDatastore) DeleteProductVariantWithResourceVersion(ctx context.Context, uid, expectedResourceVersion string) error {
-	return s.legacyProductVariantWrite(ctx, func(ctx context.Context) error {
-		v, err := s.GetProductVariant(ctx, uid)
+	v, err := s.GetProductVariant(ctx, uid)
+	if err != nil {
+		return err
+	}
+	return s.deleteProductVariant(ctx, v, expectedResourceVersion)
+}
+
+// deleteProductVariant is the one-shot delete: an owned TERMINATE (unless the
+// exact incarnation is already terminating) followed by an owned REMOVE. Like
+// CompleteProductVariantDeletion it is blocked by any finalizer other than
+// foreground deletion.
+func (s *scyllaDatastore) deleteProductVariant(ctx context.Context, v *datastore.ProductVariant, expectedResourceVersion string) error {
+	if v.ResourceVersion != expectedResourceVersion {
+		return datastore.ErrConflict
+	}
+	// Reject before TERMINATE so a blocked delete leaves the variant live.
+	for _, finalizer := range v.Finalizers {
+		if finalizer != datastore.ProductVariantForegroundDeletionFinalizer {
+			return datastore.ErrConflict
+		}
+	}
+	if v.DeletionTimestamp == nil {
+		terminated, err := s.MarkProductVariantTerminating(ctx, v.UID, expectedResourceVersion,
+			datastore.ProductVariantForegroundDeletionFinalizer, time.Now().UTC().Truncate(time.Millisecond))
 		if err != nil {
 			return err
 		}
-		return s.deleteProductVariantWithResourceVersion(ctx, v, expectedResourceVersion)
-	})
+		v = terminated
+	}
+	return s.CompleteProductVariantDeletion(ctx, v.UID, v.ResourceVersion)
 }
 
 func (s *scyllaDatastore) deleteProductVariantWithResourceVersion(ctx context.Context, v *datastore.ProductVariant, expectedResourceVersion string) error {
@@ -3869,6 +3894,15 @@ func fromProductRow(r *productRow) *datastore.Product {
 	}
 }
 
+// productVariantStatusColumn stores an absent status (nil or JSON null, as an
+// owned operation record round-trips it) as an empty column.
+func productVariantStatusColumn(status json.RawMessage) json.RawMessage {
+	if bytes.Equal(bytes.TrimSpace(status), []byte("null")) {
+		return nil
+	}
+	return status
+}
+
 func jsonOrNil(s string) []byte {
 	if s == "" {
 		return nil
@@ -4031,7 +4065,7 @@ func toProductVariantRow(v *datastore.ProductVariant) *productVariantRow {
 		GitRef:            v.GitRef,
 		Spec:              string(v.Spec),
 		Body:              v.Body,
-		Status:            string(v.Status),
+		Status:            string(productVariantStatusColumn(v.Status)),
 	}
 }
 

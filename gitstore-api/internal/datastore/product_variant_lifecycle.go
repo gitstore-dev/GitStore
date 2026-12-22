@@ -1103,7 +1103,7 @@ func variantLifecycleCondition(kind string) bool {
 }
 
 func variantStatusObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
-	if len(raw) == 0 {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return make(map[string]json.RawMessage), nil
 	}
 	var object map[string]json.RawMessage

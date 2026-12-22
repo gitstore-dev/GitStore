@@ -5,6 +5,7 @@ package scylla
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
@@ -24,7 +25,8 @@ func (s *scyllaDatastore) runProductVariantSourceMutation(ctx context.Context, c
 	if current == nil || candidate == nil {
 		return datastore.ErrInvalidArgument
 	}
-	if kind != datastore.ProductVariantMutationUpdate && kind != datastore.ProductVariantMutationTerminate {
+	if kind != datastore.ProductVariantMutationUpdate && kind != datastore.ProductVariantMutationTerminate &&
+		kind != datastore.ProductVariantMutationStatus {
 		return datastore.ErrInvalidArgument
 	}
 	ctx, cancel := context.WithTimeout(ctx, namespaceCatalogReservationTimeout)
@@ -54,7 +56,13 @@ func (s *scyllaDatastore) runProductVariantSourceMutation(ctx context.Context, c
 		}
 	}()
 
-	bound, err := datastore.ProductVariantBoundProductUID(current.OwnerReferences)
+	// A STATUS parent observation binds the candidate's Product owner; every
+	// other kind keeps the current binding.
+	bindings := current.OwnerReferences
+	if kind == datastore.ProductVariantMutationStatus {
+		bindings = candidate.OwnerReferences
+	}
+	bound, err := datastore.ProductVariantBoundProductUID(bindings)
 	if err != nil {
 		return step("bound-product", err)
 	}
@@ -69,13 +77,13 @@ func (s *scyllaDatastore) runProductVariantSourceMutation(ctx context.Context, c
 			return step("freeze-relation", err)
 		}
 	}
-	firstSKU := current.SKU == "" && candidate.SKU != ""
+	firstSKU := kind == datastore.ProductVariantMutationUpdate && current.SKU == "" && candidate.SKU != ""
 	if firstSKU {
 		if owner, err = s.FreezeProductVariantNamespaceSKUClaim(ctx, *owner, candidate.SKU); err != nil {
 			return step("freeze-sku-claim", err)
 		}
 	}
-	digest, err := datastore.ProductVariantMutationDigest(candidate)
+	digest, err := productVariantCandidateDigest(kind, candidate)
 	if err != nil {
 		return step("digest", err)
 	}
@@ -165,7 +173,18 @@ func (s *scyllaDatastore) publishProductVariantNamespaceSource(ctx context.Conte
 		next *datastore.ProductVariant
 		err  error
 	)
-	if claim := owner.SKUClaimPermission; claim != nil {
+	if owner.Kind == datastore.ProductVariantMutationTerminate || owner.Kind == datastore.ProductVariantMutationStatus {
+		// Termination and status keep authored content; the candidate already
+		// carries the lifecycle or controller-owned status change.
+		if candidate.ResourceVersion != mutation.NextResourceVersion ||
+			(owner.Kind == datastore.ProductVariantMutationTerminate) != (candidate.DeletionTimestamp != nil) {
+			return datastore.ErrInvalidArgument
+		}
+		terminated := *candidate
+		terminated.WriteFence, terminated.MutationIntent = reserved.WriteFence, reserved.MutationIntent
+		terminated.TranslationTargetSource = reserved.TranslationTargetSource
+		next = &terminated
+	} else if claim := owner.SKUClaimPermission; claim != nil {
 		next, _, err = datastore.PrepareProductVariantMutationCommitWithSKUClaim(reserved, candidate, mutation.ExpectedResourceVersion,
 			owner.ReservationWriteFence, datastore.ProductVariantSKUClaimEvidence{
 				NamespaceUID: claim.NamespaceUID, SKU: claim.SKU, VariantUID: claim.VariantUID,
@@ -214,7 +233,7 @@ func (s *scyllaDatastore) publishProductVariantNamespaceSource(ctx context.Conte
 		if readErr == nil {
 			if published, sourceErr := current.source(); sourceErr == nil && published.ResourceVersion == mutation.NextResourceVersion &&
 				published.WriteFence == owner.ReservationWriteFence {
-				if got, digestErr := datastore.ProductVariantMutationDigest(published); digestErr == nil && got == mutation.CandidateDigest {
+				if got, digestErr := productVariantCandidateDigest(owner.Kind, published); digestErr == nil && got == mutation.CandidateDigest {
 					return s.mutations.injector.Inject("publish-owned-variant-source", failureAfter)
 				}
 			}
@@ -240,7 +259,7 @@ func (s *scyllaDatastore) verifyProductVariantMutation(ctx context.Context, owne
 	if err != nil {
 		return nil, err
 	}
-	digest, err := datastore.ProductVariantMutationDigest(current)
+	digest, err := productVariantCandidateDigest(owner.Kind, current)
 	if err != nil {
 		return nil, err
 	}
@@ -249,4 +268,124 @@ func (s *scyllaDatastore) verifyProductVariantMutation(ctx context.Context, owne
 		return nil, fmt.Errorf("%w: ProductVariant %s %s did not commit the frozen candidate", datastore.ErrConflict, current.UID, owner.Kind)
 	}
 	return current, nil
+}
+
+// runProductVariantRemoval retires a terminating source through one owned
+// REMOVE operation: the frozen retirement releases the name, SKU and
+// combination claims, closes discovery and retires the UID only after owned
+// recovery proves the source retired.
+func (s *scyllaDatastore) runProductVariantRemoval(ctx context.Context, current *datastore.ProductVariant) (result error) {
+	if current == nil || current.DeletionTimestamp == nil {
+		return datastore.ErrConflict
+	}
+	ctx, cancel := context.WithTimeout(ctx, namespaceCatalogReservationTimeout)
+	defer cancel()
+	kind := datastore.ProductVariantMutationRemove
+	identity := datastore.ProductVariantIdentity{Namespace: current.Namespace, Name: current.Name, UID: current.UID}
+	step := func(name string, err error) error { return fmt.Errorf("owned ProductVariant REMOVE %s: %w", name, err) }
+	owner, err := s.ReserveProductVariantNamespaceOperation(ctx, datastore.ProductVariantNamespaceRequest{
+		Identity: identity, CreationTimestamp: current.CreationTimestamp, ResourceVersion: current.ResourceVersion,
+		OperationID: uuid.NewString(), Kind: kind,
+	})
+	if err != nil {
+		return step("reserve-operation", err)
+	}
+	reserved := *owner
+	defer func() {
+		if result == nil {
+			return
+		}
+		recoveryCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), namespaceRepositoryReleaseTimeout)
+		defer stop()
+		if err := s.RecoverProductVariantNamespaceOperation(recoveryCtx, reserved.Source.NamespaceUID, reserved.Epoch, reserved.OperationID); err != nil {
+			result = datastore.NewRepairRequiredError(datastore.MutationStep{
+				Operation: string(kind), ResourceKind: "ProductVariant", ResourceUID: identity.UID,
+				Projection: namespaceCatalogFencesTable, Action: "recover_owned_removal",
+			}, result, err)
+		}
+	}()
+	bound, err := datastore.ProductVariantBoundProductUID(current.OwnerReferences)
+	if err != nil {
+		return step("bound-product", err)
+	}
+	if bound != "" {
+		head, _, err := s.readProductVariantRelationHead(ctx, datastore.ProductVariantRelationKey{
+			NamespaceUID: owner.Source.NamespaceUID, ProductUID: bound,
+		})
+		if err != nil {
+			return step("read-relation-head", err)
+		}
+		if owner, err = s.FreezeProductVariantNamespaceRelation(ctx, *owner, head); err != nil {
+			return step("freeze-relation", err)
+		}
+	}
+	if owner, err = s.FreezeProductVariantNamespaceRetirement(ctx, *owner); err != nil {
+		return step("freeze-retirement", err)
+	}
+	intent := datastore.ProductVariantMutationIntent{
+		OperationID: owner.OperationID, Kind: kind, Identity: identity,
+		ExpectedResourceVersion: current.ResourceVersion,
+	}
+	if permission := owner.RelationPermission; permission != nil {
+		intent.ParentUID, intent.ParentEpoch = permission.Key.ProductUID, permission.Epoch+1
+	}
+	if owner, err = s.FreezeProductVariantNamespaceMutation(ctx, *owner, intent); err != nil {
+		return step("freeze-mutation", err)
+	}
+	if owner, err = s.FreezeProductVariantNamespaceSourceClock(ctx, *owner); err != nil {
+		return step("freeze-source-clock", err)
+	}
+	if owner, err = s.FreezeProductVariantNamespaceTarget(ctx, *owner); err != nil {
+		return step("freeze-target", err)
+	}
+	if owner, err = s.FreezeProductVariantNamespaceTargetWrite(ctx, *owner, datastore.TranslationTargetWriteIntent{
+		ID: owner.OperationID, PreviousUID: identity.UID, ExpectedResourceVersion: current.ResourceVersion,
+		CreationTimestamp: current.CreationTimestamp, Deleting: true,
+	}); err != nil {
+		return step("freeze-target-write", err)
+	}
+	if owner, err = s.AdvanceProductVariantNamespaceOperation(ctx, *owner); err != nil {
+		return step("advance", err)
+	}
+	if permission := owner.RelationPermission; permission != nil {
+		if _, err := s.ReserveProductVariantNamespaceRelation(ctx, *owner, datastore.ProductVariantRelationIntent{
+			Mutation: *owner.MutationPermission, ParentResourceVersion: permission.ResourceVersion, BlockingDelta: -1,
+		}); err != nil {
+			return step("reserve-relation", err)
+		}
+	}
+	if _, err := s.ReserveProductVariantNamespaceSource(ctx, *owner, *owner.MutationPermission); err != nil {
+		return step("reserve-source", err)
+	}
+	if err := s.BindProductVariantNamespaceRetirementRelation(ctx, *owner); err != nil {
+		return step("bind-retirement-relation", err)
+	}
+	if err := s.ReserveProductVariantNamespaceSourceClock(ctx, *owner); err != nil {
+		return step("reserve-source-clock", err)
+	}
+	if _, err := s.ReserveProductVariantNamespaceTarget(ctx, *owner); err != nil {
+		return step("reserve-target", err)
+	}
+	if err := s.PublishProductVariantNamespaceRetirement(ctx, *owner); err != nil {
+		return step("publish-retirement", err)
+	}
+	if err := s.RecoverProductVariantNamespaceOperation(ctx, owner.Source.NamespaceUID, owner.Epoch, owner.OperationID); err != nil {
+		return step("recover", err)
+	}
+	if _, err := s.getProductVariantByKey(ctx, identity.Namespace, current.CreationTimestamp, mustParseUUID(identity.UID)); !errors.Is(err, datastore.ErrNotFound) {
+		if err == nil {
+			err = fmt.Errorf("%w: ProductVariant %s is still live after REMOVE", datastore.ErrConflict, identity.UID)
+		}
+		return step("verify", err)
+	}
+	return nil
+}
+
+// productVariantCandidateDigest is the digest owned recovery compares for kind:
+// STATUS binds controller-owned status, every other kind the authored envelope.
+func productVariantCandidateDigest(kind datastore.ProductVariantMutationKind, variant *datastore.ProductVariant) (string, error) {
+	if kind == datastore.ProductVariantMutationStatus {
+		return datastore.ProductVariantStatusMutationDigest(variant)
+	}
+	return datastore.ProductVariantMutationDigest(variant)
 }
