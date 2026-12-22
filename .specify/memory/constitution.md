@@ -1,38 +1,19 @@
 <!--
 Sync Impact Report:
-  - Version change: 4.0.0 -> 4.2.0 (MINOR: incorporates the draft 4.1.0 storage
-    guidance, explicit profile/provider scope and initial-alpha activation
-    guidance; production obligations retained)
+  - Version change: 4.2.0 -> 5.0.0 (MAJOR: removes mandatory alpha
+    activation and mixed-version compatibility obligations).
   - Modified principles: III Clear Contracts & Versioning; VI Independently
-    Deployable Delivery; VII Simplicity with Proven Scale;
-    VIII Service-Specific Replica Safety;
-    IX Multi-User Authentication, Authorization & Isolation;
-    X Production Capacity, Backpressure & Load Validation
-  - Added sections: Deployment Profile and Provider Scope;
-    Storage Access and Automatic Drift Recovery
+    Deployable Delivery; VII Simplicity with Proven Scale.
+  - Added sections: None
   - Removed sections: None
   - Templates updated: .specify/templates/plan-template.md,
     .specify/templates/spec-template.md, .specify/templates/tasks-template.md
-  - Other templates checked: agent-file, checklist and constitution skeletons
-    contain no conflicting replica gates; templates/commands/ is absent.
-  - Runtime guidance updated: AGENTS.md, specs/AGENTS.md, tests/AGENTS.md,
-    gitstore-api/AGENTS.md, gitstore-controller-manager/AGENTS.md,
+  - Runtime guidance updated: AGENTS.md, specs/AGENTS.md,
     .claude/rules/scylla-migrations.md,
-    docs/developer-guide.md, docs/development/production-readiness-testing.md
-  - ProductVariant clarifications incorporated: focused implementation checks
-    versus deployed qualification; coordinated initial-alpha activation with
-    retained state and fix-forward recovery; no hypothetical legacy-release
-    migration or downgrade promise. Incorporate the draft 4.1.0 mechanism-neutral
-    storage, authority/claim fences, bounded automatic recovery, zero routine
-    operator projection work and deliberate alpha re-baseline safeguards.
-  - Development-only providers need no shared state, distributed coordination,
-    failover or rolling-upgrade implementation. Shared production code still
-    requires focused correctness tests; in-process memdb tests remain useful
-    evidence of their tested boundaries, never proof of distributed memdb.
-  - Production topology, security, capacity and qualification requirements are
-    unchanged. Existing feature replica clauses inherit this provider scope.
-  - Follow-up TODOs: None introduced. #605 still tracks cross-resource storage
-    evaluation and existing recovery gaps; policy is not runtime delivery.
+    docs/development/production-readiness-testing.md.
+  - templates/commands/ is absent. Existing feature plans must be reconciled
+    as they are worked on; this policy amendment does not implement recovery.
+  - Follow-up TODOs: None.
 -->
 
 # GitStore Constitution
@@ -63,20 +44,20 @@ clients must evolve independently without relying on undocumented behavior.
 
 ### III. Clear Contracts & Versioning
 
+Unreleased alpha interfaces, storage and internal contracts MAY change
+incompatibly to fix or simplify the implementation. They MUST NOT require
+compatibility layers, migration paths, deprecation periods, mixed-version
+rollouts or activation procedures for hypothetical deployments. Document
+breaking changes when they affect users. Never silently delete or reset existing
+data; a destructive reset requires explicit authorization.
+
 Released public interfaces MUST follow semantic versioning. Breaking changes
-require a MAJOR version bump, additive features require MINOR, and compatible fixes
-require PATCH. GraphQL changes MUST prefer additive evolution and deprecation
-before removal. Persisted and inter-service contract changes MUST document
-compatibility, rollout order, and rollback behavior.
+require a MAJOR version bump, additive features require MINOR, and compatible
+fixes require PATCH. Released-contract compatibility obligations apply when
+actually promised. This alpha policy does not change constitution versioning.
 
-An initial unreleased alpha contract MAY evolve without a hypothetical prior-release
-upgrade/downgrade path or a MAJOR bump for each development iteration. It MUST
-document coordinated activation, retained-data handling and fix-forward recovery.
-Actual released contracts and retained deployment data keep their safeguards;
-this exception does not change constitution versioning.
-
-**Rationale:** Stable contracts permit independent replica rollouts, safe
-rollback, and compatibility across services during rolling deployment.
+**Rationale:** Alpha development must deliver useful software without inventing
+legacy obligations. Released guarantees must be explicit and reliable.
 
 ### IV. Production Observability & Debuggability
 
@@ -102,16 +83,11 @@ outcomes rather than speculative infrastructure.
 
 ### VI. Independently Deployable Delivery
 
-Every delivery slice MUST state its supported API, controller-manager and
-Git-service version combinations, activation order and recovery contract.
-Production API/controller changes MUST remain correct when compatible old and
-new replicas overlap within a supported rolling-upgrade window.
-Initial unreleased alpha activation MAY instead stop incompatible development
-binaries in a coordinated maintenance window, preserve retained state and use
-fix-forward recovery with downgrades unsupported. It MUST NOT imply rolling
-compatibility or require legacy-release machinery solely for hypothetical
-deployments. Future released upgrade paths MUST define safe version windows
-before claiming rolling-upgrade support.
+Delivery slices MUST state any actual supported version combinations and
+recovery contract. Unreleased alpha changes do not require mixed-version
+operation, upgrade/downgrade paths or coordinated activation machinery.
+Future released upgrade paths MUST define safe version windows before claiming
+rolling-upgrade support.
 Git-service replacement MUST stop the old process before
 starting its replacement against the retained repository storage; overlapping
 Git writers and zero-downtime Git failover are not supported. Priority order is
@@ -130,6 +106,15 @@ production single-replica assumptions, authorization bypasses, or designs that
 fail at the required scale. The explicit
 singleton Git constraint below MUST NOT be treated as a defect that unrelated
 features must solve.
+
+Prioritize usable end-to-end functionality over speculative infrastructure,
+performance tuning and future compatibility. Fix broken alpha designs directly
+instead of wrapping them in compatibility or activation machinery. New
+configuration options MUST address a concrete present need; prefer safe,
+automatic behavior and remove obsolete options. Do not shift routine work to
+operators to compensate for unfinished implementation. Correctness takes
+priority over performance; production qualification MUST NOT be presented as
+an alpha feature implementation prerequisite.
 
 Storage design MUST account for total operator and implementation cost, not
 table count or presumed performance alone. Routine projection maintenance MUST
@@ -234,8 +219,8 @@ replica changes, retries, and downstream slowdown.
   shared-code risks require it. Such tests MUST NOT imply shared state between
   independent memdb processes, or distributed-provider/HA qualification.
   A new two-instance or deployed scaling test is not required for every feature.
-- Production-capable paths retain their replica, durable recovery, compatible
-  rolling-upgrade and qualification obligations. Test affected shared-code
+- Production-capable paths retain their replica, durable recovery and
+  qualification obligations. Test affected shared-code
   invariants with the smallest appropriate fixtures; qualify actual deployed
   provider/topology guarantees separately before making production claims.
   Selecting one development provider in a mixed profile MUST NOT exempt
@@ -278,10 +263,10 @@ replica changes, retries, and downstream slowdown.
   not assumed immutable pins. Implementations and tests MUST record the actual
   database build/configuration and verify required capabilities; this is not a
   promise of compatibility with every version or an unrecorded `latest` build.
-  Deliberate alpha schema re-baselines MAY replace historical layouts, indexes
-  and redundant tables with explicit data-preservation/conversion or fresh-keyspace
-  procedures. Never silently rewrite an applied migration ledger or reset retained
-  deployment data. Released-contract compatibility obligations still apply.
+  Alpha schema re-baselines MAY replace historical layouts, indexes and
+  redundant tables without a compatibility or conversion path. Never silently
+  reset existing deployment data or modify an applied migration ledger.
+  Released-contract compatibility obligations still apply when promised.
 
 ### Core Service Topology
 
@@ -315,8 +300,9 @@ singleton writer safety and retained-storage safeguards apply to every profile.
   but production correctness MUST survive process replacement and rescheduling.
   Git repository storage is authoritative persistent state, not a disposable
   cache; replacement MUST retain it and prevent writer overlap.
-- API/controller rolling upgrades MUST preserve contract compatibility.
-  Git upgrades MUST use non-overlapping replacement and account for downtime.
+- When rolling upgrades are explicitly supported, API/controller versions MUST
+  preserve their stated compatibility. Git upgrades MUST use non-overlapping
+  replacement and account for downtime.
 
 ### Production Capacity Envelope
 
@@ -370,14 +356,14 @@ singleton writer safety and retained-storage safeguards apply to every profile.
 - Development-only providers have no replica-safety implementation or
   qualification gate. Preserve useful in-process concurrency tests and test
   shared production invariants without turning local providers into distributed
-  services. Initial-alpha activation may use the coordinated contract above.
-- Migration, wire-format or replay changes test the compatibility risks they
-  introduce. A known unsafe rollout or data-loss path remains a blocker.
+  services.
+- Migration, wire-format or replay changes test the correctness risks they
+  introduce. Known unintended data loss remains a blocker.
 - Git changes preserve singleton writer safety and retained storage; tests
   cover changed recovery/replacement behavior, not Git replication.
 - Protected operations include authentication and authorization tests.
 - Logs, metrics, readiness, and error handling cover new operational states.
-- Contract changes document compatibility, rollout, and rollback.
+- Document breaking alpha changes and any actually supported rollout guarantees.
 - Storage changes justify access structures and test bounded automatic drift
   detection/recovery without operator repair; known legacy gaps are explicitly
   tracked rather than advertised as self-healing.
@@ -435,4 +421,4 @@ preferences. Runtime guidance may add detail but may not weaken these rules.
 Day-to-day repository and agent instructions supplement this constitution.
 When they conflict, this constitution takes precedence.
 
-**Version**: 4.2.0 | **Ratified**: 2026-03-09 | **Last Amended**: 2026-11-25
+**Version**: 5.0.0 | **Ratified**: 2026-03-09 | **Last Amended**: 2026-12-20

@@ -29,7 +29,7 @@
 **Scale/Scope**: [dataset, users, repositories, and sustained workload or NEEDS CLARIFICATION]
 **Deployment/Provider Scope**: [affected profiles/providers; development-only or production-capable contracts, topology and state lifetime; shared production paths tested through local adapters]
 **Replica/Scaling Model**: [applicable production core services, state ownership, coordination and failover; development-only replica obligations are N/A]
-**Activation/Compatibility**: [supported released-version overlap/rollback, or coordinated initial unreleased alpha activation, retained-data handling and fix-forward recovery with unsupported downgrades stated]
+**Compatibility**: [actual released guarantees, or N/A for unreleased alpha; document breaking changes without inventing compatibility machinery]
 
 **Topology constraint**: Git service is stateful and singleton-only (one active
 process per deployment). Sharding and placement-aware routing are not
@@ -58,8 +58,8 @@ risks without establishing a distributed memdb contract.
 - **Repeatable Evidence**: Load-bearing plans use `make capacity` for offered-load evidence and `make chaos` for declared failure/recovery scenarios; a tool exit code alone never substitutes for domain correctness verification.
 - **Bounded Work**: Queries, queues, workers, retries, payloads, and partitions have explicit bounds.
 - **Observability**: Logs, metrics, readiness, saturation, and recovery signals are designed.
-- **Incremental Delivery**: State supported version windows. Initial unreleased alpha activation may stop incompatible binaries in a maintenance window with retained state and fix-forward recovery; do not invent prior-release upgrades/downgrades. Git replacements must never overlap.
-- **Simplicity**: Added complexity is justified by measured or contractual production needs.
+- **Incremental Delivery**: State only actually supported version windows. Unreleased alpha does not require compatibility or activation machinery. Git replacements must never overlap.
+- **Simplicity**: Prioritize usable functionality. Fix broken designs directly; justify new configuration and complexity by a concrete current need, not speculative compatibility or performance.
 - **Storage/Operator Cost**: Query-first is mechanism-neutral; justify indexes/views/tables per access pattern. Require zero routine operator projection repair, bounded automatic startup/resume/detected-drift/recurring convergence and explicit authority/conflict fences. Do not assume a fixed pre-GA ScyllaDB version.
 
 ## Verification Scope
@@ -77,11 +77,11 @@ handlers/reconcilers remain useful for races, isolation, CAS, idempotency and
 retry; label their boundaries. Shared production code and production-capable
 providers retain focused correctness checks and production qualification.
 
-- **PR readiness**: [Focused contract/integration tests, full default `make pr-ready`, compatibility documentation and known correctness limitations]
+- **PR readiness**: [Focused contract/integration tests, full default `make pr-ready`, breaking changes and known correctness limitations]
 - **Production qualification**: [Opt-in capacity/soak, chaos and deployed rollout evidence needed before production claims; existing attributable evidence or explicitly deferred work]
 
 Deferred qualification does not block an alpha implementation PR and is not
-a passing result. Known data-loss or unsafe-compatibility paths still block.
+a passing result. Known unintended data-loss paths still block.
 
 ## Project Structure
 

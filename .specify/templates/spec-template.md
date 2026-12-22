@@ -104,7 +104,7 @@ Keep ordinary local correctness/security tests and useful in-process concurrency
 coverage. Shared production paths retain their production contracts even when
 tested with memdb or other local adapters.
 
-- **PR-001 Replica Safety**: [Define affected production API/controller replica behavior, gaps, replacement and supported version windows. Development-only contracts need no shared state, distributed coordination, failover or rolling upgrades. Preserve useful shared-code race/isolation/idempotency tests. Git remains singleton-only with retained storage and non-overlapping replacement.]
+- **PR-001 Replica Safety**: [Define affected production API/controller replica behavior, gaps, replacement and any actually supported version windows. Development-only contracts need no shared state, distributed coordination, failover or rolling upgrades. Preserve useful shared-code race/isolation/idempotency tests. Git remains singleton-only with retained storage and non-overlapping replacement.]
 - **PR-002 Multi-User Security**: [Define authentication, authorization, isolation, and audit behavior]
 - **PR-003 Capacity**: [Define dataset size, peak/sustained concurrency, payload shape, latency, and error objectives]
 - **PR-004 Backpressure**: [Define queue, worker, retry, timeout, and overload behavior]
@@ -112,12 +112,11 @@ tested with memdb or other local adapters.
 - **PR-006 Fault Recovery**: [Name the reusable `make chaos CHAOS_PROFILE=...` profile(s), bounded target, steady-state hypothesis, and recovery deadline]
 - **PR-007 Recovery Integrity**: [Define convergence and data-integrity behavior after partial failure under the declared provider contract; production guarantees do not impose persistence or replica recovery on volatile development providers]
 
-Initial unreleased alpha contracts may use coordinated schema/API/controller
-activation, a maintenance window excluding incompatible development binaries,
-retained-state safeguards and fix-forward recovery with downgrades unsupported.
-Do not invent a prior-release migration, backfill or compatibility release
-solely for hypothetical deployments. Preserve real retained data and released
-contracts; define safe overlap windows before claiming rolling-upgrade support.
+Prioritize usable functionality and simple correct designs. Unreleased alpha
+contracts may change incompatibly; do not invent migration, compatibility,
+activation machinery or configuration for hypothetical deployments. Document
+breaking changes and never silently destroy existing data. Define safe overlap
+windows before claiming rolling-upgrade support.
 
 For storage changes, require zero routine operator projection maintenance and
 measurable bounded automatic startup/resume, detected-drift and recurring

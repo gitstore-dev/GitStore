@@ -83,7 +83,6 @@ Examples of foundational tasks (adjust based on your project):
 - [ ] T006 [P] Setup API routing and middleware structure
 - [ ] T007 Create base models/entities that all stories depend on
 - [ ] T008 Configure error handling and logging infrastructure
-- [ ] T009 Setup environment configuration management
 
 **Checkpoint**: Foundation ready - user story implementation can now begin in parallel
 
@@ -186,7 +185,7 @@ Development-only providers have no distributed qualification gate. Do not add
 replica infrastructure or replica tests solely to certify those providers.
 
 - [ ] TXXX Validate declared capacity/soak objectives with the existing `make capacity` selectors
-- [ ] TXXX Rehearse relevant deployed faults and full old/new-version rollouts with retained data
+- [ ] TXXX Rehearse relevant deployed faults and any explicitly supported old/new-version rollouts
 - [ ] TXXX Retain attributable topology, workload and domain-correctness evidence before claiming production readiness
 
 ---
@@ -279,7 +278,7 @@ With multiple developers:
 - Each user story should be independently completable and testable
 - Verify tests fail before implementing
 - For API/controller changes, test changed risks under the declared provider contract; development-only providers have no replica-safety gate, while shared production paths retain their obligations and useful in-process tests
-- Document supported released-version windows or coordinated initial unreleased alpha activation with retained data/fix-forward recovery; no hypothetical legacy-release rehearsal or invented downgrade support
+- Prioritize usable functionality and simple correct designs; do not add alpha compatibility, activation machinery or configuration for hypothetical needs. Document breaking changes and never silently destroy existing data.
 - Git is singleton-only: do not add multi-Git topology, autoscaling or HA tasks unless repository sharding/routing/writer safety is explicitly approved feature scope; disjoint volumes do not make it supported
 - For protected paths, include multi-user AuthN/AuthZ and isolation tasks
 - For load-bearing paths, preserve bounded work and correctness; track sustained-load/deployed qualification separately from alpha implementation completion
