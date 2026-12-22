@@ -10,20 +10,14 @@ paths:
 each file's name and checksum in `gocqlx_migrate`. The runner refuses a keyspace
 whose recorded history no longer matches.
 
-Unless changes to existing checksums are explicitly approved, never edit an
-applied migration. Add incremental files for schema changes and preserve the
-supported upgrade path. Keyspaces already provisioned with explicitly approved
-updated files do not require conversion or reseeding. A breaking baseline reset
-requires a fresh keyspace and reseeding, not an edited migration ledger.
-Never delete deployment data implicitly.
-
-Alpha storage re-baselining may deliberately replace this historical layout,
-including removing redundant tables, under an explicitly reviewed baseline
-change. Specify retained-data conversion or an explicitly approved fresh
-keyspace, verification and recovery before changing the baseline. Do not edit
-recorded checksums, reseed an existing deployment or drop authority implicitly.
-Until that re-baseline is implemented, the bundle below remains the current
-schema, not a requirement to preserve every table forever.
+Alpha storage may be re-baselined to fix or simplify the design, including
+editing migration files and removing redundant tables, under an explicitly
+reviewed baseline change. Document breaking changes and preserve existing
+deployment data. Do not silently modify an applied migration ledger, delete
+data or reset a keyspace; destructive actions require explicit authorization.
+Do not assume retained stores can use an incompatible baseline: the runner
+rejects mismatched history. The bundle below describes the current schema, not
+a requirement to preserve every table forever.
 
 ## Baseline
 
@@ -44,9 +38,8 @@ path across the baseline.
 | `008_file.cql`              | `files_by_*`                                                                                                                              |
 | `009_service_account.cql`   | `service_accounts_by_*`, `service_account_assertion_replays`                                                                              |
 
-Existing incremental files after `009` remain part of the bundle.
-"One file per resource" describes the baseline only; absent explicit
-checksum-change approval, add incremental files rather than rewriting history.
+Existing incremental files after `009` remain part of the current bundle.
+"One file per resource" describes the baseline only.
 
 ## Conventions
 

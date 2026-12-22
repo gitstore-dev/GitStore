@@ -13,7 +13,7 @@ container wiring and configuration.
   binary's optional `serve --roles` / `serve --all` flags. The default omits
   Storefront; endpoint-boundary fixtures must explicitly select `storefront`.
   GraphQL layout and deployment advertisements are independent settings;
-  see `../docs/runbooks/api-runtime-roles.md`. Do not infer public URLs from
+  see `../docs/api-runtime-roles.md`. Do not infer public URLs from
   local ports or add role-specific binaries/Makefile targets.
 
 - Use the root Makefile as the public interface and `make help` for current
@@ -150,7 +150,7 @@ container wiring and configuration.
   opt-in because it needs OpenTofu and the pinned provider download; `TOFU_BIN`
   overrides the executable.
 - Provisioning prepares hosts and storage, not running application containers.
-  Follow `../docs/runbooks/digitalocean-provisioning.md` for runtime handoff,
+  Follow `../docs/digitalocean-provisioning.md` for runtime handoff,
   state protection, singleton Git fencing and retained-volume recovery.
 
 ## Signing and enrollment commands
