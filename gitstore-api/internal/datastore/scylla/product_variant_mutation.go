@@ -19,30 +19,21 @@ var (
 	_ datastore.ProductVariantAuthoringGate = (*scyllaDatastore)(nil)
 )
 
-// ProductVariantAuthoringReady reports that every path the API uses is supported:
-// guarded lifecycle writes, first SKU assignment (ordinary and guarded) and
-// parent resolution. Combination and attachment intents of the mutation store
-// are not used by the API and return ProjectionNotReady.
-func (s *scyllaDatastore) ProductVariantAuthoringReady() bool { return true }
-
-// The guarded mutation store keeps a per-row write fence and saved intent on the
-// authoritative ProductVariant row. A conditional write on the row's resource
-// version and fence gives one winner per variant. It carries no Product relation
-// head: a variant that races onto a terminating or removed Product converges
-// through controller reconciliation. First SKU assignment reserves the namespace
-// SKU lookup before publishing; combination and attachment intents are not yet
-// supported on this backend and fail closed.
+// ProductVariant authoring stays unavailable until all owned mutation paths
+// are wired and qualified.
+func (s *scyllaDatastore) ProductVariantAuthoringReady() bool { return false }
 
 type productVariantFenceState struct {
 	Fence, Intent *string
+	NamespaceUID  gocql.UUID
 }
 
 func (s *scyllaDatastore) readProductVariantFenceState(ctx context.Context, variant *datastore.ProductVariant) (productVariantFenceState, error) {
 	var state productVariantFenceState
 	err := s.session.Session.Query(
-		"SELECT write_fence, mutation_intent FROM "+authoritativeTable("ProductVariant")+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
+		"SELECT write_fence, mutation_intent, namespace_uid FROM product_variants_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?",
 		variant.Namespace, variant.CreationTimestamp, mustParseUUID(variant.UID),
-	).WithContext(ctx).Consistency(gocql.Serial).Scan(&state.Fence, &state.Intent)
+	).WithContext(ctx).Consistency(gocql.Serial).Scan(&state.Fence, &state.Intent, &state.NamespaceUID)
 	if errors.Is(err, gocql.ErrNotFound) {
 		return state, datastore.ErrNotFound
 	}
@@ -81,6 +72,9 @@ func (s *scyllaDatastore) GetProductVariantMutation(ctx context.Context, identit
 }
 
 func (s *scyllaDatastore) BeginProductVariantMutation(ctx context.Context, intent datastore.ProductVariantMutationIntent) (*datastore.ProductVariant, error) {
+	if err := s.legacyProductVariantWrite(ctx, nil); err != nil {
+		return nil, err
+	}
 	if !supportedProductVariantMutationClaims(intent) {
 		return nil, datastore.ErrProjectionNotReady
 	}
@@ -105,6 +99,9 @@ func (s *scyllaDatastore) BeginProductVariantMutation(ctx context.Context, inten
 }
 
 func (s *scyllaDatastore) AbortProductVariantMutation(ctx context.Context, identity datastore.ProductVariantIdentity, expectedVersion, fence string) error {
+	if err := s.legacyProductVariantWrite(ctx, nil); err != nil {
+		return err
+	}
 	variant, err := s.readProductVariantForMutation(ctx, identity)
 	if err != nil {
 		return err
@@ -120,6 +117,9 @@ func (s *scyllaDatastore) AbortProductVariantMutation(ctx context.Context, ident
 func (s *scyllaDatastore) CommitProductVariantMutation(ctx context.Context, candidate *datastore.ProductVariant, expectedVersion, fence string) error {
 	if candidate == nil {
 		return datastore.ErrInvalidArgument
+	}
+	if err := s.legacyProductVariantWrite(ctx, nil); err != nil {
+		return err
 	}
 	identity := datastore.ProductVariantIdentity{Namespace: candidate.Namespace, Name: candidate.Name, UID: candidate.UID}
 	current, err := s.readProductVariantForMutation(ctx, identity)
@@ -216,16 +216,25 @@ func supportedProductVariantMutationClaims(intent datastore.ProductVariantMutati
 // An empty fence means the row must be unfenced.
 func (s *scyllaDatastore) compareProductVariantFence(ctx context.Context, variant *datastore.ProductVariant, fence string, intent *string, next *datastore.ProductVariant, expectedVersion string) error {
 	var fenceValue, intentValue *string
+	var pendingBucket *string
 	if next.WriteFence != "" {
 		fenceValue = &next.WriteFence
 	}
 	if len(next.MutationIntent) != 0 {
 		text := string(next.MutationIntent)
 		intentValue = &text
+		state, err := s.readProductVariantFenceState(ctx, variant)
+		if err != nil {
+			return err
+		}
+		if state.NamespaceUID != (gocql.UUID{}) {
+			bucket := variantPendingBucket(state.NamespaceUID, mustParseUUID(variant.UID))
+			pendingBucket = &bucket
+		}
 	}
-	statement := "UPDATE " + authoritativeTable("ProductVariant") + " SET write_fence=?, mutation_intent=? " +
+	statement := "UPDATE product_variants_by_key SET write_fence=?, mutation_intent=?, pending_bucket=? " +
 		"WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=? AND translation_retired=null AND "
-	args := []any{fenceValue, intentValue, variant.Namespace, variant.CreationTimestamp, mustParseUUID(variant.UID), expectedVersion}
+	args := []any{fenceValue, intentValue, pendingBucket, variant.Namespace, variant.CreationTimestamp, mustParseUUID(variant.UID), expectedVersion}
 	if intent == nil {
 		statement += "mutation_intent=null"
 	} else {
@@ -255,7 +264,7 @@ func (s *scyllaDatastore) writeProductVariantFenced(ctx context.Context, next *d
 				fenceValue = &next.WriteFence
 			}
 			err := s.mutations.executeUpdate(ctx, row.ResourceVersion, mutationAction{
-				Step: catalogueStep("update", "ProductVariant", next.UID, "product_variants_by_namespace", next.UID, "update-authoritative"),
+				Step: catalogueStep("update", "ProductVariant", next.UID, "product_variants_by_key", next.UID, "update-authoritative"),
 				Apply: func(ctx context.Context) error {
 					return s.updateProductVariantAuthoritativeFenced(ctx, row, expectedVersion, fenceValue, fence, intent)
 				},

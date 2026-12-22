@@ -53,11 +53,11 @@ func TestProductVariantInitialPreparationIntentDoesNotReserveExistingSource(t *t
 			case "expected version":
 				changed.ExpectedResourceVersion = "1"
 			case "next version":
-				changed.NextResourceVersion = "2"
+				changed.NextResourceVersion = ""
 			case "digest":
 				changed.CandidateDigest = ""
 			case "parent":
-				changed.ParentUID, changed.ParentEpoch = uuid.NewString(), 1
+				changed.ParentUID = uuid.NewString()
 			case "old claim":
 				changed.OldClaimKeys = []string{"sku:old"}
 			case "new claim":
@@ -69,6 +69,13 @@ func TestProductVariantInitialPreparationIntentDoesNotReserveExistingSource(t *t
 			require.ErrorIs(t, err, datastore.ErrRepairRequired)
 		})
 	}
+	intent.ParentUID, intent.ParentEpoch = uuid.NewString(), 2
+	intent.NewClaimKeys = []string{"combination:" + strings.Repeat("a", 64)}
+	raw, err = datastore.EncodeProductVariantMutationIntent(intent)
+	require.NoError(t, err)
+	decoded, err = datastore.DecodeProductVariantMutationIntent(raw)
+	require.NoError(t, err)
+	require.Equal(t, intent, decoded)
 }
 
 func TestProductVariantMutationReservationRespectsLifecycleState(t *testing.T) {

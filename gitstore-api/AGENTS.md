@@ -25,6 +25,26 @@
   watched tables use full-preimage/postimage CDC with 14-day TTL and the shared
   `resource_watch_clock`/`resource_watch_events` journal; memdb implements the
   same journal contract in-process.
+- Scylla automatic repair uses `internal/repair` providers and independent
+  authoritative CDC, not the GraphQL journal/checkpoints. ProductVariant uses
+  `product_variants_by_key`; generic/private progress is fenced in non-expiring
+  `repair_checkpoints_by_family`. Start without an enablement flag; gaps and
+  async failures require fresh all-stream completion and verified scans.
+  Scylla ProductVariant readiness and coverage-dependent reads must remain
+  unconditionally fail-closed while private-feed lease non-resurrection is
+  unproven. Delayed renewal can extend an expired lease at the same fence;
+  holder/fence/future-expiry checks and fresh coverage are insufficient.
+  Bounded repair/CDC continue; memdb and unrelated repair families are
+  unaffected. Never infer crash-safe feed liveness from empty-family startup
+  or graceful shutdown checks. Retain conflicts and require resource-level
+  UID/version/claim fences.
+  Missing-view recreation does not qualify existing dangling-view reconstruction,
+  and populated UID-birth/claim proof remains incomplete; never force readiness
+  with synthetic receipts, destructive resets or weakened verification.
+  Ordinary Scylla ProductVariant mutations fail closed with
+  `ErrProjectionNotReady` until the complete owned source/claim protocol is
+  wired and qualified. Do not bypass this gate or infer usable CRUD from
+  empty-family verification or isolated recovery-primitive tests.
 - Read `../.claude/rules/scylla-migrations.md` before changing either datastore
   backend. Tables follow `<plural>_by_<key>`; never rewrite applied migration
   history outside an explicitly reviewed alpha re-baseline. Query-first permits

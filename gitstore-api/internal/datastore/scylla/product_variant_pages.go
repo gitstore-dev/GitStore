@@ -79,7 +79,7 @@ func variantDiscoveryLayout(scope datastore.ProductVariantCursorScope) (string, 
 
 func validProductVariantPageAuthority(kind, apiVersion string, retired *bool, frozen, namespaceUID string) bool {
 	if kind != "ProductVariant" || apiVersion != "catalog.gitstore.dev/v1beta1" ||
-		retired == nil || *retired || len(frozen) > 4096 {
+		(retired != nil && *retired) || len(frozen) > 4096 {
 		return false
 	}
 	var identity translationTargetSourceRecord

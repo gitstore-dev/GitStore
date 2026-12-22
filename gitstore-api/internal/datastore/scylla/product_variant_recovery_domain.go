@@ -182,8 +182,8 @@ func (s *scyllaDatastore) checkProductVariantProjectionDomain(ctx context.Contex
 	}
 	// Domain reads cannot extend the earlier allocation/acceptance observation.
 	receipt, err := s.readProductVariantUIDReceipt(ctx, &productVariantSourceRow{
-		Namespace: uid.Source.Namespace, CreationTimestamp: uid.Source.CreationTimestamp,
-		UID: mustParseUUID(uid.Source.UID),
+		productVariantRow: productVariantRow{Namespace: uid.Source.Namespace, CreationTimestamp: uid.Source.CreationTimestamp,
+			UID: mustParseUUID(uid.Source.UID)},
 	}, false)
 	if errors.Is(err, datastore.ErrProjectionNotReady) || errors.Is(err, datastore.ErrRepairRequired) ||
 		err == nil && receipt == nil {

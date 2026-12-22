@@ -112,7 +112,7 @@ func TestTranslationTargetAuditCoverageIgnoresPermanentlyRetiredSources(t *testi
 			require.NoError(t, writeNativeTranslationTarget(t.Context(), first, target, true, ""))
 			require.NoError(t, deleteNativeTranslationTarget(t.Context(), first, kind, target.UID))
 			table := map[string]string{
-				"Product": "products_by_key", "ProductVariant": "product_variants_by_namespace",
+				"Product": "products_by_key", "ProductVariant": "product_variants_by_key",
 				"CategoryTaxonomy": "category_taxonomies_by_namespace", "Collection": "collections_by_namespace", "File": "files_by_namespace",
 			}[kind]
 			if mode == "negative-marker" {

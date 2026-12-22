@@ -1226,7 +1226,7 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 		{"Product", "products_by_key", "namespace,status,repository_id,translation_retired,"},
 		{"CategoryTaxonomy", "category_taxonomies_by_namespace", "namespace,status,repository_id,translation_retired,"},
 		{"Collection", "collections_by_namespace", "namespace,repository_id,translation_retired,"},
-		{"ProductVariant", "product_variants_by_namespace", "namespace,sku,product_ref_name,repository_id,translation_retired,"},
+		{"ProductVariant", "product_variants_by_key", "namespace,sku,product_ref_name,repository_id,translation_retired,"},
 		{"File", "files_by_namespace", "namespace,repository_id,translation_retired,"},
 	}
 	for _, source := range authoritative {
@@ -1538,6 +1538,42 @@ func (s *scyllaProjectionRepairStore) LookupResource(ctx context.Context, action
 		}
 		statement, args = "SELECT uid,namespace,name,resource_version,creation_timestamp FROM products_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?",
 			[]any{namespace, created, mustRepairUUID(action.UID)}
+	case "ProductVariant":
+		namespace, created := actionNamespace(action), action.ResourceCreationTimestamp
+		if created.IsZero() {
+			projection := action.After
+			if projection == nil {
+				projection = action.Before
+			}
+			if projection != nil {
+				created = projection.CreationTimestamp
+			}
+		}
+		if namespace == "" || created.IsZero() {
+			var locator struct {
+				Namespace         string    `db:"namespace"`
+				CreationTimestamp time.Time `db:"creation_timestamp"`
+			}
+			err := s.session.Query("SELECT namespace,creation_timestamp FROM product_variants_by_uid WHERE uid=?", nil).
+				WithContext(ctx).Bind(mustRepairUUID(action.UID)).GetRelease(&locator)
+			if errors.Is(err, gocql.ErrNotFound) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, fmt.Errorf("locate ProductVariant repair authority: %w", err)
+			}
+			if namespace == "" {
+				namespace = locator.Namespace
+			}
+			if created.IsZero() {
+				created = locator.CreationTimestamp
+			}
+		}
+		if namespace == "" || created.IsZero() {
+			return nil, fmt.Errorf("%w: ProductVariant repair identity is incomplete", datastore.ErrRepairRequired)
+		}
+		statement, args = "SELECT uid,namespace,name,resource_version,creation_timestamp,sku,product_ref_name FROM product_variants_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?",
+			[]any{namespace, created, mustRepairUUID(action.UID)}
 	default:
 		table := authoritativeTable(action.Kind)
 		namespace := actionNamespace(action)
@@ -1593,7 +1629,7 @@ func authoritativeTable(kind string) string {
 	case "Collection":
 		return "collections_by_namespace"
 	case "ProductVariant":
-		return "product_variants_by_namespace"
+		return "product_variants_by_key"
 	case "File":
 		return "files_by_namespace"
 	default:

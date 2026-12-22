@@ -38,10 +38,6 @@ func (f productVariantClaimProjectionFamily) receipt() bool {
 	return f.table == "translation_target_tombstones_by_uid"
 }
 
-func (f productVariantClaimProjectionFamily) retainedSource() bool {
-	return f.table == "product_variants_by_namespace"
-}
-
 func (f productVariantClaimProjectionFamily) clock() bool {
 	return f.table == translationTargetMutationClockTable
 }
@@ -63,7 +59,8 @@ var productVariantClaimProjectionFamilies = [...]productVariantClaimProjectionFa
 	{"product_variants_by_uid", "", "uid", false, false, false, false, false, false, false},
 	{"translation_target_tombstones_by_uid", "", "kind,uid", false, false, false, false, false, false, false},
 	{"product_variants_by_uid", "", "uid", false, false, false, false, false, false, true},
-	{"product_variants_by_namespace", "", "namespace", false, false, false, false, false, false, false},
+	// Reserve the removed retained-source lane index for durable root checkpoints.
+	{"", "", "", false, false, false, false, false, false, false},
 }
 
 type productVariantClaimProjectionKey struct {
@@ -96,23 +93,13 @@ func decodeProductVariantClaimProjectionCheckpoint(raw, keyspace string, anchor 
 	if _, err := decodeProductVariantProjectionForwardCheckpoint(string(base), keyspace, anchor); err != nil {
 		return nil, err
 	}
+	if productVariantClaimProjectionFamilies[work.Family].table == "" && (!anchor || work.Claim != nil) {
+		return nil, datastore.ErrRepairRequired
+	}
 	if key := work.Claim; key != nil {
 		layout := productVariantClaimProjectionFamilies[work.Family]
-		if layout.retainedSource() {
-			candidate := productVariantProjectionCandidate{
-				Namespace: key.Namespace, CreationTimestamp: key.CreationTimestamp, UID: key.UID,
-			}
-			source := work.productVariantProjectionForwardCheckpoint
-			source.Pending = &candidate
-			raw, err := json.Marshal(source)
-			if err != nil {
-				return nil, err
-			}
-			if _, err := decodeProductVariantProjectionForwardCheckpoint(string(raw), keyspace, false); err != nil ||
-				key.NamespaceUID != "" || key.ProductUID != "" || key.Value != "" || key.Bucket != "" || key.Kind != "" {
-				return nil, datastore.ErrRepairRequired
-			}
-			return &work, nil
+		if layout.table == "" {
+			return nil, datastore.ErrRepairRequired
 		}
 		if key.Namespace != "" || !key.CreationTimestamp.IsZero() {
 			return nil, datastore.ErrRepairRequired
@@ -202,6 +189,9 @@ func (s *scyllaDatastore) recoverProductVariantClaimProjectionTurn(ctx context.C
 }
 
 func (s *scyllaDatastore) discoverProductVariantClaimProjectionLane(ctx context.Context, generation *productVariantProjectionControl, family, shard int) error {
+	if productVariantClaimProjectionFamilies[family].table == "" {
+		return nil
+	}
 	scope := fmt.Sprintf("%s/%d/%02d", productVariantClaimProjectionScope, family, shard)
 	previous, err := s.readTranslationTargetMaintenanceCursorBound(ctx, scope, translationTargetMaintenanceRoot, 64<<10)
 	if err != nil {
@@ -264,6 +254,9 @@ func (s *scyllaDatastore) readProductVariantClaimProjectionPage(ctx context.Cont
 	if family < 0 || family >= len(productVariantClaimProjectionFamilies) {
 		return nil, nil, datastore.ErrInvalidArgument
 	}
+	if productVariantClaimProjectionFamilies[family].table == "" {
+		return nil, nil, datastore.ErrRepairRequired
+	}
 	return s.readProductVariantClaimProjectionPhysicalPage(ctx, productVariantClaimProjectionFamilies[family], shard, cursor)
 }
 
@@ -292,8 +285,6 @@ func (s *scyllaDatastore) readProductVariantClaimProjectionPhysicalPage(ctx cont
 		if layout.receipt() {
 			columns = "kind,uid"
 		}
-	} else if layout.retainedSource() {
-		columns = "namespace,creation_timestamp,uid"
 	} else if layout.clock() {
 		columns = "namespace"
 	}
@@ -312,8 +303,6 @@ func (s *scyllaDatastore) readProductVariantClaimProjectionPhysicalPage(ctx cont
 		if layout.receipt() {
 			destinations = []any{&current.Kind, &current.UID}
 		}
-	} else if layout.retainedSource() {
-		destinations = []any{&current.Namespace, &current.CreationTimestamp, &current.UID}
 	} else if layout.clock() {
 		destinations = []any{&current.Namespace}
 	}
@@ -407,7 +396,7 @@ func decodeProductVariantClaimProjectionObservation(raw, keyspace string, family
 		return nil, err
 	}
 	layout := productVariantClaimProjectionFamilies[family]
-	if observation.Outcome == "ENTRY_MATCH" && (layout.contributor || layout.parent || layout.children || layout.uidAuthority() || layout.retainedSource()) ||
+	if observation.Outcome == "ENTRY_MATCH" && (layout.contributor || layout.parent || layout.children || layout.uidAuthority()) ||
 		observation.Outcome == "CONTRIBUTOR_MATCH" && !layout.contributor ||
 		observation.Outcome == "CLOSED_PERMISSION" && !layout.contributor ||
 		(observation.ClosedPermission != nil) != (observation.Outcome == "CLOSED_PERMISSION") ||
@@ -419,7 +408,7 @@ func decodeProductVariantClaimProjectionObservation(raw, keyspace string, family
 		(observation.Contributor != nil) != (observation.Outcome == "CONTRIBUTOR_MATCH") ||
 		(observation.Parent != nil) != (observation.Outcome == "PARENT_MATCH") ||
 		(observation.UID != nil) != (observation.Outcome == "UID_MATCH" || observation.Outcome == "DOMAIN_MATCH" || observation.Outcome == "DOMAIN_NOT_LIVE") ||
-		observation.UID != nil && !layout.uidAuthority() && !layout.retainedSource() ||
+		observation.UID != nil && !layout.uidAuthority() ||
 		observation.Outcome == "UID_MATCH" && layout.domain ||
 		(observation.Outcome == "DOMAIN_MATCH" || observation.Outcome == "DOMAIN_NOT_LIVE") && !layout.domain ||
 		(observation.Domain != nil) != (observation.Outcome == "DOMAIN_MATCH") ||
@@ -441,8 +430,6 @@ func decodeProductVariantClaimProjectionObservation(raw, keyspace string, family
 	}
 	if proof := observation.UID; proof != nil {
 		if proof.Source.UID != observation.Work.Claim.UID ||
-			layout.retainedSource() && (proof.Source.Namespace != observation.Work.Claim.Namespace ||
-				!proof.Source.CreationTimestamp.Equal(observation.Work.Claim.CreationTimestamp)) ||
 			proof.State != "MATCH" && proof.State != "RETIRED_MATCH" && proof.State != "CANCELED_MATCH" ||
 			observation.Outcome == "DOMAIN_MATCH" && proof.State != "MATCH" ||
 			observation.Outcome == "DOMAIN_NOT_LIVE" && proof.State == "MATCH" ||
@@ -561,7 +548,7 @@ func decodeProductVariantClaimProjectionObservation(raw, keyspace string, family
 		switch observation.Outcome {
 		case "OWNER_MISSING", "OWNER_INVALID", "OWNER_CHANGED", "BUCKET_MISMATCH", "VIEW_MISSING", "VIEW_UNEXPECTED", "READ_FAILED":
 		case "SOURCE_MISSING", "SOURCE_MISMATCH", "SOURCE_UNVERIFIED":
-			if !layout.contributor && !layout.uidAuthority() && !layout.retainedSource() {
+			if !layout.contributor && !layout.uidAuthority() {
 				return nil, datastore.ErrRepairRequired
 			}
 		case "DOMAIN_UNVERIFIED", "DOMAIN_CHANGED":
@@ -619,9 +606,7 @@ func (s *scyllaDatastore) verifyProductVariantClaimProjectionCandidate(ctx conte
 	}
 	var digest, outcome string
 	var workErr error
-	if productVariantClaimProjectionFamilies[lane.Family].retainedSource() {
-		result.UID, digest, outcome, workErr = s.checkProductVariantRetainedSource(ctx, generation, *lane.Claim)
-	} else if productVariantClaimProjectionFamilies[lane.Family].domain {
+	if productVariantClaimProjectionFamilies[lane.Family].domain {
 		result.UID, result.Domain, digest, outcome, workErr = s.checkProductVariantProjectionDomain(ctx, generation, lane.Family, *lane.Claim)
 	} else if productVariantClaimProjectionFamilies[lane.Family].uidAuthority() {
 		result.UID, digest, outcome, workErr = s.checkProductVariantProjectionUIDAuthority(ctx, generation, lane.Family, *lane.Claim)
@@ -1057,7 +1042,7 @@ func (s *scyllaDatastore) checkProductVariantProjectionContributor(ctx context.C
 		return nil, "SOURCE_UNVERIFIED", nil
 	}
 	return &productVariantProjectionContributor{
-		Source: candidate, ResourceVersion: row.ResourceVersion, WriteFence: *row.WriteFence, Retired: retired,
+		Source: candidate, ResourceVersion: row.ResourceVersion, WriteFence: productVariantProjectionFence(row.WriteFence), Retired: retired,
 		Bound: child != nil, Child: child,
 	}, "CONTRIBUTOR_MATCH", nil
 }

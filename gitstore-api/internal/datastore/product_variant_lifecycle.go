@@ -76,6 +76,40 @@ type ProductVariantNamespaceOperation struct {
 	TargetWritePermission      *TranslationTargetFence                    `json:"targetWritePermission,omitempty"`
 	RetiredOwnerCleanup        *ProductVariantRetiredOwnerCleanup         `json:"retiredOwnerCleanup,omitempty"`
 	OwnerPublication           *ProductVariantOwnerProjectionProgress     `json:"ownerPublication,omitempty"`
+	InitialCreate              *ProductVariantInitialCreatePermission     `json:"initialCreate,omitempty"`
+	Retirement                 *ProductVariantRetirementPermission        `json:"retirement,omitempty"`
+}
+
+// Retirement preserves the exact accepted source and claim owners before any
+// DELETE grant can be issued.
+type ProductVariantRetirementPermission struct {
+	Source            *ProductVariant                         `json:"source"`
+	SourceTranslation TranslationTargetSourceIdentity         `json:"sourceTranslation"`
+	SourceProof       string                                  `json:"sourceProof"`
+	Name              ProductVariantExistingClaimPermission   `json:"name"`
+	SKU               *ProductVariantExistingClaimPermission  `json:"sku,omitempty"`
+	Combination       *ProductVariantCombinationClaimEvidence `json:"combination,omitempty"`
+}
+
+type ProductVariantExistingClaimPermission struct {
+	Value, VariantUID, OperationID, WriteFence string
+	CreationTimestamp                          time.Time
+}
+
+// InitialCreate freezes every claim key and exact retained before-image before
+// the operation may hand off any creation grant.
+type ProductVariantInitialCreatePermission struct {
+	Candidate                  *ProductVariant                   `json:"candidate"`
+	NameBefore                 *ProductVariantInitialClaimBefore `json:"nameBefore,omitempty"`
+	SKUBefore                  *ProductVariantInitialClaimBefore `json:"skuBefore,omitempty"`
+	RecoveringFromCoordinating bool                              `json:"recoveringFromCoordinating,omitempty"`
+}
+
+type ProductVariantInitialClaimBefore struct {
+	VariantUID        string    `json:"variantUID"`
+	CreationTimestamp time.Time `json:"creationTimestamp"`
+	OperationID       string    `json:"operationID"`
+	WriteFence        string    `json:"writeFence"`
 }
 
 type ProductVariantOwnerProjectionProgress struct {
@@ -299,8 +333,10 @@ func EncodeProductVariantMutationIntent(intent ProductVariantMutationIntent) (js
 	}
 	switch intent.Kind {
 	case ProductVariantMutationCreate:
-		if intent.ExpectedResourceVersion != "" || intent.NextResourceVersion != "1" || intent.CandidateDigest == "" ||
-			intent.ParentUID != "" || intent.ParentEpoch != 0 || len(intent.OldClaimKeys) != 0 || len(intent.NewClaimKeys) != 0 {
+		if intent.ExpectedResourceVersion != "" || intent.NextResourceVersion == "" || intent.CandidateDigest == "" ||
+			len(intent.OldClaimKeys) != 0 || len(intent.NewClaimKeys) > 1 ||
+			(intent.ParentUID == "" && len(intent.NewClaimKeys) != 0) ||
+			(len(intent.NewClaimKeys) == 1 && !strings.HasPrefix(intent.NewClaimKeys[0], "combination:")) {
 			return nil, ErrInvalidArgument
 		}
 	case ProductVariantMutationUpdate, ProductVariantMutationStatus, ProductVariantMutationAttach, ProductVariantMutationTerminate:

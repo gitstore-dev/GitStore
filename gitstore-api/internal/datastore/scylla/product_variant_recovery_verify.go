@@ -31,6 +31,13 @@ type productVariantProjectionVerification struct {
 	View                           string `json:",omitempty"`
 }
 
+func productVariantProjectionFence(fence *string) string {
+	if fence == nil {
+		return "null"
+	}
+	return *fence
+}
+
 func (v *productVariantProjectionVerification) matched() bool {
 	return v.Outcome == "MATCH" || v.Outcome == "RETIRED_MATCH"
 }
@@ -79,10 +86,15 @@ func decodeProductVariantProjectionVerificationDirection(raw, keyspace string, s
 		return nil, err
 	}
 	if result.observedSource() {
-		id, err := uuid.Parse(result.WriteFence)
 		if result.Attempts != 0 || !result.NextAttempt.IsZero() || result.ResourceVersion == "" || len(result.ResourceVersion) > 256 ||
-			err != nil || id == uuid.Nil || id.String() != result.WriteFence {
+			(result.WriteFence == "null" && result.Outcome == "CANCELED_MATCH") {
 			return nil, datastore.ErrRepairRequired
+		}
+		if result.WriteFence != "null" {
+			id, err := uuid.Parse(result.WriteFence)
+			if err != nil || id == uuid.Nil || id.String() != result.WriteFence {
+				return nil, datastore.ErrRepairRequired
+			}
 		}
 	} else if result.finished() {
 		if result.Attempts != 0 || !result.NextAttempt.IsZero() || result.ResourceVersion != "" || result.WriteFence != "" {
@@ -145,7 +157,7 @@ func (s *scyllaDatastore) verifyProductVariantProjectionForwardCandidate(ctx con
 	if result.finished() {
 		result.Attempts = 0
 		if result.observedSource() {
-			result.ResourceVersion, result.WriteFence = row.ResourceVersion, *row.WriteFence
+			result.ResourceVersion, result.WriteFence = row.ResourceVersion, productVariantProjectionFence(row.WriteFence)
 		}
 	} else {
 		result.Attempts = min(result.Attempts+1, 7)
@@ -325,7 +337,7 @@ func (s *scyllaDatastore) qualifyProductVariantProjectionSource(ctx context.Cont
 		closed.NamespaceBucket, closed.GlobalBucket, closed.ParentNameBucket, closed.ParentUIDBucket, closed.PendingBucket = nil, nil, nil, nil, nil
 		source, err = productVariantRetiredSource(&closed)
 	}
-	if err != nil || row.TranslationRetired == nil ||
+	if err != nil ||
 		source.Kind != "ProductVariant" || source.APIVersion != "catalog.gitstore.dev/v1beta1" {
 		return nil, "SOURCE_INVALID", nil
 	}
@@ -337,12 +349,14 @@ func (s *scyllaDatastore) qualifyProductVariantProjectionSource(ctx context.Cont
 	if row.MutationIntent != nil || (!retired && row.PendingBucket != nil) {
 		return nil, "SOURCE_BUSY", nil
 	}
-	if row.WriteFence == nil {
+	if len(row.ResourceVersion) > 256 {
 		return nil, "SOURCE_UNFENCED", nil
 	}
-	id, err := uuid.Parse(*row.WriteFence)
-	if err != nil || id == uuid.Nil || id.String() != *row.WriteFence || len(row.ResourceVersion) > 256 {
-		return nil, "SOURCE_UNFENCED", nil
+	if row.WriteFence != nil {
+		id, err := uuid.Parse(*row.WriteFence)
+		if err != nil || id == uuid.Nil || id.String() != *row.WriteFence {
+			return nil, "SOURCE_UNFENCED", nil
+		}
 	}
 	protectedUIDError := func(err error) (*productVariantSourceRow, string, error) {
 		if errors.Is(err, datastore.ErrRepairRequired) || errors.Is(err, datastore.ErrProjectionNotReady) {
@@ -500,6 +514,11 @@ func (s *scyllaDatastore) refreshProductVariantProjectionRetiredDiscovery(ctx co
 	return s.compareProductVariantSourceDiscovery(ctx, &opened, productVariantSourceDiscovery{}, "repair-variant-projection-retired", guard)
 }
 
+func productVariantProjectionCanceledNameClaimMatches(row *productVariantSourceRow, owner *productVariantClaimOwner, operation, fence string) bool {
+	return productVariantProjectionClosedClaimMatches(row, owner) &&
+		owner.OperationID == operation && owner.WriteFence == fence
+}
+
 func (s *scyllaDatastore) checkProductVariantProjectionCanceledSource(ctx context.Context, row *productVariantSourceRow) (*productVariantSourceRow, string, error) {
 	identity := datastore.ProductVariantIdentity{Namespace: row.Namespace, Name: row.Name, UID: row.UID.String()}
 	owner := productVariantClaimOwner{VariantUID: identity.UID, CreationTimestamp: row.CreationTimestamp}
@@ -569,7 +588,23 @@ func (s *scyllaDatastore) checkProductVariantProjectionCanceledSource(ctx contex
 		} else if err != nil {
 			return nil, "READ_FAILED", err
 		} else if name.VariantUID == identity.UID {
-			return nil, "CLAIM_UNRELEASED", nil
+			if current == nil || !productVariantProjectionCanceledNameClaimMatches(row, name, *current.OperationID, *current.WriteFence) {
+				return nil, "CLAIM_UNRELEASED", nil
+			}
+			var found string
+			err = s.session.Session.Query(`SELECT namespace FROM product_variant_names_by_bucket
+				WHERE claim_bucket=? AND namespace=? AND name=?`,
+				*name.DiscoveryBucket, row.NamespaceUID.String(), row.Name).
+				WithContext(ctx).Consistency(gocql.Quorum).Scan(&found)
+			if errors.Is(err, gocql.ErrNotFound) {
+				return nil, "CLAIM_VIEW_MISSING", nil
+			}
+			if err != nil {
+				return nil, "READ_FAILED", err
+			}
+			if found != row.NamespaceUID.String() {
+				return nil, "CLAIM_MISMATCH", nil
+			}
 		}
 		return &boundary{Allocation: current, Name: name}, "MATCH", nil
 	}
@@ -658,6 +693,8 @@ func (s *scyllaDatastore) checkProductVariantProjectionSourceCurrent(ctx context
 	expected := *row
 	expected.productVariantRow = productVariantRow{
 		Name: row.Name, ResourceVersion: row.ResourceVersion, ProductRefName: row.ProductRefName,
+		NamespaceUID: row.NamespaceUID, NamespaceBucket: row.NamespaceBucket, GlobalBucket: row.GlobalBucket,
+		ParentNameBucket: row.ParentNameBucket, ParentUIDBucket: row.ParentUIDBucket,
 		TranslationSourceIdentity: row.TranslationSourceIdentity, TranslationRetired: row.TranslationRetired,
 		DeletionTimestamp: row.DeletionTimestamp, Finalizers: row.Finalizers, OwnerReferences: row.OwnerReferences,
 		RepositoryID: row.RepositoryID, SKU: row.SKU,
@@ -675,6 +712,18 @@ func (s *scyllaDatastore) checkProductVariantProjectionSourceCurrent(ctx context
 type productVariantProjectionSourceClaims struct {
 	Keys        []*productVariantClaimOwner
 	Combination *productVariantCombinationClaim
+}
+
+func productVariantProjectionLiveClaimMatches(row *productVariantSourceRow, owner *productVariantClaimOwner) bool {
+	return row != nil && owner != nil && owner.Owned && !owner.Closed &&
+		owner.VariantUID == row.UID.String() && scyllaTimestampEqual(owner.CreationTimestamp, row.CreationTimestamp) &&
+		owner.DiscoveryBucket != nil && *owner.DiscoveryBucket == productVariantClaimBucket(uuid.UUID(row.UID))
+}
+
+func productVariantProjectionClosedClaimMatches(row *productVariantSourceRow, owner *productVariantClaimOwner) bool {
+	return row != nil && owner != nil && owner.Owned && owner.Closed &&
+		owner.VariantUID == row.UID.String() && scyllaTimestampEqual(owner.CreationTimestamp, row.CreationTimestamp) &&
+		owner.DiscoveryBucket != nil && *owner.DiscoveryBucket == productVariantClaimBucket(uuid.UUID(row.UID))
 }
 
 func (s *scyllaDatastore) checkProductVariantProjectionSourceClaims(ctx context.Context, row *productVariantSourceRow,
@@ -711,13 +760,13 @@ func (s *scyllaDatastore) checkProductVariantProjectionSourceClaims(ctx context.
 		}
 		observed.Keys[i] = owner
 		if retired {
-			if owner.VariantUID == row.UID.String() {
+			if owner.VariantUID != row.UID.String() {
+				continue
+			}
+			if !productVariantProjectionClosedClaimMatches(row, owner) {
 				return nil, "CLAIM_UNRELEASED", nil
 			}
-			continue
-		}
-		if owner.VariantUID != row.UID.String() || !scyllaTimestampEqual(owner.CreationTimestamp, row.CreationTimestamp) ||
-			owner.DiscoveryBucket == nil || *owner.DiscoveryBucket != productVariantClaimBucket(uuid.UUID(row.UID)) {
+		} else if !productVariantProjectionLiveClaimMatches(row, owner) {
 			return nil, "CLAIM_MISMATCH", nil
 		}
 		table, column := "product_variant_names_by_bucket", "name"
@@ -856,7 +905,7 @@ func (s *scyllaDatastore) checkProductVariantSourceViews(ctx context.Context, ro
 func (s *scyllaDatastore) repairProductVariantProjectionLive(ctx context.Context, row *productVariantSourceRow,
 	source *datastore.ProductVariant, discovery productVariantSourceDiscovery, guard func() error) error {
 	var identity translationTargetSourceRecord
-	if row.TranslationRetired == nil || source.Kind != "ProductVariant" || source.APIVersion != "catalog.gitstore.dev/v1beta1" ||
+	if (row.TranslationRetired != nil && *row.TranslationRetired) || source.Kind != "ProductVariant" || source.APIVersion != "catalog.gitstore.dev/v1beta1" ||
 		json.Unmarshal([]byte(row.TranslationSourceIdentity), &identity) != nil ||
 		identity.Canceled || identity.Invalidated || identity.WriteToken == "" {
 		return datastore.ErrProjectionNotReady

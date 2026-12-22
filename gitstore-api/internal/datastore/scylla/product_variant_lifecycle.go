@@ -19,24 +19,8 @@ import (
 
 var _ datastore.ProductVariantLifecycleStore = (*scyllaDatastore)(nil)
 
-// ProductVariant lifecycle writes use the authoritative-row resource-version
-// compare-and-swap and the per-key claims of the ordinary write path. They do
-// not use a cross-partition Product relation head: a variant that races onto a
-// terminating or removed Product converges through controller reconciliation.
-
-func (s *scyllaDatastore) variantForLifecycle(ctx context.Context, uid string) (*datastore.ProductVariant, error) {
-	variant, err := s.GetProductVariant(ctx, uid)
-	if err != nil {
-		return nil, err
-	}
-	state, err := s.readProductVariantFenceState(ctx, variant)
-	if err != nil {
-		return nil, err
-	}
-	if state.Intent != nil {
-		return nil, datastore.ErrConflict
-	}
-	return variant, nil
+func (s *scyllaDatastore) variantForLifecycle(ctx context.Context, _ string) (*datastore.ProductVariant, error) {
+	return nil, s.legacyProductVariantWrite(ctx, nil)
 }
 
 // MarkProductVariantTerminating makes termination visible with a CAS on the
@@ -155,18 +139,19 @@ func (s *scyllaDatastore) CompleteProductVariantDeletion(ctx context.Context, ui
 // and status writes never change name, UID, SKU, parent-name or owner references,
 // so no projection moves.
 func (s *scyllaDatastore) writeProductVariantLifecycle(ctx context.Context, variant *datastore.ProductVariant, expectedResourceVersion string) error {
+	const authority = "product_variants_by_key"
 	return s.legacyProductVariantWrite(ctx, func(ctx context.Context) error {
 		return s.catalogMutation(ctx, "ProductVariant", variant.Namespace, variant.RepositoryID, variant.UID, false, func() error {
 			row := toProductVariantRow(variant)
 			row.CreationTimestamp = variant.CreationTimestamp
 			err := s.mutations.executeUpdate(ctx, row.ResourceVersion, mutationAction{
-				Step: catalogueStep("update", "ProductVariant", variant.UID, "product_variants_by_namespace", variant.UID, "update-authoritative"),
+				Step: catalogueStep("update", "ProductVariant", variant.UID, authority, variant.UID, "update-authoritative"),
 				Apply: func(ctx context.Context) error {
 					return s.updateProductVariantAuthoritative(ctx, row, expectedResourceVersion)
 				},
 			})
 			if err != nil {
-				return fmt.Errorf("scylla: update product_variant lifecycle: %w", err)
+				return fmt.Errorf("scylla: update product_variant lifecycle in %s: %w", authority, err)
 			}
 			return nil
 		})

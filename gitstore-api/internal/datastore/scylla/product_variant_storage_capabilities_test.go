@@ -12,11 +12,165 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/api/internal/repair"
 	"github.com/gocql/gocql"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestProductVariantExpiredDDLLeaseAndGenerationNames(t *testing.T) {
+	store := newTestStore(t)
+	checkpoints := store.(interface{ RepairCheckpointStore() repair.CheckpointStore }).RepairCheckpointStore()
+	keyspace := scyllaKeyspace + "_" + uuid.NewString()[:8]
+	provisionKeyspace(scyllaAddr, keyspace)
+	t.Cleanup(func() { dropKeyspace(scyllaAddr, keyspace) })
+	session := newRawSessionForKeyspace(t, keyspace)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	exec := func(statement string, args ...any) error {
+		return session.Query(statement, args...).WithContext(ctx).Exec()
+	}
+	cas := func(statement string, args ...any) bool {
+		t.Helper()
+		applied, err := session.Query(statement, args...).WithContext(ctx).
+			SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
+		require.NoError(t, err)
+		return applied
+	}
+	require.NoError(t, exec(`CREATE TABLE pv_base (id int PRIMARY KEY, bucket text, active_view text)`))
+	require.NoError(t, exec(`INSERT INTO pv_base (id,bucket,active_view) VALUES (0,'bucket','pv_fixed')`))
+	create := func(view string) {
+		t.Helper()
+		require.NoError(t, exec(fmt.Sprintf(`CREATE MATERIALIZED VIEW %s AS SELECT id,bucket FROM pv_base
+				WHERE id IS NOT NULL AND bucket IS NOT NULL PRIMARY KEY ((bucket),id)
+				WITH synchronous_updates=true`, view)))
+		require.NoError(t, session.AwaitSchemaAgreement(ctx))
+	}
+	viewID := func(view string) (gocql.UUID, error) {
+		var id gocql.UUID
+		err := session.Query(`SELECT id FROM system_schema.views WHERE keyspace_name=? AND view_name=?`,
+			keyspace, view).WithContext(ctx).Scan(&id)
+		return id, err
+	}
+	waitBuilt := func(view string) {
+		t.Helper()
+		require.EventuallyWithT(t, func(check *assert.CollectT) {
+			rows, err := session.Query(`SELECT host_id,status FROM system_distributed.view_build_status
+					WHERE keyspace_name=? AND view_name=?`, keyspace, view).
+				WithContext(ctx).Consistency(gocql.One).Iter().SliceMap()
+			require.NoError(check, err)
+			require.NotEmpty(check, rows)
+			for _, row := range rows {
+				require.Equal(check, "SUCCESS", row["status"])
+			}
+			var id int
+			require.NoError(check, session.Query("SELECT id FROM "+view+" WHERE bucket='bucket'").
+				WithContext(ctx).Scan(&id))
+			require.Zero(check, id)
+		}, 30*time.Second, 100*time.Millisecond)
+	}
+	pauseAndTakeover := func(family string, staleAction func() error) (chan struct{}, <-chan error) {
+		t.Helper()
+		resume := make(chan struct{})
+		result := make(chan error, 1)
+		type acquisition struct {
+			lease repair.Lease
+			ok    bool
+			err   error
+			at    time.Time
+		}
+		paused := make(chan acquisition, 1)
+		go func() {
+			old, ok, err := checkpoints.Acquire(ctx, family, "paused", time.Now(), time.Second)
+			paused <- acquisition{old, ok, err, time.Now()}
+			if err != nil || !ok {
+				return
+			}
+			select {
+			case <-resume:
+				result <- staleAction()
+			case <-ctx.Done():
+				result <- ctx.Err()
+			}
+		}()
+		acquired := <-paused
+		require.NoError(t, acquired.err)
+		require.True(t, acquired.ok)
+		old := acquired.lease
+		require.True(t, acquired.at.Before(old.ExpiresAt), "worker must pause while its lease is still valid")
+		time.Sleep(time.Until(old.ExpiresAt) + 25*time.Millisecond)
+		next, ok, err := checkpoints.Acquire(ctx, family, "successor", time.Now(), 30*time.Second)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Greater(t, next.Fence, old.Fence)
+		t.Logf("%s: expired fence=%d, successor fence=%d", family, old.Fence, next.Fence)
+		_, ok, err = checkpoints.Renew(ctx, old, time.Now(), 30*time.Second)
+		require.ErrorIs(t, err, repair.ErrLeaseLost)
+		require.False(t, ok, "the old owner must be fenced at the checkpoint")
+		checkpoint, err := checkpoints.Load(ctx, family)
+		require.NoError(t, err)
+		_, err = checkpoints.Save(ctx, old, checkpoint.Version, checkpoint)
+		require.ErrorIs(t, err, repair.ErrLeaseLost)
+		return resume, result
+	}
+
+	create("pv_fixed")
+	first, err := viewID("pv_fixed")
+	require.NoError(t, err)
+	resume, result := pauseAndTakeover("ddl-fixed-"+uuid.NewString(), func() error {
+		return exec("DROP MATERIALIZED VIEW IF EXISTS pv_fixed")
+	})
+	require.NoError(t, exec(`DROP MATERIALIZED VIEW pv_fixed`))
+	require.NoError(t, session.AwaitSchemaAgreement(ctx))
+	create("pv_fixed")
+	second, err := viewID("pv_fixed")
+	require.NoError(t, err)
+	require.NotEqual(t, first, second)
+	t.Logf("fixed view IDs: old=%s recreated=%s", first, second)
+	waitBuilt("pv_fixed")
+	close(resume)
+	require.NoError(t, <-result)
+	require.NoError(t, session.AwaitSchemaAgreement(ctx))
+	_, err = viewID("pv_fixed")
+	require.ErrorIs(t, err, gocql.ErrNotFound, "stale DDL removes the successor despite checkpoint fencing")
+	t.Log("expired owner removed the recreated fixed-name view")
+
+	create("pv_old_generation")
+	require.True(t, cas(`UPDATE pv_base SET active_view='pv_old_generation' WHERE id=0 IF active_view='pv_fixed'`))
+	resume, result = pauseAndTakeover("ddl-unique-"+uuid.NewString(), func() error {
+		return exec("DROP MATERIALIZED VIEW IF EXISTS pv_old_generation")
+	})
+	create("pv_new_generation")
+	waitBuilt("pv_new_generation")
+	require.True(t, cas(`UPDATE pv_base SET active_view='pv_new_generation' WHERE id=0 IF active_view='pv_old_generation'`))
+	close(resume)
+	require.NoError(t, <-result)
+	require.NoError(t, session.AwaitSchemaAgreement(ctx))
+	_, err = viewID("pv_old_generation")
+	require.ErrorIs(t, err, gocql.ErrNotFound)
+	_, err = viewID("pv_new_generation")
+	require.NoError(t, err, "stale DDL aimed at a unique old name must not delete its successor")
+	t.Log("expired owner removed only its captured old generation")
+	require.False(t, cas(`UPDATE pv_base SET active_view='pv_stale_generation' WHERE id=0 IF active_view='pv_old_generation'`))
+	var active string
+	require.NoError(t, session.Query(`SELECT active_view FROM pv_base WHERE id=0`).WithContext(ctx).Scan(&active))
+	require.Equal(t, "pv_new_generation", active)
+	waitBuilt(active)
+
+	staleApplied := make(chan bool, 1)
+	resume, result = pauseAndTakeover("ddl-pointer-"+uuid.NewString(), func() error {
+		applied, err := session.Query(`UPDATE pv_base SET active_view='pv_stale_generation'
+			WHERE id=0 IF active_view='pv_new_generation'`).WithContext(ctx).
+			SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
+		staleApplied <- applied
+		return err
+	})
+	close(resume)
+	require.NoError(t, <-result)
+	require.True(t, <-staleApplied, "pointer-only CAS does not fence an expired owner before the successor changes the pointer")
+	t.Log("expired owner changed the pointer after lease takeover while the old pointer was unchanged")
+}
 
 func TestProductVariantStorageCapabilities(t *testing.T) {
 	session := newRawSession(t)
@@ -152,4 +306,86 @@ func TestProductVariantStorageCapabilities(t *testing.T) {
 		}
 	}
 	require.Len(t, seen, 7)
+}
+
+func TestProductVariantViewRebuildDDLAndConcurrentWrites(t *testing.T) {
+	keyspace := scyllaKeyspace + "_" + uuid.NewString()[:8]
+	provisionKeyspace(scyllaAddr, keyspace)
+	t.Cleanup(func() { dropKeyspace(scyllaAddr, keyspace) })
+	session := newRawSessionForKeyspace(t, keyspace)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+
+	var version string
+	require.NoError(t, session.Query(`SELECT release_version FROM system.local`).WithContext(ctx).Scan(&version))
+	t.Logf("CQL compatibility release: %s", version)
+	exec := func(statement string, args ...any) error {
+		return session.Query(statement, args...).WithContext(ctx).Exec()
+	}
+	require.NoError(t, exec(`CREATE TABLE pv_base (id int PRIMARY KEY, bucket text)`))
+	create := `CREATE MATERIALIZED VIEW IF NOT EXISTS pv_view AS SELECT id,bucket FROM pv_base
+		WHERE id IS NOT NULL AND bucket IS NOT NULL PRIMARY KEY ((bucket),id)
+		WITH synchronous_updates=true`
+	require.NoError(t, exec(create))
+	require.NoError(t, session.AwaitSchemaAgreement(ctx))
+	viewID := func() gocql.UUID {
+		t.Helper()
+		var id gocql.UUID
+		require.NoError(t, session.Query(`SELECT id FROM system_schema.views WHERE keyspace_name=? AND view_name='pv_view'`,
+			keyspace).WithContext(ctx).Scan(&id))
+		return id
+	}
+	first := viewID()
+	require.NoError(t, exec(`INSERT INTO pv_base (id,bucket) VALUES (0,'bucket')`))
+	err := exec(`DELETE FROM pv_view WHERE bucket='bucket' AND id=0`)
+	require.Error(t, err)
+	t.Logf("direct view deletion rejected: %v", err)
+	err = exec(`DROP MATERIALIZED VIEW pv_view IF id=?`, first)
+	require.Error(t, err)
+	t.Logf("conditional view drop rejected: %v", err)
+	require.NoError(t, exec(create))
+	require.Equal(t, first, viewID(), "IF NOT EXISTS must not be mistaken for a rebuild")
+
+	// A paused coordinator can issue this same unconditional DDL after another
+	// owner has acquired its lease and recreated the view.
+	lateDrop := func() error { return exec(`DROP MATERIALIZED VIEW IF EXISTS pv_view`) }
+	require.NoError(t, exec(`DROP MATERIALIZED VIEW pv_view`))
+	require.NoError(t, session.AwaitSchemaAgreement(ctx))
+	writes := make(chan error, 1)
+	go func() {
+		for i := 1; i <= 20; i++ {
+			if err := exec(`INSERT INTO pv_base (id,bucket) VALUES (?,'bucket')`, i); err != nil {
+				writes <- err
+				return
+			}
+		}
+		writes <- nil
+	}()
+	createErr := exec(create)
+	writeErr := <-writes
+	require.NoError(t, createErr)
+	require.NoError(t, writeErr)
+	require.NoError(t, session.AwaitSchemaAgreement(ctx))
+	second := viewID()
+	require.NotEqual(t, first, second)
+	require.EventuallyWithT(t, func(check *assert.CollectT) {
+		rows, err := session.Query(`SELECT host_id,status FROM system_distributed.view_build_status
+			WHERE keyspace_name=? AND view_name='pv_view'`, keyspace).WithContext(ctx).Consistency(gocql.One).Iter().SliceMap()
+		require.NoError(check, err)
+		require.NotEmpty(check, rows)
+		for _, row := range rows {
+			require.Equal(check, "SUCCESS", row["status"])
+		}
+		var count int64
+		require.NoError(check, session.Query(`SELECT count(*) FROM pv_view WHERE bucket='bucket'`).WithContext(ctx).Scan(&count))
+		require.EqualValues(check, 21, count)
+	}, 30*time.Second, 100*time.Millisecond)
+	require.NoError(t, lateDrop())
+	require.NoError(t, session.AwaitSchemaAgreement(ctx))
+	var missing gocql.UUID
+	require.ErrorIs(t, session.Query(`SELECT id FROM system_schema.views WHERE keyspace_name=? AND view_name='pv_view'`,
+		keyspace).WithContext(ctx).Scan(&missing), gocql.ErrNotFound)
+	var count int64
+	require.NoError(t, session.Query(`SELECT count(*) FROM pv_base`).WithContext(ctx).Scan(&count))
+	require.EqualValues(t, 21, count, "view recreation must preserve authoritative rows")
 }

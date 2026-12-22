@@ -5,17 +5,17 @@ package scylla
 
 import (
 	"context"
+	"fmt"
 
+	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gocql/gocql"
 )
 
-func (s *scyllaDatastore) legacyProductVariantWrite(ctx context.Context, write func(context.Context) error) error {
-	ctx, release, err := s.beginProductVariantClaim(ctx)
-	if err != nil {
+func (s *scyllaDatastore) legacyProductVariantWrite(ctx context.Context, _ func(context.Context) error) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer release()
-	return write(ctx)
+	return fmt.Errorf("scylla: ProductVariant mutation requires owned namespace and claim fencing: %w", datastore.ErrProjectionNotReady)
 }
 
 var productVariantRetainedCopyNativeColumns = [...]string{

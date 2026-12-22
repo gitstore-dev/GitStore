@@ -28,12 +28,12 @@ keyspace and its data. There is no automatic data transfer across the baseline.
 
 | File                        | Contents                                                                                                                                  |
 |-----------------------------|-------------------------------------------------------------------------------------------------------------------------------------------|
-| `001_infra.cql`             | Shared resource watch journal (`resource_watch_clock`, `resource_watch_events`), `owner_reference_dependents`, `auth_session_revocations` |
+| `001_infra.cql`             | Shared resource watch journal (`resource_watch_clock`, `resource_watch_events`), `owner_reference_dependents`, `auth_session_revocations`, authoritative `repair_checkpoints_by_family` |
 | `002_namespace.cql`         | `namespaces_by_*`, `namespace_mappings*`                                                                                                  |
 | `003_repository.cql`        | `repositories_by_*`                                                                                                                       |
 | `004_category_taxonomy.cql` | `category_taxonomies_by_*`                                                                                                                |
 | `005_product.cql`           | `products_by_*`                                                                                                                           |
-| `006_product_variant.cql`   | `product_variants_by_*`                                                                                                                   |
+| `006_product_variant.cql`   | Resource-keyed ProductVariant authority, discovery views, name/SKU/combination claims and relation coordination |
 | `007_collection.cql`        | `collections_by_*`                                                                                                                        |
 | `008_file.cql`              | `files_by_*`                                                                                                                              |
 | `009_service_account.cql`   | `service_accounts_by_*`, `service_account_assertion_replays`                                                                              |
@@ -47,6 +47,14 @@ ProductVariant managed-view recovery uses a separate current-schema contract,
 not migration files. Update the contract with schema changes and verify both
 migrated and recreated views against Scylla.
 
+The current alpha baseline redefines `006_product_variant.cql` around
+`product_variants_by_key` and adds authoritative repair checkpoints to `001`.
+Previously recorded versions of those files are incompatible; reject them
+without rewriting their ledger or altering accepted data. There is no automatic
+transfer, mixed-version rolling compatibility or reset procedure. A fresh
+keyspace is an option for new deployments, not an automatic-repair activation
+gate. Update the storage architecture and upgrade runbook with baseline changes.
+
 ## Conventions
 
 - Tables are named `<plural resource>_by_<key>`.
@@ -59,6 +67,15 @@ migrated and recreated views against Scylla.
   - Product uses `products_by_key`, keyed by the complete resource identity
     `((namespace, creation_timestamp, uid))`, with resource-sized name
     reservations and thin 64-shard namespace listings.
+  - ProductVariant uses `product_variants_by_key`, keyed by
+    `((namespace, creation_timestamp, uid))`, as the authoritative resource
+    envelope and CDC source. Ordinary Scylla mutations remain gated with
+    `ErrProjectionNotReady` until the owned writer protocol is complete;
+    individual recovery primitives do not qualify usable CRUD.
+    Namespace/global/parent/pending discovery uses managed
+    views; claims, relation heads, fences and retirement proof remain separate
+    coordination authority. The 64 discovery shards bound fan-out, not physical
+    partition growth.
   - Other namespaced catalog kinds use `<plural>_by_namespace`, keyed
     `((namespace), creation_timestamp, uid)`, with `_by_uid` as a lookup.
 - A watched kind enables full-image CDC
@@ -68,6 +85,28 @@ migrated and recreated views against Scylla.
   Repository). Watched kinds share the `resource_watch_*` journal; never add a
   per-kind journal table. Controller leases belong in their own table, not in
   `resource_watch_clock`.
+- Private automatic-repair CDC independently consumes authority, not GraphQL
+  journal events/checkpoints. Generic and private-source progress belongs in
+  non-expiring `repair_checkpoints_by_family`, with leases/fences and checkpoint
+  CAS; it must not become a derived projection requiring its own repair.
+  Keep root family scan/coverage/source evidence separate from the independently
+  leased private CDC family record; generation pruning may clear only private
+  reader cursors, never root pending work or catch-up inventory.
+  Startup is automatic without a feature flag or provenance marker. Gaps reset
+  scan and all-stream catch-up evidence; saved progress and view builds cannot
+  certify coverage without current adapter proofs.
+  Scylla ProductVariant readiness and coverage-dependent reads remain
+  unconditionally fail-closed until private-feed lease non-resurrection is
+  proven. The existing renewal CAS can extend an expired lease at the same
+  fence after owner failure; a quorum-read future expiry and matching holder/
+  fence do not resolve that gap. Repair/CDC continue without an activation
+  switch. Empty-family startup checks do not prove crash-safe liveness.
+- Missing allowlisted ProductVariant views may be recreated and checked, but
+  do not claim recovery of existing dangling-corrupt views without an exclusive
+  DDL/serving protocol and fresh post-build CDC/scan proof. Direct view deletion,
+  synthetic source writes and uncoordinated drop/recreate are not safe substitutes.
+  Populated UID-birth/claim qualification remains incomplete: never weaken
+  authority proof or add isolated receipts around a writer to force readiness.
 - Query-first is mechanism-neutral. Evaluate materialized views, global/local
   secondary indexes and explicit query tables per access pattern, independently
   or with their dependencies. Justify consistency, ordering, fan-out, partition

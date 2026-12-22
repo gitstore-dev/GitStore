@@ -24,15 +24,10 @@ import (
 
 type productVariantSourceRow struct {
 	productVariantRow
-	NamespaceUID     gocql.UUID `db:"namespace_uid"`
-	WriteFence       *string    `db:"write_fence"`
-	MutationIntent   *string    `db:"mutation_intent"`
-	CombinationHash  *string    `db:"combination_hash"`
-	NamespaceBucket  *string    `db:"namespace_bucket"`
-	GlobalBucket     *string    `db:"global_bucket"`
-	ParentNameBucket *string    `db:"parent_name_bucket"`
-	ParentUIDBucket  *string    `db:"parent_uid_bucket"`
-	PendingBucket    *string    `db:"pending_bucket"`
+	WriteFence      *string `db:"write_fence"`
+	MutationIntent  *string `db:"mutation_intent"`
+	CombinationHash *string `db:"combination_hash"`
+	PendingBucket   *string `db:"pending_bucket"`
 }
 
 func (row *productVariantSourceRow) source() (*datastore.ProductVariant, error) {
@@ -315,6 +310,131 @@ type productVariantInitialSource struct {
 	Owner productVariantClaimOwner
 }
 
+// PublishProductVariantNamespaceInitialSource consumes the frozen CREATE source
+// permission. The namespace owner remains held until every guard is settled.
+func (s *scyllaDatastore) PublishProductVariantNamespaceInitialSource(ctx context.Context, operation datastore.ProductVariantNamespaceOperation) error {
+	if operation.InitialCreate == nil || operation.MutationPermission == nil || operation.SourceClockPermission == nil ||
+		operation.TargetPermission == nil || operation.TargetWritePermission == nil {
+		return datastore.ErrInvalidArgument
+	}
+	raw, err := encodeNamespaceCatalogOwner(operation)
+	if err != nil {
+		return err
+	}
+	operation, err = decodeNamespaceCatalogOwner(raw)
+	if err != nil {
+		return err
+	}
+	if err := s.validateProductVariantNamespaceInitialGrant(ctx, operation); err != nil {
+		if !errors.Is(err, datastore.ErrConflict) {
+			return err
+		}
+		fence, readErr := s.readNamespaceCatalogFence(ctx, mustParseUUID(operation.Source.NamespaceUID))
+		if readErr != nil {
+			return readErr
+		}
+		if fence.Epoch != operation.Epoch || fence.Pending != 1 || fence.OwnerOperation == nil || *fence.OwnerOperation != raw {
+			return datastore.ErrConflict
+		}
+		if _, _, readErr := s.readProductVariantNamespaceInitialCommittedSource(ctx, operation); readErr == nil {
+			return nil
+		} else if !errors.Is(readErr, datastore.ErrNotFound) && !errors.Is(readErr, datastore.ErrConflict) {
+			return readErr
+		}
+		return datastore.ErrConflict
+	}
+	candidate := operation.InitialCreate.Candidate
+	if candidate.Kind != "ProductVariant" || candidate.APIVersion != operation.TargetPermission.Target.APIVersion {
+		return datastore.ErrInvalidArgument
+	}
+	if err := datastore.ValidateProductVariantSourceIndexes(candidate); err != nil {
+		return err
+	}
+	bound, err := datastore.ProductVariantBoundProductUID(candidate.OwnerReferences)
+	if err != nil {
+		return err
+	}
+	if candidate.DeletionTimestamp != nil {
+		return datastore.ErrProjectionNotReady
+	}
+	if bound != "" {
+		if err := s.qualifyProductVariantNamespaceBoundInitial(ctx, operation, candidate); err != nil {
+			return err
+		}
+	}
+	row := toProductVariantRow(candidate)
+	digest, err := translation.TargetContentDigestStringSpec(ctx, row.APIVersion, row.Kind, row.Spec, row.Body)
+	if err != nil || digest != operation.TargetWritePermission.Intent.SourceDigest {
+		return datastore.ErrConflict
+	}
+	identity, err := json.Marshal(datastore.TranslationTargetSourceIdentity{NamespaceUID: operation.Source.NamespaceUID,
+		WriteToken: operation.TargetWritePermission.Token, ContentDigest: digest})
+	if err != nil {
+		return err
+	}
+	row.TranslationSourceIdentity = string(identity)
+	retired := false
+	row.TranslationRetired = &retired
+	if err := setProductVariantDiscovery(row); err != nil {
+		return err
+	}
+	frame := &productVariantInitialSource{Row: productVariantSourceRow{productVariantRow: *row},
+		Owner: productVariantClaimOwner{VariantUID: candidate.UID, CreationTimestamp: candidate.CreationTimestamp,
+			OperationID: operation.OperationID, WriteFence: operation.ReservationWriteFence}}
+	if err := s.reserveProductVariantInitialIdentity(ctx, frame); err != nil {
+		return err
+	}
+	if err := s.qualifyProductVariantInitialClaims(ctx, frame); err != nil {
+		return err
+	}
+	if err := s.qualifyProductVariantNamespaceTargetClock(ctx, operation, nil); err != nil {
+		return err
+	}
+	target, err := s.GetTranslationTargetFence(ctx, operation.TargetPermission.Target)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(target, operation.TargetWritePermission) {
+		return datastore.ErrConflict
+	}
+	pending, closed, err := s.readTranslationTargetPendingRecord(ctx, operation.OperationID, true)
+	if err != nil {
+		return err
+	}
+	expected := ""
+	if operation.TargetPermission.Before != nil {
+		expected = operation.TargetPermission.Before.Token
+	}
+	if closed || pending.Expected != expected || !reflect.DeepEqual(&pending.Fence, operation.TargetWritePermission) {
+		return datastore.ErrConflict
+	}
+	columns := append(append([]string(nil), productVariantByKeyTable.Metadata().Columns...), "write_fence")
+	if bound != "" {
+		hash := operation.CombinationClaimPermission.Hash
+		frame.Row.CombinationHash = &hash
+		columns = append(columns, "combination_hash")
+	}
+	values := strings.TrimSuffix(strings.Repeat("?,", len(columns)), ",")
+	statement := "INSERT INTO product_variants_by_key (" + strings.Join(columns, ",") + ") VALUES (" + values + ") IF NOT EXISTS"
+	frame.Row.WriteFence = &operation.ReservationWriteFence
+	if err := s.mutations.injector.Inject("publish-owned-variant-initial-source", failureBefore); err != nil {
+		return err
+	}
+	applied, err := s.session.Query(statement, columns).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).
+		BindStruct(&frame.Row).ExecCASRelease()
+	if err != nil {
+		return fmt.Errorf("scylla: publish frozen initial ProductVariant source: %w", err)
+	}
+	if !applied {
+		_, _, err := s.readProductVariantNamespaceInitialCommittedSource(ctx, operation)
+		if errors.Is(err, datastore.ErrNotFound) {
+			return datastore.ErrConflict
+		}
+		return err
+	}
+	return s.mutations.injector.Inject("publish-owned-variant-initial-source", failureAfter)
+}
+
 func (s *scyllaDatastore) qualifyProductVariantInitialClaims(ctx context.Context, frame *productVariantInitialSource) error {
 	for _, claim := range []struct {
 		value string
@@ -488,7 +608,7 @@ func (s *scyllaDatastore) sealProductVariantInitialSource(ctx context.Context, n
 		return false, datastore.ErrInvalidArgument
 	}
 	frame := &productVariantInitialSource{Row: productVariantSourceRow{
-		productVariantRow: productVariantRow{Name: name}, NamespaceUID: mustParseUUID(namespaceUID)}, Owner: owner}
+		productVariantRow: productVariantRow{Name: name, NamespaceUID: mustParseUUID(namespaceUID)}}, Owner: owner}
 	if err := s.qualifyProductVariantInitialClaims(ctx, frame); err != nil {
 		return false, err
 	}
@@ -579,7 +699,7 @@ func (s *scyllaDatastore) compareProductVariantSourceDiscovery(ctx context.Conte
 		return err
 	}
 	if !matched {
-		return datastore.ErrConflict
+		return fmt.Errorf("scylla: ProductVariant protected metadata changed: %w", datastore.ErrConflict)
 	}
 	var sku, kind, apiVersion *string
 	err = s.session.Session.Query(`SELECT sku,kind,api_version FROM product_variants_by_key
@@ -598,7 +718,7 @@ func (s *scyllaDatastore) compareProductVariantSourceDiscovery(ctx context.Conte
 		return *value
 	}
 	if text(sku) != row.SKU || text(kind) != row.Kind || text(apiVersion) != row.APIVersion {
-		return datastore.ErrConflict
+		return fmt.Errorf("scylla: ProductVariant discovery identity changed: %w", datastore.ErrConflict)
 	}
 	if err := s.mutations.injector.Inject(step, failureBefore); err != nil {
 		return err
@@ -626,7 +746,7 @@ func (s *scyllaDatastore) compareProductVariantSourceDiscovery(ctx context.Conte
 		return fmt.Errorf("scylla: repair ProductVariant source discovery: %w", err)
 	}
 	if !applied {
-		return datastore.ErrConflict
+		return fmt.Errorf("scylla: ProductVariant discovery CAS changed: %w", datastore.ErrConflict)
 	}
 	return s.mutations.injector.Inject(step, failureAfter)
 }

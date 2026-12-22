@@ -33,7 +33,7 @@ non-overlapping replacement, not concurrent Git replicas.
 | Controller lag, expired replay cursor, or quarantined work | [Controller recovery](controller-recovery.md) |
 | Watch disconnects, status conflicts, or journal readiness | [Watch and status diagnostics](controller-watch-status.md) |
 | Controller token exchange or credential failures | [Controller authentication](controller-auth.md) ([reference](../controller-authentication.md)) |
-| Missing or inconsistent Scylla projections | [Projection audit and repair](scylla-projection-repair.md) |
+| Scylla ProductVariant read/readiness refusal, growing repair backlog or inconsistent projections | [Projection recovery, audit and repair](scylla-projection-repair.md) |
 | Translation activation refusal or retained proof requiring maintenance | [Translation safety and recovery](translations.md) |
 | Namespace admission rejection or termination blocked | [Namespace admission](namespace-admission.md) |
 | Product or Category deletion not completing | [Catalog lifecycle](catalog-lifecycle.md) ([reference](../catalog-lifecycle.md)) |

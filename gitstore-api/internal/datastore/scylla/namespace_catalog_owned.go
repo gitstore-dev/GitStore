@@ -40,6 +40,113 @@ func validNamespaceCatalogMutation(kind datastore.ProductVariantMutationKind) bo
 	}
 }
 
+func validateProductVariantRetirementPermission(owner datastore.ProductVariantNamespaceOperation) error {
+	p := owner.Retirement
+	if owner.Kind != datastore.ProductVariantMutationRemove || p == nil || p.Source == nil {
+		return datastore.ErrInvalidArgument
+	}
+	source := p.Source
+	if source.Namespace != owner.Source.Identity.Namespace || source.Name != owner.Source.Identity.Name ||
+		source.UID != owner.Source.Identity.UID || !source.CreationTimestamp.Equal(owner.Source.CreationTimestamp) ||
+		source.ResourceVersion != owner.Source.ResourceVersion || source.DeletionTimestamp == nil ||
+		p.SourceTranslation.NamespaceUID != owner.Source.NamespaceUID || p.SourceProof == "" {
+		return datastore.ErrInvalidArgument
+	}
+	var proof translationTargetSourceRecord
+	if json.Unmarshal([]byte(p.SourceProof), &proof) != nil || proof.TranslationTargetSourceIdentity != p.SourceTranslation {
+		return datastore.ErrInvalidArgument
+	}
+	for _, finalizer := range source.Finalizers {
+		if finalizer != datastore.ProductVariantForegroundDeletionFinalizer {
+			return datastore.ErrInvalidArgument
+		}
+	}
+	checkClaim := func(claim datastore.ProductVariantExistingClaimPermission, value string) bool {
+		return claim.Value == value && value != "" && claim.VariantUID == source.UID &&
+			claim.CreationTimestamp.Equal(source.CreationTimestamp) &&
+			validProductVariantClaimReleaseValue(value, productVariantClaimOwner{
+				OperationID: claim.OperationID, WriteFence: claim.WriteFence,
+			}) && claim.OperationID != "" && claim.WriteFence != ""
+	}
+	if !checkClaim(p.Name, source.Name) || (p.SKU == nil) != (source.SKU == "") ||
+		(p.SKU != nil && !checkClaim(*p.SKU, source.SKU)) {
+		return datastore.ErrInvalidArgument
+	}
+	bound, err := datastore.ProductVariantBoundProductUID(source.OwnerReferences)
+	if err != nil || (bound == "") != (owner.RelationPermission == nil) ||
+		(bound != "" && owner.RelationPermission.Key.ProductUID != bound) {
+		return datastore.ErrInvalidArgument
+	}
+	if p.Combination != nil && (bound == "" || validateProductVariantCombinationClaimPermission(*p.Combination) != nil ||
+		p.Combination.NamespaceUID != owner.Source.NamespaceUID || p.Combination.ProductUID != bound ||
+		p.Combination.VariantUID != source.UID || !p.Combination.CreationTimestamp.Equal(source.CreationTimestamp)) {
+		return datastore.ErrInvalidArgument
+	}
+	return nil
+}
+
+func matchProductVariantRetirementSource(owner datastore.ProductVariantNamespaceOperation, row *productVariantSourceRow, source *datastore.ProductVariant) error {
+	if owner.Retirement == nil || row == nil || source == nil {
+		return datastore.ErrProjectionNotReady
+	}
+	p := owner.Retirement
+	expected, err := json.Marshal(p.Source)
+	if err != nil {
+		return datastore.ErrRepairRequired
+	}
+	actual, err := json.Marshal(source)
+	if err != nil || !bytes.Equal(expected, actual) || row.TranslationSourceIdentity != p.SourceProof {
+		return datastore.ErrConflict
+	}
+	hash := ""
+	if row.CombinationHash != nil {
+		hash = *row.CombinationHash
+	}
+	if (p.Combination == nil && hash != "") || (p.Combination != nil && hash != p.Combination.Hash) {
+		return datastore.ErrConflict
+	}
+	return nil
+}
+
+func (s *scyllaDatastore) qualifyProductVariantRetirementClaims(ctx context.Context, owner datastore.ProductVariantNamespaceOperation) error {
+	if owner.Retirement == nil {
+		return datastore.ErrProjectionNotReady
+	}
+	check := func(permission datastore.ProductVariantExistingClaimPermission, sku bool) error {
+		current, err := s.readProductVariantClaimOwner(ctx, owner.Source.NamespaceUID, permission.Value, sku)
+		if err != nil {
+			return err
+		}
+		if current.Closed || !current.Owned || current.DiscoveryBucket == nil ||
+			*current.DiscoveryBucket != productVariantClaimBucket(uuid.MustParse(permission.VariantUID)) ||
+			!productVariantClaimOwnerMatches(current, productVariantClaimOwner{VariantUID: permission.VariantUID,
+				CreationTimestamp: permission.CreationTimestamp, OperationID: permission.OperationID, WriteFence: permission.WriteFence}) {
+			return datastore.ErrConflict
+		}
+		return nil
+	}
+	if err := check(owner.Retirement.Name, false); err != nil {
+		return err
+	}
+	if owner.Retirement.SKU != nil {
+		if err := check(*owner.Retirement.SKU, true); err != nil {
+			return err
+		}
+	}
+	if p := owner.Retirement.Combination; p != nil {
+		current, err := s.readProductVariantCombinationSlot(ctx, p.NamespaceUID, p.ProductUID, p.Hash)
+		if err != nil {
+			return err
+		}
+		if current.Owner.Closed || !current.Owner.Owned || !bytes.Equal(current.CanonicalBytes, p.CanonicalBytes) ||
+			!productVariantClaimOwnerMatches(&current.Owner, productVariantClaimOwner{VariantUID: p.VariantUID,
+				CreationTimestamp: p.CreationTimestamp, OperationID: p.OperationID, WriteFence: p.WriteFence}) {
+			return datastore.ErrConflict
+		}
+	}
+	return nil
+}
+
 func encodeNamespaceCatalogOwner(owner datastore.ProductVariantNamespaceOperation) (string, error) {
 	if owner.Epoch <= 0 || !validNamespaceCatalogMutation(owner.Kind) || owner.Source.Validate() != nil {
 		return "", datastore.ErrInvalidArgument
@@ -60,6 +167,11 @@ func encodeNamespaceCatalogOwner(owner datastore.ProductVariantNamespaceOperatio
 		datastore.ProductVariantNamespaceClosed:
 	default:
 		return "", datastore.ErrInvalidArgument
+	}
+	if owner.InitialCreate != nil {
+		if err := validateProductVariantInitialCreatePermission(owner); err != nil {
+			return "", err
+		}
 	}
 	version := 1
 	if owner.RelationPermission != nil {
@@ -143,14 +255,19 @@ func encodeNamespaceCatalogOwner(owner datastore.ProductVariantNamespaceOperatio
 		}
 		version = 9
 	}
-	if owner.SourceGeneration < 0 || (owner.SourceGeneration > 0 && owner.TargetWritePermission == nil) {
+	if owner.InitialCreate == nil && (owner.SourceGeneration < 0 || (owner.SourceGeneration > 0 && owner.TargetWritePermission == nil)) {
+		return "", datastore.ErrInvalidArgument
+	}
+	if owner.InitialCreate != nil && ((owner.TargetWritePermission == nil && owner.SourceGeneration != 0) ||
+		(owner.TargetWritePermission != nil && owner.SourceGeneration != owner.InitialCreate.Candidate.Generation)) {
 		return "", datastore.ErrInvalidArgument
 	}
 	if owner.SourceGeneration > 0 {
 		version = 10
 	}
 	if claim := owner.CombinationClaimPermission; claim != nil {
-		if owner.Kind != datastore.ProductVariantMutationAttach || owner.RelationPermission == nil ||
+		if (owner.Kind != datastore.ProductVariantMutationAttach &&
+			!(owner.Kind == datastore.ProductVariantMutationCreate && owner.InitialCreate != nil)) || owner.RelationPermission == nil ||
 			validateProductVariantCombinationClaimPermission(*claim) != nil ||
 			claim.NamespaceUID != owner.Source.NamespaceUID || claim.ProductUID != owner.RelationPermission.Key.ProductUID ||
 			claim.VariantUID != owner.Source.Identity.UID || !claim.CreationTimestamp.Equal(owner.Source.CreationTimestamp) ||
@@ -172,8 +289,10 @@ func encodeNamespaceCatalogOwner(owner datastore.ProductVariantNamespaceOperatio
 		}
 	}
 	if progress := owner.OwnerPublication; progress != nil {
-		if (!productVariantNamespaceAttachmentRecovery(owner) && owner.Kind != datastore.ProductVariantMutationCreate) || owner.SourceGeneration <= 0 ||
-			(owner.Phase != datastore.ProductVariantNamespaceCoordinating && owner.Phase != datastore.ProductVariantNamespaceClosed) ||
+		if (!productVariantNamespaceAttachmentRecovery(owner) && owner.Kind != datastore.ProductVariantMutationCreate) ||
+			(owner.InitialCreate == nil && owner.SourceGeneration <= 0) ||
+			(owner.Phase != datastore.ProductVariantNamespaceCoordinating && owner.Phase != datastore.ProductVariantNamespaceClosed &&
+				!productVariantNamespaceRecoveringInitialCreate(owner)) ||
 			!validProductVariantCombinationHash(progress.Digest) || progress.Next <= 0 || progress.Next > translation.MaxDocumentBytes ||
 			progress.Verified < 0 || progress.Verified > progress.Next {
 			return "", datastore.ErrInvalidArgument
@@ -187,12 +306,22 @@ func encodeNamespaceCatalogOwner(owner datastore.ProductVariantNamespaceOperatio
 		version = 14
 	}
 	if owner.Kind == datastore.ProductVariantMutationCreate {
-		if (version != 1 && version != 5 && version != 6 && version != 7 && version != 10 && version != 12 && version != 13) || owner.RelationPermission != nil ||
-			owner.Source.BeforeWriteFence != "" || owner.Source.ResourceVersion != "1" ||
+		if owner.RelationPermission != nil {
+			if owner.InitialCreate == nil {
+				return "", datastore.ErrInvalidArgument
+			}
+			bound, err := datastore.ProductVariantBoundProductUID(owner.InitialCreate.Candidate.OwnerReferences)
+			if err != nil || bound != owner.RelationPermission.Key.ProductUID {
+				return "", datastore.ErrInvalidArgument
+			}
+		}
+		if (version != 1 && version != 5 && version != 6 && version != 7 && version != 10 && version != 12 && version != 13 &&
+			!((version == 2 || version == 8 || version == 11) && owner.InitialCreate != nil)) ||
+			owner.Source.BeforeWriteFence != "" ||
 			(owner.Phase == datastore.ProductVariantNamespaceCoordinating && owner.TargetWritePermission == nil) {
 			return "", datastore.ErrInvalidArgument
 		}
-		if owner.TargetWritePermission != nil && owner.SourceGeneration != 1 {
+		if owner.InitialCreate == nil && owner.TargetWritePermission != nil && owner.SourceGeneration != 1 {
 			return "", datastore.ErrInvalidArgument
 		}
 		if permission := owner.TargetPermission; permission != nil &&
@@ -219,6 +348,20 @@ func encodeNamespaceCatalogOwner(owner datastore.ProductVariantNamespaceOperatio
 				version = 21
 			}
 		}
+		if owner.InitialCreate != nil {
+			if err := validateProductVariantInitialCreatePermission(owner); err != nil {
+				return "", err
+			}
+			version += 7
+		}
+	} else if owner.InitialCreate != nil {
+		return "", datastore.ErrInvalidArgument
+	}
+	if owner.Retirement != nil {
+		if err := validateProductVariantRetirementPermission(owner); err != nil {
+			return "", err
+		}
+		version += 28
 	}
 	raw, err := json.Marshal(namespaceCatalogOwnerRecord{Version: version, Operation: owner})
 	if err != nil || len(raw) > datastore.MaxProductVariantIntentBytes {
@@ -234,8 +377,24 @@ func decodeNamespaceCatalogOwner(raw string) (datastore.ProductVariantNamespaceO
 	}
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&record); err != nil || record.Version < 1 || record.Version > 21 ||
-		(record.Version >= 15) != (record.Operation.Kind == datastore.ProductVariantMutationCreate) ||
+	if err := decoder.Decode(&record); err != nil || record.Version < 1 || record.Version > 42 {
+		return record.Operation, datastore.ErrRepairRequired
+	}
+	retirementVersion := record.Version > 28
+	if retirementVersion != (record.Operation.Retirement != nil) {
+		return record.Operation, datastore.ErrRepairRequired
+	}
+	if retirementVersion {
+		record.Version -= 28
+	}
+	initialVersion := record.Version >= 22
+	if initialVersion != (record.Operation.InitialCreate != nil) {
+		return record.Operation, datastore.ErrRepairRequired
+	}
+	if initialVersion {
+		record.Version -= 7
+	}
+	if (record.Version >= 15) != (record.Operation.Kind == datastore.ProductVariantMutationCreate) ||
 		(record.Version >= 15 && (record.Version >= 16) != (record.Operation.MutationPermission != nil)) ||
 		(record.Version >= 15 && (record.Version >= 17) != (record.Operation.SourceClockPermission != nil)) ||
 		(record.Version >= 15 && (record.Version >= 18) != (record.Operation.TargetPermission != nil)) ||
@@ -273,7 +432,24 @@ func encodeNamespaceCatalogMutation(owner datastore.ProductVariantNamespaceOpera
 		return nil, datastore.ErrInvalidArgument
 	}
 	if owner.Kind == datastore.ProductVariantMutationCreate {
-		if owner.RelationPermission != nil || owner.SKUClaimPermission != nil || owner.CombinationClaimPermission != nil {
+		if owner.SKUClaimPermission != nil {
+			return nil, datastore.ErrInvalidArgument
+		}
+		if intent.NextResourceVersion != owner.Source.ResourceVersion {
+			return nil, datastore.ErrInvalidArgument
+		}
+		if head := owner.RelationPermission; head != nil {
+			if intent.ParentUID != head.Key.ProductUID || intent.ParentEpoch != head.Epoch+1 {
+				return nil, datastore.ErrInvalidArgument
+			}
+		} else if intent.ParentUID != "" || intent.ParentEpoch != 0 {
+			return nil, datastore.ErrInvalidArgument
+		}
+		if claim := owner.CombinationClaimPermission; claim != nil {
+			if len(intent.NewClaimKeys) != 1 || intent.NewClaimKeys[0] != "combination:"+claim.Hash {
+				return nil, datastore.ErrInvalidArgument
+			}
+		} else if len(intent.NewClaimKeys) != 0 {
 			return nil, datastore.ErrInvalidArgument
 		}
 		raw, err := json.Marshal(intent)
@@ -354,6 +530,285 @@ func (s *scyllaDatastore) readProductVariantNamespacePreparationSource(ctx conte
 		return nil, datastore.ErrConflict
 	}
 	return source, nil
+}
+
+// FreezeProductVariantNamespaceRetirement captures the live incarnation and
+// its exact claim owners before handing out a removal grant.
+func (s *scyllaDatastore) FreezeProductVariantNamespaceRetirement(ctx context.Context, operation datastore.ProductVariantNamespaceOperation) (*datastore.ProductVariantNamespaceOperation, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if operation.Kind != datastore.ProductVariantMutationRemove || operation.Phase != datastore.ProductVariantNamespacePreparing {
+		return nil, datastore.ErrInvalidArgument
+	}
+	raw, err := encodeNamespaceCatalogOwner(operation)
+	if err != nil {
+		return nil, err
+	}
+	ctx, release, err := s.variantOperationBudget.Begin(ctx, namespaceCatalogReservationTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	fence, err := s.readNamespaceCatalogFence(ctx, mustParseUUID(operation.Source.NamespaceUID))
+	if err != nil {
+		return nil, err
+	}
+	if fence.Epoch != operation.Epoch || fence.Pending != 1 || fence.OwnerOperation == nil {
+		return nil, datastore.ErrConflict
+	}
+	current, err := decodeNamespaceCatalogOwner(*fence.OwnerOperation)
+	if err != nil {
+		return nil, err
+	}
+	if current.Retirement != nil {
+		base := current
+		base.Retirement = operation.Retirement
+		previous, err := encodeNamespaceCatalogOwner(base)
+		if err != nil || previous != raw {
+			return nil, datastore.ErrConflict
+		}
+		return &current, nil
+	}
+	if operation.Retirement != nil || *fence.OwnerOperation != raw {
+		return nil, datastore.ErrConflict
+	}
+	source, err := s.readProductVariantNamespacePreparationSource(ctx, operation)
+	if err != nil {
+		return nil, err
+	}
+	if source.DeletionTimestamp == nil {
+		return nil, datastore.ErrConflict
+	}
+	for _, finalizer := range source.Finalizers {
+		if finalizer != datastore.ProductVariantForegroundDeletionFinalizer {
+			return nil, datastore.ErrConflict
+		}
+	}
+	row, err := s.readProductVariantSource(ctx, source.Namespace, source.CreationTimestamp, source.UID)
+	if err != nil {
+		return nil, err
+	}
+	receipt, err := s.readProductVariantUIDReceipt(ctx, row, false)
+	if err != nil {
+		return nil, err
+	}
+	if receipt == nil {
+		return nil, datastore.ErrProjectionNotReady
+	}
+	blocked, err := s.HasBlockingOwnerDependents(ctx, datastore.OwnerReferenceScope{
+		Namespace: source.Namespace, RepositoryID: source.RepositoryID,
+	}, source.UID)
+	if err != nil {
+		return nil, err
+	}
+	if blocked {
+		return nil, datastore.ErrConflict
+	}
+	readClaim := func(value string, sku bool) (*datastore.ProductVariantExistingClaimPermission, error) {
+		claim, err := s.readProductVariantClaimOwner(ctx, operation.Source.NamespaceUID, value, sku)
+		if err != nil {
+			return nil, err
+		}
+		if claim.Closed || !claim.Owned || claim.VariantUID != source.UID ||
+			!claim.CreationTimestamp.Equal(source.CreationTimestamp) || claim.DiscoveryBucket == nil ||
+			*claim.DiscoveryBucket != productVariantClaimBucket(uuid.MustParse(source.UID)) {
+			return nil, datastore.ErrConflict
+		}
+		return &datastore.ProductVariantExistingClaimPermission{Value: value, VariantUID: claim.VariantUID,
+			CreationTimestamp: claim.CreationTimestamp, OperationID: claim.OperationID, WriteFence: claim.WriteFence}, nil
+	}
+	name, err := readClaim(source.Name, false)
+	if err != nil {
+		return nil, err
+	}
+	frozen := *source
+	frozen.TranslationTargetSource = datastore.TranslationTargetSourceIdentity{}
+	frozen.WriteFence = ""
+	frozen.MutationIntent = nil
+	permission := &datastore.ProductVariantRetirementPermission{Source: &frozen, SourceTranslation: source.TranslationTargetSource,
+		SourceProof: row.TranslationSourceIdentity, Name: *name}
+	if source.SKU != "" {
+		permission.SKU, err = readClaim(source.SKU, true)
+		if err != nil {
+			return nil, err
+		}
+	}
+	bound, err := datastore.ProductVariantBoundProductUID(source.OwnerReferences)
+	if err != nil {
+		return nil, err
+	}
+	if (bound == "") != (operation.RelationPermission == nil) ||
+		(bound != "" && operation.RelationPermission.Key.ProductUID != bound) {
+		return nil, datastore.ErrConflict
+	}
+	if row.CombinationHash != nil && *row.CombinationHash != "" {
+		if bound == "" {
+			return nil, datastore.ErrRepairRequired
+		}
+		claim, err := s.readProductVariantCombinationSlot(ctx, operation.Source.NamespaceUID, bound, *row.CombinationHash)
+		if err != nil {
+			return nil, err
+		}
+		if claim.Owner.Closed || !claim.Owner.Owned || claim.Owner.VariantUID != source.UID ||
+			!claim.Owner.CreationTimestamp.Equal(source.CreationTimestamp) {
+			return nil, datastore.ErrConflict
+		}
+		permission.Combination = &datastore.ProductVariantCombinationClaimEvidence{
+			NamespaceUID: operation.Source.NamespaceUID, ProductUID: bound, Hash: *row.CombinationHash,
+			VariantUID: source.UID, CreationTimestamp: source.CreationTimestamp, OperationID: claim.Owner.OperationID,
+			WriteFence: claim.Owner.WriteFence, CanonicalBytes: bytes.Clone(claim.CanonicalBytes),
+		}
+	}
+	next := operation
+	next.Retirement = permission
+	after, err := encodeNamespaceCatalogOwner(next)
+	if err != nil {
+		return nil, err
+	}
+	applied, err := s.session.Query("UPDATE "+namespaceCatalogFencesTable+
+		" SET owner_operation=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil).
+		WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).
+		Bind(after, mustParseUUID(operation.Source.NamespaceUID), operation.Epoch, int64(1), raw).ExecCASRelease()
+	if err != nil {
+		return nil, fmt.Errorf("scylla: freeze ProductVariant retirement: %w", err)
+	}
+	if !applied {
+		return nil, datastore.ErrConflict
+	}
+	return &next, nil
+}
+
+func (s *scyllaDatastore) BindProductVariantNamespaceRetirementRelation(ctx context.Context, operation datastore.ProductVariantNamespaceOperation) error {
+	if operation.Kind != datastore.ProductVariantMutationRemove || operation.Phase != datastore.ProductVariantNamespaceCoordinating ||
+		operation.Retirement == nil || operation.MutationPermission == nil {
+		return datastore.ErrInvalidArgument
+	}
+	row, source, err := s.readProductVariantNamespaceSource(ctx, operation)
+	if err != nil {
+		return err
+	}
+	if err := matchProductVariantRetirementSource(operation, row, source); err != nil {
+		return fmt.Errorf("scylla: qualify frozen retirement source: %w", err)
+	}
+	if err := s.validateProductVariantNamespacePendingSource(ctx, operation, source, false); err != nil {
+		return fmt.Errorf("scylla: qualify pending retirement source: %w", err)
+	}
+	if operation.RelationPermission == nil {
+		return nil
+	}
+	if _, err := s.readProductVariantRelationParent(ctx, source.Namespace, source.ProductRefName,
+		operation.RelationPermission.Key, operation.RelationPermission.ResourceVersion, true); err != nil {
+		return err
+	}
+	return s.bindProductVariantRelationSource(ctx, operation.RelationPermission.Key,
+		operation.MutationPermission.ParentEpoch, operation.OperationID)
+}
+
+// PublishProductVariantNamespaceRetirement consumes the frozen source token;
+// every other guard remains held until recovery settles it.
+func (s *scyllaDatastore) PublishProductVariantNamespaceRetirement(ctx context.Context, operation datastore.ProductVariantNamespaceOperation) error {
+	if operation.Kind != datastore.ProductVariantMutationRemove || operation.Phase != datastore.ProductVariantNamespaceCoordinating ||
+		operation.Retirement == nil || operation.MutationPermission == nil || operation.SourceClockPermission == nil ||
+		operation.TargetPermission == nil || operation.TargetWritePermission == nil {
+		return datastore.ErrInvalidArgument
+	}
+	ctx, release, err := s.variantOperationBudget.Begin(ctx, namespaceCatalogReservationTimeout)
+	if err != nil {
+		return err
+	}
+	defer release()
+	row, source, err := s.readProductVariantNamespaceSource(ctx, operation)
+	if err != nil {
+		if errors.Is(err, datastore.ErrNotFound) {
+			_, _, committedErr := s.readProductVariantNamespaceCommittedSource(ctx, operation)
+			return committedErr
+		}
+		return fmt.Errorf("scylla: load retirement source: %w", err)
+	}
+	if err := matchProductVariantRetirementSource(operation, row, source); err != nil {
+		return fmt.Errorf("scylla: qualify frozen retirement source: %w", err)
+	}
+	if err := s.validateProductVariantNamespacePendingSource(ctx, operation, source, false); err != nil {
+		return fmt.Errorf("scylla: qualify pending retirement source: %w", err)
+	}
+	if err := s.qualifyProductVariantRetirementClaims(ctx, operation); err != nil {
+		return fmt.Errorf("scylla: qualify retirement claims: %w", err)
+	}
+	receipt, err := s.readProductVariantUIDReceipt(ctx, row, false)
+	if err != nil {
+		return err
+	}
+	if receipt == nil {
+		return datastore.ErrProjectionNotReady
+	}
+	if err := s.BindProductVariantNamespaceRetirementRelation(ctx, operation); err != nil {
+		return fmt.Errorf("scylla: bind retirement relation: %w", err)
+	}
+	if err := s.validateProductVariantNamespacePendingSource(ctx, operation, source, true); err != nil {
+		return fmt.Errorf("scylla: qualify bound retirement source: %w", err)
+	}
+	blocked, err := s.HasBlockingOwnerDependents(ctx, datastore.OwnerReferenceScope{
+		Namespace: source.Namespace, RepositoryID: source.RepositoryID,
+	}, source.UID)
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return fmt.Errorf("scylla: retirement has blocking dependents: %w", datastore.ErrConflict)
+	}
+	clockOwner, err := encodeProductVariantNamespaceSourceClock(operation, row)
+	if err != nil {
+		return err
+	}
+	clock, err := s.loadTranslationTargetMutationClock(ctx, source.Namespace, false)
+	if err != nil {
+		return err
+	}
+	if clock.Owner != clockOwner || clock.Epoch != operation.ReservationWriteFence ||
+		clock.CoverageEpoch != operation.SourceClockPermission.CoverageEpoch {
+		return fmt.Errorf("scylla: qualify retirement clock: %w", datastore.ErrConflict)
+	}
+	target, err := s.GetTranslationTargetFence(ctx, operation.TargetPermission.Target)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(target, operation.TargetWritePermission) {
+		return fmt.Errorf("scylla: qualify retirement target: %w", datastore.ErrConflict)
+	}
+	pending, closed, err := s.readTranslationTargetPendingRecord(ctx, operation.OperationID, true)
+	if err != nil {
+		return err
+	}
+	expected := ""
+	if operation.TargetPermission.Before != nil {
+		expected = operation.TargetPermission.Before.Token
+	}
+	if closed || pending.Expected != expected || !reflect.DeepEqual(&pending.Fence, operation.TargetWritePermission) {
+		return fmt.Errorf("scylla: qualify retirement target pending: %w", datastore.ErrConflict)
+	}
+	if err := s.mutations.injector.Inject("publish-owned-variant-retirement", failureBefore); err != nil {
+		return err
+	}
+	var retired any
+	if row.TranslationRetired != nil {
+		retired = *row.TranslationRetired
+	}
+	applied, err := s.session.Query(`UPDATE product_variants_by_key
+		SET translation_retired=true,namespace_bucket=null,global_bucket=null,parent_name_bucket=null,
+		parent_uid_bucket=null,pending_bucket=null,write_fence=?,mutation_intent=null
+		WHERE namespace=? AND creation_timestamp=? AND uid=?
+		IF resource_version=? AND translation_retired=? AND translation_source_identity=? AND write_fence=? AND mutation_intent=?`, nil).
+		WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).
+		Bind(operation.Source.RevocationFence, source.Namespace, source.CreationTimestamp, mustParseUUID(source.UID),
+			source.ResourceVersion, retired, operation.Retirement.SourceProof, operation.ReservationWriteFence, string(source.MutationIntent)).ExecCASRelease()
+	if err != nil {
+		return fmt.Errorf("scylla: publish ProductVariant retirement: %w", err)
+	}
+	if !applied {
+		return datastore.ErrConflict
+	}
+	return s.mutations.injector.Inject("publish-owned-variant-retirement", failureAfter)
 }
 
 func (s *scyllaDatastore) FreezeProductVariantNamespaceMutation(ctx context.Context, operation datastore.ProductVariantNamespaceOperation, intent datastore.ProductVariantMutationIntent) (*datastore.ProductVariantNamespaceOperation, error) {
@@ -795,6 +1250,9 @@ func (s *scyllaDatastore) FreezeProductVariantNamespaceTargetWrite(ctx context.C
 	next := operation
 	next.TargetWritePermission = planned
 	next.SourceGeneration = 1
+	if operation.InitialCreate != nil {
+		next.SourceGeneration = operation.InitialCreate.Candidate.Generation
+	}
 	if row != nil {
 		if row.Generation <= 0 {
 			return nil, datastore.ErrRepairRequired
@@ -1183,8 +1641,11 @@ func (s *scyllaDatastore) completeProductVariantNamespaceCommittedTarget(ctx con
 				next.Token, string(raw), createdAt, mustParseUUID(target.NamespaceUID), target.APIVersion, target.Kind, key,
 				cells.Name, cells.Token, cells.Phase, cells.Evidence, cells.Intent, cells.CreationTimestamp)
 		}
-		if err != nil || applied {
+		if err != nil {
 			return err
+		}
+		if applied {
+			return s.mutations.injector.Inject("publish-owned-status-target", failureAfter)
 		}
 	}
 	current, err := s.GetTranslationTargetFence(ctx, target)
@@ -1287,7 +1748,7 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceTarget(ctx context.Context
 }
 
 func (s *scyllaDatastore) validateProductVariantNamespaceClosedTarget(ctx context.Context, operation datastore.ProductVariantNamespaceOperation) error {
-	if operation.Phase == datastore.ProductVariantNamespaceCoordinating &&
+	if (operation.Phase == datastore.ProductVariantNamespaceCoordinating || productVariantNamespaceRecoveringInitialCreate(operation)) &&
 		(operation.Kind == datastore.ProductVariantMutationCreate || productVariantNamespaceCommittedRecovery(operation)) {
 		var row *productVariantSourceRow
 		var source *datastore.ProductVariant
@@ -1377,8 +1838,11 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceTargetPending(ctx context.
 			}
 			applied, err := s.translationIndexCAS(ctx,
 				"INSERT INTO translation_target_write_intents_by_id (id,record,closed) VALUES (?,?,true) IF NOT EXISTS", id, string(encoded))
-			if err != nil || applied {
+			if err != nil {
 				return err
+			}
+			if applied {
+				return s.mutations.injector.Inject("close-owned-target-pending", failureAfter)
 			}
 			continue
 		}
@@ -1400,8 +1864,11 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceTargetPending(ctx context.
 		}
 		applied, err := s.translationIndexCAS(ctx,
 			"UPDATE translation_target_write_intents_by_id SET closed=true WHERE id=? IF record=? AND closed=false", id, raw)
-		if err != nil || applied {
+		if err != nil {
 			return err
+		}
+		if applied {
+			return s.mutations.injector.Inject("close-owned-target-pending", failureAfter)
 		}
 	}
 	return datastore.ErrConflict
@@ -1451,7 +1918,10 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceTargetDiscovery(ctx contex
 	if err := s.mutations.injector.Inject("retire-owned-target-discovery", failureBefore); err != nil {
 		return err
 	}
-	return s.RemoveTranslationIndex(ctx, placement)
+	if err := s.RemoveTranslationIndex(ctx, placement); err != nil {
+		return err
+	}
+	return s.mutations.injector.Inject("retire-owned-target-discovery", failureAfter)
 }
 
 func (s *scyllaDatastore) ReserveProductVariantNamespaceSourceClock(ctx context.Context, operation datastore.ProductVariantNamespaceOperation) error {
@@ -1536,7 +2006,8 @@ func (s *scyllaDatastore) validateProductVariantNamespaceInitialGrant(ctx contex
 }
 
 func (s *scyllaDatastore) readProductVariantNamespaceInitialCommittedSource(ctx context.Context, operation datastore.ProductVariantNamespaceOperation) (*productVariantSourceRow, *datastore.ProductVariant, error) {
-	if operation.Kind != datastore.ProductVariantMutationCreate || operation.Phase != datastore.ProductVariantNamespaceCoordinating {
+	if operation.Kind != datastore.ProductVariantMutationCreate ||
+		(operation.Phase != datastore.ProductVariantNamespaceCoordinating && !productVariantNamespaceRecoveringInitialCreate(operation)) {
 		return nil, nil, datastore.ErrInvalidArgument
 	}
 	row, source, err := s.readProductVariantNamespaceSavedSource(ctx, operation)
@@ -1544,7 +2015,7 @@ func (s *scyllaDatastore) readProductVariantNamespaceInitialCommittedSource(ctx 
 		return nil, nil, err
 	}
 	if row.Kind != "ProductVariant" || row.APIVersion != operation.TargetPermission.Target.APIVersion ||
-		source.Generation != 1 || source.DeletionTimestamp != nil || len(source.MutationIntent) != 0 ||
+		source.Generation != operation.SourceGeneration || source.DeletionTimestamp != nil || len(source.MutationIntent) != 0 ||
 		(source.WriteFence != operation.ReservationWriteFence && source.WriteFence != operation.Source.RevocationFence) ||
 		source.TranslationTargetSource.WriteToken != operation.TargetWritePermission.Token ||
 		source.TranslationTargetSource.ContentDigest != operation.TargetWritePermission.Intent.SourceDigest {
@@ -1555,8 +2026,26 @@ func (s *scyllaDatastore) readProductVariantNamespaceInitialCommittedSource(ctx 
 		return nil, nil, datastore.ErrRepairRequired
 	}
 	bound, err := datastore.ProductVariantBoundProductUID(source.OwnerReferences)
-	if err != nil || bound != "" || datastore.RequireUnresolvedProductVariantStatus(source) != nil {
+	if err != nil {
 		return nil, nil, datastore.ErrRepairRequired
+	}
+	if bound != "" {
+		if operation.CombinationClaimPermission == nil || row.CombinationHash == nil ||
+			*row.CombinationHash != operation.CombinationClaimPermission.Hash {
+			return nil, nil, datastore.ErrRepairRequired
+		}
+		if err := s.qualifyProductVariantNamespaceBoundInitial(ctx, operation, source); err != nil {
+			return nil, nil, err
+		}
+	}
+	if operation.InitialCreate == nil {
+		if datastore.RequireUnresolvedProductVariantStatus(source) != nil {
+			return nil, nil, datastore.ErrRepairRequired
+		}
+	} else {
+		if !productVariantInitialEnvelopeMatches(operation.InitialCreate.Candidate, source) {
+			return nil, nil, datastore.ErrConflict
+		}
 	}
 	digest, err := datastore.ProductVariantMutationDigest(source)
 	if err != nil || digest != operation.MutationPermission.CandidateDigest {
@@ -1579,6 +2068,19 @@ func (s *scyllaDatastore) readProductVariantNamespaceInitialCommittedSource(ctx 
 		return nil, nil, err
 	}
 	return row, source, nil
+}
+
+func productVariantInitialEnvelopeMatches(candidate, source *datastore.ProductVariant) bool {
+	if candidate == nil || source == nil {
+		return false
+	}
+	expected := *candidate
+	expected.WriteFence = source.WriteFence
+	expected.MutationIntent = source.MutationIntent
+	expected.TranslationTargetSource = source.TranslationTargetSource
+	actualJSON, actualErr := json.Marshal(source)
+	expectedJSON, expectedErr := json.Marshal(&expected)
+	return actualErr == nil && expectedErr == nil && bytes.Equal(actualJSON, expectedJSON)
 }
 
 func (s *scyllaDatastore) closeProductVariantNamespaceInitialCommittedSource(ctx context.Context, operation datastore.ProductVariantNamespaceOperation) error {
@@ -1877,11 +2379,19 @@ func (s *scyllaDatastore) qualifyProductVariantNamespaceRetiredDomain(ctx contex
 			if key.value == "" {
 				continue
 			}
-			_, err := s.readProductVariantClaimOwner(ctx, operation.Source.NamespaceUID, key.value, key.sku)
-			if !errors.Is(err, datastore.ErrNotFound) {
-				if err != nil {
-					return nil, err
-				}
+			current, err := s.readProductVariantClaimOwner(ctx, operation.Source.NamespaceUID, key.value, key.sku)
+			if err != nil {
+				return nil, err
+			}
+			permission := &operation.Retirement.Name
+			if key.sku {
+				permission = operation.Retirement.SKU
+			}
+			if permission == nil || !current.Closed ||
+				!productVariantClaimOwnerMatches(current, productVariantClaimOwner{
+					VariantUID: permission.VariantUID, CreationTimestamp: permission.CreationTimestamp,
+					OperationID: permission.OperationID, WriteFence: permission.WriteFence,
+				}) {
 				return nil, datastore.ErrConflict
 			}
 		}
@@ -1896,8 +2406,12 @@ func (s *scyllaDatastore) qualifyProductVariantNamespaceRetiredDomain(ctx contex
 		if err != nil {
 			return nil, err
 		}
-		if !claim.Owner.Closed || !claim.Owner.Owned || claim.Owner.VariantUID != source.UID ||
-			!claim.Owner.CreationTimestamp.Equal(source.CreationTimestamp) {
+		permission := operation.Retirement.Combination
+		if permission == nil || !claim.Owner.Closed || !claim.Owner.Owned ||
+			!productVariantClaimOwnerMatches(&claim.Owner, productVariantClaimOwner{
+				VariantUID: permission.VariantUID, CreationTimestamp: permission.CreationTimestamp,
+				OperationID: permission.OperationID, WriteFence: permission.WriteFence,
+			}) {
 			return nil, datastore.ErrConflict
 		}
 		pairs, err := catalog.DecodeProductVariantOptionKeyPairs(source.Spec)
@@ -1997,6 +2511,10 @@ func (s *scyllaDatastore) qualifyProductVariantNamespaceLiveDomain(ctx context.C
 	productUID := ""
 	switch operation.Kind {
 	case datastore.ProductVariantMutationCreate:
+		if operation.RelationPermission != nil {
+			readDomain = s.readProductVariantParentReadDomain
+			productUID = operation.RelationPermission.Key.ProductUID
+		}
 	case datastore.ProductVariantMutationAttach:
 		if operation.RelationPermission == nil {
 			return datastore.ErrInvalidArgument
@@ -2046,8 +2564,10 @@ func (s *scyllaDatastore) qualifyProductVariantNamespaceLiveDomain(ctx context.C
 	}
 	var head *datastore.ProductVariantRelationHead
 	if productUID != "" {
-		if err := s.qualifyProductVariantNamespaceAttachmentClaims(ctx, operation); err != nil {
-			return err
+		if operation.Kind != datastore.ProductVariantMutationCreate {
+			if err := s.qualifyProductVariantNamespaceAttachmentClaims(ctx, operation); err != nil {
+				return err
+			}
 		}
 		expected, err := productVariantNamespaceCommittedRelationImage(operation)
 		if err != nil {
@@ -2095,7 +2615,7 @@ func (s *scyllaDatastore) qualifyProductVariantNamespaceLiveDomain(ctx context.C
 		if err != nil {
 			return err
 		}
-		if actual.Closed || (productUID == "" && !actual.Owned) {
+		if actual.Closed || (operation.Kind == datastore.ProductVariantMutationCreate && !actual.Owned) {
 			return datastore.ErrProjectionNotReady
 		}
 		claims = append(claims, actual)
@@ -2139,8 +2659,10 @@ func (s *scyllaDatastore) qualifyProductVariantNamespaceLiveDomain(ctx context.C
 		if !sameProductVariantRelationHead(head, current) {
 			return datastore.ErrConflict
 		}
-		if err := s.qualifyProductVariantNamespaceAttachmentClaims(ctx, operation); err != nil {
-			return err
+		if operation.Kind != datastore.ProductVariantMutationCreate {
+			if err := s.qualifyProductVariantNamespaceAttachmentClaims(ctx, operation); err != nil {
+				return err
+			}
 		}
 	}
 	for _, claim := range claimKeys {
@@ -2166,7 +2688,8 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceSourceClock(ctx context.Co
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if operation.SourceClockPermission == nil || operation.MutationPermission == nil || operation.Phase != datastore.ProductVariantNamespaceCoordinating {
+	if operation.SourceClockPermission == nil || operation.MutationPermission == nil ||
+		(operation.Phase != datastore.ProductVariantNamespaceCoordinating && !productVariantNamespaceRecoveringInitialCreate(operation)) {
 		return datastore.ErrInvalidArgument
 	}
 	ctx, cancel, err := s.variantOperationBudget.Begin(ctx, namespaceCatalogReservationTimeout)
@@ -2350,7 +2873,7 @@ func (s *scyllaDatastore) ReserveProductVariantNamespaceOperation(ctx context.Co
 	}
 	var beforeWriteFence string
 	if request.Kind == datastore.ProductVariantMutationCreate {
-		if request.ResourceVersion != "1" || len(request.Identity.Name) > 253 || !utf8.ValidString(request.Identity.Name) ||
+		if len(request.Identity.Name) > 253 || !utf8.ValidString(request.Identity.Name) ||
 			strings.ContainsRune(request.Identity.Name, 0) {
 			return nil, datastore.ErrInvalidArgument
 		}
@@ -2445,6 +2968,30 @@ func (s *scyllaDatastore) AdvanceProductVariantNamespaceOperation(ctx context.Co
 	}
 	if operation.Phase != datastore.ProductVariantNamespacePreparing {
 		return nil, datastore.ErrInvalidArgument
+	}
+	if operation.Kind == datastore.ProductVariantMutationCreate && operation.InitialCreate == nil {
+		return nil, datastore.ErrProjectionNotReady
+	}
+	if operation.Kind == datastore.ProductVariantMutationRemove && (operation.Retirement == nil ||
+		operation.MutationPermission == nil || operation.SourceClockPermission == nil ||
+		operation.TargetPermission == nil || operation.TargetWritePermission == nil) {
+		return nil, datastore.ErrProjectionNotReady
+	}
+	if operation.Kind == datastore.ProductVariantMutationCreate && operation.InitialCreate != nil {
+		if operation.InitialCreate.Candidate == nil {
+			return nil, datastore.ErrInvalidArgument
+		}
+		bound, err := datastore.ProductVariantBoundProductUID(operation.InitialCreate.Candidate.OwnerReferences)
+		if err != nil {
+			return nil, err
+		}
+		if bound != "" {
+			if operation.RelationPermission == nil || operation.CombinationClaimPermission == nil ||
+				operation.MutationPermission == nil || operation.SourceClockPermission == nil ||
+				operation.TargetPermission == nil || operation.TargetWritePermission == nil {
+				return nil, datastore.ErrProjectionNotReady
+			}
+		}
 	}
 	before, err := encodeNamespaceCatalogOwner(operation)
 	if err != nil {
@@ -2552,8 +3099,15 @@ func (s *scyllaDatastore) RecoverProductVariantNamespaceOperation(ctx context.Co
 		}
 		return s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation)
 	}
-	if owner.Phase == datastore.ProductVariantNamespacePreparing {
+	if owner.Phase == datastore.ProductVariantNamespacePreparing ||
+		(owner.Kind == datastore.ProductVariantMutationCreate && owner.InitialCreate != nil &&
+			owner.Phase == datastore.ProductVariantNamespaceCoordinating) {
 		next := owner
+		if next.InitialCreate != nil {
+			permission := *next.InitialCreate
+			permission.RecoveringFromCoordinating = owner.Phase == datastore.ProductVariantNamespaceCoordinating
+			next.InitialCreate = &permission
+		}
 		next.Phase = datastore.ProductVariantNamespaceRecovering
 		raw, err := encodeNamespaceCatalogOwner(next)
 		if err != nil {
@@ -2573,53 +3127,77 @@ func (s *scyllaDatastore) RecoverProductVariantNamespaceOperation(ctx context.Co
 		fence.OwnerOperation = &raw
 	}
 	if owner.Kind == datastore.ProductVariantMutationCreate {
-		if owner.Phase == datastore.ProductVariantNamespaceCoordinating {
+		if owner.Phase == datastore.ProductVariantNamespaceCoordinating || productVariantNamespaceRecoveringInitialCreate(owner) {
 			row, err := s.readProductVariantSourceAuthority(ctx, owner.Source.Identity.Namespace, owner.Source.CreationTimestamp, owner.Source.Identity.UID)
 			if err != nil && !errors.Is(err, datastore.ErrNotFound) {
 				return err
 			}
 			if err == nil && (row.TranslationRetired == nil || !*row.TranslationRetired) {
 				if err := s.closeProductVariantNamespaceInitialCommittedSource(ctx, owner); err != nil {
-					return err
+					return fmt.Errorf("scylla: close committed initial source: %w", err)
 				}
 				if err := s.completeProductVariantNamespaceCommittedTarget(ctx, owner); err != nil {
-					return err
+					return fmt.Errorf("scylla: settle committed initial target: %w", err)
 				}
 				if err := s.CloseProductVariantNamespaceTargetPending(ctx, owner); err != nil {
-					return err
+					return fmt.Errorf("scylla: close committed initial target pending: %w", err)
 				}
 				if err := s.CloseProductVariantNamespaceTargetDiscovery(ctx, owner); err != nil {
-					return err
+					return fmt.Errorf("scylla: close committed initial target discovery: %w", err)
 				}
 				if err := s.ownProductVariantNamespaceInitialClaims(ctx, owner); err != nil {
-					return err
+					return fmt.Errorf("scylla: own committed initial claims: %w", err)
 				}
 				if err := s.publishProductVariantNamespaceInitialUID(ctx, owner); err != nil {
-					return err
+					return fmt.Errorf("scylla: publish committed initial UID: %w", err)
 				}
 				if err := s.publishProductVariantNamespaceRepositoryMembership(ctx, owner); err != nil {
-					return err
+					return fmt.Errorf("scylla: publish committed initial repository membership: %w", err)
 				}
 				if err := s.repairProductVariantNamespaceCommittedDiscovery(ctx, owner); err != nil {
-					return err
+					return fmt.Errorf("scylla: repair committed initial discovery: %w", err)
 				}
 				if err := s.publishProductVariantNamespaceOwnerPage(ctx, owner); err != nil {
-					return err
+					return fmt.Errorf("scylla: publish committed initial owner page: %w", err)
 				}
 				if err := s.verifyProductVariantNamespaceOwnerPage(ctx, owner); err != nil {
-					return err
+					return fmt.Errorf("scylla: verify committed initial owner page: %w", err)
 				}
-				if err := s.qualifyProductVariantNamespaceLiveDomain(ctx, owner); err != nil {
-					return err
+				if owner.RelationPermission == nil {
+					if err := s.qualifyProductVariantNamespaceLiveDomain(ctx, owner); err != nil {
+						return fmt.Errorf("scylla: qualify committed initial domain: %w", err)
+					}
 				}
 				if err := s.CloseProductVariantNamespaceSourceClock(ctx, owner); err != nil {
-					return err
+					return fmt.Errorf("scylla: close committed initial source clock: %w", err)
+				}
+				if owner.RelationPermission != nil {
+					if err := s.mutations.injector.Inject("settle-owned-variant-initial-relation", failureBefore); err != nil {
+						return err
+					}
+					if err := s.closeProductVariantNamespaceInitialRelation(ctx, owner, true); err != nil {
+						return fmt.Errorf("scylla: settle committed initial relation: %w", err)
+					}
+					if err := s.mutations.injector.Inject("settle-owned-variant-initial-relation", failureAfter); err != nil {
+						return err
+					}
 				}
 				if err := s.mutations.injector.Inject("release-owned-variant-initial-namespace", failureBefore); err != nil {
 					return err
 				}
 				if err := s.qualifyProductVariantNamespaceLiveDomain(ctx, owner); err != nil {
+					return fmt.Errorf("scylla: requalify committed initial domain: %w", err)
+				}
+				_, source, err := s.readProductVariantNamespaceInitialCommittedSource(ctx, owner)
+				if err != nil {
 					return err
+				}
+				clock, err := s.loadTranslationTargetMutationClock(ctx, owner.SourceClockPermission.Namespace, false)
+				if err != nil {
+					return err
+				}
+				if !productVariantNamespaceCommittedClockClosed(clock, owner, source) {
+					return datastore.ErrConflict
 				}
 				if err := s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation); err != nil {
 					return err
@@ -2628,12 +3206,25 @@ func (s *scyllaDatastore) RecoverProductVariantNamespaceOperation(ctx context.Co
 			}
 		}
 		if err := s.closeProductVariantNamespaceInitialSource(ctx, owner); err != nil {
-			return err
+			return fmt.Errorf("scylla: seal initial ProductVariant source: %w", err)
+		}
+		if owner.InitialCreate != nil {
+			if err := s.closeProductVariantNamespaceInitialClaims(ctx, owner); err != nil {
+				return fmt.Errorf("scylla: close initial ProductVariant claims: %w", err)
+			}
+		}
+		clockCleanup := owner
+		if owner.InitialCreate != nil && owner.InitialCreate.RecoveringFromCoordinating {
+			clockCleanup.Phase = datastore.ProductVariantNamespaceCoordinating
+			permission := *clockCleanup.InitialCreate
+			permission.RecoveringFromCoordinating = false
+			clockCleanup.InitialCreate = &permission
 		}
 		if owner.TargetPermission != nil {
-			if owner.Phase == datastore.ProductVariantNamespaceCoordinating {
+			if owner.Phase == datastore.ProductVariantNamespaceCoordinating ||
+				(owner.InitialCreate != nil && owner.InitialCreate.RecoveringFromCoordinating) {
 				if err := s.CloseProductVariantNamespaceTarget(ctx, owner); err != nil {
-					return err
+					return fmt.Errorf("scylla: close initial ProductVariant target: %w", err)
 				}
 			} else {
 				if err := s.CloseProductVariantUnstartedTranslationTarget(ctx, *owner.TargetPermission); err != nil {
@@ -2643,21 +3234,31 @@ func (s *scyllaDatastore) RecoverProductVariantNamespaceOperation(ctx context.Co
 		}
 		if owner.TargetWritePermission != nil {
 			if err := s.CloseProductVariantNamespaceTargetPending(ctx, owner); err != nil {
-				return err
+				return fmt.Errorf("scylla: close initial ProductVariant target pending: %w", err)
 			}
 			if err := s.CloseProductVariantNamespaceTargetDiscovery(ctx, owner); err != nil {
-				return err
+				return fmt.Errorf("scylla: close initial ProductVariant target discovery: %w", err)
 			}
 		}
 		if owner.SourceClockPermission != nil {
-			if owner.Phase == datastore.ProductVariantNamespaceCoordinating {
-				if err := s.CloseProductVariantNamespaceSourceClock(ctx, owner); err != nil {
-					return err
+			if clockCleanup.Phase == datastore.ProductVariantNamespaceCoordinating {
+				if err := s.CloseProductVariantNamespaceSourceClock(ctx, clockCleanup); err != nil {
+					return fmt.Errorf("scylla: close initial ProductVariant clock: %w", err)
 				}
 			} else {
 				if err := s.CloseProductVariantUnstartedSourceClock(ctx, *owner.SourceClockPermission); err != nil {
 					return err
 				}
+			}
+		}
+		if productVariantNamespaceRecoveringInitialCreate(owner) && owner.RelationPermission != nil {
+			if owner.CombinationClaimPermission != nil {
+				if err := s.closeProductVariantNamespaceInitialCombination(ctx, owner); err != nil {
+					return fmt.Errorf("scylla: close initial ProductVariant combination: %w", err)
+				}
+			}
+			if err := s.closeProductVariantNamespaceInitialRelation(ctx, owner, false); err != nil {
+				return fmt.Errorf("scylla: close initial ProductVariant relation: %w", err)
 			}
 		}
 		return s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation)
@@ -2696,14 +3297,19 @@ func (s *scyllaDatastore) RecoverProductVariantNamespaceOperation(ctx context.Co
 	return s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation)
 }
 
+func productVariantNamespaceRecoveringInitialCreate(owner datastore.ProductVariantNamespaceOperation) bool {
+	return owner.Kind == datastore.ProductVariantMutationCreate && owner.Phase == datastore.ProductVariantNamespaceRecovering &&
+		owner.InitialCreate != nil && owner.InitialCreate.RecoveringFromCoordinating
+}
+
 func (s *scyllaDatastore) closeProductVariantNamespaceInitialSource(ctx context.Context, owner datastore.ProductVariantNamespaceOperation) error {
 	permission := owner.Source
 	claimOwner := productVariantClaimOwner{VariantUID: permission.Identity.UID, CreationTimestamp: permission.CreationTimestamp,
 		OperationID: owner.OperationID, WriteFence: owner.ReservationWriteFence}
 	frame := &productVariantInitialSource{Row: productVariantSourceRow{
 		productVariantRow: productVariantRow{Namespace: permission.Identity.Namespace, Name: permission.Identity.Name,
-			UID: mustParseUUID(permission.Identity.UID), CreationTimestamp: permission.CreationTimestamp},
-		NamespaceUID: mustParseUUID(permission.NamespaceUID)}, Owner: claimOwner}
+			UID: mustParseUUID(permission.Identity.UID), CreationTimestamp: permission.CreationTimestamp,
+			NamespaceUID: mustParseUUID(permission.NamespaceUID)}}, Owner: claimOwner}
 	if err := s.reserveProductVariantInitialIdentity(ctx, frame); err != nil {
 		return err
 	}
@@ -3146,7 +3752,8 @@ func (s *scyllaDatastore) publishProductVariantNamespaceOwnerPage(ctx context.Co
 	if start == len(references) {
 		return nil
 	}
-	end := min(start+datastore.MaxOwnerDependentPageSize, len(references))
+	pageSize := productVariantNamespaceOwnerPageSize(owner)
+	end := min(start+pageSize, len(references))
 	for _, reference := range references[start:end] {
 		if reference.UID == "" {
 			continue
@@ -3213,13 +3820,13 @@ func (s *scyllaDatastore) verifyProductVariantNamespaceOwnerPage(ctx context.Con
 			return datastore.ErrRepairRequired
 		}
 		start = progress.Verified
-	} else if len(references) > datastore.MaxOwnerDependentPageSize {
+	} else if len(references) > productVariantNamespaceOwnerPageSize(owner) {
 		return datastore.ErrProjectionNotReady
 	}
 	if start == len(references) {
 		return nil
 	}
-	end := min(start+datastore.MaxOwnerDependentPageSize, len(references))
+	end := min(start+productVariantNamespaceOwnerPageSize(owner), len(references))
 	for _, reference := range references[start:end] {
 		if reference.UID == "" {
 			continue
@@ -3249,6 +3856,13 @@ func (s *scyllaDatastore) verifyProductVariantNamespaceOwnerPage(ctx context.Con
 		next.OwnerPublication = &verified
 	}
 	return s.saveProductVariantNamespaceOwnerProgress(ctx, owner, next, step)
+}
+
+func productVariantNamespaceOwnerPageSize(owner datastore.ProductVariantNamespaceOperation) int {
+	if productVariantNamespaceRecoveringInitialCreate(owner) {
+		return 16
+	}
+	return datastore.MaxOwnerDependentPageSize
 }
 
 func (s *scyllaDatastore) advanceProductVariantNamespaceOwnerProgress(ctx context.Context, owner datastore.ProductVariantNamespaceOperation, digest string, end int, retired bool) error {
@@ -3344,6 +3958,14 @@ func (s *scyllaDatastore) closeProductVariantNamespaceRetiredClaims(ctx context.
 		if combination != nil && !bytes.Equal(combination.CanonicalBytes, retiredCombination.Bytes) {
 			return datastore.ErrRepairRequired
 		}
+		permission := owner.Retirement.Combination
+		if permission == nil || combination == nil || !bytes.Equal(combination.CanonicalBytes, permission.CanonicalBytes) ||
+			!productVariantClaimOwnerMatches(&combination.Owner, productVariantClaimOwner{
+				VariantUID: permission.VariantUID, CreationTimestamp: permission.CreationTimestamp,
+				OperationID: permission.OperationID, WriteFence: permission.WriteFence,
+			}) {
+			return datastore.ErrConflict
+		}
 	}
 	type retiredClaim struct {
 		sku   bool
@@ -3359,13 +3981,21 @@ func (s *scyllaDatastore) closeProductVariantNamespaceRetiredClaims(ctx context.
 			continue
 		}
 		claim, err := s.readProductVariantClaimOwner(ctx, owner.Source.NamespaceUID, value, sku)
-		if errors.Is(err, datastore.ErrNotFound) {
-			continue
-		}
 		if err != nil {
 			return err
 		}
 		if claim.VariantUID != source.UID || !scyllaTimestampEqual(claim.CreationTimestamp, source.CreationTimestamp) {
+			return datastore.ErrConflict
+		}
+		permission := &owner.Retirement.Name
+		if sku {
+			permission = owner.Retirement.SKU
+		}
+		if permission == nil || permission.Value != value ||
+			!productVariantClaimOwnerMatches(claim, productVariantClaimOwner{
+				VariantUID: permission.VariantUID, CreationTimestamp: permission.CreationTimestamp,
+				OperationID: permission.OperationID, WriteFence: permission.WriteFence,
+			}) {
 			return datastore.ErrConflict
 		}
 		claims = append(claims, retiredClaim{sku: sku, owner: *claim})
@@ -3424,10 +4054,10 @@ func (s *scyllaDatastore) closeProductVariantNamespaceRetiredClaims(ctx context.
 func (s *scyllaDatastore) closeProductVariantNamespaceMutationGuards(ctx context.Context, owner datastore.ProductVariantNamespaceOperation, committed bool) error {
 	if committed {
 		if err := s.closeProductVariantNamespaceCommittedSource(ctx, owner); err != nil {
-			return err
+			return fmt.Errorf("scylla: close committed source: %w", err)
 		}
 		if err := s.completeProductVariantNamespaceCommittedTarget(ctx, owner); err != nil {
-			return err
+			return fmt.Errorf("scylla: settle committed target: %w", err)
 		}
 		if owner.Kind == datastore.ProductVariantMutationAttach {
 			if err := s.CloseProductVariantNamespaceSourceClock(ctx, owner); err != nil {
@@ -3464,35 +4094,38 @@ func (s *scyllaDatastore) closeProductVariantNamespaceMutationGuards(ctx context
 		}
 		if owner.Kind == datastore.ProductVariantMutationRemove {
 			if err := s.publishProductVariantNamespaceUIDRetirement(ctx, owner); err != nil {
-				return err
+				return fmt.Errorf("scylla: publish retired UID: %w", err)
 			}
 			if err := s.closeProductVariantNamespaceRetiredRepositoryMembership(ctx, owner); err != nil {
-				return err
+				return fmt.Errorf("scylla: close retired repository membership: %w", err)
 			}
 			if err := s.closeProductVariantNamespaceRetiredOwnerPage(ctx, owner); err != nil {
-				return err
+				return fmt.Errorf("scylla: close retired owner page: %w", err)
 			}
 			if err := s.verifyProductVariantNamespaceOwnerPage(ctx, owner); err != nil {
-				return err
+				return fmt.Errorf("scylla: verify retired owner page: %w", err)
 			}
 			if err := s.closeProductVariantNamespaceRetiredClaims(ctx, owner); err != nil {
-				return err
+				return fmt.Errorf("scylla: close retired claims: %w", err)
 			}
 			if err := s.CloseProductVariantNamespaceTargetPending(ctx, owner); err != nil {
-				return err
+				return fmt.Errorf("scylla: close retired target pending: %w", err)
 			}
 			if err := s.CloseProductVariantNamespaceTargetDiscovery(ctx, owner); err != nil {
-				return err
+				return fmt.Errorf("scylla: close retired target discovery: %w", err)
 			}
 			if err := s.CloseProductVariantNamespaceSourceClock(ctx, owner); err != nil {
-				return err
+				return fmt.Errorf("scylla: close retired source clock: %w", err)
 			}
 			if owner.RelationPermission != nil {
 				if _, err := s.CloseProductVariantNamespaceRelation(ctx, owner); err != nil {
-					return err
+					return fmt.Errorf("scylla: close retired relation: %w", err)
 				}
 			}
-			return s.qualifyProductVariantNamespaceRetiredDomain(ctx, owner)
+			if err := s.qualifyProductVariantNamespaceRetiredDomain(ctx, owner); err != nil {
+				return fmt.Errorf("scylla: qualify retired domain: %w", err)
+			}
+			return nil
 		}
 	} else {
 		if _, err := planProductVariantNamespaceTargetAbort(owner); err != nil {
@@ -3645,6 +4278,11 @@ func (s *scyllaDatastore) prepareProductVariantNamespaceSourceReservation(ctx co
 	if row.NamespaceUID.String() != permission.NamespaceUID || source.Name != permission.Identity.Name ||
 		!source.CreationTimestamp.Equal(permission.CreationTimestamp) || source.ResourceVersion != permission.ResourceVersion {
 		return nil, datastore.ErrConflict
+	}
+	if operation.Kind == datastore.ProductVariantMutationRemove {
+		if err := matchProductVariantRetirementSource(operation, row, source); err != nil {
+			return nil, err
+		}
 	}
 	next := *source
 	next.MutationIntent = nil

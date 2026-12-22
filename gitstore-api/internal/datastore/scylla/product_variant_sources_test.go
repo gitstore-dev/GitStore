@@ -17,6 +17,38 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestProductVariantOrdinaryDiscoveryTracksIdentityAndParent(t *testing.T) {
+	namespace, parent, uid := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	row := &productVariantRow{
+		Namespace: "shop", UID: mustParseUUID(uid), ProductRefName: "shirt",
+		TranslationSourceIdentity: `{"NamespaceUID":"` + namespace + `"}`,
+		OwnerReferences:           `[{"kind":"Product","uid":"` + parent + `"}]`,
+	}
+	require.NoError(t, setProductVariantDiscovery(row))
+	require.Equal(t, mustParseUUID(namespace), row.NamespaceUID)
+	require.Equal(t, variantDiscoveryBucket(datastore.ProductVariantCursorScope{
+		Kind: "metadata", Namespace: "shop", NamespaceUID: namespace,
+	}, row.UID), *row.NamespaceBucket)
+	require.Equal(t, variantDiscoveryBucket(datastore.ProductVariantCursorScope{
+		Kind: "metadata",
+	}, row.UID), *row.GlobalBucket)
+	require.Equal(t, variantDiscoveryBucket(datastore.ProductVariantCursorScope{
+		Kind: "parent-name", Namespace: "shop", NamespaceUID: namespace, Parent: "shirt",
+	}, row.UID), *row.ParentNameBucket)
+	require.Equal(t, variantDiscoveryBucket(datastore.ProductVariantCursorScope{
+		Kind: "product-uid", Namespace: "shop", NamespaceUID: namespace, Parent: parent,
+	}, row.UID), *row.ParentUIDBucket)
+
+	row.OwnerReferences, row.ProductRefName = "", ""
+	require.NoError(t, setProductVariantDiscovery(row))
+	require.Nil(t, row.ParentNameBucket)
+	require.Nil(t, row.ParentUIDBucket)
+	row.TranslationSourceIdentity = `{"NamespaceUID":"invalid"}`
+	require.ErrorIs(t, setProductVariantDiscovery(row), datastore.ErrRepairRequired)
+	row.TranslationSourceIdentity = `{}`
+	require.ErrorIs(t, setProductVariantDiscovery(row), datastore.ErrRepairRequired)
+}
+
 func TestProductVariantNativeNamespaceRootsShareAdmission(t *testing.T) {
 	store := &scyllaDatastore{}
 	owner := variantNamespaceOwnerFixture(t)
@@ -321,6 +353,45 @@ func TestProductVariantSourceTranslationMutationAuthority(t *testing.T) {
 	}
 }
 
+func TestProductVariantBirthReceiptMutationValidation(t *testing.T) {
+	namespaceUID := uuid.NewString()
+	proof, err := json.Marshal(translationTargetSourceRecord{
+		TranslationTargetSourceIdentity: datastore.TranslationTargetSourceIdentity{NamespaceUID: namespaceUID},
+	})
+	require.NoError(t, err)
+	for _, scenario := range []struct {
+		name   string
+		change func(*translationTargetMutation)
+		valid  bool
+	}{
+		{name: "create", valid: true},
+		{name: "wrong kind", change: func(m *translationTargetMutation) { m.Kind = "Product" }},
+		{name: "update", change: func(m *translationTargetMutation) { m.Creating = false }},
+		{name: "retire", change: func(m *translationTargetMutation) { m.Retiring = true }},
+		{name: "owned authority", change: func(m *translationTargetMutation) { m.VariantAuthority = true }},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			mutation := translationTargetMutation{
+				NamespaceUID: namespaceUID, Namespace: "shop", Kind: "ProductVariant", Name: "variant",
+				UID: uuid.NewString(), CreationTimestamp: time.Now().UTC(), NextIdentity: string(proof),
+				Creating: true, VariantBirthReceipt: true,
+			}
+			if scenario.change != nil {
+				scenario.change(&mutation)
+			}
+			raw, err := json.Marshal(mutation)
+			require.NoError(t, err)
+			got, err := decodeTranslationTargetMutation(mutation.Namespace, string(raw))
+			if scenario.valid {
+				require.NoError(t, err)
+				require.True(t, got.VariantBirthReceipt)
+			} else {
+				require.ErrorIs(t, err, datastore.ErrRepairRequired)
+			}
+		})
+	}
+}
+
 func variantSourceRowFixture(t *testing.T) productVariantSourceRow {
 	t.Helper()
 	namespaceUID := uuid.New()
@@ -338,7 +409,8 @@ func variantSourceRowFixture(t *testing.T) productVariantSourceRow {
 		OwnerReferences: json.RawMessage(`[{"kind":"Repository","uid":"` + uuid.NewString() + `","unknown":{"count":9007199254740993}}]`),
 		Finalizers:      []string{"foreign/cleanup"},
 	}
-	row := productVariantSourceRow{productVariantRow: *toProductVariantRow(variant), NamespaceUID: gocql.UUID(namespaceUID)}
+	row := productVariantSourceRow{productVariantRow: *toProductVariantRow(variant)}
+	row.NamespaceUID = gocql.UUID(namespaceUID)
 	row.TranslationSourceIdentity = `{"NamespaceUID":"` + namespaceUID.String() + `","WriteToken":"translation-token","MaterialVersion":"material","Canceled":true,"MutationID":"retained-marker"}`
 	row.WriteFence = optionalRelationText("variant-token")
 	return row

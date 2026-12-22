@@ -44,7 +44,7 @@ var catalogCDCSources = map[string]catalogCDCSource{
 	"Product": {table: "products_by_key", payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
 		return marshalCDCImage(catalogCDCRow(rows), fromProductRow)
 	}},
-	"ProductVariant": {table: "product_variants_by_namespace", payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
+	"ProductVariant": {table: "product_variants_by_key", payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
 		return marshalCDCImage(productVariantCDCRow(rows), fromProductVariantRow)
 	}},
 	"Collection": {table: "collections_by_namespace", payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {

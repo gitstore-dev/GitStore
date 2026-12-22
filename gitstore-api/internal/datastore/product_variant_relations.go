@@ -80,13 +80,13 @@ func encodeVariantRelationIntent(intent ProductVariantRelationIntent) (json.RawM
 	if intent.ParentResourceVersion == "" || intent.Mutation.ParentUID == "" || intent.BlockingCountBefore < 0 {
 		return nil, ErrInvalidArgument
 	}
-	if (intent.Mutation.Kind == ProductVariantMutationUpdate || intent.Mutation.Kind == ProductVariantMutationAttach) &&
+	if (intent.Mutation.Kind == ProductVariantMutationCreate || intent.Mutation.Kind == ProductVariantMutationUpdate || intent.Mutation.Kind == ProductVariantMutationAttach) &&
 		(intent.Mutation.CandidateDigest == "" || intent.ParentTerminating) {
 		return nil, ErrInvalidArgument
 	}
 	delta := int64(0)
 	switch intent.Mutation.Kind {
-	case ProductVariantMutationAttach:
+	case ProductVariantMutationCreate, ProductVariantMutationAttach:
 		delta = 1
 	case ProductVariantMutationRemove:
 		delta = -1
@@ -298,7 +298,7 @@ func finishProductVariantRelation(head *ProductVariantRelationHead, key ProductV
 	if variant.ResourceVersion != expectedVersion {
 		return ErrRepairRequired
 	}
-	if committed && (intent.Mutation.Kind == ProductVariantMutationUpdate || intent.Mutation.Kind == ProductVariantMutationAttach) {
+	if committed && (intent.Mutation.Kind == ProductVariantMutationCreate || intent.Mutation.Kind == ProductVariantMutationUpdate || intent.Mutation.Kind == ProductVariantMutationAttach) {
 		digest, err := ProductVariantMutationDigest(variant)
 		if err != nil || digest != intent.Mutation.CandidateDigest {
 			return ErrRepairRequired

@@ -19,10 +19,318 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
+	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/gocql/gocql"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
+
+func TestProductVariantNativeBoundCreateFrozenPermissions(t *testing.T) {
+	for _, commit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("committed=%t", commit), func(t *testing.T) {
+			first, second, session := newIsolatedTestStores(t)
+			namespace := &datastore.Namespace{UID: uuid.NewString(), Name: "bound-create-" + uuid.NewString(), ResourceVersion: "1"}
+			require.NoError(t, first.CreateNamespace(t.Context(), namespace))
+			if commit {
+				require.Eventually(t, func() bool {
+					ready, err := scylla.AdvanceProductVariantProjectionGenerationForTest(t.Context(), first)
+					return err == nil && ready
+				}, 45*time.Second, 200*time.Millisecond)
+			}
+			created := time.Now().UTC().Truncate(time.Millisecond)
+			parent := &datastore.Product{
+				UID: uuid.NewString(), Namespace: namespace.Name, Name: "parent", ResourceVersion: "7",
+				APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", Generation: 1, CreationTimestamp: created,
+				Spec: json.RawMessage(`{"title":"Parent","options":[{"key":"color","inline":{"title":"Color","dataType":"Choice","values":[{"key":"black","title":"Black"}]}}]}`),
+			}
+			require.NoError(t, first.CreateProduct(t.Context(), parent))
+			coverage := uuid.NewString()
+			require.NoError(t, session.Query(`INSERT INTO product_variant_relation_heads_by_product
+		(namespace_uid,product_uid,epoch,phase,blocking_count,resource_version,coverage_epoch,coverage_phase)
+		VALUES (?,?,2,'STABLE',0,'7',?,'SERVING')`, mustTranslationUUID(t, namespace.UID),
+				mustTranslationUUID(t, parent.UID), coverage).Exec())
+			key := datastore.ProductVariantRelationKey{NamespaceUID: namespace.UID, ProductUID: parent.UID}
+			head, err := scylla.ReadProductVariantRelationHeadForTest(t.Context(), first, key)
+			require.NoError(t, err)
+			variant := newProductVariant(namespace.Name, "bound", "sku-bound", parent.Name)
+			variant.Generation, variant.ResourceVersion = 7, "42"
+			variant.Spec = json.RawMessage(`{"sku":"sku-bound","productRef":{"name":"parent"},"selectedOptions":[{"optionKey":"color","valueKey":"black"}]}`)
+			variant.OwnerReferences = json.RawMessage(`[{"uid":"` + parent.UID + `","kind":"Product","name":"parent","apiVersion":"catalog.gitstore.dev/v1beta1","blockOwnerDeletion":true}]`)
+			ops := first.(datastore.ProductVariantNamespaceStore)
+			owner, err := ops.ReserveProductVariantNamespaceOperation(t.Context(), datastore.ProductVariantNamespaceRequest{
+				Identity:          datastore.ProductVariantIdentity{Namespace: variant.Namespace, Name: variant.Name, UID: variant.UID},
+				CreationTimestamp: variant.CreationTimestamp, ResourceVersion: variant.ResourceVersion,
+				OperationID: uuid.NewString(), Kind: datastore.ProductVariantMutationCreate,
+			})
+			require.NoError(t, err)
+			owner, err = first.(datastore.ProductVariantNamespaceInitialClaimsStore).FreezeProductVariantNamespaceInitialClaims(t.Context(), *owner, variant)
+			require.NoError(t, err)
+			relations := first.(datastore.ProductVariantNamespaceRelationStore)
+			require.NoError(t, session.Query(`UPDATE products_by_key SET deletion_timestamp=? WHERE namespace=?
+		AND creation_timestamp=? AND uid=?`, created, parent.Namespace, parent.CreationTimestamp,
+				mustTranslationUUID(t, parent.UID)).Exec())
+			_, err = relations.FreezeProductVariantNamespaceRelation(t.Context(), *owner, head)
+			require.ErrorIs(t, err, datastore.ErrConflict)
+			require.NoError(t, session.Query(`DELETE deletion_timestamp FROM products_by_key WHERE namespace=?
+		AND creation_timestamp=? AND uid=?`, parent.Namespace, parent.CreationTimestamp,
+				mustTranslationUUID(t, parent.UID)).Exec())
+			replacement := uuid.NewString()
+			require.NoError(t, session.Query(`UPDATE products_by_identity SET uid=? WHERE namespace=? AND name=?`,
+				mustTranslationUUID(t, replacement), parent.Namespace, parent.Name).Exec())
+			_, err = relations.FreezeProductVariantNamespaceRelation(t.Context(), *owner, head)
+			require.ErrorIs(t, err, datastore.ErrRepairRequired)
+			require.NoError(t, session.Query(`UPDATE products_by_identity SET uid=? WHERE namespace=? AND name=?`,
+				mustTranslationUUID(t, parent.UID), parent.Namespace, parent.Name).Exec())
+			owner, err = relations.FreezeProductVariantNamespaceRelation(t.Context(), *owner, head)
+			require.NoError(t, err)
+			combinations := first.(datastore.ProductVariantNamespaceCombinationClaimStore)
+			combination, err := catalog.EncodeProductVariantOptions([]catalog.ProductOptionKeyPair{{OptionKey: "color", ValueKey: "black"}})
+			require.NoError(t, err)
+			retained := datastore.ProductVariantCombinationClaimEvidence{
+				NamespaceUID: namespace.UID, ProductUID: parent.UID, Hash: combination.Hash, CanonicalBytes: combination.Bytes,
+				VariantUID: uuid.NewString(), CreationTimestamp: created, OperationID: uuid.NewString(), WriteFence: uuid.NewString(),
+			}
+			_, err = second.(datastore.ProductVariantCombinationClaimClosureStore).CloseProductVariantUnstartedCombinationClaim(t.Context(), retained)
+			require.NoError(t, err)
+			require.NoError(t, session.Query(`UPDATE products_by_identity SET uid=? WHERE namespace=? AND name=?`,
+				mustTranslationUUID(t, replacement), parent.Namespace, parent.Name).Exec())
+			_, err = combinations.FreezeProductVariantNamespaceCombinationClaim(t.Context(), *owner)
+			require.ErrorIs(t, err, datastore.ErrRepairRequired)
+			require.NoError(t, session.Query(`UPDATE products_by_identity SET uid=? WHERE namespace=? AND name=?`,
+				mustTranslationUUID(t, parent.UID), parent.Namespace, parent.Name).Exec())
+			owner, err = combinations.FreezeProductVariantNamespaceCombinationClaim(t.Context(), *owner)
+			require.NoError(t, err)
+			require.Equal(t, parent.UID, owner.RelationPermission.Key.ProductUID)
+			require.Equal(t, parent.UID, owner.CombinationClaimPermission.ProductUID)
+			require.Equal(t, variant.UID, owner.CombinationClaimPermission.VariantUID)
+			require.Equal(t, &retained, owner.CombinationClaimBefore)
+			digest, err := datastore.ProductVariantMutationDigest(owner.InitialCreate.Candidate)
+			require.NoError(t, err)
+			intent := datastore.ProductVariantMutationIntent{
+				OperationID: owner.OperationID, Kind: datastore.ProductVariantMutationCreate,
+				Identity: owner.Source.Identity, NextResourceVersion: variant.ResourceVersion, CandidateDigest: digest,
+				ParentUID: parent.UID, ParentEpoch: head.Epoch + 1,
+				NewClaimKeys: []string{"combination:" + combination.Hash},
+			}
+			owner, err = first.(datastore.ProductVariantNamespaceMutationStore).FreezeProductVariantNamespaceMutation(t.Context(), *owner, intent)
+			require.NoError(t, err)
+			saved, err := second.(datastore.ProductVariantNamespaceDiscoveryStore).GetProductVariantNamespaceOperation(t.Context(), namespace.UID)
+			require.NoError(t, err)
+			require.Equal(t, owner, saved)
+			_, err = ops.AdvanceProductVariantNamespaceOperation(t.Context(), *owner)
+			require.ErrorIs(t, err, datastore.ErrProjectionNotReady, "bound handoff requires all frozen permissions")
+			owner, err = first.(datastore.ProductVariantNamespaceSourceClockStore).FreezeProductVariantNamespaceSourceClock(t.Context(), *owner)
+			require.NoError(t, err)
+			owner, err = first.(datastore.ProductVariantNamespaceTargetStore).FreezeProductVariantNamespaceTarget(t.Context(), *owner)
+			require.NoError(t, err)
+			contentDigest, err := translation.TargetContentDigestStringSpec(t.Context(), variant.APIVersion, variant.Kind, string(variant.Spec), variant.Body)
+			require.NoError(t, err)
+			owner, err = first.(datastore.ProductVariantNamespaceTargetWriteStore).FreezeProductVariantNamespaceTargetWrite(t.Context(), *owner,
+				datastore.TranslationTargetWriteIntent{ID: owner.OperationID, NextUID: variant.UID,
+					SourceDigest: contentDigest, CreationTimestamp: variant.CreationTimestamp})
+			require.NoError(t, err)
+			owner, err = ops.AdvanceProductVariantNamespaceOperation(t.Context(), *owner)
+			require.NoError(t, err)
+			relationIntent := datastore.ProductVariantRelationIntent{Mutation: intent, ParentResourceVersion: head.ResourceVersion, BlockingDelta: 1}
+			require.NoError(t, session.Query(`UPDATE products_by_key SET deletion_timestamp=? WHERE namespace=?
+		AND creation_timestamp=? AND uid=?`, created, parent.Namespace, parent.CreationTimestamp,
+				mustTranslationUUID(t, parent.UID)).Exec())
+			_, err = relations.ReserveProductVariantNamespaceRelation(t.Context(), *owner, relationIntent)
+			require.ErrorIs(t, err, datastore.ErrConflict)
+			require.NoError(t, session.Query(`DELETE deletion_timestamp FROM products_by_key WHERE namespace=?
+		AND creation_timestamp=? AND uid=?`, parent.Namespace, parent.CreationTimestamp,
+				mustTranslationUUID(t, parent.UID)).Exec())
+			delayed, err := scylla.PrepareProductVariantNamespaceRelationForTest(t.Context(), first, *owner, relationIntent)
+			require.NoError(t, err)
+			started, err := relations.ReserveProductVariantNamespaceRelation(t.Context(), *owner, relationIntent)
+			require.NoError(t, err)
+			require.Equal(t, datastore.ProductVariantRelationUpdating, started.Phase)
+			require.NoError(t, session.Query(`UPDATE products_by_identity SET uid=? WHERE namespace=? AND name=?`,
+				mustTranslationUUID(t, replacement), parent.Namespace, parent.Name).Exec())
+			require.ErrorIs(t, combinations.ReserveProductVariantNamespaceCombinationClaim(t.Context(), *owner), datastore.ErrRepairRequired)
+			require.NoError(t, session.Query(`UPDATE products_by_identity SET uid=? WHERE namespace=? AND name=?`,
+				mustTranslationUUID(t, parent.UID), parent.Namespace, parent.Name).Exec())
+			delayedCombination, err := scylla.PrepareProductVariantNamespaceCombinationForTest(t.Context(), first, *owner)
+			require.NoError(t, err)
+			require.NoError(t, combinations.ReserveProductVariantNamespaceCombinationClaim(t.Context(), *owner))
+			if commit {
+				require.NoError(t, first.(datastore.ProductVariantNamespaceInitialClaimsStore).ReserveProductVariantNamespaceInitialClaims(t.Context(), *owner))
+				require.NoError(t, first.(datastore.ProductVariantNamespaceSourceClockStore).ReserveProductVariantNamespaceSourceClock(t.Context(), *owner))
+				_, err = first.(datastore.ProductVariantNamespaceTargetWriteStore).ReserveProductVariantNamespaceTarget(t.Context(), *owner)
+				require.NoError(t, err)
+				require.NoError(t, first.(datastore.ProductVariantNamespaceInitialSourceStore).PublishProductVariantNamespaceInitialSource(t.Context(), *owner))
+				restore := scylla.FailMutationAfterForTest(second, "close-owned-variant-initial-source")
+				err = second.(datastore.ProductVariantNamespaceStore).RecoverProductVariantNamespaceOperation(t.Context(), namespace.UID, owner.Epoch, owner.OperationID)
+				restore()
+				require.ErrorContains(t, err, "injected failure")
+				require.NoError(t, session.Query(`UPDATE products_by_key SET deletion_timestamp=? WHERE namespace=?
+					AND creation_timestamp=? AND uid=?`, created, parent.Namespace, parent.CreationTimestamp,
+					mustTranslationUUID(t, parent.UID)).Exec())
+				err = second.(datastore.ProductVariantNamespaceStore).RecoverProductVariantNamespaceOperation(t.Context(), namespace.UID, owner.Epoch, owner.OperationID)
+				require.ErrorIs(t, err, datastore.ErrConflict)
+				require.NoError(t, session.Query(`DELETE deletion_timestamp FROM products_by_key WHERE namespace=?
+					AND creation_timestamp=? AND uid=?`, parent.Namespace, parent.CreationTimestamp,
+					mustTranslationUUID(t, parent.UID)).Exec())
+				require.NoError(t, session.Query(`UPDATE products_by_identity SET uid=? WHERE namespace=? AND name=?`,
+					mustTranslationUUID(t, replacement), parent.Namespace, parent.Name).Exec())
+				err = second.(datastore.ProductVariantNamespaceStore).RecoverProductVariantNamespaceOperation(t.Context(), namespace.UID, owner.Epoch, owner.OperationID)
+				require.ErrorIs(t, err, datastore.ErrRepairRequired)
+				require.NoError(t, session.Query(`UPDATE products_by_identity SET uid=? WHERE namespace=? AND name=?`,
+					mustTranslationUUID(t, parent.UID), parent.Namespace, parent.Name).Exec())
+				require.NoError(t, session.Query(`UPDATE product_variant_combinations_by_key SET write_fence=?
+					WHERE namespace_uid=? AND product_uid=? AND combination_hash=?`, uuid.NewString(),
+					mustTranslationUUID(t, namespace.UID), mustTranslationUUID(t, parent.UID), combination.Hash).Exec())
+				err = second.(datastore.ProductVariantNamespaceStore).RecoverProductVariantNamespaceOperation(t.Context(), namespace.UID, owner.Epoch, owner.OperationID)
+				require.ErrorIs(t, err, datastore.ErrConflict)
+				recovering, err := second.(datastore.ProductVariantNamespaceDiscoveryStore).GetProductVariantNamespaceOperation(t.Context(), namespace.UID)
+				require.NoError(t, err)
+				require.Equal(t, datastore.ProductVariantNamespaceRecovering, recovering.Phase)
+				require.NoError(t, session.Query(`UPDATE product_variant_combinations_by_key SET write_fence=?
+					WHERE namespace_uid=? AND product_uid=? AND combination_hash=?`, owner.CombinationClaimPermission.WriteFence,
+					mustTranslationUUID(t, namespace.UID), mustTranslationUUID(t, parent.UID), combination.Hash).Exec())
+				restore = scylla.FailMutationAfterForTest(second, "settle-owned-variant-initial-relation")
+				err = second.(datastore.ProductVariantNamespaceStore).RecoverProductVariantNamespaceOperation(t.Context(), namespace.UID, owner.Epoch, owner.OperationID)
+				restore()
+				require.ErrorContains(t, err, "injected failure")
+			}
+			require.NoError(t, second.(datastore.ProductVariantNamespaceStore).RecoverProductVariantNamespaceOperation(
+				t.Context(), namespace.UID, owner.Epoch, owner.OperationID))
+			_, err = delayed()
+			require.ErrorIs(t, err, datastore.ErrConflict)
+			if commit {
+				require.NoError(t, delayedCombination())
+			} else {
+				require.ErrorIs(t, delayedCombination(), datastore.ErrConflict)
+			}
+			closedHead, err := scylla.ReadProductVariantRelationHeadForTest(t.Context(), second, key)
+			require.NoError(t, err)
+			require.Equal(t, head.Epoch+2, closedHead.Epoch)
+			if commit {
+				require.Equal(t, head.BlockingCount+1, closedHead.BlockingCount)
+				var hash string
+				require.NoError(t, session.Query(`SELECT combination_hash FROM product_variants_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?`,
+					variant.Namespace, variant.CreationTimestamp, mustTranslationUUID(t, variant.UID)).Scan(&hash))
+				require.Equal(t, combination.Hash, hash)
+				require.NoError(t, session.Query(`UPDATE product_variants_by_key SET deletion_timestamp=?
+					WHERE namespace=? AND creation_timestamp=? AND uid=?`, created, variant.Namespace,
+					variant.CreationTimestamp, mustTranslationUUID(t, variant.UID)).Exec())
+				removal, err := ops.ReserveProductVariantNamespaceOperation(t.Context(), datastore.ProductVariantNamespaceRequest{
+					Identity:          datastore.ProductVariantIdentity{Namespace: variant.Namespace, Name: variant.Name, UID: variant.UID},
+					CreationTimestamp: variant.CreationTimestamp, ResourceVersion: variant.ResourceVersion,
+					OperationID: uuid.NewString(), Kind: datastore.ProductVariantMutationRemove,
+				})
+				require.NoError(t, err)
+				removal, err = relations.FreezeProductVariantNamespaceRelation(t.Context(), *removal, closedHead)
+				require.NoError(t, err)
+				before := *removal
+				retirements := first.(datastore.ProductVariantNamespaceRetirementStore)
+				removal, err = retirements.FreezeProductVariantNamespaceRetirement(t.Context(), before)
+				require.NoError(t, err)
+				require.Equal(t, variant.UID, removal.Retirement.Source.UID)
+				require.Equal(t, variant.Name, removal.Retirement.Name.Value)
+				require.Equal(t, variant.SKU, removal.Retirement.SKU.Value)
+				require.Equal(t, combination.Hash, removal.Retirement.Combination.Hash)
+				retried, err := retirements.FreezeProductVariantNamespaceRetirement(t.Context(), before)
+				require.NoError(t, err)
+				require.Equal(t, removal, retried)
+				removeIntent := datastore.ProductVariantMutationIntent{
+					OperationID: removal.OperationID, Kind: datastore.ProductVariantMutationRemove,
+					Identity: removal.Source.Identity, ExpectedResourceVersion: variant.ResourceVersion,
+					ParentUID: parent.UID, ParentEpoch: closedHead.Epoch + 1,
+				}
+				removal, err = first.(datastore.ProductVariantNamespaceMutationStore).FreezeProductVariantNamespaceMutation(t.Context(), *removal, removeIntent)
+				require.NoError(t, err)
+				removal, err = first.(datastore.ProductVariantNamespaceSourceClockStore).FreezeProductVariantNamespaceSourceClock(t.Context(), *removal)
+				require.NoError(t, err)
+				removal, err = first.(datastore.ProductVariantNamespaceTargetStore).FreezeProductVariantNamespaceTarget(t.Context(), *removal)
+				require.NoError(t, err)
+				removal, err = first.(datastore.ProductVariantNamespaceTargetWriteStore).FreezeProductVariantNamespaceTargetWrite(t.Context(), *removal,
+					datastore.TranslationTargetWriteIntent{ID: removal.OperationID, PreviousUID: variant.UID,
+						ExpectedResourceVersion: variant.ResourceVersion, CreationTimestamp: variant.CreationTimestamp, Deleting: true})
+				require.NoError(t, err)
+				removal, err = ops.AdvanceProductVariantNamespaceOperation(t.Context(), *removal)
+				require.NoError(t, err)
+				removeRelation := datastore.ProductVariantRelationIntent{Mutation: removeIntent,
+					ParentResourceVersion: closedHead.ResourceVersion, BlockingDelta: -1}
+				delayedRemoveRelation, err := scylla.PrepareProductVariantNamespaceRelationForTest(t.Context(), first, *removal, removeRelation)
+				require.NoError(t, err)
+				_, err = relations.ReserveProductVariantNamespaceRelation(t.Context(), *removal, removeRelation)
+				require.NoError(t, err)
+				lateRemoveSource, err := scylla.SnapshotProductVariantNamespaceSourceReservationForTest(t.Context(), first, *removal, removeIntent)
+				require.NoError(t, err)
+				_, err = ops.ReserveProductVariantNamespaceSource(t.Context(), *removal, removeIntent)
+				require.NoError(t, err)
+				require.NoError(t, retirements.BindProductVariantNamespaceRetirementRelation(t.Context(), *removal))
+				require.NoError(t, first.(datastore.ProductVariantNamespaceSourceClockStore).ReserveProductVariantNamespaceSourceClock(t.Context(), *removal))
+				_, err = first.(datastore.ProductVariantNamespaceTargetWriteStore).ReserveProductVariantNamespaceTarget(t.Context(), *removal)
+				require.NoError(t, err)
+				require.NoError(t, session.Query(`UPDATE products_by_identity SET uid=? WHERE namespace=? AND name=?`,
+					mustTranslationUUID(t, replacement), parent.Namespace, parent.Name).Exec())
+				require.ErrorIs(t, retirements.PublishProductVariantNamespaceRetirement(t.Context(), *removal), datastore.ErrRepairRequired)
+				require.NoError(t, session.Query(`UPDATE products_by_identity SET uid=? WHERE namespace=? AND name=?`,
+					mustTranslationUUID(t, parent.UID), parent.Namespace, parent.Name).Exec())
+				require.NoError(t, session.Query(`UPDATE products_by_key SET deletion_timestamp=? WHERE namespace=?
+					AND creation_timestamp=? AND uid=?`, created, parent.Namespace, parent.CreationTimestamp,
+					mustTranslationUUID(t, parent.UID)).Exec())
+				require.NoError(t, retirements.BindProductVariantNamespaceRetirementRelation(t.Context(), *removal))
+				require.NoError(t, session.Query(`DELETE deletion_timestamp FROM products_by_key WHERE namespace=?
+					AND creation_timestamp=? AND uid=?`, parent.Namespace, parent.CreationTimestamp,
+					mustTranslationUUID(t, parent.UID)).Exec())
+				require.NoError(t, session.Query(`UPDATE product_variant_names_by_key SET write_fence=? WHERE namespace=? AND name=?`,
+					uuid.NewString(), namespace.UID, variant.Name).Exec())
+				require.ErrorIs(t, retirements.PublishProductVariantNamespaceRetirement(t.Context(), *removal), datastore.ErrConflict)
+				require.NoError(t, session.Query(`UPDATE product_variant_names_by_key SET write_fence=? WHERE namespace=? AND name=?`,
+					removal.Retirement.Name.WriteFence, namespace.UID, variant.Name).Exec())
+				restore := scylla.FailMutationBeforeForTest(first, "publish-owned-variant-retirement")
+				err = retirements.PublishProductVariantNamespaceRetirement(t.Context(), *removal)
+				restore()
+				require.ErrorContains(t, err, "injected failure")
+				var retired bool
+				require.NoError(t, session.Query(`SELECT translation_retired FROM product_variants_by_key
+					WHERE namespace=? AND creation_timestamp=? AND uid=?`, variant.Namespace, variant.CreationTimestamp,
+					mustTranslationUUID(t, variant.UID)).Scan(&retired))
+				require.False(t, retired)
+				restore = scylla.FailMutationAfterForTest(first, "publish-owned-variant-retirement")
+				err = retirements.PublishProductVariantNamespaceRetirement(t.Context(), *removal)
+				restore()
+				require.ErrorContains(t, err, "injected failure")
+				require.NoError(t, retirements.PublishProductVariantNamespaceRetirement(t.Context(), *removal))
+				require.NoError(t, session.Query(`UPDATE product_variant_combinations_by_key SET write_fence=?
+					WHERE namespace_uid=? AND product_uid=? AND combination_hash=?`, uuid.NewString(),
+					mustTranslationUUID(t, namespace.UID), mustTranslationUUID(t, parent.UID), combination.Hash).Exec())
+				require.Eventually(t, func() bool {
+					err = second.(datastore.ProductVariantNamespaceStore).RecoverProductVariantNamespaceOperation(
+						t.Context(), namespace.UID, removal.Epoch, removal.OperationID)
+					if err != nil && !errors.Is(err, datastore.ErrProjectionNotReady) && !errors.Is(err, datastore.ErrConflict) {
+						t.Fatalf("tampered retirement recovery: %v", err)
+					}
+					return errors.Is(err, datastore.ErrConflict)
+				}, 30*time.Second, 200*time.Millisecond)
+				require.NoError(t, session.Query(`UPDATE product_variant_combinations_by_key SET write_fence=?
+					WHERE namespace_uid=? AND product_uid=? AND combination_hash=?`, removal.Retirement.Combination.WriteFence,
+					mustTranslationUUID(t, namespace.UID), mustTranslationUUID(t, parent.UID), combination.Hash).Exec())
+				var recoveryErr error
+				require.Eventually(t, func() bool {
+					recoveryErr = second.(datastore.ProductVariantNamespaceStore).RecoverProductVariantNamespaceOperation(
+						t.Context(), namespace.UID, removal.Epoch, removal.OperationID)
+					if recoveryErr != nil && !errors.Is(recoveryErr, datastore.ErrProjectionNotReady) {
+						t.Fatalf("retirement recovery: %v", recoveryErr)
+					}
+					return recoveryErr == nil
+				}, 30*time.Second, 200*time.Millisecond)
+				_, err = lateRemoveSource()
+				require.Error(t, err)
+				_, err = delayedRemoveRelation()
+				require.ErrorIs(t, err, datastore.ErrConflict)
+				finalHead, err := scylla.ReadProductVariantRelationHeadForTest(t.Context(), second, key)
+				require.NoError(t, err)
+				require.Equal(t, head.BlockingCount, finalHead.BlockingCount)
+			} else {
+				require.Equal(t, head.BlockingCount, closedHead.BlockingCount)
+			}
+		})
+	}
+}
 
 func TestProductVariantNativeNamespaceCombinationPermission(t *testing.T) {
 	first, second, session := newIsolatedTestStores(t)
@@ -415,17 +723,6 @@ func TestProductVariantNativeNamespaceCombinationPermission(t *testing.T) {
 				if state == "grant after source abort" {
 					require.NoError(t, captured(), "revoking the source alone cannot retract an admitted slot write")
 				}
-				if state == "grant COPY closure" {
-					before, err := scylla.ReadProductVariantCombinationSlotForTest(t.Context(), first, namespace.UID, parent.UID, combination.Hash)
-					require.NoError(t, err)
-					requireProductVariantRetainedCASAdmission(t, first, session, func() (bool, error) {
-						err := claims.CloseProductVariantNamespaceCombinationClaim(t.Context(), *coordinating)
-						return err == nil, err
-					})
-					held, err := scylla.ReadProductVariantCombinationSlotForTest(t.Context(), second, namespace.UID, parent.UID, combination.Hash)
-					require.NoError(t, err)
-					require.Equal(t, before, held, "COPY cannot close the Namespace-owned combination")
-				}
 				if state == "grant capture close race" {
 					start, results := make(chan struct{}), make(chan error, 2)
 					var workers sync.WaitGroup
@@ -647,6 +944,16 @@ func TestProductVariantNativeClaimCombinationRetirement(t *testing.T) {
 	session := newRawSession(t)
 	combination, err := catalog.EncodeProductVariantOptions([]catalog.ProductOptionKeyPair{{OptionKey: "color", ValueKey: "black"}})
 	require.NoError(t, err)
+	t.Run("missing claim is not closure", func(t *testing.T) {
+		owner := scylla.ProductVariantClaimOwnerForTest{
+			VariantUID: uuid.NewString(), CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
+			OperationID: uuid.NewString(), WriteFence: uuid.NewString(),
+		}
+		closed, err := scylla.CompareProductVariantCombinationReleaseForTest(t.Context(), first,
+			uuid.NewString(), uuid.NewString(), combination.Hash, owner)
+		require.False(t, closed)
+		require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	})
 	for _, state := range []string{"release", "owned release", "live source", "missing source", "missing locator", "missing UID retirement",
 		"pending UID retirement", "wrong UID birth", "wrong source birth", "stale version", "foreign namespace",
 		"discovery open", "pending intent", "foreign finalizer", "missing fence", "replacement owner",
@@ -783,31 +1090,31 @@ func TestProductVariantNativeClaimCombinationRetirement(t *testing.T) {
 				require.NoError(t, session.Query(`SELECT count(*) FROM product_variant_combinations_by_bucket
 					WHERE claim_bucket=? AND namespace_uid=? AND product_uid=? AND combination_hash=?`,
 					fmt.Sprintf("pv-claim-v1/%02d", crc32.ChecksumIEEE(id[:])%64), gocql.UUID(namespace), gocql.UUID(product), combination.Hash).Scan(&count))
-				if state == "owned release" {
-					require.Equal(t, 1, count, "owned release must retain discoverable permission closure")
-					var operation string
-					require.NoError(t, session.Query(`SELECT operation_id FROM product_variant_combinations_by_key
-						WHERE namespace_uid=? AND product_uid=? AND combination_hash=?`,
-						gocql.UUID(namespace), gocql.UUID(product), combination.Hash).Scan(&operation))
-					require.Equal(t, "pv-claim-closed/v1/"+owner.OperationID, operation)
-					require.ErrorIs(t, scylla.ReserveProductVariantCombinationForTest(t.Context(), first,
-						scope, product.String(), combination, owner), datastore.ErrConflict, "a delayed grant cannot recreate released owned authority")
-					_, err := scylla.ReadProductVariantCombinationForTest(t.Context(), second, scope, product.String(), combination.Hash)
-					require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
-					return
-				}
-				require.Zero(t, count, "discovery membership closes synchronously")
-				require.NoError(t, scylla.ReserveProductVariantCombinationForTest(t.Context(), first, scope, product.String(), combination, owner))
-				released, err = scylla.ReleaseRetiredProductVariantCombinationForTest(t.Context(), second, identity, version, scope, product.String(), combination.Hash, owner)
-				require.NoError(t, err)
-				require.True(t, released, "a late retired reservation is still safely reclaimable")
+				require.Equal(t, 1, count, "release must retain discoverable permission closure")
+				var operation string
+				require.NoError(t, session.Query(`SELECT operation_id FROM product_variant_combinations_by_key
+					WHERE namespace_uid=? AND product_uid=? AND combination_hash=?`,
+					gocql.UUID(namespace), gocql.UUID(product), combination.Hash).Scan(&operation))
+				require.Equal(t, "pv-claim-closed/v1/"+owner.OperationID, operation)
+				require.ErrorIs(t, scylla.ReserveProductVariantCombinationForTest(t.Context(), first,
+					scope, product.String(), combination, owner), datastore.ErrConflict, "a delayed grant cannot recreate released authority")
+				_, err := scylla.ReadProductVariantCombinationForTest(t.Context(), second, scope, product.String(), combination.Hash)
+				require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
 				replacement := scylla.ProductVariantClaimOwnerForTest{VariantUID: uuid.NewString(), CreationTimestamp: created,
 					OperationID: uuid.NewString(), WriteFence: uuid.NewString()}
-				require.NoError(t, scylla.ReserveProductVariantCombinationForTest(t.Context(), first, scope, product.String(), combination, replacement))
+				before := datastore.ProductVariantCombinationClaimEvidence{
+					NamespaceUID: scope, ProductUID: product.String(), Hash: combination.Hash, CanonicalBytes: combination.Bytes,
+					VariantUID: owner.VariantUID, CreationTimestamp: owner.CreationTimestamp,
+					OperationID: owner.OperationID, WriteFence: owner.WriteFence,
+				}
+				next := before
+				next.VariantUID, next.CreationTimestamp = replacement.VariantUID, replacement.CreationTimestamp
+				next.OperationID, next.WriteFence = replacement.OperationID, replacement.WriteFence
+				require.NoError(t, scylla.TransitionProductVariantRetainedCombinationForTest(t.Context(), first, next, before, false))
 				released, err = scylla.ReleaseRetiredProductVariantCombinationForTest(t.Context(), second, identity, version, scope, product.String(), combination.Hash, owner)
 				require.NoError(t, err)
 				require.False(t, released, "old retirement must preserve the new winner")
-				require.NoError(t, scylla.ReserveProductVariantCombinationForTest(t.Context(), first, scope, product.String(), combination, replacement))
+				require.ErrorIs(t, scylla.ReserveProductVariantCombinationForTest(t.Context(), first, scope, product.String(), combination, owner), datastore.ErrConflict)
 				return
 			}
 			require.False(t, released)

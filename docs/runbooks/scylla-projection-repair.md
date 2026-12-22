@@ -1,7 +1,9 @@
-# Scylla Projection Audit and Repair
+# Scylla Projection Recovery, Audit and Repair
 
-Use this runbook when GitStore reports projection-write, compensation, dangling,
-stale, duplicate, or missing-projection signals. Run the commands from
+ProductVariant recovery starts automatically; audits and confirmed repairs are
+incident tools, not recurring activation steps. Use this runbook for sustained
+repair-not-ready, projection-write, compensation, dangling, stale, duplicate or
+missing-projection signals. Run diagnostic commands from
 `gitstore-api/` with credentials supplied through environment variables. Command
 output is JSON and never includes the configured password.
 
@@ -16,7 +18,88 @@ output is JSON and never includes the configured password.
   measurements justify a change. Do not use TWCS for Repository, Namespace,
   mapping, or catalogue tables because they receive updates and explicit
   deletes.
-- Projection repair does not replace Scylla anti-entropy repair. Run both.
+- Application projection recovery does not replace the Scylla anti-entropy
+  repair schedule.
+
+## Automatic ProductVariant recovery
+
+Normal Scylla API startup runs the generic repair scheduler and a private
+ProductVariant CDC consumer without an enablement setting or manual command.
+The authority is `product_variants_by_key`; discovery views and existing
+reservations are not substitutes for its resource envelope.
+
+Scylla ProductVariant readiness and coverage-dependent reads are currently
+unavailable because strict private-feed lease liveness is unproven. A delayed
+renewal can extend an expired lease without changing its fence after the owner
+has failed. A live-looking lease, caught-up sources and fresh completed coverage
+do not establish safe serving. Affected API roles return HTTP 503 from `/ready`;
+coverage-dependent ProductVariant reads return `ErrProjectionNotReady`.
+Repair and CDC workers continue, but restarts, additional replicas or manual
+repair commands cannot enable this path. Memdb providers and unrelated repair
+families are unaffected. Preserve existing data and do not
+reset checkpoints or storage to bypass the gate.
+
+Recovery retains bounded pending work and resumable progress in
+`repair_checkpoints_by_family`, independently of GraphQL watch-journal retention
+and checkpoints. Missing/expired CDC continuity, table/schema changes, stream
+topology changes and metadata failures invalidate coverage. Restart recovery
+automatically establishes a new read boundary, catches up every stream and
+requires fresh bounded forward/reverse/claim verification. Do not delete
+checkpoints or manually declare a scan complete. Generation transitions are
+conservatively reverified when surviving metadata cannot prove complete history.
+
+Replica restarts and local revalidation do not renew shared coverage freshness.
+Expired proof requires another complete verification cycle, not additional
+replicas or repeated readiness checks.
+
+Monitor the API readiness probe and these SDK-derived metrics, labelled only
+by registered `family`:
+
+| Signal | Interpretation |
+| --- | --- |
+| `gitstore_repair_coverage_ready` | `0` includes the current unproven private-feed liveness gate; a successful view build or empty backlog is insufficient |
+| `gitstore_repair_backlog_items` | Durable pending repair and feed work; sustained growth requires diagnosis |
+| `gitstore_repair_progress_age_seconds` | Age of the latest checkpoint update, not proof that a full scan completed |
+| `gitstore_repair_coverage_age_seconds` | Age of verified coverage; stale evidence cannot establish readiness |
+| `gitstore_repair_retries`, `gitstore_repair_conflicts` | Retained retries/conflicts; preserve the corresponding authority and reservations |
+
+Investigate `automatic repair turn failed` and
+`private repair change feed stopped; retrying` logs alongside Scylla availability,
+permissions, CDC metadata and view-build status. Async feed failures latch local
+not-ready even when durable invalidation fails. Successful invalidation resets
+scan and source catch-up evidence; traffic requiring verified discovery must
+require fresh proof and all-stream completion, but those conditions do not
+bypass the current private-feed liveness gate. Normal lease contention with
+another API replica is distinct from proof of uninterrupted ownership.
+
+### ProductVariant alpha limitations
+
+Scylla ProductVariant create, update, status and delete operations currently
+return `ErrProjectionNotReady` without executing writes while their guarded
+writer protocol is incomplete. Empty-family verification does not enable these
+operations. Existing data is retained; do not bypass the guard or insert synthetic
+receipts. Automatic populated-catalogue qualification is also incomplete.
+Missing live UID-birth
+or claim evidence can produce `UID_UNVERIFIED`.
+A previously admitted writer can leave an ownerless namespace catalog
+reservation. Automatic hard-restart recovery of that reservation is not
+qualified; a UID receipt alone does not resolve it. Preserve
+the reservation and accepted data rather than clearing coordination state.
+
+Recovery can recreate missing allowlisted views, but there is no qualified
+rebuild of an existing view containing dangling entries. Direct view-row deletion,
+synthetic source updates and uncoordinated drop/recreate are not supported
+remedies. Cluster anti-entropy repair is not evidence that a view was rebuilt.
+Preserve data and keep the affected path unqualified; escalate persistent
+findings rather than repeatedly applying an audit plan or resetting storage.
+The general confirmed-repair command below does not bypass these ProductVariant
+limits.
+
+Empty-family startup, recurring verification and graceful shutdown checks do
+not prove crash-safe private-feed liveness. Populated recovery, production
+Git-service/AuthN/AuthZ integration, independently deployed replicas and
+sustained load also remain unqualified.
+The 64 discovery shards bound fan-out, not partition size.
 
 ## 1. Triage
 
@@ -309,10 +392,11 @@ inverse plan. If apply stops:
 
 ## 7. ProductVariant automatic recovery
 
-ProductVariant claims, lookups and parent state recover without operator
-commands. The API runs bounded, durable maintenance turns alongside the Translation
-target maintenance worker, resumes them after a restart and repeats them
-periodically:
+The API runs bounded, durable ProductVariant maintenance turns alongside the
+Translation target maintenance worker, resumes them after a restart and repeats
+them periodically. These workers do not enable coverage-dependent reads or
+readiness while the [private-feed liveness gate](#automatic-productvariant-recovery)
+remains closed:
 
 - **Claims.** SKU and combination claims reserved for a variant are verified
   against the authoritative variant row. A claim for an incarnation that was
@@ -320,8 +404,9 @@ periodically:
   released or reassigned.
 - **Lookups.** Namespace, parent-name and Product-UID listings are
   rebuilt from the authoritative rows under a persisted cursor. Missing, stale,
-  dangling and duplicate entries converge; a true conflict between two live
-  variants is reported and left in place.
+  and duplicate entries are checked; existing dangling-view reconstruction
+  remains unqualified. A true conflict between two live variants is reported
+  and left in place.
 - **Parent state.** A variant whose Product is replaced or removed is not resolved
   again until the controller observes the new Product, and reads withhold the
   stale positive result meanwhile.

@@ -40,6 +40,26 @@ func variantRelationFixture() (*datastore.ProductVariantRelationHead, datastore.
 	return head, intent, variant
 }
 
+func TestProductVariantBoundProductUIDRequiresOneValidProductOwner(t *testing.T) {
+	parentUID := uuid.NewString()
+	bound, err := datastore.ProductVariantBoundProductUID(json.RawMessage(`[{"kind":"Product","uid":"` + parentUID + `"}]`))
+	require.NoError(t, err)
+	require.Equal(t, parentUID, bound)
+
+	unbound, err := datastore.ProductVariantBoundProductUID(json.RawMessage(`[{"kind":"Repository","uid":"` + uuid.NewString() + `"}]`))
+	require.NoError(t, err)
+	require.Empty(t, unbound)
+
+	for _, owners := range []json.RawMessage{
+		json.RawMessage(`[{"kind":"Product","uid":"not-a-uuid"}]`),
+		json.RawMessage(`[{"kind":"Product","uid":"` + parentUID + `"},{"kind":"Product","uid":"` + uuid.NewString() + `"}]`),
+		json.RawMessage(`not-json`),
+	} {
+		_, err := datastore.ProductVariantBoundProductUID(owners)
+		require.ErrorIs(t, err, datastore.ErrRepairRequired)
+	}
+}
+
 func TestProductVariantRelationPendingReservationBlocksDeletion(t *testing.T) {
 	head, intent, _ := variantRelationFixture()
 	assert.False(t, datastore.ProductVariantRelationBlocksDeletion(head))

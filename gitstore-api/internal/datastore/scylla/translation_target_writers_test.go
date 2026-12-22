@@ -622,7 +622,7 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 		require.Equal(t, 1, result.CompletedRepositoryFences)
 	}
 	tables := map[string]string{
-		"Product": "products_by_key", "ProductVariant": "product_variants_by_namespace",
+		"Product": "products_by_key", "ProductVariant": "product_variants_by_key",
 		"CategoryTaxonomy": "category_taxonomies_by_namespace", "Collection": "collections_by_namespace",
 		"File": "files_by_namespace",
 	}
@@ -637,17 +637,20 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 			require.NoError(t, writeNativeTranslationTarget(t.Context(), store, product, true, ""))
 			legacy := *product
 			legacy.UID, legacy.Namespace = newID(), "missing-"+newID()
-			require.NoError(t, writeNativeTranslationTarget(t.Context(), store, &legacy, true, ""),
-				"private metadata must preserve existing source creation without a Namespace row")
-			var legacyIdentity string
-			require.NoError(t, raw.Query(
-				"SELECT translation_source_identity FROM "+tables[kind]+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
-				legacy.Namespace, legacy.CreationTimestamp, mustTranslationUUID(t, legacy.UID),
-			).Consistency(gocql.Serial).Scan(&legacyIdentity))
-			var unproven datastore.TranslationTargetSourceIdentity
-			require.NoError(t, json.Unmarshal([]byte(legacyIdentity), &unproven))
-			require.Empty(t, unproven.NamespaceUID)
-			require.Empty(t, unproven.WriteToken)
+			if kind == "ProductVariant" {
+				require.ErrorIs(t, writeNativeTranslationTarget(t.Context(), store, &legacy, true, ""), datastore.ErrRepairRequired)
+			} else {
+				require.NoError(t, writeNativeTranslationTarget(t.Context(), store, &legacy, true, ""))
+				var legacyIdentity string
+				require.NoError(t, raw.Query(
+					"SELECT translation_source_identity FROM "+tables[kind]+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
+					legacy.Namespace, legacy.CreationTimestamp, mustTranslationUUID(t, legacy.UID),
+				).Consistency(gocql.Serial).Scan(&legacyIdentity))
+				var unproven datastore.TranslationTargetSourceIdentity
+				require.NoError(t, json.Unmarshal([]byte(legacyIdentity), &unproven))
+				require.Empty(t, unproven.NamespaceUID)
+				require.Empty(t, unproven.WriteToken)
+			}
 			readIdentity := func() datastore.TranslationTargetSourceIdentity {
 				var encoded string
 				require.NoError(t, raw.Query(
@@ -703,6 +706,9 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 			legacyNamespace := newID()
 			previousNamespace := `{"NamespaceUID":"` + legacyNamespace + `"}`
 			for _, prior := range []any{previousNamespace, "", nil} {
+				if kind == "ProductVariant" {
+					break
+				}
 				require.NoError(t, raw.Query(
 					"UPDATE "+tables[kind]+" SET translation_source_identity=? WHERE namespace=? AND creation_timestamp=? AND uid=?",
 					prior, product.Namespace, product.CreationTimestamp, mustTranslationUUID(t, product.UID),
@@ -856,6 +862,42 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 	}
 }
 
+func TestTranslationNativeVariantRejectsUnownedSourceMutation(t *testing.T) {
+	store, _, raw := newIsolatedTestStores(t)
+	for _, prior := range []struct {
+		name  string
+		value any
+	}{
+		{"wrong namespace", `{"NamespaceUID":"` + newID() + `"}`},
+		{"empty identity", ""},
+		{"missing identity", nil},
+	} {
+		t.Run(prior.name, func(t *testing.T) {
+			namespace := &datastore.Namespace{UID: newID(), Name: "unowned-" + newID(), ResourceVersion: "1"}
+			require.NoError(t, store.CreateNamespace(t.Context(), namespace))
+			product := newProduct(namespace.Name, "variant")
+			product.Kind, product.Generation, product.ResourceVersion = "ProductVariant", 1, "1"
+			require.NoError(t, writeNativeTranslationTarget(t.Context(), store, product, true, ""))
+			uid := mustTranslationUUID(t, product.UID)
+			var beforeBucket string
+			require.NoError(t, raw.Query(`SELECT namespace_bucket FROM product_variants_by_key
+				WHERE namespace=? AND creation_timestamp=? AND uid=?`, product.Namespace, product.CreationTimestamp, uid).
+				Consistency(gocql.Serial).Scan(&beforeBucket))
+			require.NoError(t, raw.Query(`UPDATE product_variants_by_key SET translation_source_identity=?
+				WHERE namespace=? AND creation_timestamp=? AND uid=?`, prior.value, product.Namespace, product.CreationTimestamp, uid).Exec())
+			product.Body, product.ResourceVersion = "unowned edit", "2"
+			require.ErrorIs(t, writeNativeTranslationTarget(t.Context(), store, product, false, "1"), datastore.ErrRepairRequired)
+			var body, version, afterBucket string
+			require.NoError(t, raw.Query(`SELECT body,resource_version,namespace_bucket FROM product_variants_by_key
+				WHERE namespace=? AND creation_timestamp=? AND uid=?`, product.Namespace, product.CreationTimestamp, uid).
+				Consistency(gocql.Serial).Scan(&body, &version, &afterBucket))
+			require.NotEqual(t, product.Body, body)
+			require.Equal(t, "1", version)
+			require.Equal(t, beforeBucket, afterBucket)
+		})
+	}
+}
+
 func TestTranslationNativeCreationPublishesSourceOwnedEvidence(t *testing.T) {
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_target_birth"
@@ -950,7 +992,7 @@ func TestTranslationNativeLegacyWritersDoNotInferNamespaceOwnership(t *testing.T
 	fences := backend.(datastore.TranslationTargetWriteFenceStore)
 	for _, target := range []struct{ kind, table, uidTable, nameTable string }{
 		{"Product", "products_by_key", "products_by_uid", "products_by_identity"},
-		{"ProductVariant", "product_variants_by_namespace", "product_variants_by_uid", "product_variants_by_name"},
+		{"ProductVariant", "product_variants_by_key", "product_variants_by_uid", "product_variants_by_name"},
 		{"CategoryTaxonomy", "category_taxonomies_by_namespace", "category_taxonomies_by_uid", "category_taxonomies_by_name"},
 		{"Collection", "collections_by_namespace", "collections_by_uid", "collections_by_name"},
 		{"File", "files_by_namespace", "files_by_uid", "files_by_name"},
@@ -1008,7 +1050,7 @@ func TestTranslationNativeLegacyWritersDoNotInferNamespaceOwnership(t *testing.T
 				} else {
 					err = writeNativeTranslationTarget(t.Context(), backend, product, false, "1")
 				}
-				if state == "corrupt" {
+				if state == "corrupt" || target.kind == "ProductVariant" {
 					require.ErrorIs(t, err, datastore.ErrRepairRequired)
 					var version string
 					require.NoError(t, raw.Query(
@@ -1171,7 +1213,7 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, fileFence.Evidence, "File owner-projection rollback must retire its UID and vacate positive evidence")
 	for _, target := range []struct{ kind, table string }{
-		{"Product", "products_by_key"}, {"ProductVariant", "product_variants_by_namespace"},
+		{"Product", "products_by_key"}, {"ProductVariant", "product_variants_by_key"},
 		{"CategoryTaxonomy", "category_taxonomies_by_namespace"}, {"Collection", "collections_by_namespace"},
 		{"File", "files_by_namespace"},
 	} {
@@ -1358,7 +1400,7 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 					var body string
 					require.NoError(t, raw.Query(
 						"SELECT body FROM "+map[string]string{
-							"Product": "products_by_key", "ProductVariant": "product_variants_by_namespace",
+							"Product": "products_by_key", "ProductVariant": "product_variants_by_key",
 							"CategoryTaxonomy": "category_taxonomies_by_namespace", "Collection": "collections_by_namespace", "File": "files_by_namespace",
 						}[kind]+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
 						product.Namespace, product.CreationTimestamp, mustTranslationUUID(t, product.UID),
@@ -1633,11 +1675,20 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 			if kind == "File" {
 				product.APIVersion = "storage.gitstore.dev/v1beta1"
 			}
+			called := false
 			restore := scylla.RunMutationBeforeForTest(first, "prepare-target-source", func() {
+				called = true
 				require.NoError(t, second.CreateNamespace(t.Context(), namespace))
 			})
 			err := writeNativeTranslationTarget(t.Context(), first, product, true, "")
 			restore()
+			if kind == "ProductVariant" {
+				require.ErrorIs(t, err, datastore.ErrRepairRequired)
+				require.False(t, called, "an unowned source must be rejected before publication")
+				require.NoError(t, second.CreateNamespace(t.Context(), namespace))
+				require.NoError(t, writeNativeTranslationTarget(t.Context(), second, product, true, ""))
+				return
+			}
 			require.ErrorIs(t, err, datastore.ErrConflict, "a paused legacy create cannot adopt a Namespace born after it started")
 			_, err = fences.GetTranslationTargetFence(t.Context(), datastore.TranslationTargetKey{
 				NamespaceUID: namespace.UID, APIVersion: product.APIVersion, Kind: kind, Name: product.Name,
@@ -1668,6 +1719,13 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 			})
 			err := writeNativeTranslationTarget(t.Context(), first, product, true, "")
 			restore()
+			if kind == "ProductVariant" {
+				require.ErrorIs(t, err, datastore.ErrRepairRequired)
+				require.False(t, called, "an unowned source must be rejected before publication")
+				require.NoError(t, second.CreateNamespace(t.Context(), namespace))
+				require.NoError(t, writeNativeTranslationTarget(t.Context(), second, product, true, ""))
+				return
+			}
 			require.True(t, called)
 			require.Error(t, err, "recovery must revoke the older source grant without adopting its birth")
 		})
@@ -1902,7 +1960,7 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 	var retiredRows []scylla.AuthoritativeResource
 	for _, target := range []struct{ kind, table, uidTable, nameTable string }{
 		{"Product", "products_by_key", "products_by_uid", "products_by_identity"},
-		{"ProductVariant", "product_variants_by_namespace", "product_variants_by_uid", "product_variants_by_name"},
+		{"ProductVariant", "product_variants_by_key", "product_variants_by_uid", "product_variants_by_name"},
 		{"CategoryTaxonomy", "category_taxonomies_by_namespace", "category_taxonomies_by_uid", "category_taxonomies_by_name"},
 		{"Collection", "collections_by_namespace", "collections_by_uid", "collections_by_name"},
 		{"File", "files_by_namespace", "files_by_uid", "files_by_name"},
@@ -1914,10 +1972,18 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 			if target.kind == "File" {
 				apiVersion = "storage.gitstore.dev/v1beta1"
 			}
-			require.NoError(t, raw.Query(
-				"INSERT INTO "+target.table+" (namespace,creation_timestamp,uid,name,api_version,kind,generation,resource_version) VALUES (?,?,?,?,?,?,?,?)",
-				namespace.Name, created, key, name, apiVersion, target.kind, int64(1), "1",
-			).Exec())
+			if target.kind == "ProductVariant" {
+				variant := newProductVariant(namespace.Name, name, "", "parent")
+				variant.UID, variant.CreationTimestamp = uid, created
+				variant.Generation, variant.ResourceVersion = 1, "1"
+				variant.Spec = json.RawMessage(`{"productRef":{"name":"parent"}}`)
+				require.NoError(t, backend.CreateProductVariant(t.Context(), variant))
+			} else {
+				require.NoError(t, raw.Query(
+					"INSERT INTO "+target.table+" (namespace,creation_timestamp,uid,name,api_version,kind,generation,resource_version) VALUES (?,?,?,?,?,?,?,?)",
+					namespace.Name, created, key, name, apiVersion, target.kind, int64(1), "1",
+				).Exec())
+			}
 			require.NoError(t, raw.Query(
 				"INSERT INTO "+target.uidTable+" (uid,namespace,creation_timestamp) VALUES (?,?,?)", key, namespace.Name, created,
 			).Exec())
@@ -1995,6 +2061,10 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 				switch target.kind {
 				case "ProductVariant":
 					_, listErr = backend.ListProductVariants(t.Context(), namespace.Name, datastore.PageParams{First: 1})
+					require.ErrorIs(t, listErr, datastore.ErrProjectionNotReady)
+					_, listErr = scylla.ReadProductVariantPageForTest(t.Context(), backend, datastore.ProductVariantCursorScope{
+						Namespace: namespace.Name, NamespaceUID: namespace.UID, Kind: "metadata",
+					}, datastore.PageParams{First: 1})
 				case "CategoryTaxonomy":
 					_, listErr = backend.ListCategoryTaxonomies(t.Context(), namespace.Name, datastore.PageParams{First: 1})
 				case "Collection":
@@ -2021,8 +2091,13 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 		require.True(t, retired, "repair publishes permanent UID retirement before compacting source proof")
 	}
 	variants, err := backend.ListProductVariants(t.Context(), namespace.Name, datastore.PageParams{First: 1})
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	require.Nil(t, variants)
+	rawVariants, err := scylla.ReadProductVariantPageForTest(t.Context(), backend, datastore.ProductVariantCursorScope{
+		Namespace: namespace.Name, NamespaceUID: namespace.UID, Kind: "metadata",
+	}, datastore.PageParams{First: 1})
 	require.NoError(t, err)
-	require.Empty(t, variants.Items)
+	require.Empty(t, rawVariants.Items)
 	categories, err := backend.ListCategoryTaxonomies(t.Context(), namespace.Name, datastore.PageParams{First: 1})
 	require.NoError(t, err)
 	require.Empty(t, categories.Items)

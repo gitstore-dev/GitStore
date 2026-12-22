@@ -7,16 +7,139 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
+	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/repair"
 	"github.com/google/uuid"
 )
 
 var _ datastore.ProductVariantPageStore = (*scyllaDatastore)(nil)
+var _ repair.CoverageGuardProvider = (*scyllaDatastore)(nil)
 
-// Variant pages read the authoritative legacy tables through bounded keyset
-// selects; they never hydrate a whole family. The migration's shadow views are
-// not populated by the relaxed-fence design and are not read here.
+type productVariantCoverageGuard struct {
+	guard repair.CoverageGuard
+}
+
+func (s *scyllaDatastore) SetRepairCoverageGuard(guard repair.CoverageGuard) {
+	if guard == nil {
+		s.variantCoverageGuard.Store(nil)
+		return
+	}
+	s.variantCoverageGuard.Store(&productVariantCoverageGuard{guard: guard})
+}
+
+func withProductVariantCoverage[T any](ctx context.Context, load func() *productVariantCoverageGuard,
+	current func(context.Context) (*productVariantProjectionControl, error),
+	check func(context.Context, *productVariantProjectionControl) error, read func() (T, error)) (T, error) {
+	var zero T
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	guard := load()
+	if guard == nil || guard.guard == nil {
+		return zero, datastore.ErrProjectionNotReady
+	}
+	token, err := guard.guard.CaptureCoverage(ctx, productVariantRepairFamily)
+	if err != nil {
+		return zero, errors.Join(datastore.ErrProjectionNotReady, err)
+	}
+	generation, err := current(ctx)
+	if err != nil {
+		return zero, errors.Join(datastore.ErrProjectionNotReady, err)
+	}
+	if generation == nil || token.Epoch != generation.Generation+"/"+generation.Coverage {
+		return zero, datastore.ErrProjectionNotReady
+	}
+	if err := check(ctx, generation); err != nil {
+		return zero, errors.Join(datastore.ErrProjectionNotReady, err)
+	}
+	value, err := read()
+	if err != nil {
+		return zero, err
+	}
+	if load() != guard {
+		return zero, datastore.ErrProjectionNotReady
+	}
+	if err := check(ctx, generation); err != nil {
+		return zero, errors.Join(datastore.ErrProjectionNotReady, err)
+	}
+	if err := guard.guard.CheckCoverage(ctx, productVariantRepairFamily, token); err != nil {
+		return zero, errors.Join(datastore.ErrProjectionNotReady, err)
+	}
+	if err := check(ctx, generation); err != nil {
+		return zero, errors.Join(datastore.ErrProjectionNotReady, err)
+	}
+	if load() != guard {
+		return zero, datastore.ErrProjectionNotReady
+	}
+	return value, nil
+}
+
+func (s *scyllaDatastore) productVariantCoverageRead(ctx context.Context, read func() error) error {
+	_, err := withProductVariantCoverage(ctx, s.variantCoverageGuard.Load,
+		(&productVariantRepairAdapter{store: s}).currentGeneration, s.checkProductVariantReadControl,
+		func() (struct{}, error) { return struct{}{}, read() })
+	return err
+}
+
+func (s *scyllaDatastore) checkProductVariantReadControl(ctx context.Context, generation *productVariantProjectionControl) error {
+	if err := s.checkProductVariantProjectionGeneration(ctx, generation); err != nil {
+		return err
+	}
+	schemas, err := s.readProductVariantProjectionSchemas(ctx)
+	if err != nil {
+		return err
+	}
+	hosts, err := s.readProductVariantProjectionHosts(ctx)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(schemas, generation.Schemas) || !slices.Equal(hosts, generation.Hosts) {
+		return datastore.ErrProjectionNotReady
+	}
+	return s.checkProductVariantProjectionGeneration(ctx, generation)
+}
+
+func (s *scyllaDatastore) readGuardedProductVariantMetadataPage(ctx context.Context, scope datastore.ProductVariantCursorScope,
+	page datastore.PageParams) (*datastore.ProductVariantMetadataPage, error) {
+	var result *datastore.ProductVariantMetadataPage
+	err := s.productVariantCoverageRead(ctx, func() error {
+		var err error
+		result, err = s.readProductVariantMetadataPage(ctx, scope, page)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func checkNamespaceVariantChildren(ctx context.Context, scope datastore.ProductVariantCursorScope,
+	raw, guarded func(context.Context, datastore.ProductVariantCursorScope, datastore.PageParams) (*datastore.ProductVariantMetadataPage, error)) error {
+	// A verified positive blocks deletion; only guarded discovery proves absence.
+	for _, read := range []func(context.Context, datastore.ProductVariantCursorScope, datastore.PageParams) (*datastore.ProductVariantMetadataPage, error){raw, guarded} {
+		variants, err := read(ctx, scope, datastore.PageParams{First: 1})
+		if errors.Is(err, datastore.ErrRepairRequired) {
+			return fmt.Errorf("%w: native Variant child discovery: %v", datastore.ErrProjectionNotReady, err)
+		}
+		if err != nil {
+			return err
+		}
+		if variants == nil {
+			return datastore.ErrProjectionNotReady
+		}
+		if len(variants.Items) > 0 {
+			return datastore.ErrNamespaceNotEmpty
+		}
+	}
+	return nil
+}
+
+// Variant pages use the materialized discovery views to find bounded candidate
+// keys, then confirm each candidate against the authoritative resource row.
 
 const (
 	variantKindMetadata   = "metadata"
@@ -32,123 +155,82 @@ func (s *scyllaDatastore) variantPageScope(ctx context.Context, namespace, paren
 	return datastore.ProductVariantCursorScope{Namespace: namespace, NamespaceUID: namespaceRow.UID, Kind: kind, Parent: parent}, nil
 }
 
-// keysetPage converts a scoped variant cursor request into the keyset form the
-// shared selector understands, rejecting cursors from another scope.
-func keysetPage(page datastore.PageParams, scope datastore.ProductVariantCursorScope) (datastore.PageParams, error) {
-	page, err := page.BoundedProductVariantPage()
-	if err != nil {
-		return page, err
-	}
-	for _, cursor := range []*string{&page.After, &page.Before} {
-		if *cursor == "" {
-			continue
-		}
-		position, err := datastore.DecodeProductVariantCursor(scope, *cursor)
-		if err != nil {
-			return page, err
-		}
-		*cursor = encodeKeysetCursor(position.CreatedAt, position.ID)
-	}
-	return page, nil
-}
-
 func variantItemCursor(scope datastore.ProductVariantCursorScope, variant *datastore.ProductVariant) string {
 	return datastore.EncodeProductVariantCursor(scope, datastore.PageCursor{CreatedAt: variant.CreationTimestamp, ID: variant.UID})
 }
 
-// variantRows returns one bounded page of variants for the scope.
+// variantRows returns one bounded page of variants for the scope. Discovery
+// membership is checked from authority before returning any page or cursor.
 func (s *scyllaDatastore) variantRows(ctx context.Context, scope datastore.ProductVariantCursorScope, page datastore.PageParams) ([]*datastore.ProductVariant, datastore.PageResult[datastore.ProductVariant], error) {
 	var empty datastore.PageResult[datastore.ProductVariant]
 	if err := ctx.Err(); err != nil {
 		return nil, empty, err
 	}
-	keyset, err := keysetPage(page, scope)
+	var items []*datastore.ProductVariant
+	var result datastore.PageResult[datastore.ProductVariant]
+	err := s.productVariantCoverageRead(ctx, func() error {
+		var err error
+		items, result, err = s.readVariantRows(ctx, scope, page)
+		return err
+	})
 	if err != nil {
 		return nil, empty, err
 	}
-	limit := keyset.Limit()
-	if scope.Kind == variantKindMetadata {
-		pq := buildPaginatedSelect(s.productVariantByNamespaceTable, keyset, "namespace", scope.Namespace, productClusterKeys, nil, nil)
-		var rows []productVariantRow
-		if err := s.session.Query(pq.Stmt, nil).WithContext(ctx).Bind(pq.Args...).SelectRelease(&rows); err != nil {
-			return nil, empty, fmt.Errorf("scylla: list product_variant pages: %w", err)
-		}
-		if keyset.Last > 0 {
-			reverseRows(rows)
-		}
-		items := make([]*datastore.ProductVariant, len(rows))
-		for i := range rows {
-			if err := s.checkTranslationTargetPageUID(ctx, "ProductVariant", rows[i].UID, rows[i].TranslationRetired); err != nil {
-				return nil, empty, err
-			}
-			items[i] = fromProductVariantRow(&rows[i])
-		}
-		result := buildPageResult(items, limit, keyset)
-		return result.Items, *result, nil
-	}
+	return items, result, nil
+}
 
-	// Parent-name and Product-UID pages share the product-ref projection.
-	parentName, boundUID := scope.Parent, ""
-	if scope.Kind == variantKindProductUID {
-		boundUID = scope.Parent
-		product, err := s.GetProduct(ctx, boundUID)
+func (s *scyllaDatastore) readVariantRows(ctx context.Context, scope datastore.ProductVariantCursorScope, page datastore.PageParams) ([]*datastore.ProductVariant, datastore.PageResult[datastore.ProductVariant], error) {
+	var empty datastore.PageResult[datastore.ProductVariant]
+	discovered, err := s.readProductVariantMetadataPage(ctx, scope, page)
+	if err != nil {
+		return nil, empty, err
+	}
+	items := make([]*datastore.ProductVariant, 0, len(discovered.Items))
+	for _, metadata := range discovered.Items {
+		variant, err := s.GetProductVariant(ctx, metadata.UID)
 		if err != nil {
 			if errors.Is(err, datastore.ErrNotFound) {
-				return nil, datastore.PageResult[datastore.ProductVariant]{Items: []*datastore.ProductVariant{}}, nil
+				return nil, empty, datastore.ErrProjectionNotReady
 			}
 			return nil, empty, err
 		}
-		if product.Namespace != scope.Namespace {
-			return nil, datastore.PageResult[datastore.ProductVariant]{Items: []*datastore.ProductVariant{}}, nil
-		}
-		parentName = product.Name
-	}
-	pq := buildPaginatedSelect(s.productVariantByProductRefTable, keyset, "namespace", scope.Namespace, productClusterKeys,
-		[]string{"product_ref_name = ?"}, []any{parentName})
-	var refRows []productVariantProductRefRow
-	if err := s.session.Query(pq.Stmt, nil).WithContext(ctx).Bind(pq.Args...).SelectRelease(&refRows); err != nil {
-		return nil, empty, fmt.Errorf("scylla: list product_variants by parent: %w", err)
-	}
-	if keyset.Last > 0 {
-		reverseRows(refRows)
-	}
-	refs := make([]*productVariantProductRefRow, len(refRows))
-	for i := range refRows {
-		refs[i] = &refRows[i]
-	}
-	trimmed := buildPageResult(refs, limit, keyset)
-	items := make([]*datastore.ProductVariant, 0, len(trimmed.Items))
-	for _, ref := range trimmed.Items {
-		variant, err := s.getProductVariantByKey(ctx, ref.Namespace, ref.CreationTimestamp, ref.UID)
-		if err != nil {
-			if errors.Is(err, datastore.ErrNotFound) {
-				s.reportFinding(ctx, datastore.ProjectionFinding{
-					ResourceKind: "ProductVariant", ResourceUID: ref.UID.String(), Projection: "product_variants_by_product_ref",
-					LookupKey: scope.Namespace + "/" + parentName, Operation: "list_variant_page", Type: datastore.FindingDangling,
-				})
-				continue
-			}
+		if err := validateProductVariantPageItem(scope, metadata, variant); err != nil {
 			return nil, empty, err
-		}
-		if variant.ProductRefName != parentName {
-			s.reportFinding(ctx, datastore.ProjectionFinding{
-				ResourceKind: "ProductVariant", ResourceUID: ref.UID.String(), Projection: "product_variants_by_product_ref",
-				LookupKey: scope.Namespace + "/" + parentName, Operation: "list_variant_page", Type: datastore.FindingStale,
-			})
-			continue
-		}
-		if boundUID != "" {
-			bound, err := datastore.ProductVariantBoundProductUID(variant.OwnerReferences)
-			if err != nil {
-				return nil, empty, fmt.Errorf("variant owner references: %w", err)
-			}
-			if bound != boundUID {
-				continue
-			}
 		}
 		items = append(items, variant)
 	}
-	return items, datastore.PageResult[datastore.ProductVariant]{Items: items, HasNext: trimmed.HasNext, HasPrevious: trimmed.HasPrevious}, nil
+	return items, datastore.PageResult[datastore.ProductVariant]{
+		Items: items, HasNext: discovered.HasNext, HasPrevious: discovered.HasPrevious,
+	}, nil
+}
+
+func validateProductVariantPageItem(scope datastore.ProductVariantCursorScope, metadata *datastore.ProductVariantMetadata, variant *datastore.ProductVariant) error {
+	if metadata == nil || variant == nil || variant.Namespace != metadata.Namespace || variant.UID != metadata.UID ||
+		!variant.CreationTimestamp.Equal(metadata.CreationTimestamp) {
+		return datastore.ErrRepairRequired
+	}
+	if variant.Name != metadata.Name || variant.RepositoryID != metadata.RepositoryID ||
+		variant.ResourceVersion != metadata.ResourceVersion || variant.Generation != metadata.Generation ||
+		variant.ProductRefName != metadata.ProductRefName || !sameProductVariantPageTimestamp(variant.DeletionTimestamp, metadata.DeletionTimestamp) {
+		return datastore.ErrProjectionNotReady
+	}
+	boundUID, err := datastore.ProductVariantBoundProductUID(variant.OwnerReferences)
+	if err != nil {
+		return err
+	}
+	if boundUID != metadata.ResolvedProductUID ||
+		(scope.Kind == variantKindParentName && variant.ProductRefName != scope.Parent) ||
+		(scope.Kind == variantKindProductUID && boundUID != scope.Parent) {
+		return datastore.ErrRepairRequired
+	}
+	return nil
+}
+
+func sameProductVariantPageTimestamp(left, right *time.Time) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return left.Equal(*right)
 }
 
 func (s *scyllaDatastore) variantPage(ctx context.Context, namespace, parent, kind string, page datastore.PageParams) (*datastore.ProductVariantPage, error) {
@@ -195,48 +277,16 @@ func (s *scyllaDatastore) ListProductVariantsByProductUID(ctx context.Context, n
 	return s.variantPage(ctx, namespace, productUID, variantKindProductUID, page)
 }
 
-// ListProductVariantMetadata pages one namespace. A cross-namespace listing is
-// not served by this backend yet.
+// ListProductVariantMetadata pages one namespace, or all namespaces when the
+// namespace argument is empty.
 func (s *scyllaDatastore) ListProductVariantMetadata(ctx context.Context, namespace string, page datastore.PageParams) (*datastore.ProductVariantMetadataPage, error) {
-	if namespace == "" {
-		return nil, fmt.Errorf("%w: cross-namespace ProductVariant metadata pages are not supported by this backend", datastore.ErrProjectionNotReady)
-	}
-	scope, err := s.variantPageScope(ctx, namespace, "", variantKindMetadata)
-	if err != nil {
-		return nil, err
-	}
-	rows, result, err := s.variantRows(ctx, scope, page)
-	if err != nil {
-		return nil, err
-	}
-	output := &datastore.ProductVariantMetadataPage{
-		PageResult:  datastore.PageResult[datastore.ProductVariantMetadata]{Items: []*datastore.ProductVariantMetadata{}, HasNext: result.HasNext, HasPrevious: result.HasPrevious},
-		ItemCursors: make(map[string]string, len(rows)),
-	}
-	for _, row := range rows {
-		parentUID, err := datastore.ProductVariantBoundProductUID(row.OwnerReferences)
+	scope := datastore.ProductVariantCursorScope{Kind: variantKindMetadata}
+	if namespace != "" {
+		var err error
+		scope, err = s.variantPageScope(ctx, namespace, "", variantKindMetadata)
 		if err != nil {
-			return nil, fmt.Errorf("variant metadata: %w", err)
-		}
-		var deleted = row.DeletionTimestamp
-		if deleted != nil {
-			copied := *deleted
-			deleted = &copied
-		}
-		output.Items = append(output.Items, &datastore.ProductVariantMetadata{
-			UID: row.UID, Namespace: row.Namespace, Name: row.Name, RepositoryID: row.RepositoryID,
-			ResourceVersion: row.ResourceVersion, Generation: row.Generation, CreationTimestamp: row.CreationTimestamp,
-			DeletionTimestamp: deleted, ProductRefName: row.ProductRefName, ResolvedProductUID: parentUID,
-		})
-		output.ItemCursors[row.UID] = variantItemCursor(scope, row)
-	}
-	if len(rows) > 0 {
-		if result.HasNext {
-			output.NextCursor = output.ItemCursors[rows[len(rows)-1].UID]
-		}
-		if result.HasPrevious {
-			output.PreviousCursor = output.ItemCursors[rows[0].UID]
+			return nil, err
 		}
 	}
-	return output, nil
+	return s.readGuardedProductVariantMetadataPage(ctx, scope, page)
 }

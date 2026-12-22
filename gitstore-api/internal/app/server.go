@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -38,6 +39,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/health"
 	"github.com/gitstore-dev/gitstore/api/internal/notification"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
+	"github.com/gitstore-dev/gitstore/api/internal/repair"
 	apiruntime "github.com/gitstore-dev/gitstore/api/internal/runtime"
 	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
 	"github.com/gitstore-dev/gitstore/api/internal/wsregistry"
@@ -93,6 +95,11 @@ type Server struct {
 	categoryAncestorProjectionMaintenanceDone chan struct{}
 	categoryProductProjectionMaintenanceDone  chan struct{}
 	categoryTaxonomyLocatorMaintenanceDone    chan struct{}
+	repairEngine                              *repair.Engine
+	repairMetrics                             *repair.Metrics
+	repairFeedRunners                         []repair.FeedRunner
+	repairDone                                chan struct{}
+	repairFeedDone                            []chan struct{}
 	rbacEvidence                              *rbacRuntimeEvidence
 }
 
@@ -134,6 +141,72 @@ func namespaceWatchMetrics(runtime *namespaceWatchRuntime) *watchjournal.Metrics
 		return nil
 	}
 	return runtime.metrics
+}
+
+func buildRepairRuntime(store any, holder string) (*repair.Engine, []repair.FeedRunner, *repair.Metrics, error) {
+	var engine *repair.Engine
+	var metrics *repair.Metrics
+	var feeds []repair.FeedRunner
+	if provider, ok := store.(repair.Provider); ok {
+		checkpoints := provider.RepairCheckpointStore()
+		adapters := provider.RepairAdapters()
+		if checkpoints == nil || len(adapters) == 0 {
+			return nil, nil, nil, errors.New("datastore repair provider has no checkpoint store or adapters")
+		}
+		registry := &repair.Registry{}
+		for _, adapter := range adapters {
+			if err := registry.Register(adapter); err != nil {
+				return nil, nil, nil, fmt.Errorf("register repair adapter: %w", err)
+			}
+		}
+		var err error
+		engine, err = repair.NewEngine(checkpoints, registry, repair.DefaultConfig(holder))
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("create repair engine: %w", err)
+		}
+		metrics, err = repair.NewMetrics(otel.Meter("gitstore/repair"), engine)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("register repair metrics: %w", err)
+		}
+	}
+	if feedProvider, ok := store.(repair.FeedProvider); ok {
+		feeds = append(feeds, feedProvider.RepairFeedRunners()...)
+	}
+	if engine == nil && len(feeds) > 0 {
+		return nil, nil, nil, errors.New("datastore repair feed has no repair engine")
+	}
+	seen := make(map[string]struct{}, len(feeds))
+	feedFamilies := make(map[string]struct{}, len(feeds))
+	if engine != nil {
+		for _, family := range engine.Families() {
+			feedFamilies[family] = struct{}{}
+		}
+	}
+	for _, runner := range feeds {
+		if runner == nil || strings.TrimSpace(runner.Name()) == "" {
+			if metrics != nil {
+				_ = metrics.Close()
+			}
+			return nil, nil, nil, errors.New("datastore provided an invalid repair feed runner")
+		}
+		if _, exists := feedFamilies[runner.Name()]; !exists {
+			if metrics != nil {
+				_ = metrics.Close()
+			}
+			return nil, nil, nil, fmt.Errorf("repair feed %q has no registered repair family", runner.Name())
+		}
+		if _, exists := seen[runner.Name()]; exists {
+			if metrics != nil {
+				_ = metrics.Close()
+			}
+			return nil, nil, nil, fmt.Errorf("duplicate repair feed runner %q", runner.Name())
+		}
+		seen[runner.Name()] = struct{}{}
+	}
+	if provider, ok := store.(repair.CoverageGuardProvider); ok && engine != nil {
+		provider.SetRepairCoverageGuard(engine)
+	}
+	return engine, feeds, metrics, nil
 }
 
 func registerIdentityMailRoute(router *gin.Engine, cfg config.ApiConfig, runtime *providerRegistryRuntime) error {
@@ -244,6 +317,34 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 	rawStore, err := dsfactory.NewDatastore(cfg.Api.Datastore, log, cfg.Api.Watch.Journal)
 	if err != nil {
 		return nil, fmt.Errorf("create datastore: %w", err)
+	}
+	repairEngine, repairFeedRunners, repairMetrics, err := buildRepairRuntime(rawStore, instanceID)
+	if err != nil {
+		_ = rawStore.Close()
+		return nil, err
+	}
+	defer func() {
+		if !constructed && repairMetrics != nil {
+			_ = repairMetrics.Close()
+		}
+	}()
+	if cfg.Api.Datastore.Backend == "scylla" {
+		if repairEngine == nil || len(repairFeedRunners) == 0 {
+			_ = rawStore.Close()
+			return nil, errors.New("Scylla datastore must provide durable repair adapters, checkpoints, and a private change feed")
+		}
+		seenFeeds := make(map[string]struct{}, len(repairFeedRunners))
+		for _, runner := range repairFeedRunners {
+			if runner == nil || strings.TrimSpace(runner.Name()) == "" {
+				_ = rawStore.Close()
+				return nil, errors.New("Scylla datastore provided an invalid repair feed runner")
+			}
+			if _, exists := seenFeeds[runner.Name()]; exists {
+				_ = rawStore.Close()
+				return nil, fmt.Errorf("duplicate repair feed runner %q", runner.Name())
+			}
+			seenFeeds[runner.Name()] = struct{}{}
+		}
 	}
 	var namespaceWatch *namespaceWatchRuntime
 	var resourceJournal datastore.ResourceWatchJournal
@@ -379,6 +480,17 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 	if namespaceWatch != nil {
 		roleReady.journal = func(ctx context.Context) error {
 			return namespaceWatchReadiness(ctx, namespaceWatch, clock.Now())
+		}
+	}
+	if repairEngine != nil {
+		journalReady := roleReady.journal
+		roleReady.journal = func(ctx context.Context) error {
+			if journalReady != nil {
+				if err := journalReady(ctx); err != nil {
+					return err
+				}
+			}
+			return repairEngine.CheckReady(ctx)
 		}
 	}
 
@@ -546,21 +658,24 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 	constructed = true
 
 	return &Server{
-		cfg:              cfg,
-		log:              log,
-		store:            store,
-		gitClient:        gitClient,
-		httpServers:      endpoints,
-		connections:      connections,
-		grpcServer:       grpcServer,
-		grpcListener:     grpcListener,
-		authReloader:     authReloader,
-		providerShutdown: providerShutdowns,
-		namespaceWatch:   namespaceWatch,
-		endpointCleanup:  endpointCleanup,
-		bootstrap:        bootstrap,
-		roleReady:        roleReady,
-		rbacEvidence:     evidence,
+		cfg:               cfg,
+		log:               log,
+		store:             store,
+		gitClient:         gitClient,
+		httpServers:       endpoints,
+		connections:       connections,
+		grpcServer:        grpcServer,
+		grpcListener:      grpcListener,
+		authReloader:      authReloader,
+		providerShutdown:  providerShutdowns,
+		namespaceWatch:    namespaceWatch,
+		repairEngine:      repairEngine,
+		repairMetrics:     repairMetrics,
+		repairFeedRunners: repairFeedRunners,
+		endpointCleanup:   endpointCleanup,
+		bootstrap:         bootstrap,
+		roleReady:         roleReady,
+		rbacEvidence:      evidence,
 	}, nil
 }
 
@@ -893,6 +1008,26 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 func (s *Server) Start() {
 	runCtx, runCancel := context.WithCancel(context.Background())
 	s.runtimeCancel = runCancel
+	if s.repairEngine != nil {
+		s.repairDone = make(chan struct{})
+		go func() {
+			defer close(s.repairDone)
+			if err := s.repairEngine.Run(runCtx, func(err error) {
+				s.log.Warn("automatic repair turn failed", zap.Error(err))
+			}); err != nil && !errors.Is(err, context.Canceled) {
+				s.log.Error("automatic repair scheduler stopped", zap.Error(err))
+			}
+		}()
+		for _, runner := range s.repairFeedRunners {
+			runner := runner
+			done := make(chan struct{})
+			s.repairFeedDone = append(s.repairFeedDone, done)
+			go func() {
+				defer close(done)
+				runRepairFeed(runCtx, runner, s.repairEngine, s.log)
+			}()
+		}
+	}
 	if capable, ok := s.store.(datastore.ServiceAccountProjectionMaintenanceCapable); ok {
 		if maintenance := capable.ServiceAccountProjectionMaintenanceStore(); maintenance != nil {
 			s.serviceAccountProjectionMaintenanceDone = make(chan struct{})
@@ -999,6 +1134,63 @@ func (s *Server) Start() {
 	s.log.Info("Selected runtime listeners started; dependencies may still be recovering")
 }
 
+func channelsAsReadOnly(channels []chan struct{}) []<-chan struct{} {
+	result := make([]<-chan struct{}, len(channels))
+	for i, channel := range channels {
+		result[i] = channel
+	}
+	return result
+}
+
+func runRepairFeed(ctx context.Context, runner repair.FeedRunner, engine *repair.Engine, log *zap.Logger) {
+	delay := time.Second
+	for {
+		err := runner.RunRepairCDC(ctx, engine.Invalidate)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			log.Warn("private repair change feed exited; restarting", zap.String("feed", runner.Name()))
+		} else {
+			_ = engine.FeedFailed(runner.Name(), err)
+			feedError := err.Error()
+			if len(feedError) > 1024 {
+				feedError = feedError[:1024]
+			}
+			reason := "private repair feed stopped: " + feedError
+			for {
+				if invalidateErr := engine.Invalidate(ctx, runner.Name(), reason); invalidateErr == nil {
+					engine.FeedFailurePersisted(runner.Name())
+					break
+				} else if ctx.Err() != nil {
+					return
+				} else {
+					log.Warn("private repair change feed invalidation failed; readiness remains blocked",
+						zap.String("feed", runner.Name()), zap.Error(invalidateErr))
+				}
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				delay = min(30*time.Second, delay*2)
+			}
+			log.Warn("private repair change feed stopped; restarting after invalidation",
+				zap.String("feed", runner.Name()), zap.Error(err))
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay = min(30*time.Second, delay*2)
+	}
+}
+
 // Shutdown gracefully stops all network servers.
 func (s *Server) Shutdown(ctx context.Context) {
 	if s.connections != nil {
@@ -1039,6 +1231,20 @@ func (s *Server) Close() {
 		case <-s.serviceAccountProjectionMaintenanceDone:
 		case <-timer.C:
 			s.log.Warn("ServiceAccount projection maintenance shutdown timed out")
+		}
+		timer.Stop()
+	}
+	for _, done := range append([]<-chan struct{}{s.repairDone}, channelsAsReadOnly(s.repairFeedDone)...) {
+		if done == nil {
+			continue
+		}
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-done:
+		case <-timer.C:
+			s.log.Warn("automatic repair shutdown timed out")
+			categoryMaintenanceTimedOut = true
+			categoryMaintenanceWait = append(categoryMaintenanceWait, done)
 		}
 		timer.Stop()
 	}
@@ -1123,6 +1329,11 @@ func (s *Server) Close() {
 	}
 	if s.namespaceWatch != nil && s.namespaceWatch.metrics != nil {
 		_ = s.namespaceWatch.metrics.Close()
+	}
+	if s.repairMetrics != nil {
+		if err := s.repairMetrics.Close(); err != nil {
+			s.log.Warn("automatic repair metrics shutdown failed", zap.Error(err))
+		}
 	}
 	for _, p := range s.providerShutdown {
 		p.Shutdown()

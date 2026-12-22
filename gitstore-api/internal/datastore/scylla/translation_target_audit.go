@@ -4,6 +4,7 @@
 package scylla
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -196,6 +197,23 @@ func (s *scyllaDatastore) ListTranslationTargetSourceAudit(ctx context.Context, 
 	}
 	kinds := [...]string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"}
 	kind := kinds[layout]
+	if kind == "ProductVariant" {
+		page, nextState, done, err := s.listProductVariantTranslationTargetAuditPage(ctx, namespace, name, state, limit)
+		if err != nil {
+			return fail(err)
+		}
+		if done {
+			layout++
+			nextState = nil
+		}
+		if layout < len(kinds) {
+			page.Next, err = datastore.EncodeTranslationTargetSourceAuditCursor(namespace, "scylla", layout, nextState)
+			if err != nil {
+				return fail(err)
+			}
+		}
+		return page, nil
+	}
 	rows := s.session.Session.Query("SELECT namespace,creation_timestamp,uid,name,api_version,resource_version,translation_retired FROM " + authoritativeTable(kind)).
 		WithContext(ctx).Consistency(gocql.Quorum).PageSize(limit).PageState(state).Iter()
 	page := datastore.TranslationTargetSourceAuditPage{}
@@ -253,6 +271,106 @@ func (s *scyllaDatastore) ListTranslationTargetSourceAudit(ctx context.Context, 
 		}
 	}
 	return page, nil
+}
+
+type productVariantTranslationTargetAuditCursor struct {
+	Version int
+	Shard   int
+	Paging  []byte
+}
+
+func decodeProductVariantTranslationTargetAuditCursor(raw []byte) (productVariantTranslationTargetAuditCursor, error) {
+	cursor := productVariantTranslationTargetAuditCursor{Version: 1}
+	if len(raw) == 0 {
+		return cursor, nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if len(raw) > 16<<10 || !json.Valid(raw) || decoder.Decode(&cursor) != nil ||
+		cursor.Version != 1 || cursor.Shard < 0 || cursor.Shard >= 64 || len(cursor.Paging) > 16<<10 {
+		return productVariantTranslationTargetAuditCursor{}, datastore.ErrRepairRequired
+	}
+	return cursor, nil
+}
+
+func (s *scyllaDatastore) listProductVariantTranslationTargetAuditPage(ctx context.Context, namespaceUID, namespaceName string,
+	rawCursor []byte, limit int) (datastore.TranslationTargetSourceAuditPage, []byte, bool, error) {
+	fail := func(err error) (datastore.TranslationTargetSourceAuditPage, []byte, bool, error) {
+		return datastore.TranslationTargetSourceAuditPage{}, nil, false, err
+	}
+	cursor, err := decodeProductVariantTranslationTargetAuditCursor(rawCursor)
+	if err != nil {
+		return fail(err)
+	}
+	page := datastore.TranslationTargetSourceAuditPage{}
+	for page.Scanned < limit && cursor.Shard < 64 {
+		if err := ctx.Err(); err != nil {
+			return fail(err)
+		}
+		candidate, nextPaging, err := s.readProductVariantProjectionForwardPage(ctx, cursor.Shard, cursor.Paging)
+		if err != nil {
+			return fail(err)
+		}
+		cursor.Paging = nextPaging
+		if candidate != nil {
+			page.Scanned++
+			row, err := s.readProductVariantSourceAuthority(ctx, candidate.Namespace, candidate.CreationTimestamp, candidate.UID)
+			if err != nil && !errors.Is(err, datastore.ErrNotFound) {
+				return fail(err)
+			}
+			if err == nil {
+				if row.NamespaceUID == (gocql.UUID{}) || row.UID.String() != candidate.UID ||
+					!row.CreationTimestamp.Equal(candidate.CreationTimestamp) || row.Namespace != candidate.Namespace {
+					return fail(datastore.ErrRepairRequired)
+				}
+				if row.NamespaceUID.String() == namespaceUID && row.Namespace != namespaceName {
+					return fail(datastore.ErrRepairRequired)
+				}
+				if row.NamespaceUID.String() == namespaceUID {
+					var retired *bool
+					err := s.session.Session.Query(
+						"SELECT retired FROM translation_target_tombstones_by_uid WHERE kind=? AND uid=?",
+						"ProductVariant", row.UID,
+					).WithContext(ctx).Consistency(gocql.Serial).Scan(&retired)
+					if err != nil && !errors.Is(err, gocql.ErrNotFound) {
+						return fail(err)
+					}
+					tombstoned := err == nil && (retired == nil || *retired)
+					if !tombstoned {
+						if row.TranslationRetired != nil {
+							if *row.TranslationRetired {
+								return fail(datastore.ErrConflict)
+							}
+							return fail(datastore.ErrRepairRequired)
+						}
+						page.Items = append(page.Items, datastore.TranslationTargetSourceAuditHint{
+							Target: datastore.TranslationTargetKey{
+								NamespaceUID: namespaceUID, APIVersion: row.APIVersion,
+								Kind: "ProductVariant", Name: row.Name,
+							},
+							Namespace: row.Namespace, UID: row.UID.String(),
+							CreationTimestamp: row.CreationTimestamp, ResourceVersion: row.ResourceVersion,
+						})
+					}
+				}
+			}
+		}
+		if len(nextPaging) == 0 {
+			cursor.Shard++
+			cursor.Paging = nil
+		}
+	}
+	if cursor.Shard == 64 {
+		return page, nil, true, nil
+	}
+	next, err := json.Marshal(cursor)
+	if err != nil {
+		return fail(err)
+	}
+	if len(next) > 16<<10 {
+		return fail(datastore.ErrRepairRequired)
+	}
+	return page, next, false, nil
 }
 
 func (s *scyllaDatastore) RecoverTranslationTargetSourceAudit(ctx context.Context, hint datastore.TranslationTargetSourceAuditHint) error {

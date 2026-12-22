@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/gocql/gocql"
+	"github.com/google/uuid"
 	"github.com/scylladb/gocqlx/v3/qb"
 )
 
@@ -348,6 +350,144 @@ func (s *scyllaDatastore) withNamespaceCatalogFence(ctx context.Context, namespa
 		datastore.MutationStep{Operation: "catalog_lifecycle", ResourceKind: "Namespace", ResourceUID: uid.String(), Projection: namespaceCatalogFencesTable, LookupKey: namespace},
 		"catalog lifecycle mutation committed",
 	)
+}
+
+func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx context.Context, variant *datastore.ProductVariant,
+	verify func(context.Context, datastore.ProductVariantNamespaceOperation) (*datastore.ProductVariant, error)) (result error) {
+	if verify == nil {
+		return datastore.ErrProjectionNotReady
+	}
+	if variant == nil {
+		return datastore.ErrInvalidArgument
+	}
+	ctx, cancel := context.WithTimeout(ctx, namespaceCatalogReservationTimeout)
+	defer cancel()
+	owner, err := s.ReserveProductVariantNamespaceOperation(ctx, datastore.ProductVariantNamespaceRequest{
+		Identity: datastore.ProductVariantIdentity{
+			Namespace: variant.Namespace, Name: variant.Name, UID: variant.UID,
+		},
+		CreationTimestamp: variant.CreationTimestamp, ResourceVersion: variant.ResourceVersion,
+		OperationID: uuid.NewString(), Kind: datastore.ProductVariantMutationCreate,
+	})
+	if err != nil {
+		return err
+	}
+	reserved := *owner
+	defer func() {
+		if result == nil {
+			return
+		}
+		recoveryCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), namespaceRepositoryReleaseTimeout)
+		defer stop()
+		if err := s.RecoverProductVariantNamespaceOperation(recoveryCtx, reserved.Source.NamespaceUID, reserved.Epoch, reserved.OperationID); err != nil {
+			result = datastore.NewRepairRequiredError(datastore.MutationStep{
+				Operation: "create", ResourceKind: "ProductVariant", ResourceUID: reserved.Source.Identity.UID,
+				Projection: namespaceCatalogFencesTable, Action: "recover_owned_creation",
+			}, result, err)
+		}
+	}()
+	owner, err = s.FreezeProductVariantNamespaceInitialClaims(ctx, *owner, variant)
+	if err != nil {
+		return err
+	}
+	bound, err := datastore.ProductVariantBoundProductUID(owner.InitialCreate.Candidate.OwnerReferences)
+	if err != nil {
+		return err
+	}
+	if bound != "" {
+		head, _, err := s.readProductVariantRelationHead(ctx, datastore.ProductVariantRelationKey{
+			NamespaceUID: owner.Source.NamespaceUID, ProductUID: bound,
+		})
+		if err != nil {
+			return err
+		}
+		owner, err = s.FreezeProductVariantNamespaceRelation(ctx, *owner, head)
+		if err != nil {
+			return err
+		}
+		owner, err = s.FreezeProductVariantNamespaceCombinationClaim(ctx, *owner)
+		if err != nil {
+			return err
+		}
+	}
+	digest, err := datastore.ProductVariantMutationDigest(owner.InitialCreate.Candidate)
+	if err != nil {
+		return err
+	}
+	intent := datastore.ProductVariantMutationIntent{
+		OperationID: owner.OperationID, Identity: owner.Source.Identity,
+		Kind: datastore.ProductVariantMutationCreate, NextResourceVersion: owner.Source.ResourceVersion,
+		CandidateDigest: digest,
+	}
+	if bound != "" {
+		intent.ParentUID, intent.ParentEpoch = owner.RelationPermission.Key.ProductUID, owner.RelationPermission.Epoch+1
+		intent.NewClaimKeys = []string{"combination:" + owner.CombinationClaimPermission.Hash}
+	}
+	owner, err = s.FreezeProductVariantNamespaceMutation(ctx, *owner, intent)
+	if err != nil {
+		return err
+	}
+	for _, freeze := range []func(context.Context, datastore.ProductVariantNamespaceOperation) (*datastore.ProductVariantNamespaceOperation, error){
+		s.FreezeProductVariantNamespaceSourceClock, s.FreezeProductVariantNamespaceTarget,
+	} {
+		owner, err = freeze(ctx, *owner)
+		if err != nil {
+			return err
+		}
+	}
+	candidate := owner.InitialCreate.Candidate
+	contentDigest, err := translation.TargetContentDigestStringSpec(ctx, candidate.APIVersion, candidate.Kind, string(candidate.Spec), candidate.Body)
+	if err != nil {
+		return err
+	}
+	owner, err = s.FreezeProductVariantNamespaceTargetWrite(ctx, *owner, datastore.TranslationTargetWriteIntent{
+		ID: owner.OperationID, NextUID: owner.Source.Identity.UID,
+		SourceDigest: contentDigest, CreationTimestamp: owner.Source.CreationTimestamp,
+	})
+	if err != nil {
+		return err
+	}
+	owner, err = s.AdvanceProductVariantNamespaceOperation(ctx, *owner)
+	if err != nil {
+		return err
+	}
+	if bound != "" {
+		_, err = s.ReserveProductVariantNamespaceRelation(ctx, *owner, datastore.ProductVariantRelationIntent{
+			Mutation: *owner.MutationPermission, ParentResourceVersion: owner.RelationPermission.ResourceVersion,
+			BlockingDelta: 1,
+		})
+		if err != nil {
+			return err
+		}
+		if err := s.ReserveProductVariantNamespaceCombinationClaim(ctx, *owner); err != nil {
+			return err
+		}
+	}
+	for _, grant := range []func(context.Context, datastore.ProductVariantNamespaceOperation) error{
+		s.ReserveProductVariantNamespaceInitialClaims, s.ReserveProductVariantNamespaceSourceClock,
+	} {
+		if err := grant(ctx, *owner); err != nil {
+			return err
+		}
+	}
+	if _, err := s.ReserveProductVariantNamespaceTarget(ctx, *owner); err != nil {
+		return err
+	}
+	if err := s.PublishProductVariantNamespaceInitialSource(ctx, *owner); err != nil {
+		return err
+	}
+	if err := s.RecoverProductVariantNamespaceOperation(ctx, owner.Source.NamespaceUID, owner.Epoch, owner.OperationID); err != nil {
+		return err
+	}
+	verified, err := verify(ctx, *owner)
+	if err != nil {
+		return err
+	}
+	if verified == nil {
+		return datastore.ErrProjectionNotReady
+	}
+	*variant = *verified
+	return nil
 }
 
 func (s *scyllaDatastore) releaseNamespaceRepository(ctx context.Context, namespaceUID string) error {
