@@ -4,7 +4,6 @@
 package scylla
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2026,7 +2025,7 @@ func (s *scyllaDatastore) CreateProductVariant(ctx context.Context, v *datastore
 	if v == nil {
 		return datastore.ErrInvalidArgument
 	}
-	if err := datastore.ValidateProductVariantSource(v); err != nil {
+	if err := datastore.ValidateProductVariantCreate(v); err != nil {
 		return err
 	}
 	// Fence, intent and translation source identity are storage-owned; a
@@ -3894,15 +3893,6 @@ func fromProductRow(r *productRow) *datastore.Product {
 	}
 }
 
-// productVariantStatusColumn stores an absent status (nil or JSON null, as an
-// owned operation record round-trips it) as an empty column.
-func productVariantStatusColumn(status json.RawMessage) json.RawMessage {
-	if bytes.Equal(bytes.TrimSpace(status), []byte("null")) {
-		return nil
-	}
-	return status
-}
-
 func jsonOrNil(s string) []byte {
 	if s == "" {
 		return nil
@@ -4065,7 +4055,7 @@ func toProductVariantRow(v *datastore.ProductVariant) *productVariantRow {
 		GitRef:            v.GitRef,
 		Spec:              string(v.Spec),
 		Body:              v.Body,
-		Status:            string(productVariantStatusColumn(v.Status)),
+		Status:            string(v.Status),
 	}
 }
 

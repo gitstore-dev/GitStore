@@ -803,8 +803,8 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 			Generation: 7, ResourceVersion: "9", Revision: "main@sha1:variant",
 			CreationTimestamp: now, CreationActor: "creator", UpdateTimestamp: now.Add(time.Minute), UpdateActor: "updater",
 			Labels: labels, Annotations: annotations, OwnerReferences: ownerReferences,
-			Finalizers: finalizers, DeletionTimestamp: &deletedAt,
-			SKU: "sku-" + newID()[:8], ProductRefName: product.Name,
+			Finalizers: finalizers, // termination is reachable only through the lifecycle store
+			SKU:        "sku-" + newID()[:8], ProductRefName: product.Name,
 			RepositoryID: catalogRepository.UID, SourcePath: "variants/item.md", GitCommitSHA: "variant-sha", GitRef: "refs/heads/main",
 			Spec: spec, Body: "# Variant body\n", Status: status,
 		}

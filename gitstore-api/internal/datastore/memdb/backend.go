@@ -756,7 +756,7 @@ func (m *memdbDatastore) deleteProduct(uid, expectedResourceVersion string, chec
 // ── ProductVariant ────────────────────────────────────────────────────────────
 
 func (m *memdbDatastore) CreateProductVariant(ctx context.Context, v *datastore.ProductVariant) error {
-	if err := datastore.ValidateProductVariantSource(v); err != nil {
+	if err := datastore.ValidateProductVariantCreate(v); err != nil {
 		return err
 	}
 	stored := cloneProductVariant(v)

@@ -70,7 +70,7 @@ func TestVariantUnassignedSKUGraphQL(t *testing.T) {
 		if index == 3 {
 			variant.SKU = " AbC-01 "
 		}
-		require.NoError(t, store.CreateProductVariant(t.Context(), variant))
+		require.NoError(t, store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(variant)))
 		query := fmt.Sprintf(`{productVariant(by:{id:%q}){spec{sku}}}`, mustEncodeNodeID(nodeKindProductVariant, variant.UID))
 		payload, err := json.Marshal(map[string]string{"query": query})
 		require.NoError(t, err)

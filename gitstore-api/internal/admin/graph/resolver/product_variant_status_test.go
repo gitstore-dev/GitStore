@@ -140,7 +140,7 @@ func variantPricingStatusFixture(t *testing.T, pricing string, customize ...func
 	for _, change := range customize {
 		change(variant)
 	}
-	require.NoError(t, store.CreateProductVariant(t.Context(), variant))
+	require.NoError(t, store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(variant)))
 	real, err := validate.NewPricingValidator()
 	require.NoError(t, err)
 	validator := &statusPricingValidator{delegate: real}

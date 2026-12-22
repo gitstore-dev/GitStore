@@ -1178,21 +1178,22 @@ func TestScylla_OrdinaryVariantUpdateRejectsRetainedTermination(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			variant := newProductVariant("retained-"+newID()[:8], "retained", "sku-"+newID(), "product-a")
 			require.NoError(t, store.CreateNamespace(t.Context(), &datastore.Namespace{UID: newID(), Name: variant.Namespace, ResourceVersion: "1"}))
-			when := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
-			variant.DeletionTimestamp = &when
-			variant.Finalizers = []string{datastore.ProductVariantForegroundDeletionFinalizer}
 			variant.ResourceVersion = "1"
 			require.NoError(t, store.CreateProductVariant(t.Context(), variant))
+			when := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
+			_, err := store.(datastore.ProductVariantLifecycleStore).MarkProductVariantTerminating(t.Context(), variant.UID, "1",
+				datastore.ProductVariantForegroundDeletionFinalizer, when)
+			require.NoError(t, err)
 			before, err := store.GetProductVariant(t.Context(), variant.UID)
 			require.NoError(t, err)
 			candidate := *before
-			candidate.ResourceVersion = "2"
+			candidate.ResourceVersion = "3"
 			if change == "edit content" {
 				candidate.Body = "late author"
 			} else {
 				candidate.DeletionTimestamp, candidate.Finalizers = nil, nil
 			}
-			require.ErrorIs(t, store.UpdateProductVariant(t.Context(), &candidate, "1"), datastore.ErrConflict)
+			require.ErrorIs(t, store.UpdateProductVariant(t.Context(), &candidate, "2"), datastore.ErrConflict)
 			retained, err := store.GetProductVariant(t.Context(), variant.UID)
 			require.NoError(t, err)
 			require.Equal(t, before, retained)

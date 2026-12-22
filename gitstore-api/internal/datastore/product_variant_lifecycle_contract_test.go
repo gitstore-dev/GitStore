@@ -261,21 +261,21 @@ func TestProductVariantOrdinaryUpdateRejectsRetainedTermination(t *testing.T) {
 	for _, change := range []string{"edit content", "clear termination"} {
 		t.Run(change, func(t *testing.T) {
 			store, _, original, _ := mutationStoreFixture(t, func(v *datastore.ProductVariant) {
-				when := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
-				v.DeletionTimestamp = &when
-				v.Finalizers = []string{datastore.ProductVariantForegroundDeletionFinalizer}
 				v.SKU = "retained-sku"
 				v.Spec = json.RawMessage(`{"sku":"retained-sku","productRef":{"name":"not-created-yet"}}`)
 			})
-			require.Empty(t, original.WriteFence, "retained legacy termination need not have a lifecycle fence")
+			when := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
+			original, err := store.(datastore.ProductVariantLifecycleStore).MarkProductVariantTerminating(t.Context(), original.UID, "7",
+				datastore.ProductVariantForegroundDeletionFinalizer, when)
+			require.NoError(t, err)
 			candidate := *original
-			candidate.ResourceVersion = "8"
+			candidate.ResourceVersion = "9"
 			if change == "edit content" {
 				candidate.Body = "late author"
 			} else {
 				candidate.DeletionTimestamp, candidate.Finalizers = nil, nil
 			}
-			require.ErrorIs(t, store.UpdateProductVariant(t.Context(), &candidate, "7"), datastore.ErrConflict)
+			require.ErrorIs(t, store.UpdateProductVariant(t.Context(), &candidate, "8"), datastore.ErrConflict)
 			retained, err := store.GetProductVariant(t.Context(), original.UID)
 			require.NoError(t, err)
 			require.Equal(t, original, retained)

@@ -303,6 +303,18 @@ func ValidateProductVariantSource(variant *ProductVariant) error {
 	return nil
 }
 
+// ValidateProductVariantCreate also rejects a terminating initial incarnation:
+// termination is only reachable through the lifecycle store.
+func ValidateProductVariantCreate(variant *ProductVariant) error {
+	if err := ValidateProductVariantSource(variant); err != nil {
+		return err
+	}
+	if variant.DeletionTimestamp != nil {
+		return fmt.Errorf("%w: a new ProductVariant cannot be terminating", ErrInvalidArgument)
+	}
+	return nil
+}
+
 // ValidateProductVariantSourceIndexes prevents lookup/claim guards from using
 // different identities than the authored source. Full validation is separate.
 func ValidateProductVariantSourceIndexes(variant *ProductVariant) error {
@@ -763,7 +775,7 @@ func RequireUnresolvedProductVariantStatus(variant *ProductVariant) error {
 	if variant == nil {
 		return ErrInvalidArgument
 	}
-	if len(variant.Status) == 0 || bytes.Equal(bytes.TrimSpace(variant.Status), []byte("null")) {
+	if len(variant.Status) == 0 {
 		return nil
 	}
 	var status map[string]json.RawMessage
@@ -1103,7 +1115,7 @@ func variantLifecycleCondition(kind string) bool {
 }
 
 func variantStatusObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
-	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+	if len(raw) == 0 {
 		return make(map[string]json.RawMessage), nil
 	}
 	var object map[string]json.RawMessage

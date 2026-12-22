@@ -136,6 +136,7 @@ func TestNeverAttachedVariantRetirementHonorsTranslationWriteFence(t *testing.T)
 			require.NotEqual(t, fence.Token, retired.Token)
 			_, err = store.GetProductVariant(t.Context(), variant.UID)
 			require.ErrorIs(t, err, datastore.ErrNotFound)
+			variant.DeletionTimestamp = nil
 			require.ErrorIs(t, store.CreateProductVariant(t.Context(), variant), datastore.ErrAlreadyExists)
 		})
 	}

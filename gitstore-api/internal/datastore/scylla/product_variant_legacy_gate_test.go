@@ -6,14 +6,14 @@ package scylla
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/stretchr/testify/require"
 )
 
-// CREATE and UPDATE run the owned Namespace protocol; the remaining writers stay gated
-// until their owned sequences are wired.
+// CREATE, UPDATE, STATUS, TERMINATE and REMOVE run the owned Namespace protocol;
+// the staged Begin/Commit/Abort writers stay gated until their owned sequences
+// are wired.
 func TestLegacyProductVariantWritesFailBeforeSideEffects(t *testing.T) {
 	store := &scyllaDatastore{}
 	require.False(t, datastore.ProductVariantAuthoringSupported(store))
@@ -32,11 +32,6 @@ func TestLegacyProductVariantWritesFailBeforeSideEffects(t *testing.T) {
 	identity := datastore.ProductVariantIdentity{Namespace: variant.Namespace, Name: variant.Name, UID: "87f35d8b-85a0-4bdf-b82f-c81f66c647d4"}
 	require.ErrorIs(t, store.AbortProductVariantMutation(ctx, identity, "1", "fence"), datastore.ErrProjectionNotReady)
 	require.ErrorIs(t, store.CommitProductVariantMutation(ctx, variant, "1", "fence"), datastore.ErrProjectionNotReady)
-	_, err = store.MarkProductVariantTerminating(ctx, variant.UID, "1", "", time.Now())
-	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
-	_, err = store.UpdateProductVariantStatus(ctx, variant.Namespace, variant.Name, variant.UID, datastore.ProductVariantStatusPatch{})
-	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
-	require.ErrorIs(t, store.CompleteProductVariantDeletion(ctx, variant.UID, "1"), datastore.ErrProjectionNotReady)
 
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()

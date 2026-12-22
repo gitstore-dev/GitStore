@@ -1337,7 +1337,7 @@ func seedGlobalIDTestData(t *testing.T, ctx context.Context, store datastore.Dat
 		UpdateTimestamp:   now,
 		UpdateActor:       "tester",
 	}))
-	require.NoError(t, store.CreateProductVariant(ctx, &datastore.ProductVariant{
+	require.NoError(t, store.CreateProductVariant(ctx, testutil.ProductVariantSource(&datastore.ProductVariant{
 		UID:               globalIDTestVariantUID,
 		Namespace:         "test-store",
 		Name:              "variant-1",
@@ -1346,7 +1346,7 @@ func seedGlobalIDTestData(t *testing.T, ctx context.Context, store datastore.Dat
 		CreationTimestamp: now,
 		SKU:               "sku-1",
 		ProductRefName:    "product-1",
-	}))
+	})))
 	require.NoError(t, store.CreateRepository(ctx, &datastore.Repository{
 		UID:               globalIDTestRepositoryID,
 		Namespace:         "namespace-1",

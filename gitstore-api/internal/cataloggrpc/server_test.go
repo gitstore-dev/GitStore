@@ -1957,7 +1957,7 @@ func TestValidateResourceDeletionsRejectsProductOnlyTreeWithBlockingVariant(t *t
 		OwnerReferences: []byte(`[{"apiVersion":"catalog.gitstore.dev/v1beta1","kind":"Product","name":"widget","uid":"00000000-0000-0000-0000-000000000401","repositoryID":"00000000-0000-0000-0000-000000000001","blockOwnerDeletion":true}]`),
 	}
 	require.NoError(t, store.CreateProduct(ctx, product))
-	require.NoError(t, store.CreateProductVariant(ctx, variant))
+	require.NoError(t, store.CreateProductVariant(ctx, testutil.ProductVariantSource(variant)))
 
 	srv := newCatalogServer(t, store, nil)
 	response, err := srv.ValidateResourceDeletions(ctx, &catalogv1.ValidateResourceDeletionsRequest{

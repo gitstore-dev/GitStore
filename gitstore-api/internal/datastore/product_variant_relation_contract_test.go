@@ -701,9 +701,6 @@ func TestProductVariantAttachmentRejectsUnprovedAndAuthoredSubstitution(t *testi
 		t.Run(invalid, func(t *testing.T) {
 			store, _, relations, variant, _, head, intent := attachmentStoreFixture(t, func(variant *datastore.ProductVariant) {
 				switch invalid {
-				case "terminating":
-					at := time.Now()
-					variant.DeletionTimestamp = &at
 				case "nonblocking owner":
 					variant.OwnerReferences = json.RawMessage(`[{"kind":"Product","uid":"` + uuid.NewString() + `","blockOwnerDeletion":false}]`)
 				case "other UID owner":
@@ -713,6 +710,13 @@ func TestProductVariantAttachmentRejectsUnprovedAndAuthoredSubstitution(t *testi
 				}
 			})
 			switch invalid {
+			case "terminating":
+				var err error
+				variant, err = store.(datastore.ProductVariantLifecycleStore).MarkProductVariantTerminating(t.Context(), variant.UID, variant.ResourceVersion, "", time.Now())
+				require.NoError(t, err)
+				intent.Mutation.ExpectedResourceVersion = variant.ResourceVersion
+				intent.Mutation.CandidateDigest, err = datastore.ProductVariantMutationDigest(variant)
+				require.NoError(t, err)
 			case "authored replacement":
 				substitute := *variant
 				substitute.Body = "replacement authoring is not attachment"
