@@ -15,7 +15,55 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gocql/gocql"
 	"github.com/google/uuid"
+	"github.com/scylladb/gocqlx/v3"
 )
+
+func CheckProductVariantProjectionSchemasForTest(ctx context.Context, session *gocql.Session, keyspace string) error {
+	store := &scyllaDatastore{session: gocqlx.NewSession(session), keyspace: keyspace}
+	_, err := store.readProductVariantProjectionSchemas(ctx)
+	return err
+}
+
+func ProductVariantProjectionViewStatementsForTest() (map[string]string, error) {
+	statements := make(map[string]string, len(productVariantProjectionViews))
+	for _, view := range productVariantProjectionViews {
+		statement, err := productVariantProjectionViewStatement(view.view)
+		if err != nil {
+			return nil, err
+		}
+		statements[view.view] = statement
+	}
+	return statements, nil
+}
+
+func RestoreProductVariantProjectionViewForTest(ctx context.Context, session *gocql.Session, keyspace, view string) error {
+	store := &scyllaDatastore{
+		session: gocqlx.NewSession(session), keyspace: keyspace, mutations: newMutationExecutor(nil),
+	}
+	_, err := store.readProductVariantProjectionSchemas(ctx)
+	var missing *productVariantProjectionMissingView
+	if !errors.As(err, &missing) {
+		if err != nil {
+			return err
+		}
+		return errors.New("expected a missing ProductVariant view")
+	}
+	if missing.View != view {
+		return errors.New("expected the requested ProductVariant view to be missing")
+	}
+	prior, err := store.readTranslationTargetMaintenanceCursorBound(ctx, productVariantProjectionScope, translationTargetMaintenanceRoot, 64<<10)
+	if err != nil {
+		return err
+	}
+	cursor := "view-contract:" + view
+	if err := store.advanceTranslationTargetMaintenanceCursor(ctx, productVariantProjectionScope, translationTargetMaintenanceRoot, prior, cursor); err != nil {
+		return err
+	}
+	generation := &productVariantProjectionControl{Schemas: []productVariantProjectionSchema{{
+		Base: missing.Base, View: missing.View, BaseID: missing.BaseID,
+	}}}
+	return store.restoreProductVariantProjectionView(ctx, &cursor, generation, missing)
+}
 
 func SnapshotProductVariantNamespaceDependentForTest(ctx context.Context, store datastore.Datastore, epoch int64, source datastore.ProductVariant, reference catalog.OwnerReference, retired bool) func() error {
 	return func() error {

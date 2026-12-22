@@ -8,16 +8,66 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
-	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla/migrations"
 	"github.com/gocql/gocql"
 )
+
+type productVariantViewColumn struct {
+	name, cqlType, order string
+}
+
+type productVariantProjectionView struct {
+	base, view string
+	partition  productVariantViewColumn
+	clustering []productVariantViewColumn
+	regular    []productVariantViewColumn
+}
+
+func productVariantListingView(view, bucket string) productVariantProjectionView {
+	return productVariantProjectionView{
+		base: "product_variants_by_key", view: view,
+		partition: productVariantViewColumn{bucket, "text", ""},
+		clustering: []productVariantViewColumn{
+			{"creation_timestamp", "timestamp", "desc"}, {"uid", "uuid", "desc"}, {"namespace", "text", "desc"},
+		},
+	}
+}
+
+// This is the current runtime contract, independent of migration history.
+var productVariantProjectionViews = [...]productVariantProjectionView{
+	productVariantListingView("product_variants_by_namespace_v2", "namespace_bucket"),
+	productVariantListingView("product_variants_by_global", "global_bucket"),
+	productVariantListingView("product_variants_by_parent_name", "parent_name_bucket"),
+	productVariantListingView("product_variants_by_product_uid", "parent_uid_bucket"),
+	productVariantListingView("product_variants_by_pending", "pending_bucket"),
+	{
+		base: "product_variant_names_by_key", view: "product_variant_names_by_bucket",
+		partition:  productVariantViewColumn{"claim_bucket", "text", ""},
+		clustering: []productVariantViewColumn{{"namespace", "text", "asc"}, {"name", "text", "asc"}},
+	},
+	{
+		base: "product_variant_skus_by_key", view: "product_variant_skus_by_bucket",
+		partition:  productVariantViewColumn{"claim_bucket", "text", ""},
+		clustering: []productVariantViewColumn{{"namespace", "text", "asc"}, {"sku", "text", "asc"}},
+	},
+	{
+		base: "product_variant_combinations_by_key", view: "product_variant_combinations_by_bucket",
+		partition: productVariantViewColumn{"claim_bucket", "text", ""},
+		clustering: []productVariantViewColumn{
+			{"namespace_uid", "uuid", "asc"}, {"product_uid", "uuid", "asc"}, {"combination_hash", "text", "asc"},
+		},
+	},
+	{
+		base: "product_variant_relation_heads_by_product", view: "product_variant_relation_heads_by_pending",
+		partition:  productVariantViewColumn{"pending_bucket", "text", ""},
+		clustering: []productVariantViewColumn{{"product_uid", "uuid", "asc"}, {"namespace_uid", "uuid", "asc"}},
+		regular:    []productVariantViewColumn{{"epoch", "bigint", ""}, {"operation_id", "text", ""}},
+	},
+}
 
 type productVariantProjectionColumn struct {
 	Kind, Type, Order string
@@ -59,88 +109,60 @@ func productVariantProjectionPredicates(clause string) ([]string, bool) {
 	return nil, false
 }
 
-var productVariantProjectionViewDefinitions = sync.OnceValues(func() (map[string]productVariantProjectionViewDefinition, error) {
-	raw, err := migrations.Files.ReadFile("006_product_variant.cql")
-	if err != nil {
-		return nil, err
+func (view productVariantProjectionView) definition() productVariantProjectionViewDefinition {
+	definition := productVariantProjectionViewDefinition{
+		Columns: map[string]productVariantProjectionColumn{
+			view.partition.name: {Kind: "partition_key", Type: view.partition.cqlType, Order: "none", Position: 0},
+		},
+		Where: []string{view.partition.name},
 	}
-	// Only the fixed embedded grammar is accepted, not arbitrary operator DDL.
-	viewPattern := regexp.MustCompile(`(?s)\bSELECT\s+(.+?)\s+FROM\s+([a-z_]+)\s+WHERE\s+(.+?)\s+PRIMARY KEY \(\(([a-z_]+)\),\s*([^)]+)\)\s+WITH CLUSTERING ORDER BY \(([^)]+)\)\s+AND synchronous_updates = true$`)
-	columnPattern := regexp.MustCompile(`(?m)^\s+([a-z_]+) (text|uuid|timestamp|bigint),$`)
-	definitions := make(map[string]productVariantProjectionViewDefinition)
-	for _, projection := range productVariantProjectionViews {
-		statement, err := productVariantProjectionViewStatement(projection.view)
-		if err != nil {
-			return nil, err
+	for position, column := range view.clustering {
+		definition.Columns[column.name] = productVariantProjectionColumn{
+			Kind: "clustering", Type: column.cqlType, Order: column.order, Position: position,
 		}
-		parts := viewPattern.FindStringSubmatch(statement)
-		if len(parts) != 7 || parts[2] != projection.base {
-			return nil, datastore.ErrRepairRequired
-		}
-		var source string
-		for _, statement := range strings.Split(string(raw), ";") {
-			statement = strings.TrimSpace(statement)
-			if strings.HasPrefix(statement, "CREATE TABLE IF NOT EXISTS "+projection.base+" (") {
-				if source != "" {
-					return nil, datastore.ErrRepairRequired
-				}
-				source, _, _ = strings.Cut(statement, "PRIMARY KEY")
-			}
-		}
-		types := make(map[string]string)
-		for _, column := range columnPattern.FindAllStringSubmatch(source, -1) {
-			types[column[1]] = column[2]
-		}
-		definition := productVariantProjectionViewDefinition{Columns: make(map[string]productVariantProjectionColumn)}
-		for _, name := range strings.Split(parts[1], ",") {
-			name = strings.TrimSpace(name)
-			if types[name] == "" {
-				return nil, datastore.ErrRepairRequired
-			}
-			if _, duplicate := definition.Columns[name]; duplicate {
-				return nil, datastore.ErrRepairRequired
-			}
-			definition.Columns[name] = productVariantProjectionColumn{Kind: "regular", Type: types[name], Order: "none", Position: -1}
-		}
-		keys := append([]string{parts[4]}, strings.Split(parts[5], ",")...)
-		orders := strings.Split(parts[6], ",")
-		if len(orders) != len(keys)-1 {
-			return nil, datastore.ErrRepairRequired
-		}
-		for index, name := range keys {
-			name = strings.TrimSpace(name)
-			column, exists := definition.Columns[name]
-			if !exists || column.Kind != "regular" {
-				return nil, datastore.ErrRepairRequired
-			}
-			column.Kind, column.Position = "partition_key", 0
-			if index > 0 {
-				order := strings.Fields(orders[index-1])
-				if len(order) != 2 || order[0] != name || order[1] != "ASC" && order[1] != "DESC" {
-					return nil, datastore.ErrRepairRequired
-				}
-				column.Kind, column.Position, column.Order = "clustering", index-1, strings.ToLower(order[1])
-			}
-			definition.Columns[name] = column
-		}
-		var valid bool
-		if definition.Where, valid = productVariantProjectionPredicates(parts[3]); !valid {
-			return nil, datastore.ErrRepairRequired
-		}
-		definitions[projection.view] = definition
+		definition.Where = append(definition.Where, column.name)
 	}
-	return definitions, nil
-})
+	for _, column := range view.regular {
+		definition.Columns[column.name] = productVariantProjectionColumn{
+			Kind: "regular", Type: column.cqlType, Order: "none", Position: -1,
+		}
+	}
+	slices.Sort(definition.Where)
+	return definition
+}
+
+func (view productVariantProjectionView) statement() string {
+	columns := []string{view.partition.name}
+	predicates := []string{view.partition.name + " IS NOT NULL"}
+	keys, ordering := make([]string, 0, len(view.clustering)), make([]string, 0, len(view.clustering))
+	for _, column := range view.clustering {
+		columns = append(columns, column.name)
+		predicates = append(predicates, column.name+" IS NOT NULL")
+		keys = append(keys, column.name)
+		ordering = append(ordering, column.name+" "+strings.ToUpper(column.order))
+	}
+	for _, column := range view.regular {
+		columns = append(columns, column.name)
+	}
+	return fmt.Sprintf("CREATE MATERIALIZED VIEW IF NOT EXISTS %s AS SELECT %s FROM %s WHERE %s "+
+		"PRIMARY KEY ((%s), %s) WITH CLUSTERING ORDER BY (%s) AND synchronous_updates = true",
+		view.view, strings.Join(columns, ", "), view.base, strings.Join(predicates, " AND "),
+		view.partition.name, strings.Join(keys, ", "), strings.Join(ordering, ", "))
+}
 
 func (s *scyllaDatastore) checkProductVariantProjectionViewShapes(ctx context.Context, views []string, conditions map[string]string) error {
-	definitions, err := productVariantProjectionViewDefinitions()
-	if err != nil {
-		return err
+	definitions := make(map[string]productVariantProjectionViewDefinition, len(productVariantProjectionViews))
+	for _, view := range productVariantProjectionViews {
+		definitions[view.view] = view.definition()
 	}
 	limit := 1
 	args := []any{s.keyspace}
 	for _, view := range views {
-		limit += len(definitions[view].Columns)
+		definition, known := definitions[view]
+		if !known {
+			return datastore.ErrRepairRequired
+		}
+		limit += len(definition.Columns)
 		args = append(args, view)
 	}
 	if limit > 256 {
@@ -200,36 +222,12 @@ func (e *productVariantProjectionMissingView) Unwrap() error {
 }
 
 func productVariantProjectionViewStatement(view string) (string, error) {
-	allowed := false
 	for _, projection := range productVariantProjectionViews {
 		if projection.view == view {
-			allowed = true
-			break
+			return projection.statement(), nil
 		}
 	}
-	if !allowed {
-		return "", datastore.ErrRepairRequired
-	}
-	raw, err := migrations.Files.ReadFile("006_product_variant.cql")
-	if err != nil {
-		return "", err
-	}
-	var result string
-	for _, statement := range strings.Split(string(raw), ";") {
-		statement = strings.TrimSpace(statement)
-		words := strings.Fields(statement)
-		if len(words) >= 8 && strings.Join(words[:6], " ") == "CREATE MATERIALIZED VIEW IF NOT EXISTS" &&
-			words[6] == view && words[7] == "AS" {
-			if result != "" {
-				return "", datastore.ErrRepairRequired
-			}
-			result = statement
-		}
-	}
-	if result == "" {
-		return "", datastore.ErrRepairRequired
-	}
-	return result, nil
+	return "", datastore.ErrRepairRequired
 }
 
 func (s *scyllaDatastore) restoreProductVariantProjectionView(ctx context.Context, previous *string, generation *productVariantProjectionControl,

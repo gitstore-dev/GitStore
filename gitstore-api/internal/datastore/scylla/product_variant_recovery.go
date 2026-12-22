@@ -20,18 +20,6 @@ import (
 
 const productVariantProjectionScope = "ProductVariantProjection"
 
-var productVariantProjectionViews = [...]struct{ base, view string }{
-	{"product_variants_by_key", "product_variants_by_namespace_v2"},
-	{"product_variants_by_key", "product_variants_by_global"},
-	{"product_variants_by_key", "product_variants_by_parent_name"},
-	{"product_variants_by_key", "product_variants_by_product_uid"},
-	{"product_variants_by_key", "product_variants_by_pending"},
-	{"product_variant_names_by_key", "product_variant_names_by_bucket"},
-	{"product_variant_skus_by_key", "product_variant_skus_by_bucket"},
-	{"product_variant_combinations_by_key", "product_variant_combinations_by_bucket"},
-	{"product_variant_relation_heads_by_product", "product_variant_relation_heads_by_pending"},
-}
-
 type productVariantProjectionSchema struct {
 	Base, View                       string
 	BaseID, BaseVersion, ID, Version string

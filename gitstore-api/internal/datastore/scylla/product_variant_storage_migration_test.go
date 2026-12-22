@@ -8,6 +8,7 @@ package scylla_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,74 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
+
+func TestProductVariantProjectionContractMatchesMigratedAndRestoredViews(t *testing.T) {
+	keyspace := scyllaKeyspace + "_" + uuid.NewString()[:8]
+	provisionKeyspace(scyllaAddr, keyspace)
+	t.Cleanup(func() { dropKeyspace(scyllaAddr, keyspace) })
+	session := newRawSessionForKeyspace(t, keyspace)
+	ctx := t.Context()
+	require.NoError(t, scylla.RunMigrations(ctx, session, keyspace, uuid.NewString(), zap.NewNop()))
+	require.NoError(t, scylla.CheckProductVariantProjectionSchemasForTest(ctx, session, keyspace))
+
+	namespaceUID, productUID, variantUID := gocql.TimeUUID(), gocql.TimeUUID(), gocql.TimeUUID()
+	created := time.Now().UTC().Truncate(time.Millisecond)
+	require.NoError(t, session.Query(`INSERT INTO product_variants_by_key
+		(namespace,creation_timestamp,uid,namespace_bucket,global_bucket,parent_name_bucket,parent_uid_bucket,pending_bucket)
+		VALUES (?,?,?,?,?,?,?,?)`, "contract", created, variantUID, "ns", "global", "parent-name", "parent-uid", "pending").Exec())
+	require.NoError(t, session.Query(`INSERT INTO product_variant_names_by_key
+		(namespace,name,claim_bucket) VALUES (?,?,?)`, "contract", "name", "names").Exec())
+	require.NoError(t, session.Query(`INSERT INTO product_variant_skus_by_key
+		(namespace,sku,claim_bucket) VALUES (?,?,?)`, "contract", "sku", "skus").Exec())
+	require.NoError(t, session.Query(`INSERT INTO product_variant_combinations_by_key
+		(namespace_uid,product_uid,combination_hash,claim_bucket) VALUES (?,?,?,?)`,
+		namespaceUID, productUID, "combination", "combinations").Exec())
+	require.NoError(t, session.Query(`INSERT INTO product_variant_relation_heads_by_product
+		(namespace_uid,product_uid,pending_bucket,epoch,operation_id) VALUES (?,?,?,?,?)`,
+		namespaceUID, productUID, "relations", int64(7), "operation").Exec())
+
+	fixtures := map[string]struct{ column, bucket string }{
+		"product_variants_by_namespace_v2":          {"namespace_bucket", "ns"},
+		"product_variants_by_global":                {"global_bucket", "global"},
+		"product_variants_by_parent_name":           {"parent_name_bucket", "parent-name"},
+		"product_variants_by_product_uid":           {"parent_uid_bucket", "parent-uid"},
+		"product_variants_by_pending":               {"pending_bucket", "pending"},
+		"product_variant_names_by_bucket":           {"claim_bucket", "names"},
+		"product_variant_skus_by_bucket":            {"claim_bucket", "skus"},
+		"product_variant_combinations_by_bucket":    {"claim_bucket", "combinations"},
+		"product_variant_relation_heads_by_pending": {"pending_bucket", "relations"},
+	}
+	statements, err := scylla.ProductVariantProjectionViewStatementsForTest()
+	require.NoError(t, err)
+	require.Len(t, statements, len(fixtures))
+	for view, fixture := range fixtures {
+		t.Run(view, func(t *testing.T) {
+			statement, ok := statements[view]
+			require.True(t, ok)
+			require.NoError(t, session.Query("DROP MATERIALIZED VIEW "+view).Exec())
+			require.NoError(t, session.AwaitSchemaAgreement(ctx))
+			require.ErrorIs(t, scylla.CheckProductVariantProjectionSchemasForTest(ctx, session, keyspace), datastore.ErrProjectionNotReady)
+			if view == "product_variant_names_by_bucket" {
+				wrong := strings.Replace(statement, "name ASC", "name DESC", 1)
+				require.NotEqual(t, statement, wrong)
+				require.NoError(t, session.Query(wrong).Exec())
+				require.NoError(t, session.AwaitSchemaAgreement(ctx))
+				require.ErrorIs(t, scylla.CheckProductVariantProjectionSchemasForTest(ctx, session, keyspace), datastore.ErrProjectionNotReady)
+				require.NoError(t, session.Query("DROP MATERIALIZED VIEW "+view).Exec())
+				require.NoError(t, session.AwaitSchemaAgreement(ctx))
+			}
+			require.NoError(t, scylla.RestoreProductVariantProjectionViewForTest(ctx, session, keyspace, view))
+			require.NoError(t, session.AwaitSchemaAgreement(ctx))
+			require.NoError(t, scylla.CheckProductVariantProjectionSchemasForTest(ctx, session, keyspace))
+			require.EventuallyWithT(t, func(check *assert.CollectT) {
+				var count int64
+				err := session.Query(fmt.Sprintf("SELECT count(*) FROM %s WHERE %s=?", view, fixture.column), fixture.bucket).Scan(&count)
+				require.NoError(check, err)
+				require.EqualValues(check, 1, count)
+			}, 30*time.Second, 100*time.Millisecond)
+		})
+	}
+}
 
 func TestProductVariantNativeLegacyWriteIngressWithoutHandoff(t *testing.T) {
 	first, second, _ := newIsolatedTestStores(t)
