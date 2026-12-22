@@ -24,6 +24,8 @@ const (
 type scyllaRepairCheckpointStore struct {
 	session *gocql.Session
 	now     func() time.Time
+	// feedTable is the private repair CDC source table used in cursor keys.
+	feedTable string
 }
 
 type repairCheckpointRow struct {
@@ -40,17 +42,17 @@ func (s *scyllaDatastore) RepairCheckpointStore() repair.CheckpointStore {
 	if s == nil || s.session.Session == nil {
 		return nil
 	}
-	return &scyllaRepairCheckpointStore{session: s.session.Session, now: time.Now}
+	return &scyllaRepairCheckpointStore{session: s.session.Session, now: time.Now, feedTable: s.keyspace + "." + repairCDCTable}
 }
 
 func (s *scyllaRepairCheckpointStore) CheckFeedLiveness(ctx context.Context, family string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if family == repairCDCFamily {
-		return repair.ErrFeedLivenessUnproven
+	if family != repairCDCFamily {
+		return nil
 	}
-	return nil
+	return checkRepairFeedLiveness(ctx, s.Load, s.feedTable, s.now())
 }
 
 func (s *scyllaRepairCheckpointStore) read(ctx context.Context, family string) (repairCheckpointRow, bool, error) {
@@ -158,6 +160,9 @@ func (s *scyllaRepairCheckpointStore) confirmLease(ctx context.Context, family, 
 	return repair.Lease{Family: family, Holder: holder, Fence: fence, ExpiresAt: expires}, true, nil
 }
 
+// Renew extends exclusivity only. Its CAS has no decision-time clock guard, so
+// a delayed renewal can revive an expired lease at the same fence; fences still
+// reject replaced owners. Feed liveness never relies on lease state.
 func (s *scyllaRepairCheckpointStore) Renew(ctx context.Context, lease repair.Lease, now time.Time, ttl time.Duration) (repair.Lease, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return repair.Lease{}, false, err

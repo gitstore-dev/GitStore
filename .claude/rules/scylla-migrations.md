@@ -95,12 +95,12 @@ gate. Update the storage architecture and upgrade runbook with baseline changes.
   Startup is automatic without a feature flag or provenance marker. Gaps reset
   scan and all-stream catch-up evidence; saved progress and view builds cannot
   certify coverage without current adapter proofs.
-  Scylla ProductVariant readiness and coverage-dependent reads remain
-  unconditionally fail-closed until private-feed lease non-resurrection is
-  proven. The existing renewal CAS can extend an expired lease at the same
-  fence after owner failure; a quorum-read future expiry and matching holder/
-  fence do not resolve that gap. Repair/CDC continue without an activation
-  switch. Empty-family startup checks do not prove crash-safe liveness.
+  Private-feed liveness is proven from the fenced, content-timestamped stream
+  cursors in the private record (bounded lag, matching generation, no pending
+  changes), never from lease holder/fence/expiry: the renewal CAS can revive an
+  expired lease at the same fence. Do not add schema or lease mechanics to
+  infer liveness. Repair/CDC continue without an activation switch.
+  Empty-family startup checks do not prove crash-safe liveness.
 - Missing allowlisted ProductVariant views may be recreated and checked, but
   do not claim recovery of existing dangling-corrupt views without an exclusive
   DDL/serving protocol and fresh post-build CDC/scan proof. Direct view deletion,
