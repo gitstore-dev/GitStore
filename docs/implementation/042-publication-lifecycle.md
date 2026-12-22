@@ -1,4 +1,4 @@
-# Proposed Product and Variant Publication Lifecycle
+# Product and Variant Publication Lifecycle
 
 **Status:** 🟡 Proposed. The decision is recorded in
 [ADR 0014 — Catalog Release and Publication](../ADRs/0014-catalog-release-and-publication.md).  

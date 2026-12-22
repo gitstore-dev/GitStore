@@ -360,7 +360,7 @@ grants `product.create` without `product.read` will see the mutation succeed wit
 - [ADR 0009 — Credential and Secret Material Boundary](0009-credential-secret-boundary.md)
 - [Doc 020 — Pluggable AuthN/AuthZ Architecture](../implementation/020-pluggable_auth_architecture.md)
 - [Doc 022 — OPA Data-Aware Authorization](../implementation/022-opa-data-authorization.md)
-- [Proposed Publication Lifecycle](../implementation/proposed-publication-lifecycle.md)
+- [Proposed Publication Lifecycle](../implementation/042-publication-lifecycle.md)
 - Live GraphQL authorization module: `gitstore-api/internal/middleware/security/graphql.go`
 - gqlgen directive/type-directive propagation:
   `codegen/field.go` (`bindField`, `ImplDirectives`), `codegen/object.go` (`buildObject`) in
