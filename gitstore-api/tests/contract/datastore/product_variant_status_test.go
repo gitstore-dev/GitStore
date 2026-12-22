@@ -33,14 +33,11 @@ func RunProductVariantStatusContract(t *testing.T, ds datastore.Datastore) {
 	require.True(t, ok)
 
 	seed := func(t *testing.T) (*datastore.ProductVariant, resolutionFixture) {
-		f := newResolutionFixture(t, ds, 1)
-		variant := f.variants[0]
-		held := *variant
-		held.ResourceVersion, held.Finalizers = "2", []string{"example.dev/cleanup"}
-		held.Status = json.RawMessage(`{"conditions":[{"type":"Foreign","status":"True","observedGeneration":1}],"resolved":{"shipping":{"keep":true}}}`)
-		require.NoError(t, ds.UpdateProductVariant(t.Context(), &held, variant.ResourceVersion))
-		current, err := ds.GetProductVariant(t.Context(), variant.UID)
-		require.NoError(t, err)
+		f := newResolutionFixture(t, ds, 0)
+		current := f.addVariant(t, func(v *datastore.ProductVariant) {
+			v.Finalizers = []string{"example.dev/cleanup"}
+			v.Status = json.RawMessage(`{"conditions":[{"type":"Foreign","status":"True","observedGeneration":1}],"resolved":{"shipping":{"keep":true}}}`)
+		})
 		return current, f
 	}
 	patch := func(variant *datastore.ProductVariant) datastore.ProductVariantStatusPatch {

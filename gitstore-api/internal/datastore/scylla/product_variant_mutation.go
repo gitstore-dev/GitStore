@@ -15,9 +15,20 @@ import (
 )
 
 var (
-	_ datastore.ProductVariantMutationStore = (*scyllaDatastore)(nil)
-	_ datastore.ProductVariantAuthoringGate = (*scyllaDatastore)(nil)
+	_ datastore.ProductVariantMutationStore       = (*scyllaDatastore)(nil)
+	_ datastore.ProductVariantAuthoringGate       = (*scyllaDatastore)(nil)
+	_ datastore.ProductVariantProjectionReadiness = (*scyllaDatastore)(nil)
 )
+
+func (s *scyllaDatastore) ProductVariantProjectionReady(ctx context.Context) (bool, error) {
+	if _, err := s.readProductVariantNamespaceDomainGeneration(ctx); err != nil {
+		if errors.Is(err, datastore.ErrProjectionNotReady) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
 
 // ProductVariant authoring stays unavailable until all owned mutation paths
 // are wired and qualified.

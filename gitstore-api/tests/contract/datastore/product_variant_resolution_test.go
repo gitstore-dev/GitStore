@@ -19,9 +19,11 @@ import (
 )
 
 type resolutionFixture struct {
-	store    datastore.Datastore
-	parent   *datastore.Product
-	variants []*datastore.ProductVariant
+	store        datastore.Datastore
+	parent       *datastore.Product
+	variants     []*datastore.ProductVariant
+	repositoryID string
+	created      time.Time
 }
 
 // newResolutionFixture creates a Product with one keyed Choice option and
@@ -45,22 +47,35 @@ func newResolutionFixture(t *testing.T, ds datastore.Datastore, count int) resol
 	require.NoError(t, ds.CreateProduct(t.Context(), parent))
 	parent, err := ds.GetProduct(t.Context(), parent.UID)
 	require.NoError(t, err)
-	fixture := resolutionFixture{store: ds, parent: parent}
-	for i := range count {
-		variant := &datastore.ProductVariant{
-			UID: uuid.NewString(), Namespace: namespace, Name: "variant-" + string(rune('a'+i)),
-			APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "ProductVariant", RepositoryID: repository.UID,
-			CreationTimestamp: created.Add(time.Duration(i+1) * time.Millisecond), ResourceVersion: "1", Generation: 1,
-			ProductRefName: parent.Name, TranslationTargetSource: source,
-			Spec:   json.RawMessage(`{"productRef":{"name":"parent"},"selectedOptions":[{"optionKey":"color","valueKey":"black"}]}`),
-			Status: json.RawMessage(`{"conditions":[{"type":"AdmissionAccepted","status":"True","observedGeneration":1}]}`),
-		}
-		require.NoError(t, ds.CreateProductVariant(t.Context(), testutil.ProductVariantSource(variant)))
-		stored, err := ds.GetProductVariant(t.Context(), variant.UID)
-		require.NoError(t, err)
-		fixture.variants = append(fixture.variants, stored)
+	fixture := resolutionFixture{store: ds, parent: parent, repositoryID: repository.UID, created: created}
+	for range count {
+		fixture.addVariant(t, nil)
 	}
 	return fixture
+}
+
+// addVariant creates one more unbound variant selecting the parent's only
+// value. prepare may seed foreign envelope state, which only creation accepts:
+// authored updates never write status, owner references or finalizers.
+func (f *resolutionFixture) addVariant(t *testing.T, prepare func(*datastore.ProductVariant)) *datastore.ProductVariant {
+	t.Helper()
+	i := len(f.variants)
+	variant := &datastore.ProductVariant{
+		UID: uuid.NewString(), Namespace: f.parent.Namespace, Name: "variant-" + string(rune('a'+i)),
+		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "ProductVariant", RepositoryID: f.repositoryID,
+		CreationTimestamp: f.created.Add(time.Duration(i+1) * time.Millisecond), ResourceVersion: "1", Generation: 1,
+		ProductRefName: f.parent.Name, TranslationTargetSource: f.parent.TranslationTargetSource,
+		Spec:   json.RawMessage(`{"productRef":{"name":"parent"},"selectedOptions":[{"optionKey":"color","valueKey":"black"}]}`),
+		Status: json.RawMessage(`{"conditions":[{"type":"AdmissionAccepted","status":"True","observedGeneration":1}]}`),
+	}
+	if prepare != nil {
+		prepare(variant)
+	}
+	require.NoError(t, f.store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(variant)))
+	stored, err := f.store.GetProductVariant(t.Context(), variant.UID)
+	require.NoError(t, err)
+	f.variants = append(f.variants, stored)
+	return stored
 }
 
 func (f resolutionFixture) patch(variant *datastore.ProductVariant, optionsAccepted bool) datastore.ProductVariantStatusPatch {
@@ -260,13 +275,10 @@ func RunProductVariantParentResolutionContract(t *testing.T, ds datastore.Datast
 	})
 
 	t.Run("a foreign finalizer blocks completion and is preserved", func(t *testing.T) {
-		f := newResolutionFixture(t, ds, 1)
+		f := newResolutionFixture(t, ds, 0)
 		lifecycle := ds.(datastore.ProductVariantLifecycleStore)
-		variant := f.variants[0]
-		held := *variant
-		held.ResourceVersion, held.Finalizers = "2", []string{"example.dev/cleanup"}
-		require.NoError(t, ds.UpdateProductVariant(t.Context(), &held, variant.ResourceVersion))
-		terminating, err := lifecycle.MarkProductVariantTerminating(t.Context(), variant.UID, "2",
+		variant := f.addVariant(t, func(v *datastore.ProductVariant) { v.Finalizers = []string{"example.dev/cleanup"} })
+		terminating, err := lifecycle.MarkProductVariantTerminating(t.Context(), variant.UID, variant.ResourceVersion,
 			datastore.ProductVariantForegroundDeletionFinalizer, time.Now())
 		require.NoError(t, err)
 		assert.Contains(t, terminating.Finalizers, "example.dev/cleanup")

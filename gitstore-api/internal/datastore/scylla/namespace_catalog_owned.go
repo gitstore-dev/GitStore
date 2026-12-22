@@ -2833,6 +2833,11 @@ func (s *scyllaDatastore) ReserveProductVariantNamespaceOperation(ctx context.Co
 		return nil, err
 	}
 	defer cancel()
+	// Commit qualification needs a serving projection generation; refuse before
+	// reserving anything rather than after the source is published.
+	if _, err := s.readProductVariantNamespaceDomainGeneration(ctx); err != nil {
+		return nil, err
+	}
 	request.CreationTimestamp = request.CreationTimestamp.UTC().Truncate(time.Millisecond)
 	namespaceUID, err := s.getNamespaceUIDByName(ctx, request.Identity.Namespace)
 	if err != nil {

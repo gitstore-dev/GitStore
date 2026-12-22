@@ -183,6 +183,19 @@ func newScyllaDatastoreWithMigration(t *testing.T, keyspace string, autoMigrate 
 	ready, err := readiness.CategoryTaxonomyLocatorsReady(t.Context())
 	require.NoError(t, err)
 	require.True(t, ready, "CategoryTaxonomy locator recovery should finish before contract tests")
+	// Owned ProductVariant writes need the serving projection generation the
+	// application's translation-target maintenance loop establishes.
+	turns := store.(datastore.TranslationTargetMaintenanceStore)
+	projection := store.(datastore.ProductVariantProjectionReadiness)
+	for range 1000 {
+		ready, err = projection.ProductVariantProjectionReady(t.Context())
+		require.NoError(t, err)
+		if ready {
+			break
+		}
+		_ = turns.RecoverTranslationTargetMaintenanceTurn(t.Context())
+	}
+	require.True(t, ready, "ProductVariant projection generation should serve before contract tests")
 	return store
 }
 

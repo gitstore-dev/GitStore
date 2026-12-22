@@ -247,6 +247,22 @@ func productVariantProjectionBuildComplete(hosts []string, statuses map[string]s
 	return true
 }
 
+func (s *scyllaDatastore) productVariantProjectionViewBuilt(ctx context.Context, view string, hosts []string) (bool, error) {
+	iter := s.session.Session.Query(`SELECT host_id,status FROM system_distributed.view_build_status
+		WHERE keyspace_name=? AND view_name=? LIMIT 251`, s.keyspace, view).
+		WithContext(ctx).Consistency(gocql.One).PageSize(251).PageState(nil).Iter()
+	statuses := make(map[string]string)
+	var host gocql.UUID
+	var status string
+	for iter.Scan(&host, &status) {
+		statuses[host.String()] = status
+	}
+	if err := iter.Close(); err != nil {
+		return false, err
+	}
+	return len(statuses) <= 250 && productVariantProjectionBuildComplete(hosts, statuses), nil
+}
+
 func (s *scyllaDatastore) recoverProductVariantProjectionMaintenanceTurn(ctx context.Context) error {
 	ctx, release, err := s.variantOperationBudget.Begin(ctx, namespaceCatalogReservationTimeout)
 	if err != nil {
@@ -288,22 +304,27 @@ func (s *scyllaDatastore) recoverProductVariantProjectionMaintenanceTurn(ctx con
 			Phase: "BUILDING", Schemas: schemas, Hosts: hosts,
 		}
 	} else if current.Phase == "VERIFYING" {
-		current.Phase, current.BuildIndex, current.CheckedAt = "BUILDING", 0, time.Time{}
-	} else {
-		view := current.Schemas[current.BuildIndex].View
-		iter := s.session.Session.Query(`SELECT host_id,status FROM system_distributed.view_build_status
-			WHERE keyspace_name=? AND view_name=? LIMIT 251`, s.keyspace, view).
-			WithContext(ctx).Consistency(gocql.One).PageSize(251).PageState(nil).Iter()
-		statuses := make(map[string]string)
-		var host gocql.UUID
-		var status string
-		for iter.Scan(&host, &status) {
-			statuses[host.String()] = status
+		// Re-verify every build in place so a healthy generation keeps serving
+		// owned writes; only a regressed build drops back to BUILDING.
+		for _, schema := range current.Schemas {
+			complete, err := s.productVariantProjectionViewBuilt(ctx, schema.View, current.Hosts)
+			if err != nil {
+				return err
+			}
+			if !complete {
+				current.Phase, current.BuildIndex, current.CheckedAt = "BUILDING", 0, time.Time{}
+				break
+			}
 		}
-		if err := iter.Close(); err != nil {
+		if current.Phase == "VERIFYING" {
+			current.CheckedAt = time.Now().UTC().Truncate(time.Millisecond)
+		}
+	} else {
+		complete, err := s.productVariantProjectionViewBuilt(ctx, current.Schemas[current.BuildIndex].View, current.Hosts)
+		if err != nil {
 			return err
 		}
-		if len(statuses) > 250 || !productVariantProjectionBuildComplete(current.Hosts, statuses) {
+		if !complete {
 			return datastore.ErrProjectionNotReady
 		}
 		observedSchemas, err := s.readProductVariantProjectionSchemas(ctx)

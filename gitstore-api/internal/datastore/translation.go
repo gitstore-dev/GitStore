@@ -244,6 +244,13 @@ type TranslationTargetMaintenanceStore interface {
 	RecoverTranslationTargetMaintenanceTurn(context.Context) error
 }
 
+// ProductVariantProjectionReadiness reports whether the translation-target
+// maintenance turn has a serving ProductVariant projection generation, which
+// every owned ProductVariant write requires before it reserves.
+type ProductVariantProjectionReadiness interface {
+	ProductVariantProjectionReady(context.Context) (bool, error)
+}
+
 type TranslationTargetMaintenanceCapable interface {
 	TranslationTargetMaintenanceStore() TranslationTargetMaintenanceStore
 }
