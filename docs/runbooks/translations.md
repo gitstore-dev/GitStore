@@ -22,12 +22,11 @@ sustainable workload.
 
 | Symptom | Action |
 | --- | --- |
-| Startup rejects a Translation capability pin | Check for an incompatible build or configuration; do not remove a pin merely to make startup pass. |
-| Translation receive, query or replay reports unavailable | Check the requested runtime role and datastore health first. Do not retry by writing directly to storage. |
-| Target proof is unavailable or repair-required | Inspect Namespace lifetime, target-writer health and bounded audit results; do not classify the target as missing. |
-| A target-read or status write is forbidden | Repair scoped policy or controller enrollment. Do not grant target material writes to solve a validation failure. |
-| Status is absent or not current | Do not interpret it as Ready. Retain the source and stored observation while investigating authorization, proof and controller progress. |
-| An old watch event has no status | Historical replay does not assert current validation; obtain a current authorized read. |
+| Startup rejects a Translation capability pin | Check the binary and configuration; do not remove the pin to force startup. Restart with compatible configuration and confirm startup succeeds. |
+| Translation receive, query or replay reports unavailable | Check the runtime role and datastore health; follow [controller recovery](controller-recovery.md) or [watch diagnostics](controller-watch-status.md). Do not write directly to storage. |
+| Target proof is unavailable or repair-required | Inspect Namespace lifetime and target-writer health. Run the [bounded target audit](#bounded-maintenance) using the current Namespace UID; do not classify unavailable proof as absence. |
+| A target-read or status write is forbidden | Follow [controller authentication](controller-auth.md), repair scoped policy or enrollment, and retry. Do not grant target material writes to solve a validation failure. |
+| Status is absent or not current, or an old watch event has no status | Obtain a current authorized read and inspect controller progress. Historical replay does not assert current validation; absent status does not mean Ready. |
 
 `lastAppliedRevision` refers to the Translation's reconciled source, not a
 write to its target. `Condition.lastTransitionTime` records condition changes,

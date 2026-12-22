@@ -1,9 +1,9 @@
 # Catalog Lifecycle Operations
 
-Products and CategoryTaxonomy resources are Git-backed desired state.
-Foreground deletion is completed asynchronously by controllers; a resource
-remaining visible with a deletion timestamp is not, by itself, an incident.
-Do not remove `gitstore.dev/foreground-deletion` finalizers by hand.
+Use this runbook when deletion or variant reconciliation stops progressing.
+Deletion is asynchronous; a deletion timestamp alone is not an incident. Never
+remove `gitstore.dev/foreground-deletion` finalizers by hand. For lifecycle
+behavior, see the [catalog lifecycle guide](../catalog-lifecycle.md).
 
 ## Diagnose stalled deletion or readiness
 
@@ -72,44 +72,29 @@ foreground reconciliation proceeds.
 
 ## Product deletion
 
-Git push and GraphQL mutations use the same admission pipeline and emit Product
-Resource Watch events. GraphQL updates and deletion use stored repository and
-source-path provenance; do not supply an alternative path.
-
 A ProductVariant with a blocking Product owner reference prevents termination.
 After deletion starts, the Product controller makes a fresh indexed blocker
 check before completing deletion. Resolve or remove blocking ProductVariants
-through their normal desired-state path and let reconciliation retry.
-Use the paginated variant query above to identify blocking references. After
-removing them, verify they are gone and retry the Product deletion if it was
-rejected; then query the Product until final removal.
+through their normal desired-state path and let reconciliation retry. Use the
+paginated variant query above to identify blockers. After removing them, verify
+they are gone and retry the Product deletion if it was rejected; then query
+the Product until final removal.
 
 Completion conflicts are normal at-least-once work: consume the newer watch
 event and retry, rather than forcing deletion.
 
 ## CategoryTaxonomy deletion
 
-`deleteCategory` removes the manifest from Git in one commit and sets the
-foreground finalizer and deletion timestamp. It returns `TERMINATION_STARTED`;
-repetition returns `ALREADY_TERMINATING` without another commit.
-
-Children with `blockOwnerDeletion=true` reject deletion. Products do not block
-it: the controller removes their managed owner reference and writes
-`CategoryResolved=False` with reason `CategoryDeleted`, without changing the
-Git-authored `spec.categoryRef`. Once children drain and Product pages finish,
-the controller calls `completeCategoryDeletion`, requiring
-`categoryTaxonomy.purge`.
-
 If termination stops progressing:
 
 1. Use the paginated category query above to find blocking child owner
    references. Reparent or remove the children through their desired-state path.
-2. Verify the controller is running and receiving watches. Replica replacement
-   retains optimistic resource versions and idempotent Product decoupling. For
-   watch failures, use [watch diagnostics](controller-watch-status.md#diagnostic-steps-watch-disconnects).
+2. Verify the controller is running and receiving watches. For watch failures,
+   use [watch diagnostics](controller-watch-status.md#diagnostic-steps-watch-disconnects).
 3. Inspect controller errors and the Scylla `owner_reference_dependents`
    projection. [Audit and repair](scylla-projection-repair.md) stale projections
-   before retrying completion; never remove the finalizer manually.
+   only when automatic recovery has not resolved them; never remove the
+   finalizer manually.
 4. For slow Product draining, retain bounded page sizes and allow continuation
    reconciles rather than enlarging request timeouts.
 
@@ -117,26 +102,7 @@ Repeat the category query to verify final removal. For affected Products,
 inspect `CategoryResolved` with the Product query above; after decoupling it
 reports `FALSE` with reason `CategoryDeleted`.
 
-Pre-receive checks category removal against the complete old and proposed
-trees. A parent-only removal rejects; atomically deleting or reparenting its
-children is accepted. Modified files also undergo removal/identity checks,
-including multi-document files. API timeout, transport failure, or malformed
-resource trees reject safely; schema validation remains active.
-
 ## ProductVariant lifecycle
-
-Variants are authored in Git or through the same admission pipeline as GraphQL
-mutations. A variant may be admitted before its Product exists; it reports
-`ProductResolved=False` until the Product appears, and the controller resolves
-it without a new push.
-
-Reads never show a stored `True` for a parent-dependent condition
-(`ProductResolved`, `OptionsAccepted`, `Ready`) unless the API can prove the
-bound Product is still current within a per-page budget. When it cannot, for
-example on a slow datastore or a large page, the condition reads `Unknown` with
-reason `ParentResolutionUnverified`; read again or use a smaller page. Only a
-terminating parent reads `False` (`ProductTerminating`). Stored status is not
-changed by this masking.
 
 Diagnose a variant that is not ready from its conditions:
 
@@ -150,13 +116,6 @@ Diagnose a variant that is not ready from its conditions:
 Use the variant query above to inspect the condition's status, reason and
 message. After fixing the authored state or restoring controller health, repeat
 the query until the relevant conditions converge.
-
-Reads withhold a positive parent resolution or readiness when current parent
-evidence cannot be verified, and persisted conditions converge asynchronously.
-A watch event is not a promise of current readiness.
-
-An admitted non-empty SKU is immutable and unique within the namespace. It can
-be assigned once to a variant admitted without one.
 
 Deleting a Product with variants is rejected while any variant blocks it. Delete
 the variants first, wait for their final removal, then delete the Product.
@@ -231,4 +190,5 @@ Resetting incompatible **disposable development fixtures** is not a production
 upgrade procedure. Do not automatically delete or reseed persistent data,
 including retained capacity datasets, during rollout or rollback.
 
-See [upgrade compatibility](upgrades.md) for policy, API, and schema changes.
+For lifecycle semantics, see the [catalog lifecycle guide](../catalog-lifecycle.md).
+See [upgrade compatibility](upgrades.md) for policy, API and schema changes.

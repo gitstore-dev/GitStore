@@ -16,8 +16,8 @@ action.
 | Need | Guide |
 | --- | --- |
 | Configure and use GitStore | [User guide](../user-guide.md) |
-| Split API runtime roles, configure probes or advertise proxy URLs | [API runtime roles](api-runtime-roles.md) |
-| Provision the reference cloud deployment | [DigitalOcean provisioning](digitalocean-provisioning.md) |
+| Start API role-specific processes, verify probes or roll out role routing | [API runtime roles](api-runtime-roles.md) ([reference](../api-runtime-roles.md)) |
+| Validate and provision the reference cloud deployment | [DigitalOcean provisioning](digitalocean-provisioning.md) ([reference](../digitalocean-provisioning.md)) |
 | Upgrade versions, policies, clients, or schemas | [Upgrade compatibility](upgrades.md) |
 | Rotate credential or signing material | [Secret material rotation](secret-material-rotation.md) |
 
@@ -32,11 +32,11 @@ non-overlapping replacement, not concurrent Git replicas.
 | --- | --- |
 | Controller lag, expired replay cursor, or quarantined work | [Controller recovery](controller-recovery.md) |
 | Watch disconnects, status conflicts, or journal readiness | [Watch and status diagnostics](controller-watch-status.md) |
-| Controller token exchange or credential failures | [Controller authentication](controller-auth.md) |
+| Controller token exchange or credential failures | [Controller authentication](controller-auth.md) ([reference](../controller-authentication.md)) |
 | Missing or inconsistent Scylla projections | [Projection audit and repair](scylla-projection-repair.md) |
 | Translation activation refusal or retained proof requiring maintenance | [Translation safety and recovery](translations.md) |
 | Namespace admission rejection or termination blocked | [Namespace admission](namespace-admission.md) |
-| Product or Category deletion not completing | [Catalog lifecycle](catalog-lifecycle.md) |
+| Product or Category deletion not completing | [Catalog lifecycle](catalog-lifecycle.md) ([reference](../catalog-lifecycle.md)) |
 
 Repair and requeue procedures are exception handling. Diagnose the cause first;
 do not routinely rewrite projections, delete checkpoints, remove finalizers,

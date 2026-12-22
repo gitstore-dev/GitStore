@@ -20,7 +20,7 @@ Use the [architecture overview](../architecture/README.md) and
 ### Platform Shape (Core vs Optional)
 
 **Core GitStore Runtime** (required):
-- `git-server` `controller-manager` and `api`
+- `git-service`, `controller-manager` and `api`
 
 **Local-First Principles:**
 - Single bootstrap script runs GitStore locally with zero heavy infrastructure requirements
@@ -239,6 +239,25 @@ GitStore can adopt Kubernetes-like declarative patterns:
 - Admin UI is optional, built on GraphQL API for non-technical users
 - Vendors can build their own Admin UIs (similar to Rancher for Kubernetes)
 - Enables automation, scripting, and seamless tool integration
+
+**Future source-free operator inventory:** Extend existing tools so operators
+can manage deployments without Make or a source checkout. The `gitctl` commands
+are also available in the packaged API image. The following extensions are
+proposals, not available commands:
+
+| Operator task | Current entrypoint | Proposed direction |
+|---|---|---|
+| Health and process diagnostics | `gitctl healthcheck`, `gitctl metrics`, `gitctl process-executable` | Inspect live health, readiness, metrics and exceptional controller quarantine state. |
+| Identity and access setup | `gitctl bootstrap`, `generate-signing-key`, `enroll-serviceaccount`, `users add`, `rbac role add`, `rbac binding add` | Source-free key and access preparation; keep private keys local. |
+| Schema migration | `gitctl migrate` prepares an existing Scylla keyspace. | Provide a source-free deployment workflow with explicit safeguards. |
+| Exceptional projection investigation | `gitctl scylla-projection-audit` and `scylla-projection-repair` | Offer guarded, bounded preview and explicitly confirmed repair. |
+| Bootstrap and infrastructure | Make bootstrap targets and platform tooling | Reuse suitable CLI context and authentication, with explicit infrastructure integrations. |
+
+Suitable live management operations need a separately protected management
+surface with authentication, authorization and audit. Endpoint discovery and
+credentials need design. Readiness and failure detection should be automatic;
+quarantine intervention and projection audit/repair are exceptional, not
+routine maintenance.
 
 ---
 
