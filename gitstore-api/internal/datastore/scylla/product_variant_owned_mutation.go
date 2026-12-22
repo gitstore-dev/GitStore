@@ -48,7 +48,7 @@ func (s *scyllaDatastore) runProductVariantSourceMutation(ctx context.Context, c
 		}
 		recoveryCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), namespaceRepositoryReleaseTimeout)
 		defer stop()
-		if err := s.RecoverProductVariantNamespaceOperation(recoveryCtx, reserved.Source.NamespaceUID, reserved.Epoch, reserved.OperationID); err != nil {
+		if err := s.recoverProductVariantNamespaceOperation(recoveryCtx, reserved.Source.NamespaceUID, reserved.Epoch, reserved.OperationID); err != nil {
 			result = datastore.NewRepairRequiredError(datastore.MutationStep{
 				Operation: string(kind), ResourceKind: "ProductVariant", ResourceUID: identity.UID,
 				Projection: namespaceCatalogFencesTable, Action: "recover_owned_mutation",
@@ -67,7 +67,7 @@ func (s *scyllaDatastore) runProductVariantSourceMutation(ctx context.Context, c
 		return step("bound-product", err)
 	}
 	if bound != "" {
-		head, _, err := s.readProductVariantRelationHead(ctx, datastore.ProductVariantRelationKey{
+		head, err := s.ensureProductVariantRelationHead(ctx, datastore.ProductVariantRelationKey{
 			NamespaceUID: owner.Source.NamespaceUID, ProductUID: bound,
 		})
 		if err != nil {
@@ -139,6 +139,18 @@ func (s *scyllaDatastore) runProductVariantSourceMutation(ctx context.Context, c
 			return step("reserve-sku-claim", err)
 		}
 	}
+	if permission := owner.RelationPermission; permission != nil {
+		// Bind the parent intent to this source fence, after re-qualifying the
+		// parent at the frozen head version. A terminating parent still admits
+		// status and termination of its variants, never authored updates.
+		if _, err := s.readProductVariantRelationParent(ctx, current.Namespace, current.ProductRefName,
+			permission.Key, permission.ResourceVersion, kind != datastore.ProductVariantMutationUpdate); err != nil {
+			return step("qualify-parent", err)
+		}
+		if err := s.bindProductVariantRelationSource(ctx, permission.Key, owner.MutationPermission.ParentEpoch, owner.OperationID); err != nil {
+			return step("bind-relation", err)
+		}
+	}
 	if err := s.ReserveProductVariantNamespaceSourceClock(ctx, *owner); err != nil {
 		return step("reserve-source-clock", err)
 	}
@@ -148,7 +160,7 @@ func (s *scyllaDatastore) runProductVariantSourceMutation(ctx context.Context, c
 	if err := s.publishProductVariantNamespaceSource(ctx, *owner, source, candidate); err != nil {
 		return step("publish-source product_variants_by_key", err)
 	}
-	if err := s.RecoverProductVariantNamespaceOperation(ctx, owner.Source.NamespaceUID, owner.Epoch, owner.OperationID); err != nil {
+	if err := s.recoverProductVariantNamespaceOperation(ctx, owner.Source.NamespaceUID, owner.Epoch, owner.OperationID); err != nil {
 		return step("recover", err)
 	}
 	verified, err := s.verifyProductVariantMutation(ctx, *owner)
@@ -297,7 +309,7 @@ func (s *scyllaDatastore) runProductVariantRemoval(ctx context.Context, current 
 		}
 		recoveryCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), namespaceRepositoryReleaseTimeout)
 		defer stop()
-		if err := s.RecoverProductVariantNamespaceOperation(recoveryCtx, reserved.Source.NamespaceUID, reserved.Epoch, reserved.OperationID); err != nil {
+		if err := s.recoverProductVariantNamespaceOperation(recoveryCtx, reserved.Source.NamespaceUID, reserved.Epoch, reserved.OperationID); err != nil {
 			result = datastore.NewRepairRequiredError(datastore.MutationStep{
 				Operation: string(kind), ResourceKind: "ProductVariant", ResourceUID: identity.UID,
 				Projection: namespaceCatalogFencesTable, Action: "recover_owned_removal",
@@ -309,7 +321,7 @@ func (s *scyllaDatastore) runProductVariantRemoval(ctx context.Context, current 
 		return step("bound-product", err)
 	}
 	if bound != "" {
-		head, _, err := s.readProductVariantRelationHead(ctx, datastore.ProductVariantRelationKey{
+		head, err := s.ensureProductVariantRelationHead(ctx, datastore.ProductVariantRelationKey{
 			NamespaceUID: owner.Source.NamespaceUID, ProductUID: bound,
 		})
 		if err != nil {
@@ -369,7 +381,7 @@ func (s *scyllaDatastore) runProductVariantRemoval(ctx context.Context, current 
 	if err := s.PublishProductVariantNamespaceRetirement(ctx, *owner); err != nil {
 		return step("publish-retirement product_variants_by_key", err)
 	}
-	if err := s.RecoverProductVariantNamespaceOperation(ctx, owner.Source.NamespaceUID, owner.Epoch, owner.OperationID); err != nil {
+	if err := s.recoverProductVariantNamespaceOperation(ctx, owner.Source.NamespaceUID, owner.Epoch, owner.OperationID); err != nil {
 		return step("recover", err)
 	}
 	if _, err := s.getProductVariantByKey(ctx, identity.Namespace, current.CreationTimestamp, mustParseUUID(identity.UID)); !errors.Is(err, datastore.ErrNotFound) {
@@ -379,6 +391,22 @@ func (s *scyllaDatastore) runProductVariantRemoval(ctx context.Context, current 
 		return step("verify", err)
 	}
 	return nil
+}
+
+// recoverProductVariantNamespaceOperation drives owned recovery to a terminal
+// result. A recovery pass that saves bounded owner-projection progress returns
+// ErrProjectionNotReady so the next pass reloads it; each pass advances at least
+// one page, so the retry budget bounds the work.
+func (s *scyllaDatastore) recoverProductVariantNamespaceOperation(ctx context.Context, namespaceUID string, epoch int64, operationID string) error {
+	const passes = 16
+	var err error
+	for range passes {
+		err = s.RecoverProductVariantNamespaceOperation(ctx, namespaceUID, epoch, operationID)
+		if !errors.Is(err, datastore.ErrProjectionNotReady) {
+			return err
+		}
+	}
+	return err
 }
 
 // productVariantCandidateDigest is the digest owned recovery compares for kind:

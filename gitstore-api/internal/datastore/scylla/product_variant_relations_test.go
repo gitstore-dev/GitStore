@@ -483,10 +483,14 @@ func TestProductVariantNativeParentStatusInterleaving(t *testing.T) {
 	restore()
 	require.NoError(t, err)
 	require.Equal(t, "8", actual.ResourceVersion)
-	actual.Spec = json.RawMessage(`{"title":"Not yet guarded"}`)
+	actual.Spec = json.RawMessage(`{"title":"Guarded by the head"}`)
 	actual.ResourceVersion = "9"
-	require.ErrorIs(t, second.UpdateProduct(t.Context(), actual, "8"), datastore.ErrProjectionNotReady)
-	require.ErrorIs(t, second.DeleteProductWithResourceVersion(t.Context(), actual.UID, "8"), datastore.ErrProjectionNotReady)
+	require.NoError(t, second.UpdateProduct(t.Context(), actual, "8"))
+	updated, err := scylla.ReadProductVariantRelationHeadForTest(t.Context(), second, key)
+	require.NoError(t, err)
+	require.Equal(t, "9", updated.ResourceVersion)
+	require.ErrorIs(t, second.DeleteProductWithResourceVersion(t.Context(), actual.UID, "9"), datastore.ErrProjectionNotReady,
+		"an uncovered head cannot prove the Product has no blocking variants")
 }
 
 func TestProductVariantNativeParentStatusOwnerReferences(t *testing.T) {

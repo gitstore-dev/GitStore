@@ -379,7 +379,7 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 		}
 		recoveryCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), namespaceRepositoryReleaseTimeout)
 		defer stop()
-		if err := s.RecoverProductVariantNamespaceOperation(recoveryCtx, reserved.Source.NamespaceUID, reserved.Epoch, reserved.OperationID); err != nil {
+		if err := s.recoverProductVariantNamespaceOperation(recoveryCtx, reserved.Source.NamespaceUID, reserved.Epoch, reserved.OperationID); err != nil {
 			result = datastore.NewRepairRequiredError(datastore.MutationStep{
 				Operation: "create", ResourceKind: "ProductVariant", ResourceUID: reserved.Source.Identity.UID,
 				Projection: namespaceCatalogFencesTable, Action: "recover_owned_creation",
@@ -395,7 +395,7 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 		return fmt.Errorf("owned ProductVariant create bound-product: %w", err)
 	}
 	if bound != "" {
-		head, _, err := s.readProductVariantRelationHead(ctx, datastore.ProductVariantRelationKey{
+		head, err := s.ensureProductVariantRelationHead(ctx, datastore.ProductVariantRelationKey{
 			NamespaceUID: owner.Source.NamespaceUID, ProductUID: bound,
 		})
 		if err != nil {
@@ -476,7 +476,7 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 	if err := s.PublishProductVariantNamespaceInitialSource(ctx, *owner); err != nil {
 		return fmt.Errorf("owned ProductVariant create publish-source product_variants_by_key: %w", err)
 	}
-	if err := s.RecoverProductVariantNamespaceOperation(ctx, owner.Source.NamespaceUID, owner.Epoch, owner.OperationID); err != nil {
+	if err := s.recoverProductVariantNamespaceOperation(ctx, owner.Source.NamespaceUID, owner.Epoch, owner.OperationID); err != nil {
 		return fmt.Errorf("owned ProductVariant create recover: %w", err)
 	}
 	verified, err := verify(ctx, *owner)

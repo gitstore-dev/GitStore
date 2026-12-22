@@ -742,6 +742,10 @@ func (s *scyllaDatastore) guardProductVariantParentMutation(ctx context.Context,
 		return nil
 	}
 	if mutation.productVariantParentOperation() == "" {
+		// A retired head admits only the fenced removal that retired it.
+		if mutation.Retiring && head.Phase == datastore.ProductVariantRelationRemoved && head.OperationID == "" {
+			return nil
+		}
 		return datastore.ErrProjectionNotReady
 	}
 	intent, err := decodeProductVariantParentMutation(head)

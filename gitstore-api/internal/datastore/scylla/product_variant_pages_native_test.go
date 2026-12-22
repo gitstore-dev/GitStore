@@ -6,7 +6,6 @@
 package scylla_test
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -176,33 +175,34 @@ func TestProductVariantNativeRetirementClosesDiscoveryBeforeUIDPublication(t *te
 }
 
 func TestProductVariantNativeParentPagesRespectUIDReplacement(t *testing.T) {
-	store, _, _ := newIsolatedTestStores(t)
+	store, _, session := newIsolatedTestStores(t)
 	namespace := "parent-pages-" + uuid.NewString()
 	namespaceUID := uuid.NewString()
 	require.NoError(t, store.CreateNamespace(t.Context(), &datastore.Namespace{
 		UID: namespaceUID, Name: namespace, ResourceVersion: "1",
 	}))
 	oldParent, newParent := uuid.NewString(), uuid.NewString()
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	// Owned create binds each variant to its existing owner Product.
-	for name, uid := range map[string]string{"parent": oldParent, "parent-next": newParent} {
-		require.NoError(t, store.CreateProduct(t.Context(), &datastore.Product{
-			UID: uid, Namespace: namespace, Name: name, ResourceVersion: "1", Generation: 1,
-			APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", CreationTimestamp: now,
-			Spec: json.RawMessage(`{"title":"Parent"}`),
-		}))
-	}
 	variants := make([]*datastore.ProductVariant, 3)
+	now := time.Now().UTC().Truncate(time.Millisecond)
 	for index := range variants {
 		variant := newProductVariant(namespace, "variant-"+uuid.NewString(), "", "parent")
 		variant.ResourceVersion, variant.Generation = "1", 1
 		variant.CreationTimestamp = now.Add(time.Duration(index) * time.Second)
+		require.NoError(t, store.CreateProductVariant(t.Context(), variant))
 		owner := oldParent
 		if index == 2 {
 			owner = newParent
 		}
+		// Seed UID-bound membership directly: this test covers page reads, and a
+		// bound write needs a parent whose options resolve the variant's combination.
+		uid := gocql.UUID(uuid.MustParse(variant.UID))
+		bucket := scylla.VariantDiscoveryBucketForTest(datastore.ProductVariantCursorScope{
+			Namespace: namespace, NamespaceUID: namespaceUID, Kind: "product-uid", Parent: owner,
+		}, uid)
 		variant.OwnerReferences = []byte(`[{"kind":"Product","uid":"` + owner + `"}]`)
-		require.NoError(t, store.CreateProductVariant(t.Context(), variant))
+		require.NoError(t, session.Query(`UPDATE product_variants_by_key SET owner_references=?,parent_uid_bucket=?
+			WHERE namespace=? AND creation_timestamp=? AND uid=?`, string(variant.OwnerReferences), bucket,
+			namespace, variant.CreationTimestamp, uid).Exec())
 		variants[index] = variant
 	}
 	pages := store.(datastore.ProductVariantPageStore)

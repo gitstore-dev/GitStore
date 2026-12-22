@@ -781,7 +781,7 @@ func (s *scyllaDatastore) updateProduct(ctx context.Context, p *datastore.Produc
 		return err
 	}
 	if head != nil {
-		return datastore.ErrProjectionNotReady
+		return s.updateProductWithRelationHead(ctx, existing, p, expectedResourceVersion)
 	}
 	if err := datastore.ValidateCatalogUpdateVersion(existing.ResourceVersion, expectedResourceVersion, p.ResourceVersion); err != nil {
 		return err
@@ -964,7 +964,9 @@ func (s *scyllaDatastore) deleteProductFenced(ctx context.Context, p *datastore.
 		return err
 	}
 	if head != nil {
-		return datastore.ErrProjectionNotReady
+		if err := s.retireProductVariantRelationHead(ctx, head, p); err != nil {
+			return err
+		}
 	}
 	if err := s.invalidateCategoryProductNamespaceState(ctx, p.Namespace); err != nil {
 		return fmt.Errorf("scylla: invalidate category product coverage before delete: %w", err)
