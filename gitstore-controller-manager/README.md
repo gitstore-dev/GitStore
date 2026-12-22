@@ -49,10 +49,13 @@ after process replacement; failed verification is never cached. API-side
 authorization, status CAS and in-flight operation fencing remain separate checks.
 
 Use separate filesystem checkpoint roots per concurrent replica, as
-`compose.capacity.yml` does. Production state uses per-kind `<Kind>.disk-v2`
+`compose.capacity.yml` does. Production state uses per-kind `<Kind>.disk`
 stores; never overlap processes on the same root. Legacy JSON snapshots are
 not loaded by this runtime: the first upgrade performs a cold paged list.
 Retain existing storage rather than deleting it as routine maintenance.
+An existing `<Kind>.disk-v2` directory prevents startup rather than silently
+abandoning its retained work. Resolve it with the previous controller version
+and retain the old directory outside the checkpoint root before restarting.
 
 [ADR 0018](../docs/ADRs/0018-controller-ownership-concurrency-and-fencing.md)
 is proposed: its general side-effect leases/fencing are not implemented.

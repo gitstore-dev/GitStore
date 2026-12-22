@@ -253,7 +253,13 @@ func OpenDiskStore(dir, kind string, options ...DiskOption) (*DiskStore, error) 
 			return nil, errors.New("checkpoint: invalid disk store kind")
 		}
 	}
-	path := filepath.Join(dir, kind+".disk-v2")
+	previousPath := filepath.Join(dir, kind+".disk-v2")
+	if _, err := os.Lstat(previousPath); err == nil {
+		return nil, fmt.Errorf("checkpoint: previous disk store %q exists; preserve and resolve its retained work before starting", previousPath)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("checkpoint: check previous disk store %q: %w", previousPath, err)
+	}
+	path := filepath.Join(dir, kind+".disk")
 	if err := os.MkdirAll(path, 0700); err != nil {
 		return nil, fmt.Errorf("checkpoint: create disk store: %w", err)
 	}
@@ -283,9 +289,9 @@ func OpenDiskStore(dir, kind string, options ...DiskOption) (*DiskStore, error) 
 			err = errors.New("disk checkpoint schema is missing from a nonempty store")
 		}
 		if err == nil {
-			err = db.Put([]byte("schema"), []byte("2"), diskSync)
+			err = db.Put([]byte("schema"), []byte("gitstore-checkpoint"), diskSync)
 		}
-	} else if err == nil && string(version) != "2" {
+	} else if err == nil && string(version) != "gitstore-checkpoint" {
 		err = errors.New("unsupported disk checkpoint schema")
 	}
 	if err != nil {

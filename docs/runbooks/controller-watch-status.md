@@ -291,11 +291,18 @@ lookups. A storage failure is not treated as a missing resource.
 Cross-kind readers yield during long generation operations rather than holding
 another controller's dispatch slot behind a multi-million-row merge.
 
-Each kind uses a locked `<Kind>.disk-v2` directory on the existing checkpoint
+Each kind uses a locked `<Kind>.disk` directory on the existing checkpoint
 volume. Separate replicas must retain separate directories; this is local
 recovery state, not a shared coordination database. Replacement of a replica
 must be non-overlapping on its volume: stop its old process before starting
 another writer. The other replica keeps its own independent store.
+If an older `<Kind>.disk-v2` directory exists, startup fails instead of
+silently leaving retained work behind. With the previous controller version,
+resolve its pending and quarantined work, then stop it and retain the old
+directory outside the checkpoint root. The new controller resumes a compatible
+`<Kind>.disk` store if present; otherwise it starts a fresh paged list.
+An incompatible or unmarked nonempty store is rejected. Preserve and resolve
+unrecognized or unresolved state rather than removing it.
 The engine uses a 4 MiB write buffer, an 8 MiB block cache and a 32-file cache.
 Application pages are limited to 256 entries and 4 MiB, and projections to 1 MiB.
 These are component bounds, not a claim that a whole controller fits in their sum.
