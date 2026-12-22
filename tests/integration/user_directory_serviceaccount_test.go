@@ -50,7 +50,7 @@ func TestOwnedServiceAccountCDCWriteAcceptance(t *testing.T) {
 	require.NotEmpty(t, host)
 	r.command(t, nil, "exec", "-e", "GITSTORE_TEST_SCYLLA_ADDR="+host+":9042", r.receiver,
 		"/scylla.test", "-test.v",
-		"-test.run=^TestServiceAccountCDC(ReaderEnrollmentDeletionAndNameReuse|UpgradePreservesDataAndMigrationHistory)$",
+		"-test.run=^TestServiceAccount(CDCReaderEnrollmentDeletionAndNameReuse|BaselinePreservesDataAndMigrationHistory)$",
 		"-test.timeout=3m")
 }
 

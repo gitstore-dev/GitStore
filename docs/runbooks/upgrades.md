@@ -81,10 +81,20 @@ Update dashboards and alerts that match the old label sets:
 
 Schema migrations apply on API startup unless
 `GITSTORE_API__DATASTORE__SCYLLA__AUTO_MIGRATE=false`; with automatic migration
-disabled, run `/app/api gitctl migrate` in the matching API image first. In-memory deployments need no migration
-step. Validate compatibility with the deployed schema before mixing versions;
+disabled, run `/app/api gitctl migrate` in the matching API image first.
+In-memory deployments need no migration step. Validate compatibility with the
+deployed schema before mixing versions;
 the [Product and Namespace schema baseline](../architecture/datastore-resource-storage.md#schema-compatibility)
 does not support writers built for the earlier layout.
+
+The consolidated Scylla migration baseline is incompatible with the previous
+baseline and its incremental history. Both automatic migration and read-only
+schema validation reject that history; rolling across the rebaseline is not
+supported. Preserve the old keyspace, its data and the compatible API image.
+There is no automatic data transfer to the new baseline. Use a separate
+keyspace for new deployments, or only after establishing a data-preserving
+restore approach for an existing deployment. Do not edit the migration ledger
+or reset the old keyspace to force startup.
 
 When upgrading from writers without the category subtree index, wait until all
 API replicas use the supporting version, then audit projections. From
@@ -108,11 +118,13 @@ projection repair do not authorize resetting or reseeding persistent data.
 
 ### CategoryTaxonomy locator claims
 
-The first release that separates CategoryTaxonomy identity claims from its
-rebuildable name and UID locators requires a coordinated API activation. Stop
-all API replicas before applying the migration or starting the new version;
-older API writers do not use the new claims and must not run alongside it.
-Retain the Scylla keyspace and a verified backup.
+Within a compatible migration history, the first release that separates
+CategoryTaxonomy identity claims from its rebuildable name and UID locators
+requires a coordinated API activation. This does not enable upgrading across
+the incompatible rebaseline described above. Stop all API replicas before
+applying the migration or starting the new version; older API writers do not
+use the new claims and must not run alongside it. Retain the Scylla keyspace
+and a verified backup.
 
 Apply the migration with automatic migration enabled, or run
 `/app/api gitctl migrate` from the matching API image before starting the new

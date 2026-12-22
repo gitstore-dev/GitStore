@@ -108,11 +108,13 @@ for operational safeguards.
 
 ## Schema compatibility
 
-The schema baseline is defined by `002_namespace.cql` and `005_product.cql`.
-Keyspaces already provisioned from those definitions do not need conversion
-or reseeding. Read-only schema validation rejects incompatible recorded
+The consolidated baseline includes the Namespace and Product schemas in
+`002_namespace.cql` and `005_product.cql`. Its migration history is
+incompatible with the previous baseline and incremental files, even when the
+effective table definitions match. Schema validation rejects incompatible
 histories; it does not reset data, transfer it automatically, or rewrite the
-migration ledger.
+migration ledger. Preserve existing keyspaces and follow the
+[upgrade guidance](../runbooks/upgrades.md#scylla-schemas-and-projections).
 
 Binaries using the previous Product or Namespace-fence schema cannot be mixed
 with these writers. Bounded partitions, pagination, and reader shutdown do

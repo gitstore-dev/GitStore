@@ -411,7 +411,7 @@ func TestRBACNativeRepairAfterIndexFailure(t *testing.T) {
 	require.Len(t, snapshot.Resources, len(roles))
 	_, err = store.ApplyRBAC(t.Context(), rbacCreate(tier, state, 2, rbacRole(tier, "blocked")))
 	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
-	raw, err := migrations.Files.ReadFile("014_rbac.cql")
+	raw, err := migrations.Files.ReadFile("010_rbac.cql")
 	require.NoError(t, err)
 	restored := false
 	for _, statement := range strings.Split(string(raw), ";") {

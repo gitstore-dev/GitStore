@@ -21,10 +21,10 @@ a requirement to preserve every table forever.
 
 ## Baseline
 
-`001`–`009` are a one-time, per-resource baseline that replaced the earlier
-incremental history (`001_initial_schema.cql` … `014_file_watch_cdc.cql`).
-Keyspaces created from the old history must be recreated; there is no upgrade
-path across the baseline.
+`001`–`012` consolidate the previous per-resource baseline and its incremental
+migrations into the current schema. Existing histories from that bundle are
+incompatible; rolling across the rebaseline is unsupported. Preserve the old
+keyspace and its data. There is no automatic data transfer across the baseline.
 
 | File                        | Contents                                                                                                                                  |
 |-----------------------------|-------------------------------------------------------------------------------------------------------------------------------------------|
@@ -37,9 +37,12 @@ path across the baseline.
 | `007_collection.cql`        | `collections_by_*`                                                                                                                        |
 | `008_file.cql`              | `files_by_*`                                                                                                                              |
 | `009_service_account.cql`   | `service_accounts_by_*`, `service_account_assertion_replays`                                                                              |
+| `010_rbac.cql`              | RBAC resources, indexes and lifecycle tables                                                                                               |
+| `011_translation.cql`       | Translation resources, claims and projections                                                                                              |
+| `012_admission_report.cql`  | Admission reports and discovery                                                                                                            |
 
-Existing incremental files after `009` remain part of the current bundle.
-"One file per resource" describes the baseline only.
+New schema changes follow the baseline as incremental migrations. The runner
+also rejects a nonempty keyspace with no recorded migration history.
 
 ## Conventions
 

@@ -159,7 +159,7 @@ func TestNamespaceMigrationUsesQueryFirstNamespaceTables(t *testing.T) {
 	assert.NotContains(t, schema, "TimeWindowCompactionStrategy")
 }
 
-// The schema retains its per-resource baseline and existing incremental files.
+// The schema baseline is organized by resource.
 func TestScyllaSchemaIsPerResourceBaseline(t *testing.T) {
 	entries, err := migrations.Files.ReadDir(".")
 	require.NoError(t, err)
@@ -181,27 +181,16 @@ func TestScyllaSchemaIsPerResourceBaseline(t *testing.T) {
 		"007_collection.cql",
 		"008_file.cql",
 		"009_service_account.cql",
-		"010_category_ancestor_index.cql",
-		"011_category_product_index.cql",
-		"012_repository_resource_membership.cql",
-		"013_service_account_cdc.cql",
-		"014_rbac.cql",
-		"015_translation.cql",
-		"016_admission_report.cql",
-		"017_admission_diagnostics.cql",
-		"018_product_variant_lifecycle.cql",
-		"019_admission_discovery.cql",
-		"020_category_ancestor_index_recovery.cql",
-		"021_category_product_projection_recovery.cql",
-		"022_category_taxonomy_locator_claims.cql",
+		"010_rbac.cql",
+		"011_translation.cql",
+		"012_admission_report.cql",
 	}, names)
 }
 
 func TestRepositoryMembershipMigrationDefinesOnlySharedTables(t *testing.T) {
-	content, err := migrations.Files.ReadFile("012_repository_resource_membership.cql")
+	content, err := migrations.Files.ReadFile("003_repository.cql")
 	require.NoError(t, err)
 	schema := string(content)
-	assert.Equal(t, 2, strings.Count(schema, "CREATE TABLE"))
 	assert.Contains(t, schema, "CREATE TABLE IF NOT EXISTS resources_by_repository (")
 	assert.Contains(t, schema, "PRIMARY KEY ((repository_id, shard), kind, uid)")
 	assert.Contains(t, schema, "CREATE TABLE IF NOT EXISTS repository_catalog_projection_state (")

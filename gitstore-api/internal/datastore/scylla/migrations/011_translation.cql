@@ -1,6 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-or-later
--- Copyright (c) 2026 GitStore contributors
--- Resource-sized authority and versioned, segmented thin projections;
+-- Translation authority and projections;
 
 CREATE TABLE IF NOT EXISTS translation_target_mutations_by_namespace (
     namespace         text PRIMARY KEY,
@@ -8,21 +6,6 @@ CREATE TABLE IF NOT EXISTS translation_target_mutations_by_namespace (
     translation_coverage_epoch text,
     translation_owner text
 );
-
-ALTER TABLE product_variants_by_namespace WITH cdc = {'enabled': 'true', 'preimage': 'full', 'postimage': 'true', 'ttl': '1209600'};
-ALTER TABLE collections_by_namespace WITH cdc = {'enabled': 'true', 'preimage': 'full', 'postimage': 'true', 'ttl': '1209600'};
-
-ALTER TABLE products_by_key ADD translation_retired boolean;
-ALTER TABLE category_taxonomies_by_namespace ADD translation_retired boolean;
-ALTER TABLE collections_by_namespace ADD translation_retired boolean;
-ALTER TABLE product_variants_by_namespace ADD translation_retired boolean;
-ALTER TABLE files_by_namespace ADD translation_retired boolean;
-
-ALTER TABLE products_by_key ADD translation_source_identity text;
-ALTER TABLE category_taxonomies_by_namespace ADD translation_source_identity text;
-ALTER TABLE collections_by_namespace ADD translation_source_identity text;
-ALTER TABLE product_variants_by_namespace ADD translation_source_identity text;
-ALTER TABLE files_by_namespace ADD translation_source_identity text;
 
 CREATE TABLE IF NOT EXISTS translations_by_key (
     namespace_uid        uuid,
@@ -201,17 +184,6 @@ CREATE TABLE IF NOT EXISTS translation_target_fences_by_name (
     write_intent              text,
     PRIMARY KEY ((namespace_uid, api_version, kind, name))
 ) WITH gc_grace_seconds = 864000;
-
--- Co-partitioned retained Translation ownership retry fences;
-ALTER TABLE owner_reference_dependents ADD (
-    translation_coordination_version text,
-    translation_projection_retired boolean
-);
-
-ALTER TABLE resources_by_repository ADD (
-    translation_coordination_version text,
-    translation_projection_retired boolean
-);
 
 CREATE TABLE IF NOT EXISTS translation_target_tombstones_by_uid (
     kind text,

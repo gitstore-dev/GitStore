@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS namespaces_by_uid (
 CREATE TABLE IF NOT EXISTS namespace_catalog_fences_by_uid (
     uid     uuid PRIMARY KEY,
     epoch   bigint,
-    pending bigint
+    pending bigint,
+    owner_operation text
 ) WITH gc_grace_seconds = 864000;
 
 CREATE TABLE IF NOT EXISTS namespaces_by_name (
