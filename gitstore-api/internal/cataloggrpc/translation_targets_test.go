@@ -197,6 +197,11 @@ func TestTranslationEffectiveCandidateOverridesStoredContent(t *testing.T) {
 			before := slices.Clone(stored.Spec)
 			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "static-users"})
 			target, err := server.lookupTranslationManifestTarget(ctx, translationCandidateSource(), "gitstore", operations)
+			if mode == "create" || mode == "rename-to" {
+				require.Equal(t, codes.Unavailable, status.Code(err))
+				require.Nil(t, target)
+				return
+			}
 			require.NoError(t, err)
 			require.Len(t, recorder.Calls, 1)
 			require.Equal(t, "product.read", recorder.Calls[0].Action)
@@ -253,6 +258,13 @@ func TestTranslationEffectiveCandidateIsIndependentOfFileOrder(t *testing.T) {
 					operations[operation.identity.key()] = operation
 				}
 				target, err := server.lookupTranslationManifestTarget(ctx, translationCandidateSource(), "gitstore", operations)
+				if mode == "create" {
+					require.Equal(t, codes.Unavailable, status.Code(err))
+					require.Nil(t, target)
+					slices.Reverse(oldEntries)
+					slices.Reverse(newEntries)
+					continue
+				}
 				require.NoError(t, err)
 				if mode == "delete" || mode == "rename" {
 					require.Nil(t, target)
@@ -294,13 +306,9 @@ func TestTranslationEffectiveCandidateLookupFailsClosed(t *testing.T) {
 			}
 			target, err := server.lookupTranslationManifestTarget(ctx, source, "gitstore", nil)
 			require.Nil(t, target)
-			if mode == "missing" {
-				require.NoError(t, err)
-				return
-			}
 			require.Error(t, err)
 			switch mode {
-			case "storage-error", "provider-missing", "provider-error":
+			case "missing", "storage-error", "provider-missing", "provider-error":
 				require.Equal(t, codes.Unavailable, status.Code(err))
 				require.NotContains(t, err.Error(), "private storage")
 				require.NotContains(t, err.Error(), "private provider")
@@ -715,9 +723,7 @@ func TestTranslationEffectiveCandidateManifestIsAllOrNothing(t *testing.T) {
 	}
 }
 
-// A Translation that ships in the same push as its target must not wait for an
-// operator-run audit: the push's own target admission rejects an existing name.
-func TestTranslationTargetCreatedByThisPushNeedsNoAbsenceProof(t *testing.T) {
+func TestTranslationTargetCreatedByThisPushFailsClosedWithoutAbsenceProof(t *testing.T) {
 	proposed := mustParsedEntry(t, "products/widget.md", productDoc("widget", "Proposed", "body"))
 	create := resourceAdmissionOperation{operation: admission.OperationCreate, identity: proposed.identity, newEntry: proposed}
 	for _, test := range []struct {
@@ -726,8 +732,9 @@ func TestTranslationTargetCreatedByThisPushNeedsNoAbsenceProof(t *testing.T) {
 		operations map[string]resourceAdmissionOperation
 		wantCode   codes.Code
 	}{
-		{"same-push create, no audit coverage yet", datastore.ErrNotFound, map[string]resourceAdmissionOperation{proposed.identity.key(): create}, codes.OK},
-		{"same-push create, backend without target fences", datastore.ErrProjectionNotReady, map[string]resourceAdmissionOperation{proposed.identity.key(): create}, codes.OK},
+		{"same-push create, verified coverage without fleet proof", nil, map[string]resourceAdmissionOperation{proposed.identity.key(): create}, codes.Unavailable},
+		{"same-push create, no audit coverage yet", datastore.ErrNotFound, map[string]resourceAdmissionOperation{proposed.identity.key(): create}, codes.Unavailable},
+		{"same-push create, backend without target fences", datastore.ErrProjectionNotReady, map[string]resourceAdmissionOperation{proposed.identity.key(): create}, codes.Unavailable},
 		{"same-push create, corrupt coverage still fails closed", datastore.ErrRepairRequired, map[string]resourceAdmissionOperation{proposed.identity.key(): create}, codes.Unavailable},
 		{"same-push create, racing coverage still fails closed", datastore.ErrConflict, map[string]resourceAdmissionOperation{proposed.identity.key(): create}, codes.Unavailable},
 		{"target not in this push", datastore.ErrNotFound, nil, codes.Unavailable},
@@ -740,17 +747,10 @@ func TestTranslationTargetCreatedByThisPushNeedsNoAbsenceProof(t *testing.T) {
 			server := &Server{store: store, registry: auth.NewProviderRegistry(nil, recorder, nil)}
 			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "static-users"})
 			target, err := server.lookupTranslationManifestTarget(ctx, translationCandidateSource(), "gitstore", test.operations)
-			if test.wantCode != codes.OK {
-				require.Equal(t, test.wantCode, status.Code(err))
-				require.Nil(t, target)
-				return
-			}
-			require.NoError(t, err)
-			require.NotNil(t, target)
-			require.Equal(t, "Proposed", target.Spec["title"])
-			require.Empty(t, target.UID, "a new incarnation has not allocated identity")
+			require.Equal(t, test.wantCode, status.Code(err))
+			require.Nil(t, target)
 			require.Len(t, recorder.Calls, 1)
-			require.Equal(t, "owner", recorder.Calls[0].Resource.OwnerSub, "authorization uses the namespace owner, as for a proved-absent target")
+			require.Equal(t, "owner", recorder.Calls[0].Resource.OwnerSub)
 		})
 	}
 }

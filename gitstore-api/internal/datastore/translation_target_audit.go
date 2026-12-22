@@ -38,6 +38,19 @@ type TranslationTargetCoverageEpochStore interface {
 	ReadTranslationTargetCoverageEpoch(context.Context, string) (string, error)
 }
 
+// Backends with additional verification prerequisites version their coverage
+// policy so saved progress cannot skip checks introduced by a newer verifier.
+type TranslationTargetCoverageVerificationDigestStore interface {
+	TranslationTargetCoverageVerificationDigest() string
+}
+
+func TranslationTargetCoverageVerificationDigest(store TranslationTargetCoverageEpochStore) string {
+	if versioned, ok := store.(TranslationTargetCoverageVerificationDigestStore); ok {
+		return versioned.TranslationTargetCoverageVerificationDigest()
+	}
+	return translation.CapabilityDigest()
+}
+
 type TranslationTargetCoverageReader interface {
 	TranslationTargetCoverageEpochStore
 	GetTranslationTargetAuditProgress(context.Context, string) (TranslationAuditProgress, error)
@@ -119,7 +132,10 @@ func PlanTranslationTargetAuditTurn(ctx context.Context, store TranslationTarget
 	if id, err := uuid.Parse(epoch); err != nil || id.String() != epoch {
 		return fail(ErrRepairRequired)
 	}
-	digest := translation.CapabilityDigest()
+	digest := TranslationTargetCoverageVerificationDigest(store)
+	if digest == "" || len(digest) > 256 {
+		return fail(ErrRepairRequired)
+	}
 	next := current
 	if current == (TranslationAuditProgress{}) || current.DescriptorDigest != digest ||
 		(current.Phase != "Repairing" && current.TargetMutationEpoch != epoch) {
@@ -192,7 +208,8 @@ func PlanTranslationTargetAuditTurn(ctx context.Context, store TranslationTarget
 	return next, nil
 }
 
-// Readers must recheck the epoch, not trust a persisted Verified phase alone.
+// This checks audit freshness only; it does not attest that all writers
+// participate in the target protocol and is not sufficient to prove absence.
 func ReadTranslationTargetAuditCoverage(ctx context.Context, store TranslationTargetCoverageReader, namespace string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -205,7 +222,7 @@ func ReadTranslationTargetAuditCoverage(ctx context.Context, store TranslationTa
 		return "", err
 	}
 	if ValidateTranslationTargetAuditProgress(progress) != nil || progress.NamespaceUID != namespace ||
-		progress.Phase != "Verified" || progress.DescriptorDigest != translation.CapabilityDigest() {
+		progress.Phase != "Verified" || progress.DescriptorDigest != TranslationTargetCoverageVerificationDigest(store) {
 		return "", ErrRepairRequired
 	}
 	epoch, err := store.ReadTranslationTargetCoverageEpoch(ctx, namespace)
@@ -318,7 +335,7 @@ func ValidateTranslationTargetSourceCoverage(hint TranslationTargetSourceAuditHi
 		(fence.Evidence != nil && fence.Evidence.Namespace != hint.Namespace) {
 		return ErrRepairRequired
 	}
-	if token, err := uuid.Parse(source.WriteToken); err != nil || token.String() != source.WriteToken {
+	if token, err := uuid.Parse(source.WriteToken); err != nil || token == uuid.Nil || token.String() != source.WriteToken {
 		return ErrRepairRequired
 	}
 	if fence.Phase == TranslationTargetStable && fence.Evidence != nil &&

@@ -543,9 +543,12 @@ func TestTranslationFreshnessServiceUsesAuthorizedThinEvidence(t *testing.T) {
 			require.Equal(t, 3, counted.reads, "authorization and freshness share one fence/metadata/fence observation")
 			require.Zero(t, counted.projectionReads, "lagging name/UID projections and full DTOs cannot prove current identity")
 			switch scenario {
-			case "matching", "target-status-only":
+			case "matching":
 				requireGuardCondition(t, observation, catalog.ConditionTrue, "")
 				require.Equal(t, source.ResourceVersion, guarded.ResourceVersion)
+			case "target-status-only":
+				requireGuardCondition(t, observation, catalog.ConditionTrue, "")
+				require.NotNil(t, observation.Resolved)
 			case "denied", "denied-negative":
 				requireGuardCondition(t, observation, catalog.ConditionUnknown, "Forbidden")
 				require.Nil(t, observation.Resolved)

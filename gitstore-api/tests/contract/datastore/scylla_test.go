@@ -151,6 +151,10 @@ func newScyllaDatastoreInKeyspace(t *testing.T, keyspace string) datastore.Datas
 }
 
 func newScyllaDatastoreWithMigration(t *testing.T, keyspace string, autoMigrate bool) datastore.Datastore {
+	return newScyllaDatastoreWithProductActivation(t, keyspace, autoMigrate, false)
+}
+
+func newScyllaDatastoreWithProductActivation(t *testing.T, keyspace string, autoMigrate, productActivation bool) datastore.Datastore {
 	t.Helper()
 	host, portStr, splitErr := net.SplitHostPort(scyllaAddr)
 	if splitErr != nil {
@@ -165,6 +169,8 @@ func newScyllaDatastoreWithMigration(t *testing.T, keyspace string, autoMigrate 
 		DisableShardAwarePort: true,
 		IgnorePeerAddr:        true,
 		AddressTranslator:     contactPointTranslator(host, port),
+	}
+	if productActivation {
 	}
 	store, err := scylla.New(cfg, zap.NewNop())
 	require.NoError(t, err)
@@ -196,7 +202,8 @@ func newScyllaDatastores(t *testing.T) (datastore.Datastore, datastore.Datastore
 }
 
 func TestContractScylla(t *testing.T) {
-	RunContractSuite(t, newScyllaDatastore(t))
+	keyspace := newScyllaTestKeyspace(t)
+	RunContractSuite(t, newScyllaDatastoreWithProductActivation(t, keyspace, true, true))
 }
 
 func TestPaginationScylla(t *testing.T) {

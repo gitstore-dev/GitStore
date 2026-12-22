@@ -65,7 +65,7 @@ func TestProductVariantNativeParentMutationAdaptersShareAdmission(t *testing.T) 
 	store := &scyllaDatastore{}
 	key := datastore.ProductVariantRelationKey{NamespaceUID: uuid.NewString(), ProductUID: uuid.NewString()}
 	previous := datastore.Product{
-		Namespace: "shop", Name: "parent", UID: key.ProductUID, Kind: "Product",
+		Namespace: "shop", NamespaceUID: key.NamespaceUID, Name: "parent", UID: key.ProductUID, Kind: "Product",
 		APIVersion: "catalog.gitstore.dev/v1beta1", ResourceVersion: "7",
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond), Spec: json.RawMessage(`{"options":[]}`),
 		TranslationTargetSource: datastore.TranslationTargetSourceIdentity{NamespaceUID: key.NamespaceUID},

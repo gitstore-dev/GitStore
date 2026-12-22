@@ -17,9 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/cache"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/categorytaxonomy"
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/checkpoint"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/graphqlclient"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/listwatch"
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/types"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 )
@@ -29,6 +32,7 @@ func serveProductBootstrapBookmark(t *testing.T, w http.ResponseWriter, r *http.
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		return false
 	}
+
 	upgrader := websocket.Upgrader{Subprotocols: []string{"graphql-transport-ws"}}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -57,6 +61,157 @@ func serveProductBootstrapBookmark(t *testing.T, w http.ResponseWriter, r *http.
 	return true
 }
 
+func TestProductDiskRelistDoesNotPublishIncompleteAuthorityPages(t *testing.T) {
+	var bootstrapCalls atomic.Int32
+	retrying := make(chan struct{})
+	allowRetry := make(chan struct{})
+	upgrader := websocket.Upgrader{Subprotocols: []string{"graphql-transport-ws"}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			var init map[string]any
+			if conn.ReadJSON(&init) != nil {
+				return
+			}
+			_ = conn.WriteJSON(map[string]any{"type": "connection_ack"})
+			var sub struct {
+				ID      string `json:"id"`
+				Payload struct {
+					Variables map[string]any `json:"variables"`
+				} `json:"payload"`
+			}
+			if conn.ReadJSON(&sub) != nil {
+				return
+			}
+			send := func(cursor string) {
+				_ = conn.WriteJSON(map[string]any{"id": sub.ID, "type": "next",
+					"payload": map[string]any{"data": map[string]any{"watchProducts": map[string]any{
+						"type": "BOOKMARK", "resourceVersion": cursor,
+					}}}})
+			}
+			switch sub.Payload.Variables["resourceVersion"] {
+			case "__product_watch_bootstrap__":
+				switch bootstrapCalls.Add(1) {
+				case 1, 4:
+					send("initial")
+					send("barrier")
+				case 2:
+					send("failed-snapshot")
+				case 3:
+					send("fresh-snapshot")
+				default:
+					t.Error("unexpected bootstrap")
+				}
+			case "expired":
+				_ = conn.WriteJSON(map[string]any{"id": sub.ID, "type": "error",
+					"payload": []any{map[string]any{"message": "expired", "extensions": map[string]any{"code": "WATCH_EXPIRED"}}}})
+			case "fresh-snapshot":
+				send("barrier")
+				var msg map[string]any
+				_ = conn.ReadJSON(&msg)
+			default:
+				t.Errorf("unexpected watch cursor %v", sub.Payload.Variables["resourceVersion"])
+			}
+			return
+		}
+		var req struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if strings.Contains(req.Query, "namespaces(") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"namespaces": map[string]any{
+				"edges":    []any{map[string]any{"node": map[string]any{"metadata": map[string]any{"name": "shop"}}}},
+				"pageInfo": map[string]any{"hasNextPage": false},
+			}}})
+			return
+		}
+		if req.Variables["namespace"] != "shop" {
+			t.Errorf("unexpected namespace: %v", req.Variables)
+			return
+		}
+		if bootstrapCalls.Load() == 2 && req.Variables["after"] != nil {
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{map[string]any{"message": "authority incomplete"}}})
+			return
+		}
+		if bootstrapCalls.Load() == 3 {
+			close(retrying)
+			select {
+			case <-allowRetry:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		failed := bootstrapCalls.Load() == 2
+		name := "fresh"
+		if failed {
+			name = "partial"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"products": map[string]any{
+			"edges":    []any{map[string]any{"node": productNodeJSON(name, name, "shop", "1", "")}},
+			"pageInfo": map[string]any{"hasNextPage": failed, "endCursor": "boundary"},
+		}}})
+	}))
+	defer srv.Close()
+
+	store, err := checkpoint.OpenDiskStore(t.TempDir(), "Product")
+	require.NoError(t, err)
+	defer store.Close()
+	old := categorytaxonomy.Product{UID: "old", Namespace: "shop", Name: "old", ResourceVersion: "1"}
+	oldKey := types.WorkItemKey{Kind: "Product", Namespace: old.Namespace, Name: old.Name}
+	data, err := json.Marshal(old)
+	require.NoError(t, err)
+	gen, err := store.BeginSnapshot(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, store.PutSnapshotPage(t.Context(), gen, []checkpoint.DiskItem{{Key: oldKey, Version: "1", Value: data}}))
+	require.NoError(t, store.FinishSnapshot(t.Context(), gen, "expired"))
+	runner := &listwatch.Runner[categorytaxonomy.Product]{
+		Kind: "Product", Disk: store, Cache: cache.New[categorytaxonomy.Product](),
+		ListWatcher: listwatch.NewProductListWatcher(graphqlclient.New(srv.URL, graphqlclient.NewStaticToken("test"))),
+		KeyFunc: func(p categorytaxonomy.Product) types.WorkItemKey {
+			return types.WorkItemKey{Kind: "Product", Namespace: p.Namespace, Name: p.Name}
+		},
+		RevisionFunc:         func(p categorytaxonomy.Product) string { return p.ResourceVersion },
+		WaitForWatchBookmark: true, MaxBackoff: time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- runner.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-retrying:
+	case <-time.After(5 * time.Second):
+		t.Fatal("failed Product relist was not retried")
+	}
+	require.True(t, runner.Cache.RecoveryState().Recovering)
+	_, cursor, err := store.Active(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "expired", cursor)
+	rows, _, err := store.DataPage(t.Context(), "", 10)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, oldKey, rows[0].Key)
+	close(allowRetry)
+	require.Eventually(t, func() bool {
+		return !runner.Cache.RecoveryState().Recovering
+	}, 5*time.Second, time.Millisecond)
+	rows, _, err = store.DataPage(t.Context(), "", 10)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "fresh", rows[0].Key.Name)
+	_, cursor, err = store.Active(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "barrier", cursor)
+}
+
 // productNodeJSON builds a products-query node fixture matching
 // graphql_listwatcher.go's productNodeJSON shape.
 func productNodeJSON(uid, name, namespace, rv, categoryRef string) map[string]any {
@@ -82,11 +237,13 @@ func productNodeJSON(uid, name, namespace, rv, categoryRef string) map[string]an
 // enumerates namespaces and paginates products per namespace.
 func TestProductList_EnumeratesNamespacesThenPaginatesProducts(t *testing.T) {
 	revision := "main@sha1:" + strings.Repeat("a", 40)
+	bootstrapped := atomic.Bool{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/admin/graphql" {
 			t.Errorf("request path = %q, want /admin/graphql", r.URL.Path)
 		}
 		if serveProductBootstrapBookmark(t, w, r, "42") {
+			bootstrapped.Store(true)
 			return
 		}
 		var req struct {
@@ -98,6 +255,9 @@ func TestProductList_EnumeratesNamespacesThenPaginatesProducts(t *testing.T) {
 
 		switch {
 		case strings.Contains(req.Query, "namespaces("):
+			if !bootstrapped.Load() {
+				t.Error("namespace enumeration started before capturing the Product watch cursor")
+			}
 			if !strings.Contains(req.Query, "metadata { name }") {
 				t.Errorf("namespace query must select declarative metadata.name: %s", req.Query)
 			}
@@ -425,6 +585,55 @@ func TestProductRecoveryWatchWaitsForPostSnapshotBookmark(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, listwatch.Bookmark, event.Type)
 	require.Equal(t, "barrier", event.ResourceVersion)
+}
+
+func TestProductRecoveryWatchFailsClosedWhenReplayEndsBeforeBarrier(t *testing.T) {
+	upgrader := websocket.Upgrader{Subprotocols: []string{"graphql-transport-ws"}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		var init map[string]any
+		if conn.ReadJSON(&init) != nil {
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "connection_ack"})
+		var subscribe struct {
+			ID      string `json:"id"`
+			Payload struct {
+				Variables map[string]any `json:"variables"`
+			} `json:"payload"`
+		}
+		if conn.ReadJSON(&subscribe) != nil {
+			return
+		}
+		send := func(event map[string]any) {
+			_ = conn.WriteJSON(map[string]any{"id": subscribe.ID, "type": "next",
+				"payload": map[string]any{"data": map[string]any{"watchProducts": event}}})
+		}
+		if subscribe.Payload.Variables["resourceVersion"] == "__product_watch_bootstrap__" {
+			send(map[string]any{"type": "BOOKMARK", "resourceVersion": "initial"})
+			send(map[string]any{"type": "BOOKMARK", "resourceVersion": "barrier"})
+			return
+		}
+		require.Equal(t, "snapshot", subscribe.Payload.Variables["resourceVersion"])
+		send(map[string]any{"type": "BOOKMARK", "resourceVersion": "older"})
+		_ = conn.WriteJSON(map[string]any{"id": subscribe.ID, "type": "complete"})
+	}))
+	defer srv.Close()
+
+	lw := listwatch.NewProductListWatcher(graphqlclient.New(srv.URL, graphqlclient.NewStaticToken("test")))
+	watch, err := lw.WatchRecovery(t.Context(), "snapshot")
+	require.NoError(t, err)
+	defer watch.Stop()
+	for range watch.Events() {
+		t.Fatal("an incomplete replay must not publish the recovery barrier")
+	}
+	require.ErrorIs(t, watch.Err(), listwatch.ErrWatchExpired,
+		"an incomplete replay must request a fresh authority snapshot")
 }
 
 func TestProductBootstrapReplaysMutationsBeforePageCursors(t *testing.T) {

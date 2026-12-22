@@ -18,6 +18,52 @@ import (
 	"go.uber.org/zap"
 )
 
+func TestTranslationTargetEvidenceRejectsLegacyMaterialUpdate(t *testing.T) {
+	writer, reader, raw := newIsolatedTestStores(t)
+	namespace := &datastore.Namespace{
+		UID: newID(), Name: "legacy-evidence-" + newID(), Tier: datastore.NamespaceTierOrganization,
+		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
+	}
+	require.NoError(t, writer.CreateNamespace(t.Context(), namespace))
+	tables := map[string]string{
+		"Product": "products_by_key", "ProductVariant": "product_variants_by_namespace",
+		"CategoryTaxonomy": "category_taxonomies_by_namespace", "Collection": "collections_by_namespace",
+		"File": "files_by_namespace",
+	}
+	for kind, table := range tables {
+		t.Run(kind, func(t *testing.T) {
+			target := newProduct(namespace.Name, "legacy-"+kind)
+			target.Kind, target.Generation, target.ResourceVersion = kind, 1, "1"
+			target.Spec, target.Body = json.RawMessage(`{"title":"Original"}`), "original"
+			if kind == "File" {
+				target.APIVersion = "storage.gitstore.dev/v1beta1"
+			}
+			require.NoError(t, writeNativeTranslationTarget(t.Context(), writer, target, true, ""))
+			key := datastore.TranslationTargetKey{
+				NamespaceUID: namespace.UID, APIVersion: target.APIVersion, Kind: kind, Name: target.Name,
+			}
+			fences := reader.(datastore.TranslationTargetFenceStore)
+			before, err := fences.ReadTargetEvidence(t.Context(), key)
+			require.NoError(t, err)
+			require.Equal(t, "1", before.ResourceVersion)
+			applied, err := raw.Query("UPDATE "+table+" SET spec=?,body=?,resource_version=? "+
+				"WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=?",
+				[]byte(`{"title":"Legacy"}`), "legacy", "2",
+				target.Namespace, target.CreationTimestamp, mustTranslationUUID(t, target.UID), "1").MapScanCAS(map[string]interface{}{})
+			require.NoError(t, err)
+			require.True(t, applied)
+			after, err := fences.ReadTargetEvidence(t.Context(), key)
+			if kind == "Product" {
+				require.NoError(t, err)
+				require.Equal(t, before, after, "legacy Product projection must not replace canonical evidence")
+				return
+			}
+			require.ErrorIs(t, err, datastore.ErrRepairRequired)
+			require.Nil(t, after)
+		})
+	}
+}
+
 func TestTranslationTargetSourceAuditFindsAllKindsAndPreservesLegacyAuthority(t *testing.T) {
 	first, second := newTestStores(t)
 	namespace := &datastore.Namespace{
@@ -79,15 +125,16 @@ func TestTranslationTargetSourceAuditFindsAllKindsAndPreservesLegacyAuthority(t 
 	restore()
 	require.ErrorIs(t, err, datastore.ErrRepairRequired)
 	require.ErrorIs(t, auditor.RecoverTranslationTargetSourceAudit(t.Context(), hint), datastore.ErrConflict)
+	processed, err := second.(productMutationIntentRecoverer).RecoverProductMutationIntents(t.Context(), 32)
+	require.NoError(t, err)
+	require.Equal(t, 1, processed)
 	hint.ResourceVersion = "2"
-	require.ErrorIs(t, auditor.RecoverTranslationTargetSourceAudit(t.Context(), hint), datastore.ErrConflict,
-		"pending recovery must reload the audit observation before accepting it")
 	require.NoError(t, auditor.RecoverTranslationTargetSourceAudit(t.Context(), hint))
 	raw := newRawSession(t)
 	require.NoError(t, raw.Query("UPDATE products_by_key SET translation_source_identity=null WHERE namespace=? AND creation_timestamp=? AND uid=?",
 		product.Namespace, product.CreationTimestamp, mustTranslationUUID(t, product.UID)).Exec())
-	require.ErrorIs(t, auditor.RecoverTranslationTargetSourceAudit(t.Context(), hint), datastore.ErrRepairRequired,
-		"never assign today's Namespace UID to unproved legacy source ownership")
+	require.NoError(t, auditor.RecoverTranslationTargetSourceAudit(t.Context(), hint),
+		"legacy projection drift must not alter canonical Product source recovery")
 	var identity *string
 	require.NoError(t, raw.Query("SELECT translation_source_identity FROM products_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?",
 		product.Namespace, product.CreationTimestamp, mustTranslationUUID(t, product.UID)).Scan(&identity))
@@ -141,6 +188,53 @@ func TestTranslationTargetAuditCoverageIgnoresPermanentlyRetiredSources(t *testi
 	epoch, err := datastore.ReadTranslationTargetAuditCoverage(t.Context(), auditor, namespace.UID)
 	require.NoError(t, err)
 	require.Equal(t, progress.TargetMutationEpoch, epoch)
+}
+
+func TestTranslationTargetAbsenceRejectsVerifiedCoverageWithLegacyWriter(t *testing.T) {
+	first, second, raw := newIsolatedTestStores(t)
+	ctx := t.Context()
+	namespace := &datastore.Namespace{
+		UID: newID(), Name: "legacy-target-" + newID(), Tier: datastore.NamespaceTierOrganization,
+		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
+	}
+	require.NoError(t, first.CreateNamespace(ctx, namespace))
+	auditor := second.(datastore.TranslationTargetAuditStore)
+	var progress datastore.TranslationAuditProgress
+	for range 2048 {
+		var err error
+		progress, err = auditor.RepairTranslationTargetAuditTurn(ctx, namespace.UID, 256)
+		require.NoError(t, err)
+		if progress.Phase == "Verified" {
+			break
+		}
+	}
+	require.Equal(t, "Verified", progress.Phase)
+	key := datastore.TranslationTargetKey{
+		NamespaceUID: namespace.UID, APIVersion: "storage.gitstore.dev/v1beta1", Kind: "File", Name: "legacy",
+	}
+	fences := second.(datastore.TranslationTargetWriteFenceStore)
+	require.ErrorIs(t, datastore.ReadTranslationTargetAbsence(ctx, key, auditor, fences.GetTranslationTargetFence), datastore.ErrRepairRequired)
+
+	uid, created := mustTranslationUUID(t, newID()), time.Now().UTC().Truncate(time.Millisecond)
+	require.NoError(t, raw.Query("INSERT INTO files_by_namespace "+
+		"(namespace,creation_timestamp,uid,name,api_version,kind,generation,resource_version) VALUES (?,?,?,?,?,?,?,?)",
+		namespace.Name, created, uid, key.Name, key.APIVersion, key.Kind, int64(1), "1").Exec())
+	var name string
+	require.NoError(t, raw.Query("SELECT name FROM files_by_namespace WHERE namespace=? AND creation_timestamp=? AND uid=?",
+		namespace.Name, created, uid).Scan(&name))
+	require.Equal(t, key.Name, name)
+	epoch, err := datastore.ReadTranslationTargetAuditCoverage(ctx, auditor, namespace.UID)
+	require.NoError(t, err)
+	require.Equal(t, progress.TargetMutationEpoch, epoch)
+	head, err := fences.GetTranslationTargetFence(ctx, key)
+	require.ErrorIs(t, err, datastore.ErrNotFound)
+	require.Nil(t, head)
+	require.ErrorIs(t, datastore.ReadTranslationTargetAbsence(ctx, key, auditor, fences.GetTranslationTargetFence), datastore.ErrRepairRequired)
+
+	progress, err = auditor.RepairTranslationTargetAuditTurn(ctx, namespace.UID, 256)
+	require.NoError(t, err)
+	require.Equal(t, "Verified", progress.Phase)
+	require.ErrorIs(t, datastore.ReadTranslationTargetAbsence(ctx, key, auditor, fences.GetTranslationTargetFence), datastore.ErrRepairRequired)
 }
 
 func TestTranslationTargetAuditProgressFencesReplicasAndLateMutations(t *testing.T) {
@@ -207,19 +301,18 @@ func TestTranslationTargetAuditProgressFencesReplicasAndLateMutations(t *testing
 }
 
 func TestTranslationTargetAuditOperatorPreviewsWithoutBackfillAndResumes(t *testing.T) {
-	first, second := newTestStores(t)
+	cfg, first, second, raw := newCoordinatedRepairStores(t)
 	namespace := &datastore.Namespace{
 		UID: newID(), Name: "operator-targets-" + newID(), Tier: datastore.NamespaceTierOrganization,
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
 	}
 	require.NoError(t, first.CreateNamespace(t.Context(), namespace))
-	service, err := scylla.OpenProjectionRepairService(testScyllaConfigWithoutAutoMigrate(t))
+	service, err := scylla.OpenProjectionRepairService(cfg)
 	require.NoError(t, err)
 	defer service.Close()
 	inspection, err := service.InspectTranslationTargetAuditTurn(t.Context(), namespace.UID, 256)
 	require.NoError(t, err)
 	require.Equal(t, "Repairing", inspection.NextPhase)
-	raw := newRawSession(t)
 	var clocks int
 	require.NoError(t, raw.Query("SELECT count(*) FROM translation_target_mutations_by_namespace WHERE namespace=?",
 		namespace.Name).Scan(&clocks))
@@ -383,10 +476,10 @@ func TestTranslationTargetAuditCoversPendingHeadsWithoutPositiveMaterial(t *test
 }
 
 func TestTranslationAuditOperatorServiceInspectsWithoutMutationAndResumes(t *testing.T) {
-	first, second := newTestStores(t)
+	cfg, first, second, _ := newCoordinatedRepairStores(t)
 	source := newTranslationCreationSource(t, first)
 	require.NoError(t, first.(datastore.TranslationStore).CreateTranslation(t.Context(), source))
-	service, err := scylla.OpenProjectionRepairService(testScyllaConfigWithoutAutoMigrate(t))
+	service, err := scylla.OpenProjectionRepairService(cfg)
 	require.NoError(t, err)
 	defer service.Close()
 	before, err := service.InspectTranslationAuditTurn(t.Context(), source.NamespaceID, 1)
@@ -404,7 +497,7 @@ func TestTranslationAuditOperatorServiceInspectsWithoutMutationAndResumes(t *tes
 	stored, err := auditor.GetTranslationAuditProgress(t.Context(), source.NamespaceID)
 	require.NoError(t, err)
 	require.Equal(t, progress, stored)
-	replacement, err := scylla.OpenProjectionRepairService(testScyllaConfigWithoutAutoMigrate(t))
+	replacement, err := scylla.OpenProjectionRepairService(cfg)
 	require.NoError(t, err)
 	defer replacement.Close()
 	for range 2048 {

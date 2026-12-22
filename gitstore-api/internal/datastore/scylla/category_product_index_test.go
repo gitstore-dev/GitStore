@@ -18,6 +18,305 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func collectCategoryProductPage(
+	ctx context.Context, namespace string, backward bool, limit int, position *categoryProductRow,
+	fetch func(context.Context, int8, *categoryProductRow) ([]categoryProductRow, error),
+	hydrate func(context.Context, string) (*datastore.Product, error),
+) ([]*datastore.Product, error) {
+	if limit <= 0 {
+		return nil, datastore.ErrInvalidArgument
+	}
+	limit = min(limit, datastore.MaxProductPageSize)
+	return collectProductProjectionPage(ctx, namespace, backward, limit, position, categoryProductShardCount, limit+1, fetch,
+		func(ctx context.Context, row categoryProductRow) (*datastore.Product, error) {
+			return hydrate(ctx, row.ProductUID.String())
+		})
+}
+
+func TestCategoryProductUUIDNativeOrder(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	row := func(uid, scope string) categoryProductRow {
+		return categoryProductRow{CreationTimestamp: created, ProductUID: mustParseUUID(uid), ScopeToken: scope}
+	}
+	ordered := []categoryProductRow{
+		row("ffffffff-0000-1000-8000-000000000001", "a"),
+		row("ffffffff-0000-1000-8000-000000000002", "a"),
+		row("00000000-0001-1000-8000-000000000001", "a"),
+		row("00000000-0000-4000-8000-000000000001", "a"),
+		row("80000000-0000-4000-8000-000000000001", "a"),
+	}
+	for i := range ordered {
+		for j := range ordered {
+			require.Equal(t, i < j, categoryProductRowBefore(ordered[i], ordered[j]), "rows %d and %d", i, j)
+		}
+	}
+	laterScope := ordered[0]
+	laterScope.ScopeToken = "b"
+	require.True(t, categoryProductPhysicalRowBefore(ordered[0], laterScope))
+	require.False(t, categoryProductPhysicalRowBefore(laterScope, ordered[0]))
+}
+
+func TestProductProjectionMixedUUIDShardResume(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	// Native descending order, deliberately independent of the production comparator.
+	rows := []categoryProductRow{
+		{CreationTimestamp: created, ProductUID: mustParseUUID("00000000-0000-4000-8000-000000000001"), Shard: 0},
+		{CreationTimestamp: created, ProductUID: mustParseUUID("00000000-0001-1000-8000-000000000001"), Shard: 1},
+		{CreationTimestamp: created, ProductUID: mustParseUUID("ffffffff-0000-1000-8000-000000000001"), Shard: 0},
+	}
+	for _, backward := range []bool{false, true} {
+		name := "forward"
+		if backward {
+			name = "backward"
+		}
+		t.Run(name, func(t *testing.T) {
+			var cursor *categoryProductRow
+			for step := range rows {
+				want := step
+				if backward {
+					want = len(rows) - 1 - step
+				}
+				items, err := collectProductProjectionPage(t.Context(), "shop", backward, 1, cursor, 64, 1,
+					func(_ context.Context, shard int8, position *categoryProductRow) ([]categoryProductRow, error) {
+						bound := -1
+						if backward {
+							bound = len(rows)
+						}
+						if position != nil {
+							for i := range rows {
+								if rows[i].ProductUID == position.ProductUID {
+									bound = i
+									break
+								}
+							}
+						}
+						for offset := range rows {
+							i := offset
+							if backward {
+								i = len(rows) - 1 - offset
+							}
+							if rows[i].Shard == shard && ((!backward && i > bound) || (backward && i < bound)) {
+								return []categoryProductRow{rows[i]}, nil
+							}
+						}
+						return nil, nil
+					}, func(_ context.Context, row categoryProductRow) (*datastore.Product, error) {
+						return &datastore.Product{UID: row.ProductUID.String(), Namespace: "shop", CreationTimestamp: row.CreationTimestamp}, nil
+					})
+				require.NoError(t, err)
+				require.NotEmpty(t, items)
+				selected := items[0]
+				if backward {
+					selected = items[len(items)-1]
+				}
+				require.Equal(t, rows[want].ProductUID.String(), selected.UID)
+				cursor = &rows[want]
+			}
+		})
+	}
+}
+
+func TestCategoryProductPhysicalMixedUUIDShardResume(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	rows := []categoryProductRow{
+		{CreationTimestamp: created, ProductUID: mustParseUUID("00000000-0000-4000-8000-000000000001"), ScopeToken: "live", Shard: 0},
+		{CreationTimestamp: created, ProductUID: mustParseUUID("00000000-0001-1000-8000-000000000001"), ScopeToken: "z", Shard: 1},
+		{CreationTimestamp: created, ProductUID: mustParseUUID("00000000-0001-1000-8000-000000000001"), ScopeToken: "a", Shard: 1},
+		{CreationTimestamp: created, ProductUID: mustParseUUID("ffffffff-0000-1000-8000-000000000001"), ScopeToken: "live", Shard: 0},
+	}
+	index := func(position *categoryProductRow, fallback int) int {
+		if position != nil {
+			for i, row := range rows {
+				if row.ProductUID == position.ProductUID && row.ScopeToken == position.ScopeToken {
+					return i
+				}
+			}
+		}
+		return fallback
+	}
+	for _, backward := range []bool{false, true} {
+		name := "forward"
+		if backward {
+			name = "backward"
+		}
+		t.Run(name, func(t *testing.T) {
+			var cursor *categoryProductRow
+			for step := range 3 {
+				want := []int{0, 1, 3}[step]
+				fallback := -1
+				if backward {
+					want = []int{3, 1, 0}[step]
+					fallback = len(rows)
+				}
+				bound := index(cursor, fallback)
+				budget := &categoryProductPhysicalBudget{}
+				items, _, more, err := collectCategoryProductPhysicalPageWithBudget(t.Context(), "shop", backward, 1, 64, 1,
+					func(_ context.Context, shard int8, position *categoryProductRow) ([]categoryProductRow, error) {
+						local := index(position, fallback)
+						for offset := range rows {
+							i := offset
+							if backward {
+								i = len(rows) - 1 - offset
+							}
+							if rows[i].ScopeToken != "a" && rows[i].Shard == shard && ((!backward && i > bound && i > local) ||
+								(backward && i < bound && i < local)) {
+								return []categoryProductRow{rows[i]}, nil
+							}
+						}
+						return nil, nil
+					}, func(_ context.Context, row categoryProductRow) (*datastore.Product, error) {
+						return &datastore.Product{UID: row.ProductUID.String(), Namespace: "shop", CreationTimestamp: row.CreationTimestamp}, nil
+					}, budget)
+				require.NoError(t, err)
+				require.Len(t, items, 1)
+				require.Equal(t, rows[want].ProductUID.String(), items[0].UID)
+				require.Equal(t, step < 2, more)
+				require.Len(t, budget.itemCursors, 1)
+				cursor, err = decodeCategoryProductPosition(datastore.EncodeCategoryProductPosition(budget.itemCursors[0]))
+				require.NoError(t, err)
+				require.Equal(t, rows[want].ScopeToken, cursor.ScopeToken)
+			}
+		})
+	}
+	for _, backward := range []bool{false, true} {
+		bound, want := 1, 2
+		if backward {
+			bound, want = 2, 1
+		}
+		budget := &categoryProductPhysicalBudget{}
+		items, _, _, err := collectCategoryProductPhysicalPageWithBudget(t.Context(), "shop", backward, 1, 64, 1,
+			func(_ context.Context, shard int8, position *categoryProductRow) ([]categoryProductRow, error) {
+				fallback := -1
+				if backward {
+					fallback = len(rows)
+				}
+				local := index(position, fallback)
+				for _, i := range []int{1, 2} {
+					if shard == 1 && ((!backward && i > bound && i > local) ||
+						(backward && i < bound && i < local)) {
+						return []categoryProductRow{rows[i]}, nil
+					}
+				}
+				return nil, nil
+			}, func(_ context.Context, row categoryProductRow) (*datastore.Product, error) {
+				return &datastore.Product{UID: row.ProductUID.String(), Namespace: "shop", CreationTimestamp: row.CreationTimestamp}, nil
+			}, budget)
+		require.NoError(t, err)
+		require.Len(t, items, 1)
+		require.Len(t, budget.itemCursors, 1)
+		cursor, err := decodeCategoryProductPosition(datastore.EncodeCategoryProductPosition(budget.itemCursors[0]))
+		require.NoError(t, err)
+		require.Equal(t, rows[want].ScopeToken, cursor.ScopeToken)
+		require.Equal(t, backward, categoryProductPhysicalRowBefore(rows[bound], *cursor))
+	}
+}
+
+func TestCategoryProductPhysicalPageSkipsRetiredAndStaleLifetimeRows(t *testing.T) {
+	namespaceUID := mustParseUUID("11111111-1111-4111-8111-111111111111")
+	foreignNamespaceUID := mustParseUUID("22222222-2222-4222-8222-222222222222")
+	epoch := "current-epoch"
+	created := []time.Time{
+		time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+	}
+	var uids [3]gocql.UUID
+	rows := make([]categoryProductRow, 0, 6)
+	for index, timestamp := range created {
+		uids[index][15] = byte(index + 1)
+		active := categoryProductRow{
+			CreationTimestamp: timestamp, ProductUID: uids[index], NamespaceUID: namespaceUID,
+			ScopeToken: "a-live", State: "ACTIVE", ResourceVersion: "1", RecoveryEpoch: &epoch,
+		}
+		rows = append(rows, active)
+		switch index {
+		case 0:
+			retired := active
+			retired.ScopeToken, retired.State = "z-retired", "RETIRED"
+			retired.ResourceVersion, retired.RecoveryEpoch = "", nil
+			rows = append(rows, retired)
+		case 1:
+			foreign := active
+			foreign.NamespaceUID, foreign.ScopeToken = foreignNamespaceUID, "z-foreign"
+			rows = append(rows, foreign)
+		case 2:
+			oldLifetime := active
+			oldLifetime.ScopeToken = "z-old-lifetime"
+			rows = append(rows, oldLifetime)
+		}
+	}
+
+	for _, backward := range []bool{false, true} {
+		t.Run(map[bool]string{false: "forward", true: "backward"}[backward], func(t *testing.T) {
+			ordered := append([]categoryProductRow(nil), rows...)
+			sort.Slice(ordered, func(i, j int) bool {
+				if backward {
+					return categoryProductPhysicalRowBefore(ordered[i], ordered[j])
+				}
+				return categoryProductPhysicalRowBefore(ordered[j], ordered[i])
+			})
+
+			expected := []string{uids[0].String(), uids[1].String(), uids[2].String()}
+			if backward {
+				expected = []string{uids[2].String(), uids[1].String(), uids[0].String()}
+			}
+			var cursor *categoryProductRow
+			var got []string
+			for pageNumber := range len(expected) {
+				budget := &categoryProductPhysicalBudget{}
+				items, _, more, err := collectCategoryProductPhysicalPageWithBudget(
+					t.Context(), "shop", backward, 1, 1, 2,
+					func(_ context.Context, shard int8, position *categoryProductRow) ([]categoryProductRow, error) {
+						if shard != 0 {
+							return nil, nil
+						}
+						page := make([]categoryProductRow, 0, 2)
+						bound := cursor
+						if position != nil {
+							bound = position
+						}
+						for _, row := range ordered {
+							if bound != nil && ((!backward && !categoryProductPhysicalRowBefore(row, *bound)) ||
+								(backward && !categoryProductPhysicalRowBefore(*bound, row))) {
+								continue
+							}
+							page = append(page, row)
+							if len(page) == 2 {
+								break
+							}
+						}
+						return page, nil
+					},
+					func(_ context.Context, row categoryProductRow) (*datastore.Product, error) {
+						if err := categoryProductGuardReadEligibility(row, namespaceUID, epoch); err != nil {
+							return nil, err
+						}
+						if row.ScopeToken != "a-live" {
+							return nil, datastore.ErrNotFound
+						}
+						return &datastore.Product{
+							UID: row.ProductUID.String(), Namespace: "shop",
+							CreationTimestamp: row.CreationTimestamp, ResourceVersion: row.ResourceVersion,
+						}, nil
+					},
+					budget,
+				)
+				require.NoError(t, err)
+				require.Len(t, items, 1, "stale fencing rows must not hide the next live Product")
+				require.Equal(t, expected[pageNumber], items[0].UID)
+				got = append(got, items[0].UID)
+				require.Len(t, budget.itemCursors, 1)
+				cursor, err = decodeCategoryProductPosition(datastore.EncodeCategoryProductPosition(budget.itemCursors[0]))
+				require.NoError(t, err)
+				require.LessOrEqual(t, budget.queries, projectionListQueryBudget)
+				require.LessOrEqual(t, budget.lookups, projectionListLookupBudget)
+				require.Equal(t, pageNumber < len(expected)-1, more)
+			}
+			require.Equal(t, expected, got)
+		})
+	}
+}
+
 func TestCategoryProductShardIsStableAndBounded(t *testing.T) {
 	uid := "00000000-0000-0000-0000-000000000001"
 	got := categoryProductShard(uid)
@@ -28,6 +327,28 @@ func TestCategoryProductShardIsStableAndBounded(t *testing.T) {
 	if got < 0 || got >= categoryProductShardCount {
 		t.Fatalf("shard %d outside [0,%d)", got, categoryProductShardCount)
 	}
+}
+
+func TestCategoryProductPendingSurvivesHeadRetry(t *testing.T) {
+	head := categoryProductHead{Categories: []string{"a"}}
+	pending, err := categoryProductNextPending(head, map[string]struct{}{"b": {}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"a"}, pending)
+
+	head = categoryProductHead{Categories: []string{"b"}, CursorCategory: categoryProductPendingJSON(pending)}
+	pending, err = categoryProductNextPending(head, map[string]struct{}{"b": {}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"a"}, pending, "a lost head acknowledgment must not forget the old target")
+	pending, err = categoryProductNextPending(head, map[string]struct{}{"a": {}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"b"}, pending, "a newly wanted target must not be retired")
+
+	head.CursorCategory = "not-json"
+	_, err = categoryProductNextPending(head, nil)
+	require.ErrorIs(t, err, datastore.ErrRepairRequired)
+	head.CursorCategory = `["a","a"]`
+	_, err = categoryProductNextPending(head, nil)
+	require.ErrorIs(t, err, datastore.ErrRepairRequired)
 }
 
 func TestProductNamespaceShardsDistributeOneRepository(t *testing.T) {
@@ -83,6 +404,31 @@ func TestProductPagesRejectNegativeSizesBeforeDatastoreAccess(t *testing.T) {
 		require.ErrorIs(t, err, datastore.ErrInvalidArgument)
 		_, err = store.ListCategoryProducts(t.Context(), "shop", "category", page)
 		require.ErrorIs(t, err, datastore.ErrInvalidArgument)
+	}
+}
+
+func TestProductPagesStillRequireProjectionReadiness(t *testing.T) {
+	store := &scyllaDatastore{}
+	for _, page := range []datastore.PageParams{{}, {First: 1}, {Last: 1}, {First: 1, Last: 2}, {First: math.MaxInt}} {
+		_, err := store.ListProducts(t.Context(), "shop", page)
+		require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+		_, err = store.ListCategoryProducts(t.Context(), "shop", "category", page)
+		require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	}
+}
+
+func TestProductListingRequiresNamespaceBeforeDatastoreAccess(t *testing.T) {
+	store := &scyllaDatastore{}
+	for _, page := range []datastore.PageParams{
+		{},
+		{First: 1},
+		{Last: 1},
+		{First: 1, NamespaceUID: "11111111-1111-4111-8111-111111111111"},
+	} {
+		result, err := store.ListProducts(t.Context(), "", page)
+		require.Nil(t, result)
+		require.ErrorIs(t, err, datastore.ErrInvalidArgument)
+		require.ErrorContains(t, err, "Product listing requires a Namespace")
 	}
 }
 

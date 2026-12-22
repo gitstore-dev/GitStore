@@ -28,6 +28,10 @@ applicable instruction file rather than growing this root file.
 <!-- MANUAL ADDITIONS START -->
 ## Repository workflow
 
+- GitStore is alpha: prioritize usable functionality and the simplest correct
+  implementation. Fix broken designs directly; do not add speculative backward
+  compatibility, migration/activation machinery or configuration options.
+  Routine recovery must be automatic. Never silently destroy existing data.
 - The root `Makefile` is the canonical command interface. Extend existing
   families with `TARGET`, `PROFILE`, `DATASTORE` and other selectors, not
   feature-specific public targets. Document command changes in the relevant
@@ -54,9 +58,8 @@ applicable instruction file rather than growing this root file.
   providers. Development-only profiles/providers are exempt; preserve useful
   in-process concurrency tests and focused tests of shared production code.
   Follow the constitution's Deployment Profile and Provider Scope; do not turn
-  local providers into distributed services. Document supported version windows
-  or coordinated initial-alpha activation with retained data and fix-forward
-  recovery. Pluggable AuthN/AuthZ and bounded work remain PR requirements;
+  local providers into distributed services. Document only actually supported
+  version windows. Pluggable AuthN/AuthZ and bounded work remain PR requirements;
   sustained load and full deployed qualification are separate production gates.
 - Never calculate related-resource aggregates with live datastore queries in
   GraphQL resolvers. Materialize them asynchronously into `status.resolved`.

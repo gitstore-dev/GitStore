@@ -1,8 +1,5 @@
--- Shared infrastructure: durable resource watch journal, owner-reference
--- reverse projection and auth session revocations.
-
--- Fenced journal clock, per-source CDC progress and materializer lease shared
--- by every watched kind. Controller leases live in their own table (ADR 0018);
+-- Shared journal clock, CDC progress and materializer lease.
+;
 CREATE TABLE IF NOT EXISTS resource_watch_clock (
   journal text,
   stream_id text,
@@ -48,6 +45,14 @@ CREATE TABLE IF NOT EXISTS owner_reference_dependents (
     dependent_uid        text,
     name                 text,
     resource_version     text,
+    product_claim_generation bigint,
+    product_operation_id text,
+    product_lease_epoch bigint,
+    product_lease_owner text,
+    product_namespace_uid uuid,
+    product_projection_retired boolean,
+    translation_coordination_version text,
+    translation_projection_retired boolean,
     PRIMARY KEY ((namespace, repository_id, owner_uid, block_owner_deletion), dependent_kind, dependent_uid)
 ) WITH CLUSTERING ORDER BY (dependent_kind ASC, dependent_uid ASC)
   AND gc_grace_seconds = 864000;

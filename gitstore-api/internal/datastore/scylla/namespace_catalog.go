@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gocql/gocql"
@@ -49,6 +50,20 @@ func (s *scyllaDatastore) readNamespaceCatalogFence(ctx context.Context, uid goc
 		return namespaceCatalogFence{}, fmt.Errorf("%w: namespace catalog fence %s has invalid state", datastore.ErrRepairRequired, uid)
 	}
 	if row.OwnerOperation != nil {
+		if strings.HasPrefix(*row.OwnerOperation, productCatalogOwnerPrefix) {
+			if *row.Pending != 1 || !validProductCatalogOwner(*row.OwnerOperation) {
+				return namespaceCatalogFence{}, fmt.Errorf("%w: namespace catalog fence %s has invalid Product ownership", datastore.ErrRepairRequired, uid)
+			}
+			return namespaceCatalogFence{Epoch: *row.Epoch, Pending: *row.Pending, OwnerOperation: row.OwnerOperation}, nil
+		}
+		if strings.HasPrefix(*row.OwnerOperation, namespaceRetirementPrefix) {
+			owner, err := decodeNamespaceRetirementOperation(*row.OwnerOperation)
+			if err != nil || !validNamespaceRetirementPending(*row.Pending, owner.Phase) ||
+				owner.Epoch != *row.Epoch || owner.NamespaceUID != uid.String() {
+				return namespaceCatalogFence{}, fmt.Errorf("%w: namespace catalog fence %s has invalid retirement ownership", datastore.ErrRepairRequired, uid)
+			}
+			return namespaceCatalogFence{Epoch: *row.Epoch, Pending: *row.Pending, OwnerOperation: row.OwnerOperation}, nil
+		}
 		owner, err := decodeNamespaceCatalogOwner(*row.OwnerOperation)
 		if err != nil || (*row.Pending == 0) != (owner.Phase == datastore.ProductVariantNamespaceClosed) ||
 			owner.Epoch != *row.Epoch || owner.Source.NamespaceUID != uid.String() {

@@ -1,6 +1,5 @@
--- Namespace. namespaces_by_uid is authoritative and the CDC watch source.
--- Namespace is cluster-scoped, so there is no namespace partition key;
-
+-- Cluster-scoped authority and CDC watch source.
+;
 CREATE TABLE IF NOT EXISTS namespaces_by_uid (
     uid                  uuid PRIMARY KEY,
     name                 text,
@@ -32,13 +31,14 @@ CREATE TABLE IF NOT EXISTS namespaces_by_uid (
 ) WITH cdc = {'enabled': 'true', 'preimage': 'full', 'postimage': 'true', 'ttl': '1209600'}
   AND gc_grace_seconds = 864000;
 
--- Catalog coordination is not a resource change and must not generate CDC.
--- Fence epochs have no TTL and ambiguous holders require offline repair;
-
+-- Coordination is not a resource change and must not generate CDC.
+-- Fence epochs have no TTL and ambiguous holders require offline repair.
+;
 CREATE TABLE IF NOT EXISTS namespace_catalog_fences_by_uid (
-    uid     uuid PRIMARY KEY,
-    epoch   bigint,
-    pending bigint
+    uid             uuid PRIMARY KEY,
+    epoch           bigint,
+    pending         bigint,
+    owner_operation text
 ) WITH gc_grace_seconds = 864000;
 
 CREATE TABLE IF NOT EXISTS namespaces_by_name (
@@ -54,11 +54,8 @@ CREATE TABLE IF NOT EXISTS namespaces_by_bucket (
 ) WITH CLUSTERING ORDER BY (creation_timestamp DESC, uid DESC)
   AND gc_grace_seconds = 864000;
 
--- Resolves a namespace/name path to its repository UID. Partitioned by
--- namespace so lookups by (namespace, name) are single-partition reads.
--- Kept in sync with namespace_mappings_by_repository below by the
--- repository mapping saga (see namespace_mapping.go). Drift between the
--- two is detected and fixed by repair.go;
+-- Forward mapping maintained by the repository mapping saga.
+;
 CREATE TABLE IF NOT EXISTS namespace_mappings (
     namespace      text,
     name           text,
@@ -66,12 +63,23 @@ CREATE TABLE IF NOT EXISTS namespace_mappings (
     PRIMARY KEY ((namespace), name)
 ) WITH gc_grace_seconds = 864000;
 
--- Reverse index of namespace_mappings: resolves a repository UID back to
--- its current namespace/name path. Partitioned by repository_id so this
--- direction is also a single-partition read instead of a scan over
--- namespace_mappings;
+-- Reverse mapping, reconciled with namespace_mappings by repair.go.
+;
 CREATE TABLE IF NOT EXISTS namespace_mappings_by_repository (
     repository_id uuid PRIMARY KEY,
     namespace     text,
     name          text
 ) WITH gc_grace_seconds = 864000;
+
+CREATE TABLE IF NOT EXISTS namespace_bucket_projection_states_by_id (
+    id           text PRIMARY KEY,
+    version      text,
+    phase        text,
+    paging_state blob
+) WITH gc_grace_seconds = 864000;
+
+CREATE TABLE IF NOT EXISTS namespace_retirement_closures_by_operation (
+    namespace_uid uuid,
+    operation_id text,
+    PRIMARY KEY ((namespace_uid, operation_id))
+);

@@ -2,8 +2,16 @@
 
 **Feature Branch**: `619-product-listing-recovery`  
 **Created**: 2026-12-10  
-**Status**: Draft  
+**Status**: Incomplete (alpha implementation; correctness blockers remain)
 **Input**: User-approved architecture-wide redesign of PROD-3 Product namespace listing recovery
+
+Previous core alpha and full-readiness results are historical, not evidence that
+the current alpha is complete. Product/dependent-state deletion safety and
+dirty-baseline recovery remain release-blocking; track T016/T017 and T028/T030.
+T029 resolved a specific Namespace test-fixture conflict, not all Namespace
+correctness. T025 remains open: default `make pr-ready` passed in an isolated
+snapshot, but excludes Scylla-tagged integration tests and does not resolve
+these blockers. Production qualification also remains open pending T026–T027.
 
 ## User Scenarios & Testing
 
@@ -37,21 +45,21 @@ As a catalog user, I need Product creation, update, and deletion to remain corre
 
 ### User Story 3 - Activate the new alpha data contract automatically (Priority: P2)
 
-As a deployment operator, I need the new alpha data contract to activate without interpreting prior-alpha records, while retaining the previous store separately, so the new system starts from an unambiguous identity baseline without routine repair procedures or data loss.
+As a deployment operator, I need the configured Scylla keyspace to activate automatically without operator-selected keyspace switching, while preserving all existing rows and keeping unproven Product data unavailable.
 
 **Why this priority**: The user has explicitly chosen not to support prior-alpha data or manual adjudication while the product is in alpha. Normal activation and recovery must be automated, and prior state must not be silently deleted.
 
-**Independent Test**: Seed a prior-alpha store with name-only Product ownership, perform the automated coordinated cutover, and verify that the active store starts under the new contract while the prior store remains unchanged and outside active reads and writes.
+**Independent Test**: Start against an unmarked populated keyspace, verify startup preserves its rows and records the active protocol marker, then verify Product operations remain closed until identity and coverage proof exists.
 
 **Acceptance Scenarios**:
 
-1. **Given** an existing alpha store with records that lack the new identity contract, **When** automated coordinated activation occurs, **Then** the new active store does not load or reinterpret those records and the prior store is preserved separately without routine operator repair steps.
-2. **Given** the new active store is ready, **When** a Product is created under the current contract, **Then** it is discoverable only under its proven Namespace incarnation.
+1. **Given** an unmarked keyspace with existing rows, **When** automatic activation occurs, **Then** startup preserves those rows and does not treat the activation marker as proof that Product data is ready.
+2. **Given** readiness proof exists, **When** a Product is created under the current contract, **Then** it is discoverable only under its proven Namespace incarnation.
 
 ### Edge Cases
 
-- The prior alpha store contains Product authority without immutable namespace-incarnation evidence.
-- Namespace names are reused after deletion while prior-alpha Product authority remains outside the active store.
+- Existing Product authority lacks immutable namespace-incarnation evidence.
+- Namespace names are reused after deletion while older Product authority remains unproven.
 - A namespace is deleted or recreated during a multi-page recovery.
 - A create reservation, update, delete, compensation, or delayed retry races with recovery.
 - Equal timestamps, deleted cursor boundaries, skewed shards, and empty namespace pages occur.
@@ -66,12 +74,12 @@ As a deployment operator, I need the new alpha data contract to activate without
 - **FR-002**: The system MUST make Product identity mutations and any dependent lookup-state convergence resumable after process interruption and MUST bound work, memory, retries, and progress per recovery unit.
 - **FR-003**: The system MUST automatically converge recoverable Product lookup or dependent-state drift authorized by a matching durable mutation intent without routine operator repair. Product listing completeness MUST come from authoritative Product rows, not a separately repaired listing projection.
 - **FR-004**: Recovery MUST preserve Product and namespace identity across create, update, delete, retry, compensation, and namespace deletion/recreation.
-- **FR-005**: Coordinated alpha activation MUST create a fresh active store for the new data contract and MUST keep the prior alpha store separately preserved and outside active read, write, and recovery paths.
+- **FR-005**: Alpha activation MUST automatically record the current protocol for the configured keyspace after applied migration history and current schema validation succeed. Activation MUST preserve existing rows in place and MUST NOT require an operator-selected retained-keyspace setting.
 - **FR-006**: The system MUST NOT migrate, reinterpret, adjudicate, or reassign prior-alpha Product records as part of this feature. New active records MUST carry sufficient immutable identity to distinguish Namespace incarnations.
 - **FR-007**: The system MUST expose an explicit retryable unavailable or incomplete result rather than return a success-shaped partial listing while the affected listing is not proven complete.
 - **FR-008**: Existing Product ordering, cursor behavior, authorization, and namespace isolation MUST remain compatible.
-- **FR-009**: Migration and activation MUST preserve retained data, reject incompatible mixed writers during initial unreleased-alpha activation, and use documented fix-forward recovery; downgrades are unsupported unless separately proven.
-- **FR-010**: The prior alpha store MUST NOT be automatically purged; any later retention or deletion policy is outside this feature.
+- **FR-009**: Migration and activation MUST preserve existing data, reject incompatible migration history and schema before exposing the datastore, exclude incompatible mixed writers, and use documented fix-forward recovery; downgrades are unsupported unless separately proven.
+- **FR-010**: Existing data MUST NOT be automatically purged, copied, or rewritten during activation; any later retention or deletion policy is outside this feature.
 - **FR-011**: Normal activation, startup, interruption recovery, drift detection, and projection convergence MUST require zero routine operator repair commands. Operator action is limited to exceptional failures that cannot be resolved without an explicit data-integrity decision.
 
 ### Production Requirements
@@ -86,7 +94,7 @@ Declare affected profiles/providers. The production-capable Scylla-backed API an
 - **PR-006 Fault Recovery**: Existing owned restart/failure-injection scenarios MUST cover interrupted repair, lost responses, retries, and delayed writes. Deployed chaos or capacity qualification is a separate production gate.
 - **PR-007 Recovery Integrity**: Recovery MUST never silently omit an active Product, attach data to a different namespace incarnation, or resurrect an explicitly deleted Product. Any active-store identity invariant violation MUST remain visible and fail closed.
 
-Initial unreleased-alpha activation may use a coordinated maintenance window that excludes incompatible binaries, preserves retained state, and uses fix-forward recovery. The implementation MUST NOT claim rolling compatibility or introduce prior-release migration/downgrade guarantees without evidence.
+Initial unreleased-alpha activation may use a coordinated maintenance window that excludes incompatible binaries, preserves existing data, and uses fix-forward recovery. The implementation MUST NOT claim rolling compatibility or introduce prior-release migration/downgrade guarantees without evidence.
 
 ### Key Entities
 
@@ -94,7 +102,7 @@ Initial unreleased-alpha activation may use a coordinated maintenance window tha
 - **Product authority**: The retained authoritative Product state and its proven namespace ownership.
 - **Product listing**: Ordered discovery of active Products within one immutable Namespace incarnation.
 - **Recovery operation**: Durable bounded progress and ownership state for completing Product identity mutations and reconciling dependent lookup state.
-- **Prior-alpha store**: The pre-cutover data store retained separately for offline export and excluded from active reads, writes, and recovery.
+- **Unproven prior-alpha data**: Existing Product records without current immutable identity evidence; preserve them, but do not expose or mutate them as active Products unless the current proof gates succeed.
 
 ## Success Criteria
 

@@ -107,6 +107,9 @@ func (s *scyllaDatastore) prepareTranslationTargetPendingToken(ctx context.Conte
 	if err != nil {
 		return nil, err
 	}
+	if err := s.mutations.injector.Inject("publish-target-pending-record", failureBefore); err != nil {
+		return nil, err
+	}
 	_, err = s.translationIndexCAS(ctx,
 		"INSERT INTO translation_target_write_intents_by_id (id,record,closed) VALUES (?,?,false) IF NOT EXISTS",
 		mustParseUUID(next.Intent.ID), string(raw))
@@ -122,6 +125,9 @@ func (s *scyllaDatastore) prepareTranslationTargetPendingToken(ctx context.Conte
 	}
 	if closed || !reflect.DeepEqual(candidate, *record) {
 		return nil, datastore.ErrConflict
+	}
+	if err := s.mutations.injector.Inject("publish-target-pending-discovery", failureBefore); err != nil {
+		return nil, err
 	}
 	namespace := next.Target.NamespaceUID
 	anchorToken := translationTargetMaintenanceAnchorToken(namespace)
@@ -253,6 +259,12 @@ func (s *scyllaDatastore) recoverTranslationTargetPending(ctx context.Context, n
 	if err := s.holdNamespaceProductVariantTarget(ctx, record.Fence.Target); err != nil {
 		return err
 	}
+	if record.Fence.Target.Kind == "Product" {
+		handled, err := s.settleProductTranslationTargetPending(ctx, &record.Fence)
+		if handled || err != nil {
+			return err
+		}
+	}
 	if closed {
 		return s.settleTranslationTargetPending(ctx, &record.Fence)
 	}
@@ -286,6 +298,13 @@ func (s *scyllaDatastore) recoverTranslationTargetPending(ctx context.Context, n
 }
 
 func (s *scyllaDatastore) settleTranslationTargetPending(ctx context.Context, fence *datastore.TranslationTargetFence) error {
+	if fence.Target.Kind == "Product" {
+		handled, err := s.settleProductTranslationTargetPending(ctx, fence)
+		if handled || err != nil {
+			return err
+		}
+		return s.closeTranslationTargetPending(ctx, fence, false)
+	}
 	intent := fence.Intent
 	if (intent.Deleting || intent.PreviousUID == "") && intent.SourceProof != "" {
 		var proof translationTargetSourceProof
@@ -333,6 +352,141 @@ func (s *scyllaDatastore) settleTranslationTargetPending(ctx context.Context, fe
 		}
 	}
 	return s.closeTranslationTargetPending(ctx, fence, false)
+}
+
+func (s *scyllaDatastore) settleProductTranslationTargetPending(ctx context.Context, fence *datastore.TranslationTargetFence) (bool, error) {
+	uid := fence.Intent.PreviousUID
+	if uid == "" {
+		uid = fence.Intent.NextUID
+	}
+	var retired *bool
+	var namespace string
+	var created time.Time
+	var retirement productRetirementRecord
+	readTombstone := func() error {
+		return s.session.Session.Query(
+			"SELECT retired,namespace,creation_timestamp,"+productRetirementColumns+
+				" FROM translation_target_tombstones_by_uid WHERE kind=? AND uid=?",
+			"Product", mustParseUUID(uid),
+		).WithContext(ctx).Consistency(gocql.Serial).Scan(&retired, &namespace, &created,
+			&retirement.Identity, &retirement.Operation, &retirement.NameGeneration,
+			&retirement.UIDGeneration, &retirement.Epoch, &retirement.Owner)
+	}
+	err := readTombstone()
+	if errors.Is(err, gocql.ErrNotFound) && !fence.Intent.Deleting {
+		if fence.Intent.SourceProof != "" {
+			var proof translationTargetSourceProof
+			if json.Unmarshal([]byte(fence.Intent.SourceProof), &proof) != nil || proof.Namespace == "" {
+				return true, datastore.ErrRepairRequired
+			}
+			var sourceRetired *bool
+			err := s.session.Session.Query(
+				"SELECT translation_retired FROM products_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?",
+				proof.Namespace, fence.Intent.CreationTimestamp, mustParseUUID(uid),
+			).WithContext(ctx).Consistency(gocql.Serial).Scan(&sourceRetired)
+			if err != nil && !errors.Is(err, gocql.ErrNotFound) {
+				return true, err
+			}
+			if sourceRetired != nil && *sourceRetired {
+				return true, datastore.ErrProjectionNotReady
+			}
+		}
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	var identity struct {
+		NamespaceUID, Namespace, UID, Name, APIVersion, ResourceVersion string
+		CreatedMillis                                                   int64
+	}
+	if retired == nil || retirement.Identity == nil || retirement.Operation == nil ||
+		len(*retirement.Identity) > 2048 || *retirement.Operation == "" ||
+		retirement.NameGeneration == nil || *retirement.NameGeneration < 1 ||
+		retirement.UIDGeneration == nil || *retirement.UIDGeneration < 1 ||
+		retirement.Epoch == nil || *retirement.Epoch < 0 || retirement.Owner == nil ||
+		(*retirement.Owner == "") != (*retirement.Epoch == 0) ||
+		json.Unmarshal([]byte(*retirement.Identity), &identity) != nil ||
+		identity.NamespaceUID != fence.Target.NamespaceUID || identity.Namespace != namespace ||
+		identity.UID != uid || identity.Name != fence.Target.Name || identity.APIVersion != fence.Target.APIVersion ||
+		identity.ResourceVersion == "" || identity.CreatedMillis != created.UnixMilli() ||
+		!scyllaTimestampEqual(created, fence.Intent.CreationTimestamp) ||
+		(fence.Intent.Deleting && identity.ResourceVersion != fence.Intent.ExpectedResourceVersion) {
+		return true, datastore.ErrRepairRequired
+	}
+	if operation, err := uuid.Parse(*retirement.Operation); err != nil || operation == uuid.Nil || operation.String() != *retirement.Operation {
+		return true, datastore.ErrRepairRequired
+	}
+	// A target worker must reclaim the durable Product intent, not synthesize
+	// a delete context from a source projection or retirement flag.
+	var intent productMutationIntent
+	err = s.session.Query(
+		"SELECT queue_shard,operation_id,namespace_uid,product_shard,product_uid,creation_timestamp,operation,"+
+			"expected_resource_version,target_resource_version,name_claim_generation,uid_claim_generation,phase,attempt,"+
+			"next_attempt_at,lease_epoch,lease_owner,lease_expires_at,authority_fence_generation,last_error_class,intent_payload FROM "+
+			productMutationIntentTable+" WHERE queue_shard=? AND operation_id=?", nil,
+	).WithContext(ctx).Consistency(gocql.Serial).Bind(productNamespaceShard(uid), *retirement.Operation).GetRelease(&intent)
+	if err == nil {
+		token, _, err := productRetirementTokenForIntent(intent)
+		if err != nil || token.Identity != *retirement.Identity || token.Operation != *retirement.Operation ||
+			token.NameGeneration != *retirement.NameGeneration || token.UIDGeneration != *retirement.UIDGeneration {
+			return true, datastore.ErrRepairRequired
+		}
+		if intent.NextAttemptAt.After(time.Now().UTC()) {
+			return true, datastore.ErrProjectionNotReady
+		}
+		claimed, ok, err := s.claimProductMutationIntent(ctx, intent, time.Now().UTC())
+		if err != nil {
+			err = s.suppressRetiredProductMutationPreclaimFailure(ctx, intent, err)
+			if err != nil {
+				return true, err
+			}
+		} else if !ok {
+			return true, datastore.ErrProjectionNotReady
+		}
+		if ok {
+			if err := s.recoverProductMutationIntent(ctx, &claimed); err != nil {
+				return true, errors.Join(err, s.recordProductMutationFailure(ctx, claimed, err))
+			}
+		}
+		if err := readTombstone(); err != nil {
+			return true, err
+		}
+	} else if !errors.Is(err, gocql.ErrNotFound) {
+		return true, err
+	}
+	if retired == nil || !*retired {
+		return true, datastore.ErrProjectionNotReady
+	}
+	var version string
+	err = s.session.Session.Query(
+		"SELECT resource_version FROM products_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?",
+		namespace, created, mustParseUUID(uid),
+	).WithContext(ctx).Consistency(gocql.Serial).Scan(&version)
+	if err == nil {
+		sentinel, sentinelErr := readProductProjectionRetirement(ctx, s.session.Session, namespace, created, mustParseUUID(uid))
+		if sentinelErr != nil {
+			return true, sentinelErr
+		}
+		if !sentinel {
+			return true, datastore.ErrProjectionNotReady
+		}
+	} else if !errors.Is(err, gocql.ErrNotFound) {
+		return true, err
+	}
+	head, err := s.GetTranslationTargetFence(ctx, fence.Target)
+	if err != nil {
+		return true, err
+	}
+	if head.Phase != datastore.TranslationTargetStable || head.Intent != nil ||
+		(head.Evidence != nil && head.Evidence.UID == uid) {
+		return true, datastore.ErrProjectionNotReady
+	}
+	// The UID tombstone is permanent, the source is compacted, and no current
+	// head refers to it. Only retire this immutable pending ID; never write the
+	// head or drop the newer writer's discovery. The existing cell CAS guards
+	// the exact reservation token and slot against concurrent publication.
+	return true, s.closeTranslationTargetPending(ctx, fence, false)
 }
 
 type translationTargetMaintenanceCursor struct {

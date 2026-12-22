@@ -286,7 +286,7 @@ func TestProductVariantNativeHeadCurrentParentOptions(t *testing.T) {
 	first, second := newTestStores(t)
 	session := newRawSession(t)
 	authored := `{"title":"Parent","options":[{"key":"color","inline":{"title":"Color","dataType":"Choice","values":[{"key":"black","title":"Black"}]}}]}`
-	for _, state := range []string{"healthy", "no axes", "legacy flat", "mixed", "unsupported", "invalid title", "malformed spec",
+	for _, state := range []string{"healthy", "stale projection", "no axes", "legacy flat", "mixed", "unsupported", "invalid title", "malformed spec",
 		"missing spec", "stale version", "terminating", "retired"} {
 		t.Run(state, func(t *testing.T) {
 			namespace := &datastore.Namespace{UID: uuid.NewString(), Name: "options-" + uuid.NewString(), ResourceVersion: "1"}
@@ -314,6 +314,11 @@ func TestProductVariantNativeHeadCurrentParentOptions(t *testing.T) {
 				parent.Spec = json.RawMessage(authored)
 			}
 			require.NoError(t, first.CreateProduct(t.Context(), parent))
+			if state == "stale projection" {
+				require.NoError(t, session.Query(`UPDATE products_by_key SET spec=?
+					WHERE namespace=? AND creation_timestamp=? AND uid=?`, `{"options":[]}`, parent.Namespace,
+					parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID))).Exec())
+			}
 			key := datastore.ProductVariantRelationKey{NamespaceUID: namespace.UID, ProductUID: parent.UID}
 			column, value := "", any(nil)
 			switch state {
@@ -329,9 +334,9 @@ func TestProductVariantNativeHeadCurrentParentOptions(t *testing.T) {
 				column, value, wantError = "translation_retired", true, datastore.ErrProjectionNotReady
 			}
 			if column != "" {
-				applied, err := session.Query(`UPDATE products_by_key SET `+column+`=?
-					WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=?`,
-					value, parent.Namespace, parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID)), "7").
+				applied, err := session.Query(`UPDATE products_by_namespace_uid_shard SET `+column+`=?
+					WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=? IF resource_version=?`,
+					value, gocql.UUID(uuid.MustParse(namespace.UID)), productNamespaceShardForTest(parent.UID), parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID)), "7").
 					Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
 				require.NoError(t, err)
 				require.True(t, applied)
@@ -355,9 +360,9 @@ func TestProductVariantNativeHeadCurrentParentOptions(t *testing.T) {
 			}
 			require.Equal(t, []catalog.ProductOptionKeySet{{OptionKey: "color", DataType: catalog.ProductOptionDataTypeChoice, ValueKeys: []string{"black"}}}, actual.Options)
 			change := func(spec, from, to string) {
-				applied, err := session.Query(`UPDATE products_by_key SET spec=?,resource_version=?
-					WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=?`,
-					spec, to, parent.Namespace, parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID)), from).
+				applied, err := session.Query(`UPDATE products_by_namespace_uid_shard SET spec=?,resource_version=?
+					WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=? IF resource_version=?`,
+					spec, to, gocql.UUID(uuid.MustParse(namespace.UID)), productNamespaceShardForTest(parent.UID), parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID)), from).
 					Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
 				require.NoError(t, err)
 				require.True(t, applied)
@@ -463,9 +468,9 @@ func TestProductVariantNativeParentStatusInterleaving(t *testing.T) {
 	patch := datastore.ProductStatusPatch{ResourceVersion: "7", Conditions: []catalog.Condition{
 		{Type: catalog.ConditionReady, Status: catalog.ConditionFalse, ObservedGeneration: 3, Reason: "Revalidating"},
 	}}
-	restore := scylla.RunMutationBeforeForTest(first, "commit-target-source", func() {
+	restore := scylla.RunMutationBeforeForTest(first, "commit-parent-status-authority", func() {
 		actual, err := second.UpdateProductStatus(t.Context(), namespace.Name, parent.Name, patch)
-		assert.ErrorIs(t, err, datastore.ErrConflict)
+		assert.ErrorIs(t, err, datastore.ErrProjectionNotReady)
 		assert.Nil(t, actual)
 		pending, err := scylla.ReadProductVariantRelationHeadForTest(t.Context(), second, key)
 		if !assert.NoError(t, err) {
@@ -483,10 +488,10 @@ func TestProductVariantNativeParentStatusInterleaving(t *testing.T) {
 	restore()
 	require.NoError(t, err)
 	require.Equal(t, "8", actual.ResourceVersion)
-	actual.Spec = json.RawMessage(`{"title":"Not yet guarded"}`)
+	actual.Spec = json.RawMessage(`{"title":"Updated"}`)
 	actual.ResourceVersion = "9"
-	require.ErrorIs(t, second.UpdateProduct(t.Context(), actual, "8"), datastore.ErrProjectionNotReady)
-	require.ErrorIs(t, second.DeleteProductWithResourceVersion(t.Context(), actual.UID, "8"), datastore.ErrProjectionNotReady)
+	require.NoError(t, second.UpdateProduct(t.Context(), actual, "8"))
+	require.ErrorIs(t, second.DeleteProductWithResourceVersion(t.Context(), actual.UID, "9"), datastore.ErrProjectionNotReady)
 }
 
 func TestProductVariantNativeParentStatusOwnerReferences(t *testing.T) {
@@ -551,10 +556,10 @@ func TestProductVariantNativeParentStatusChangedSource(t *testing.T) {
 	key := datastore.ProductVariantRelationKey{NamespaceUID: namespace.UID, ProductUID: parent.UID}
 	head := &datastore.ProductVariantRelationHead{Key: key, Epoch: 1, Phase: datastore.ProductVariantRelationStable, ResourceVersion: "7"}
 	require.NoError(t, scylla.CompareProductVariantRelationHeadForTest(t.Context(), first, nil, head))
-	restore := scylla.RunMutationBeforeForTest(first, "commit-target-source", func() {
+	restore := scylla.RunMutationBeforeForTest(first, "commit-parent-status-authority", func() {
 		assert.NoError(t, raw.Query(
-			"UPDATE products_by_key SET spec=? WHERE namespace=? AND creation_timestamp=? AND uid=?",
-			`{"title":"Unversioned authority change"}`, parent.Namespace, parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID)),
+			"UPDATE products_by_namespace_uid_shard SET spec=? WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+			`{"title":"Unversioned authority change"}`, gocql.UUID(uuid.MustParse(namespace.UID)), productNamespaceShardForTest(parent.UID), parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID)),
 		).Exec())
 	})
 	actual, err := first.UpdateProductStatus(t.Context(), namespace.Name, parent.Name, datastore.ProductStatusPatch{ResourceVersion: "7"})
@@ -566,7 +571,7 @@ func TestProductVariantNativeParentStatusChangedSource(t *testing.T) {
 	require.Equal(t, datastore.ProductVariantRelationPhase("PARENT_STATUS"), pending.Phase,
 		"candidate DTOs are not authoritative completion proof")
 	_, err = scylla.RecoverProductVariantRelationForTest(t.Context(), second, key, pending.Epoch, pending.OperationID)
-	require.ErrorIs(t, err, datastore.ErrRepairRequired)
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
 	retained, err := scylla.ReadProductVariantRelationHeadForTest(t.Context(), first, key)
 	require.NoError(t, err)
 	require.Equal(t, pending, retained, "an authoritative conflict must not be guessed away")
@@ -575,9 +580,9 @@ func TestProductVariantNativeParentStatusChangedSource(t *testing.T) {
 func TestProductVariantNativeHeadCurrentParentMetadata(t *testing.T) {
 	store := newTestStore(t)
 	session := newRawSession(t)
-	for _, state := range []string{"healthy", "missing UID locator", "missing name locator", "replacement name owner", "wrong source name",
+	for _, state := range []string{"healthy", "stale projection", "missing UID locator", "missing name locator", "replacement name owner", "wrong source name",
 		"wrong source incarnation", "replacement namespace", "uncommitted namespace", "stale version", "retired", "false retirement",
-		"retired UID", "missing authority", "terminating"} {
+		"retired UID", "missing authority", "terminating", "inactive shard", "pending mutation"} {
 		t.Run(state, func(t *testing.T) {
 			namespace := &datastore.Namespace{UID: uuid.NewString(), Name: "parent-" + uuid.NewString(), ResourceVersion: "1"}
 			require.NoError(t, store.CreateNamespace(t.Context(), namespace))
@@ -591,8 +596,18 @@ func TestProductVariantNativeHeadCurrentParentMetadata(t *testing.T) {
 			require.NoError(t, session.Query(`UPDATE products_by_key SET spec=?,body=?,status=?
 				WHERE namespace=? AND creation_timestamp=? AND uid=?`, "{", strings.Repeat("large authored body", 1024), "{",
 				parent.Namespace, parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID))).Exec())
+			updateAuthority := func(set string, values ...any) {
+				args := append(values, gocql.UUID(uuid.MustParse(namespace.UID)), productNamespaceShardForTest(parent.UID),
+					parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID)))
+				require.NoError(t, session.Query(`UPDATE products_by_namespace_uid_shard SET `+set+
+					` WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?`, args...).Exec())
+			}
 			var wantError error
 			switch state {
+			case "stale projection":
+				require.NoError(t, session.Query(`UPDATE products_by_key SET name=?,resource_version=?
+					WHERE namespace=? AND creation_timestamp=? AND uid=?`,
+					"stale", "6", parent.Namespace, parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID))).Exec())
 			case "missing UID locator":
 				require.NoError(t, session.Query(`DELETE FROM products_by_uid WHERE uid=?`, gocql.UUID(uuid.MustParse(parent.UID))).Exec())
 				wantError = datastore.ErrProjectionNotReady
@@ -604,13 +619,11 @@ func TestProductVariantNativeHeadCurrentParentMetadata(t *testing.T) {
 					gocql.UUID(uuid.New()), parent.Namespace, parent.Name).Exec())
 				wantError = datastore.ErrRepairRequired
 			case "wrong source name":
-				require.NoError(t, session.Query(`UPDATE products_by_key SET name=? WHERE namespace=? AND creation_timestamp=? AND uid=?`,
-					"another", parent.Namespace, parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID))).Exec())
+				updateAuthority("name=?", "another")
 				wantError = datastore.ErrRepairRequired
 			case "wrong source incarnation":
 				proof := `{"NamespaceUID":"` + uuid.NewString() + `","WriteToken":"wrong"}`
-				require.NoError(t, session.Query(`UPDATE products_by_key SET translation_source_identity=? WHERE namespace=? AND creation_timestamp=? AND uid=?`,
-					proof, parent.Namespace, parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID))).Exec())
+				updateAuthority("translation_source_identity=?", proof)
 				wantError = datastore.ErrRepairRequired
 			case "replacement namespace":
 				replacementUID := uuid.New()
@@ -623,34 +636,44 @@ func TestProductVariantNativeHeadCurrentParentMetadata(t *testing.T) {
 					gocql.UUID(uuid.MustParse(namespace.UID))).Exec())
 				wantError = datastore.ErrRepairRequired
 			case "stale version":
-				require.NoError(t, session.Query(`UPDATE products_by_key SET resource_version=? WHERE namespace=? AND creation_timestamp=? AND uid=?`,
-					"8", parent.Namespace, parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID))).Exec())
+				updateAuthority("resource_version=?", "8")
 				wantError = datastore.ErrConflict
 			case "retired":
-				require.NoError(t, session.Query(`UPDATE products_by_key SET translation_retired=true WHERE namespace=? AND creation_timestamp=? AND uid=?`,
-					parent.Namespace, parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID))).Exec())
+				updateAuthority("translation_retired=true")
 				wantError = datastore.ErrProjectionNotReady
 			case "false retirement":
-				require.NoError(t, session.Query(`UPDATE products_by_key SET translation_retired=false WHERE namespace=? AND creation_timestamp=? AND uid=?`,
-					parent.Namespace, parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID))).Exec())
+				updateAuthority("translation_retired=false")
 				wantError = datastore.ErrRepairRequired
 			case "retired UID":
 				require.NoError(t, session.Query(`UPDATE translation_target_tombstones_by_uid SET retired=true WHERE kind=? AND uid=?`,
 					"Product", gocql.UUID(uuid.MustParse(parent.UID))).Exec())
 				wantError = datastore.ErrProjectionNotReady
 			case "missing authority":
-				require.NoError(t, session.Query(`DELETE FROM products_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?`,
-					parent.Namespace, parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID))).Exec())
+				require.NoError(t, session.Query(`DELETE FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?`,
+					gocql.UUID(uuid.MustParse(namespace.UID)), productNamespaceShardForTest(parent.UID), parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID))).Exec())
 				wantError = datastore.ErrProjectionNotReady
 			case "terminating":
-				require.NoError(t, session.Query(`UPDATE products_by_key SET deletion_timestamp=? WHERE namespace=? AND creation_timestamp=? AND uid=?`,
-					parent.CreationTimestamp.Add(time.Second), parent.Namespace, parent.CreationTimestamp, gocql.UUID(uuid.MustParse(parent.UID))).Exec())
+				updateAuthority("deletion_timestamp=?", parent.CreationTimestamp.Add(time.Second))
 				wantError = datastore.ErrConflict
+			case "inactive shard":
+				require.NoError(t, session.Query(`UPDATE products_by_namespace_uid_shard SET namespace_state=?
+					WHERE namespace_uid=? AND shard=?`, "TERMINATING", gocql.UUID(uuid.MustParse(namespace.UID)),
+					productNamespaceShardForTest(parent.UID)).Exec())
+				wantError = datastore.ErrProjectionNotReady
+			case "pending mutation":
+				updateAuthority("mutation_operation_id=?", uuid.NewString())
+				wantError = datastore.ErrProjectionNotReady
 			}
 			actual, err := scylla.ReadProductVariantRelationParentForTest(t.Context(), store, parent.Namespace, parent.Name, key, "7", false)
 			if wantError != nil {
 				require.ErrorIs(t, err, wantError)
 				require.Nil(t, actual)
+				if state == "inactive shard" {
+					actual, err = scylla.ReadProductVariantRelationParentForTest(t.Context(), store, parent.Namespace, parent.Name, key, "7", true)
+					require.NoError(t, err)
+					require.Equal(t, parent.UID, actual.UID)
+					return
+				}
 				if state != "terminating" {
 					return
 				}
@@ -689,7 +712,7 @@ func TestProductVariantNativeHeadCurrentParentMetadata(t *testing.T) {
 					require.NoError(t, err)
 					projected, outcome, err := scylla.ReadProductVariantProjectionHeadParentForTest(t.Context(), store, head)
 					require.NoError(t, err)
-					if frozenNamespace != parent.Namespace || terminating != (actual.DeletionTimestamp != nil) {
+					if state == "stale projection" || frozenNamespace != parent.Namespace || terminating != (actual.DeletionTimestamp != nil) {
 						require.Equal(t, "PARENT_UNVERIFIED", outcome)
 						require.Nil(t, projected)
 					} else {

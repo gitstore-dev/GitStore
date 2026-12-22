@@ -205,6 +205,7 @@ const productWatchBootstrapCursor = "__product_watch_bootstrap__"
 // The API's default periodic bookmark interval is 30 seconds; bound recovery
 // if the materializer stops advancing an otherwise-open subscription.
 const productRecoveryBookmarkTimeout = 2 * time.Minute
+const productListPageTimeout = 2 * time.Minute
 
 var errProductRecoveryBookmarkTimeout = errors.New("listwatch: timed out waiting for product recovery bookmark")
 
@@ -539,6 +540,10 @@ func NewProductListWatcher(client *graphqlclient.Client) *ProductListWatcher {
 }
 
 func visitNamespaceIdentifiers(ctx context.Context, client *graphqlclient.Client, visit func(string) error) error {
+	return visitNamespaceIdentifiersWithTimeout(ctx, client, 0, visit)
+}
+
+func visitNamespaceIdentifiersWithTimeout(ctx context.Context, client *graphqlclient.Client, timeout time.Duration, visit func(string) error) error {
 	var after *string
 	for {
 		var resp namespacesListResponse
@@ -546,7 +551,9 @@ func visitNamespaceIdentifiers(ctx context.Context, client *graphqlclient.Client
 		if after != nil {
 			vars["after"] = *after
 		}
-		if err := client.Query(ctx, namespacesListQuery, vars, &resp); err != nil {
+		if err := queryWithTimeout(ctx, timeout, func(queryCtx context.Context) error {
+			return client.Query(queryCtx, namespacesListQuery, vars, &resp)
+		}); err != nil {
 			return fmt.Errorf("listwatch: list namespaces: %w", err)
 		}
 		observeListPage(ctx, len(resp.Namespaces.Edges))
@@ -570,15 +577,25 @@ func (lw *ProductListWatcher) List(ctx context.Context) (ListResponse[categoryta
 	return collectList[categorytaxonomy.Product](ctx, lw)
 }
 
+func productBootstrapCursor(ctx context.Context, lw PagedListWatcher[categorytaxonomy.Product], timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return bootstrapCursor[categorytaxonomy.Product](ctx, lw, productWatchBootstrapCursor)
+}
+
 func (lw *ProductListWatcher) ListPages(ctx context.Context, visit func([]categorytaxonomy.Product) error) (string, error) {
+	return lw.listPages(ctx, visit, productListPageTimeout)
+}
+
+func (lw *ProductListWatcher) listPages(ctx context.Context, visit func([]categorytaxonomy.Product) error, pageTimeout time.Duration) (string, error) {
 	if visit == nil {
 		return "", errors.New("listwatch: missing product page visitor")
 	}
-	cursor, err := bootstrapCursor[categorytaxonomy.Product](ctx, lw, productWatchBootstrapCursor)
+	cursor, err := productBootstrapCursor(ctx, lw, productRecoveryBookmarkTimeout)
 	if err != nil {
 		return "", err
 	}
-	err = visitNamespaceIdentifiers(ctx, lw.client, func(ns string) error {
+	err = visitNamespaceIdentifiersWithTimeout(ctx, lw.client, pageTimeout, func(ns string) error {
 		var after *string
 		for {
 			var resp productsListResponse
@@ -586,7 +603,9 @@ func (lw *ProductListWatcher) ListPages(ctx context.Context, visit func([]catego
 			if after != nil {
 				vars["after"] = *after
 			}
-			if err := lw.client.Query(ctx, productsListQueryByNamespace, vars, &resp); err != nil {
+			if err := queryWithTimeout(ctx, pageTimeout, func(queryCtx context.Context) error {
+				return lw.client.Query(queryCtx, productsListQueryByNamespace, vars, &resp)
+			}); err != nil {
 				return fmt.Errorf("listwatch: list products: %w", err)
 			}
 			observeListPage(ctx, len(resp.Products.Edges))
@@ -609,6 +628,15 @@ func (lw *ProductListWatcher) ListPages(ctx context.Context, visit func([]catego
 		return "", err
 	}
 	return cursor, nil
+}
+
+func queryWithTimeout(ctx context.Context, timeout time.Duration, query func(context.Context) error) error {
+	if timeout <= 0 {
+		return query(ctx)
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return query(queryCtx)
 }
 
 // Watch opens a typed Product watch subscription (across all namespaces)
@@ -653,7 +681,7 @@ func (lw *ProductListWatcher) WatchRecovery(ctx context.Context, resourceVersion
 		watchStop: newWatchStop(watch.Stop), source: watch,
 		events: make(chan WatchEvent[categorytaxonomy.Product], 16),
 	}
-	go filtered.run(target)
+	go filtered.run(ctx, target, productRecoveryBookmarkTimeout)
 	return filtered, nil
 }
 
@@ -685,25 +713,85 @@ type productRecoveryWatcher struct {
 	*watchStop
 	source Watcher[categorytaxonomy.Product]
 	events chan WatchEvent[categorytaxonomy.Product]
+	err    error
 }
 
 func (w *productRecoveryWatcher) Events() <-chan WatchEvent[categorytaxonomy.Product] {
 	return w.events
 }
-func (w *productRecoveryWatcher) Err() error { return w.source.Err() }
+func (w *productRecoveryWatcher) Err() error {
+	if w.err != nil {
+		return w.err
+	}
+	return w.source.Err()
+}
 
-func (w *productRecoveryWatcher) run(target string) {
+func (w *productRecoveryWatcher) run(ctx context.Context, target string, timeout time.Duration) {
 	defer close(w.events)
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	expired := func() {
+		w.err = fmt.Errorf("listwatch: product replay did not reach recovery bookmark: %w", ErrWatchExpired)
+		w.Stop()
+	}
 	reached := false
-	for event := range w.source.Events() {
+	for {
+		var event WatchEvent[categorytaxonomy.Product]
+		var ok bool
+		var deadline <-chan time.Time
+		if !reached {
+			deadline = timer.C
+		}
+		select {
+		case <-ctx.Done():
+			w.err = ctx.Err()
+			w.Stop()
+			return
+		case <-w.done:
+			return
+		case <-deadline:
+			expired()
+			return
+		case event, ok = <-w.source.Events():
+		}
+		if !ok {
+			if ctx.Err() != nil {
+				w.err = ctx.Err()
+				return
+			}
+			select {
+			case <-w.done:
+				return
+			default:
+			}
+			if !reached {
+				w.err = errors.Join(
+					fmt.Errorf("listwatch: product replay ended before recovery bookmark: %w", ErrWatchExpired),
+					w.source.Err(),
+				)
+			}
+			return
+		}
 		if event.Type == Bookmark && !reached {
 			if event.ResourceVersion != target {
 				continue
 			}
 			reached = true
 		}
-		if !sendWatchEvent(w.watchStop, w.events, event) {
+		select {
+		case <-ctx.Done():
+			w.err = ctx.Err()
+			w.Stop()
 			return
+		case <-w.done:
+			return
+		case <-deadline:
+			expired()
+			return
+		case w.events <- event:
+		}
+		if reached && deadline != nil {
+			timer.Stop()
 		}
 	}
 }

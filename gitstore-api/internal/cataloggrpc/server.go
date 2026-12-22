@@ -1664,11 +1664,17 @@ func (s *Server) applyResourceOperations(ctx context.Context, ops []resourceAdmi
 		return err
 	}
 	for _, decision := range decisions {
-		if decision.Outcome == admission.EntryFailed &&
-			(errors.Is(decision.Err, datastore.ErrConflict) || errors.Is(decision.Err, datastore.ErrAlreadyExists)) {
+		if decision.Outcome != admission.EntryFailed {
+			continue
+		}
+		if errors.Is(decision.Err, datastore.ErrConflict) || errors.Is(decision.Err, datastore.ErrAlreadyExists) {
 			admCtx.markSuperseded()
 			return nil
 		}
+		if decision.Err != nil {
+			return decision.Err
+		}
+		return errors.New("resource admission failed")
 	}
 	for _, op := range deletes {
 		if op.identity.Kind == "Translation" {
@@ -1832,6 +1838,9 @@ func (s *Server) admitParsedEntries(
 			var operational admission.Errored
 			if errors.As(decision.Err, &operational) {
 				return decisions, decision.Err
+			}
+			if decision.Outcome == admission.EntryFailed {
+				return decisions, nil
 			}
 		case "Collection":
 			if err := s.admitCollection(ctx, e.parsed.Collection, e.body, entryCtx, e.path, op, existing); err != nil {
@@ -3256,8 +3265,12 @@ func (s *Server) admitProduct(
 		p.Status = admissionAcceptedStatus(1, admCtx.Revision, admCtx.Now)
 		if cerr := s.store.CreateProduct(ctx, p); cerr != nil {
 			if admCtx.createOnly && (errors.Is(cerr, datastore.ErrAlreadyExists) || errors.Is(cerr, datastore.ErrConflict)) {
-				decision.Outcome = admission.EntryNoOp
-				return decision
+				winner, lookupErr := s.store.GetProductByName(ctx, namespace, resource.Metadata.Name)
+				if lookupErr == nil && winner != nil {
+					decision.Outcome = admission.EntryNoOp
+					return decision
+				}
+				return failed(fmt.Errorf("%w: Product create conflict could not be verified", datastore.ErrProjectionNotReady))
 			}
 			s.log.Error("admit_resources: create product failed",
 				zap.String("name", resource.Metadata.Name), zap.Error(cerr))

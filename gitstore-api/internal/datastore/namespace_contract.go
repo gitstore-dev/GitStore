@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"math/big"
 	"strings"
+	"time"
 )
 
 type NamespaceRBACBootstrap struct {
@@ -303,6 +304,22 @@ func NormalizeNamespaceContract(namespace *Namespace) {
 	}
 	if namespace.Finalizers == nil {
 		namespace.Finalizers = []string{}
+	}
+}
+
+// NormalizeNamespaceCreateContract applies Namespace defaults and assigns a
+// birth timestamp only when creating a new record. Do not use this when
+// normalizing persisted rows: legacy zero timestamps must remain unchanged.
+func NormalizeNamespaceCreateContract(namespace *Namespace, now time.Time) {
+	if namespace == nil {
+		return
+	}
+	NormalizeNamespaceContract(namespace)
+	if namespace.CreationTimestamp.IsZero() {
+		if now.IsZero() {
+			now = time.Now()
+		}
+		namespace.CreationTimestamp = now.UTC().Truncate(time.Millisecond)
 	}
 }
 

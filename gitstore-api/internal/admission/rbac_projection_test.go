@@ -59,6 +59,34 @@ func (s *projectionFaultStore) RepairRBACProjection(ctx context.Context, tier st
 	return nil
 }
 
+type ambiguousRepairStore struct {
+	*projectionFaultStore
+	completionApplied bool
+	events            []string
+}
+
+func (s *ambiguousRepairStore) ApplyRBAC(ctx context.Context, write datastore.RBACTierWrite) (datastore.RBACTierState, error) {
+	s.events = append(s.events, "apply")
+	return s.projectionFaultStore.ApplyRBAC(ctx, write)
+}
+
+func (s *ambiguousRepairStore) ReadRBACTier(ctx context.Context, tier string) (datastore.RBACTierState, error) {
+	s.events = append(s.events, "read")
+	return s.projectionFaultStore.ReadRBACTier(ctx, tier)
+}
+
+func (s *ambiguousRepairStore) RepairRBACProjection(ctx context.Context, tier string, revision uint64) error {
+	s.events = append(s.events, "repair")
+	if s.repairs == 0 {
+		s.repairs++
+		if s.completionApplied {
+			s.pending = false
+		}
+		return errors.New("lost completion response")
+	}
+	return s.projectionFaultStore.RepairRBACProjection(ctx, tier, revision)
+}
+
 func committedRBACFixture(t *testing.T) (*projectionFaultStore, datastore.RBACTierWrite) {
 	t.Helper()
 	ds, err := memdb.New()
@@ -104,6 +132,24 @@ func TestCommittedRBACProjectionRecoversReceiptWithoutRepublishing(t *testing.T)
 			}
 			if mode == "index-repair" {
 				require.Equal(t, 1, store.repairs)
+			}
+		})
+	}
+}
+
+func TestCommittedRBACProjectionRereadsAfterAmbiguousRepair(t *testing.T) {
+	for _, applied := range []bool{false, true} {
+		t.Run(map[bool]string{false: "not-applied", true: "applied"}[applied], func(t *testing.T) {
+			base, write := committedRBACFixture(t)
+			base.loseReply, base.pending = true, true
+			store := &ambiguousRepairStore{projectionFaultStore: base, completionApplied: applied}
+			result, err := admission.ProjectCommittedRBAC(t.Context(), store, write)
+			require.NoError(t, err)
+			require.False(t, result.ProjectionPending)
+			if applied {
+				require.Equal(t, []string{"apply", "read", "repair", "read"}, store.events)
+			} else {
+				require.Equal(t, []string{"apply", "read", "repair", "read", "repair", "read"}, store.events)
 			}
 		})
 	}

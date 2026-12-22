@@ -11,6 +11,10 @@ including the dependency-free lifecycle evaluator. CI also builds, vets and
 race-tests each shared module independently with `GOWORK=off`, using its own
 declared Go toolchain.
 
+`make lint` and `make pr-ready` reuse `staticcheck` from `PATH` or Go's binary
+directory; they do not install or update it. If missing, install it explicitly
+with `go install honnef.co/go/tools/cmd/staticcheck@latest`.
+
 ## run-infrastructure.sh
 
 Runs the DigitalOcean OpenTofu configuration through the root command interface:
@@ -25,7 +29,7 @@ make bootstrap TARGET=infrastructure PROFILE=digitalocean ACTION=apply
 
 Set `INFRA_BACKEND_CONFIG` and `INFRA_VAR_FILE` to absolute private paths for
 initialization and planning. `apply` executes the saved plan without a prompt.
-See the [provisioning runbook](../docs/runbooks/digitalocean-provisioning.md)
+See the [provisioning guide](../docs/digitalocean-provisioning.md)
 for prerequisites, outputs and application configuration after provisioning.
 
 ## run-capacity.sh

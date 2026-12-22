@@ -206,6 +206,13 @@ func (s *scyllaDatastore) reserveNameWithMode(
 	createdAt time.Time,
 	repairSameOwner bool,
 ) (bool, error) {
+	if tableName == "products_by_identity" {
+		intent, row, err := productNameIntentRow(ctx, namespace, name, owner, createdAt)
+		if err != nil {
+			return false, err
+		}
+		return changeProductNameFence(ctx, scyllaProductNameFenceStore{s}, intent, row, productListingLive)
+	}
 	statement := fmt.Sprintf(
 		"INSERT INTO %s (namespace,name,uid,creation_timestamp) VALUES (?,?,?,?) IF NOT EXISTS",
 		tableName,
@@ -273,6 +280,13 @@ func (s *scyllaDatastore) reserveUIDWithMode(
 	createdAt time.Time,
 	repairSameOwner bool,
 ) (bool, error) {
+	if tableName == "products_by_uid" {
+		intent, row, err := productUIDIntentRow(ctx, namespace, owner, createdAt)
+		if err != nil {
+			return false, err
+		}
+		return changeProductUIDFence(ctx, scyllaProductUIDFenceStore{s}, intent, row, productListingLive)
+	}
 	statement := fmt.Sprintf(
 		"INSERT INTO %s (uid,namespace,creation_timestamp) VALUES (?,?,?) IF NOT EXISTS",
 		tableName,
@@ -438,6 +452,14 @@ func (s *scyllaDatastore) releaseName(
 	tableName, namespace, name string,
 	owner gocql.UUID,
 ) error {
+	if tableName == "products_by_identity" {
+		intent, row, err := productNameIntentRow(ctx, namespace, name, owner, time.Time{})
+		if err != nil {
+			return err
+		}
+		_, err = changeProductNameFence(ctx, scyllaProductNameFenceStore{s}, intent, row, productListingRetired)
+		return err
+	}
 	return s.releaseOwned(ctx,
 		fmt.Sprintf("DELETE FROM %s WHERE namespace=? AND name=? IF uid=?", tableName),
 		[]any{namespace, name, owner},
@@ -454,6 +476,14 @@ func (s *scyllaDatastore) releaseUID(
 	owner gocql.UUID,
 	createdAt time.Time,
 ) error {
+	if tableName == "products_by_uid" {
+		intent, row, err := productUIDIntentRow(ctx, namespace, owner, createdAt)
+		if err != nil {
+			return err
+		}
+		_, err = changeProductUIDFence(ctx, scyllaProductUIDFenceStore{s}, intent, row, productListingRetired)
+		return err
+	}
 	statement := fmt.Sprintf("DELETE FROM %s WHERE uid=? IF namespace=? AND creation_timestamp=?", tableName)
 	if tableName == "product_variants_by_uid" {
 		statement += productVariantUnownedIdentityCondition

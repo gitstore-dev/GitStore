@@ -122,6 +122,8 @@ func TestTranslationConfiguredProviderRoutes(t *testing.T) {
 	for _, name := range []string{"rbac-local", "opa"} {
 		t.Run(name, func(t *testing.T) {
 			root, ctx, source, target := newTranslationStatusRouteFixture(t)
+			target, err := root.store.GetProduct(ctx, target.UID)
+			require.NoError(t, err)
 			provider := translationConfiguredProvider(t, name, source)
 			root.registry = auth.NewProviderRegistry(nil, provider, nil)
 			controller := translationEnrolledController(t, root)

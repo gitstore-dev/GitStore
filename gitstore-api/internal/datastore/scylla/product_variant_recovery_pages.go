@@ -85,17 +85,24 @@ func decodeProductVariantProjectionCheckpoint(raw, keyspace string, anchor, reve
 		return nil, datastore.ErrRepairRequired
 	}
 	if pending := checkpoint.Pending; pending != nil {
-		id, err := uuid.Parse(pending.UID)
-		if (reverse && (pending.Bucket == "" || len(pending.Bucket) > 4096 ||
-			!utf8.ValidString(pending.Bucket) || strings.ContainsRune(pending.Bucket, 0))) || (!reverse && pending.Bucket != "") ||
-			pending.Namespace == "" || len(pending.Namespace) > 253 || !utf8.ValidString(pending.Namespace) ||
-			strings.ContainsRune(pending.Namespace, 0) || pending.CreationTimestamp.IsZero() ||
-			!pending.CreationTimestamp.Equal(pending.CreationTimestamp.UTC().Truncate(time.Millisecond)) ||
-			err != nil || id == uuid.Nil || id.String() != pending.UID {
-			return nil, datastore.ErrRepairRequired
+		if err := validateProductVariantProjectionCandidate(*pending, reverse); err != nil {
+			return nil, err
 		}
 	}
 	return &checkpoint, nil
+}
+
+func validateProductVariantProjectionCandidate(pending productVariantProjectionCandidate, reverse bool) error {
+	id, err := uuid.Parse(pending.UID)
+	if (reverse && (pending.Bucket == "" || len(pending.Bucket) > 4096 ||
+		!utf8.ValidString(pending.Bucket) || strings.ContainsRune(pending.Bucket, 0))) || (!reverse && pending.Bucket != "") ||
+		pending.Namespace == "" || len(pending.Namespace) > 253 || !utf8.ValidString(pending.Namespace) ||
+		strings.ContainsRune(pending.Namespace, 0) || pending.CreationTimestamp.IsZero() ||
+		!pending.CreationTimestamp.Equal(pending.CreationTimestamp.UTC().Truncate(time.Millisecond)) ||
+		err != nil || id == uuid.Nil || id.String() != pending.UID {
+		return datastore.ErrRepairRequired
+	}
+	return nil
 }
 
 func (s *scyllaDatastore) saveProductVariantProjectionForwardCheckpoint(ctx context.Context, generation *productVariantProjectionControl,

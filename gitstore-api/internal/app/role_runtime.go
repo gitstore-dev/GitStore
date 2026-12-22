@@ -93,14 +93,15 @@ func (b *bootstrapRuntime) close() {
 }
 
 type roleReadiness struct {
-	cfg           config.ApiConfig
-	store         datastore.Datastore
-	git           *gitclient.Client
-	bootstrap     *bootstrapRuntime
-	journal       func(context.Context) error
-	authorization func(context.Context) error
-	probeOnce     sync.Once
-	probeSlots    chan struct{}
+	cfg                 config.ApiConfig
+	store               datastore.Datastore
+	git                 *gitclient.Client
+	bootstrap           *bootstrapRuntime
+	journal             func(context.Context) error
+	authorization       func(context.Context) error
+	productListingReady func(context.Context) error
+	probeOnce           sync.Once
+	probeSlots          chan struct{}
 }
 
 func (r *roleReadiness) check(ctx context.Context, role string) error {
@@ -116,7 +117,7 @@ func (r *roleReadiness) check(ctx context.Context, role string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	if _, err := r.store.ListProducts(ctx, "", datastore.PageParams{First: 1}); err != nil {
+	if err := health.ProbeDatastore(ctx, r.store); err != nil {
 		return errRoleUnavailable
 	}
 	if r.authorization != nil && r.authorization(ctx) != nil {
@@ -148,6 +149,22 @@ func (r *roleReadiness) aggregate(ctx context.Context) error {
 func registerRoleRoutes(router *gin.Engine, readiness *roleReadiness) {
 	router.GET("/ready/:role", func(c *gin.Context) {
 		role := c.Param("role")
+		if role == "product-listing" {
+			if !readiness.cfg.HasRole(config.RoleAdmin) {
+				c.Status(http.StatusNotFound)
+				return
+			}
+			ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
+			defer cancel()
+			status := http.StatusOK
+			check := health.StatusHealthy
+			if readiness.productListingReady == nil || readiness.productListingReady(ctx) != nil {
+				status = http.StatusServiceUnavailable
+				check = health.StatusUnhealthy
+			}
+			writeRuntimeHealth(c, status, map[string]health.Check{role: {Status: check}})
+			return
+		}
 		if !readiness.cfg.HasRole(role) {
 			c.Status(http.StatusNotFound)
 			return

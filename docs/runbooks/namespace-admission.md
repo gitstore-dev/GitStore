@@ -7,6 +7,36 @@ GraphQL create/update/delete behavior, and the server-first activation of
 `DeleteNamespacePayload.outcome`. Authorization must complete before validation,
 policy, lifecycle, or blocker details are returned.
 
+## Incident triage
+
+Start with the GraphQL mutation response. Read `extensions.code` and
+`diagnostics[].reason`; for `ADMISSION_REJECTED`, also check `phase` and the
+post-receive `commit` when present. Use these Prometheus checks to determine
+whether failures are isolated or increasing:
+
+```promql
+sum by (code, reason) (rate(gitstore_namespace_validation_rejections_total[5m]))
+sum by (reason) (rate(gitstore_namespace_deletion_rejections_total[5m]))
+sum by (outcome) (rate(gitstore_namespace_deletion_outcomes_total[5m]))
+```
+
+For `CONFLICT`, inspect `diagnostics[].reason` before retrying.
+`RESOURCE_VERSION_CONFLICT` means the resource changed: re-read it and retry
+only with its current `resourceVersion`, after confirming the operation still
+applies to the same UID. Never replay stale work against a same-name
+replacement. `SUPERSEDED` means a newer commit changed the manifest; do not
+blindly retry, overwrite the manifest, or clear related operation state.
+Compare it with the admitted revision, verify resource UID and ownership, and
+reconcile the intended change before submitting a fresh operation. If retained
+manifest ownership is ambiguous, follow the checks in Incomplete projection
+readiness.
+
+For `NAMESPACE_TERMINATING` or deletion blockers, follow the corresponding
+checks below and let controller completion proceed. Do not remove finalizers
+or edit datastore rows directly. Verify recovery by checking that the
+rejection rate returns to its prior level and that deletion outcomes or
+controller completion progress.
+
 ## Repository lifecycle fence
 
 ### Git-backed deletion safety
@@ -31,53 +61,7 @@ Contained resources, including Files, do, as do all ordinary repositories
 (including terminating ones). Completion cleans up system storage by UID before
 releasing the Namespace. Neither path cascades resources or ordinary repositories.
 
-### Repository membership index
-
-Repository emptiness uses one polymorphic `resources_by_repository` table:
-`PRIMARY KEY ((repository_id, shard), kind, uid)`. A new kind adds rows, not a new
-table or another per-kind query. Product, ProductVariant, CategoryTaxonomy,
-Collection, and File use the same membership-write and deletion-fence protocol.
-Both datastores reject their creates and updates when the referenced repository
-UUID has no live repository row.
-Namespace/Repository child checks continue using their existing indexed
-relationships; no parallel per-kind membership tables are needed.
-
-Membership is distinct from optional semantic owner references: a Product
-without a Category owner still occupies its repository, and a nonblocking owner
-reference must not permit deletion of its backing repository. Membership cannot
-be removed by editing `ownerReferences`. The existing owner-dependent index
-continues to answer its different, owner-specific queries.
-
-An emptiness check performs at most 32 partition-key lookups with `LIMIT 1`,
-short-circuiting on the first member. It never enumerates kinds, uses
-`ALLOW FILTERING`, or performs a live count. Membership is written conservatively
-before authoritative admission and removed only after authoritative removal is
-confirmed; errors cannot be interpreted as emptiness. The shared fence excludes
-admission while the parent transitions to deletion.
-
-These are separate bounds: table count and query fan-out are independent of
-kind count, but index storage necessarily grows with resource count. Fixed hash
-sharding spreads rows; it does **not** impose a hard partition-size limit, and
-`LIMIT 1` bounds returned rows, not tombstone or SSTable read work. Request
-deadlines and datastore errors fail closed. Capacity acceptance must measure
-worst-case partition size, skew, churn/tombstones, and empty-check latency.
-Do not claim unlimited-cardinality performance or introduce an undocumented
-resource quota. More buckets or adaptive partitioning require measured evidence.
-
-The design follows Cassandra's
-[partition sizing and bucketing guidance](https://github.com/apache/cassandra/blob/trunk/doc/modules/cassandra/pages/developing/data-modeling/data-modeling_refining.adoc)
-and [CQL key restrictions, limits, and filtering semantics](https://github.com/apache/cassandra/blob/trunk/doc/modules/cassandra/pages/developing/cql/dml.adoc).
-ScyllaDB's engineering discussion of
-[hot partitions and goodput](https://www.scylladb.com/2024/04/17/per-partition-query-rate-limiting/)
-explains why a single large, hot parent partition is not an adequate alternative.
-A native counter or asynchronously materialized total is not deletion proof:
-an ambiguous update or lagging projection must never authorize storage removal.
-
-The schema contains one shared membership table and its per-repository
-readiness/tombstone metadata, not separate membership tables per resource kind.
-Released migration history remains immutable and non-destructive.
-
-### Repairing incomplete projections
+### Incomplete projection readiness
 
 Missing membership readiness fails closed. Fresh repositories initialize it
 when their empty authoritative record is created. For retained development data
@@ -148,6 +132,48 @@ serialize namespace deletion against in-flight repository creation) is always
 enabled on every backend; it is not configurable and has no rollout gate.
 `deleteNamespace`, `completeNamespaceDeletion`, and `createRepository` always
 enforce it.
+
+## Interrupted Namespace retirement
+
+In the current active keyspace, Namespace retirement records its owner before
+fencing Product writes. The existing catalog maintenance worker resumes
+attributable work after API replacement in bounded turns. An empty Namespace
+can finish retirement automatically; accepted Product authority instead blocks
+deletion and causes the staged barriers to be restored. Product listing remains
+explicitly unavailable while a barrier is incomplete, never a partial success.
+
+An accepted concurrent Namespace update causes interrupted retirement to abort
+automatically. Recovery preserves the update and restores Product availability
+only after fencing delayed deletion and shard mutations. Further version advances
+do not require restoring an older version or manually retrying deletion.
+
+Recovery retains ownership while an accepted Product writer still holds a shard.
+It lets that writer finish, then refences the drained shard before closing the
+abort. A timeout does not authorize clearing a writer's token or declaring the
+shard safe; durable Product recovery must release abandoned attributable work.
+
+Keep catalog maintenance running and inspect API maintenance warnings if
+readiness does not recover. Verify either that the original Namespace UID is
+absent or that its accepted Products are readable again. Re-read the current
+`resourceVersion` before submitting further mutations: recovery can advance it
+to fence delayed deletion, and clients must treat it as opaque.
+
+Translation source, status, and binding changes must still belong to the current
+Namespace UID. After same-name recreation, retained Translation records may be
+readable by UID, but delayed writes to the old incarnation are rejected. Re-read
+the Namespace and reconcile ownership rather than resubmitting old work.
+
+Product status writes with native variant-parent state currently fail closed
+before preparing recoverable work. Retrying the same patch does not establish
+the missing publication capability. Do not clear relation heads or lifecycle
+tokens to bypass the failure; keep existing reads available and use a coordinated
+fix-forward deployment.
+
+An unowned or invalid reservation is not evidence that its writer has stopped.
+Such work remains repair-required; do not expire tokens, clear reservations,
+remove finalizers, or restore rows manually. Quiesce affected writers and seek
+ownership-aware recovery. Never apply active-keyspace maintenance to the
+retained prior keyspace or interpret an old UID as a same-name replacement.
 
 ## Stable response codes
 

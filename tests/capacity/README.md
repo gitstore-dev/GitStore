@@ -112,12 +112,106 @@ make capacity TARGET=api PROFILE=readiness MODE=diagnostic \
 Valid target/profile pairs are `api/readiness`, `api/endpoint-split`,
 `api/authorization`, `namespace/admission`,
 `namespace/validation`, `namespace/watch`, `namespace/recovery`,
-`repository/lifecycle`, `product/lifecycle`, `category/hierarchy` and
-`scylla/soak`. `api/authorization` is diagnostic-only until policy reload-soak
+`repository/lifecycle`, `product/lifecycle`, `product/listing`,
+`category/hierarchy` and `scylla/soak`. `api/authorization` is diagnostic-only
+until policy reload-soak
 and zero-I/O acceptance evidence are complete. Admission is deployed k6 load;
 validation is a two-helper-process soak, not a released API deployment.
 `CAPACITY_PROFILE` is now only an internal k6 dispatch detail.
 The dispatcher is the only public capacity entry point.
+
+`product/listing` production qualification requires authenticated, request-bound
+GraphQL process identity. Every preflight, load and postflight GraphQL `POST`
+uses the bearer credential from `CAPACITY_TOKEN_FILE` and sends the configured
+protected profiling diagnostic token through `CAPACITY_DIAGNOSTIC_TOKEN_FILE`
+in `X-Gitstore-Diagnostic-Token`. Keep both token files private; their contents
+are not written to evidence or logs. A successful `/admin/graphql` response
+must carry the same live process identity as
+`X-Gitstore-Process-Instance-Id`. Health, container addresses, published ports
+and load metrics are not substitutes for that response header. Preflight and
+postflight bind the response identity to `/metrics`
+(`gitstore_api_process_instance_info`, with `process_start_time_seconds`) and
+to the matching owned API container's direct metrics. Header names are read
+case-insensitively. A proxy that serves GraphQL from one peer while exposing
+metrics from another is rejected. Missing, mismatched, stale or restarted
+identities also fail closed. The same owned containers, source revision and two
+release replicas must remain unchanged through the 30-minute load.
+
+The private `api-process-identities.json` receipt records
+`identities[].processInstanceID`, `processStartTimeSeconds`, `endpoint` and
+`container`. The post-load receipt uses the same fields in
+`api-process-identities-after.json`; the final
+`product-listing-verifier.json` records those proven identities as
+`apiProcesses[].processInstanceID` alongside endpoint-to-container bindings.
+
+The retained post-refusal gate is exercised separately by local shell mocks,
+without deployment containers. The authorized mock accepts its GraphQL probe
+only when both the bearer credential and diagnostic-token header match their
+private fixture files, and returns a request-bound process identity. It requires exactly two release APIs, at least
+three Scylla nodes with matching manifests, two unique receipt targets, an
+absolute regular non-symlink dataset manifest, credentials, and fresh evidence
+names. Inspect evidence excludes environment and other raw container details;
+health-peer TCP mappings retain string ports for independent verifier checks.
+The full-dataset scan checks page-index size, SHA, schema and root lookup,
+accepting the scan's JSON encoding without a trailing newline. These synthetic
+checks do not remove the production refusal or prove request routing.
+
+The retained load and dataset proof contract remains unchanged, but is not
+currently reachable as a qualification: it specifies 20 paginated reads/s for
+30 minutes, even request distribution across two APIs, 250-item pages, and
+independent bounded pre/post scans against the retained acknowledged dataset.
+The pre-load scan binds a deterministic page index to the dataset proof; k6
+checks each response's ordered identities, cursor chain, page size and
+page-info. The post-load scan requires the same dataset and page index. A future
+qualification still requires the exact source, zero dropped offers,
+per-replica p95 ≤1s, p99 ≤3s, error rate <0.1%, and no result-set mismatch.
+These load thresholds and local regressions do not establish endpoint-to-process
+identity, pending-intent recovery, activation readiness, or fault recovery.
+The blocked preflight does not change or clean up any deployment, dataset,
+container, volume, or fault state.
+
+The T027 recovery collector in `tests/integration/product_listing_recovery_capacity_test.go`
+requires `PRODUCT_RECOVERY_LIVE_CAPTURE=1` for the file entry point; caller-authored
+faults or state cannot supply physical evidence. It captures the native Scylla-tagged
+`TestProductStateProbe` before injection and after recovery begins, and invokes the physical
+`make chaos` runner itself through its command-runner interface. Use the existing
+`api-restart` / `process-interruption` or `journal-interruption` / `cdc-replay` pair,
+with `CHAOS_PROFILE`, `PRODUCT_RECOVERY_FAULT_CASE`, `CHAOS_TARGET`,
+`CHAOS_CONFIRM=1`, `CHAOS_PRODUCT=1`, an explicit current fault window
+(`CHAOS_WINDOW_START_MILLIS` and `CHAOS_WINDOW_END_MILLIS`), and the declared owned
+target (plus `CHAOS_PEER_TARGET` naming an unchanged distinct API peer for
+`api-restart`). The declared `recoveryStartAt` must equal the fault window's end;
+the window remains within the runner's 30-second limit, and recovery must finish
+within five minutes after that end.
+The collector requires the absolute owned keyspace receipt, generator receipt and
+`GITSTORE_TEST_SCYLLA_ADDR` (port 9042 is refused). Its evidence scope is private and
+create-exclusive under `.gitstore/t027-live/<run-id>`.
+
+Both native phases must match the exact 1,000 UID/operation set and owned
+Namespace/keyspace; start must be all pending with the intent's positive claim
+generation, and end all completed with that same claim generation. The canonical
+authority fence is a separate generation and must independently be present and
+positive; it is not compared numerically to the claim generation. The native probe's
+per-item `residue` is a boolean and must be false in both phases. Scylla must remain
+healthy, source hashes and timestamps monotonic, and completion must be within five
+minutes of declared recovery start.
+
+The collector validates the runner's `physical-action-receipt.json`: owner and
+ownership label, profile, target container ID, keyspace/Namespace, current run ID,
+injection/completion times inside the fault window, and recomputed SHA-256 for
+the receipt and every manifest evidence file. It captures both API identities before
+injection and again after the fault window. For `api-restart`, the targeted API must
+have a new process ID and matching replacement container epoch between injection and
+the recovery deadline, with the distinct peer unchanged; for `journal-interruption`,
+both APIs must retain their process IDs and epochs. Both APIs must retain the same
+build and configuration. Caller-supplied `Fault` data is rejected.
+Only a real runner, live API capture and native probe from the same run/scope/time/source
+configuration can set `source: live-capture` / `deployedProof: true`. Any injected
+runner, API capture or probe reader remains non-deployed, even if its canned bundle is
+otherwise consistent; a physical receipt by itself is consistency evidence only.
+Focused local tests write canned bundles under `.gitstore/` and clean their own
+run-scoped directories; they contact neither Docker nor Scylla. The existing capacity
+selector's private evidence output remains separate from offline validation fixtures.
 
 `CAPACITY_RBAC_WORKLOAD=1` selects bounded native RBAC diagnostics or the strict
 healthy-alpha runner through `api/readiness` or `namespace/watch`, with

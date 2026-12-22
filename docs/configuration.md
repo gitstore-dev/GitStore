@@ -110,7 +110,7 @@ An empty string (`KEY=`) for a **Required** key is treated identically to an abs
 Runtime roles (`api.roles`, `GITSTORE_API__ROLES`, or `api serve --roles=...`)
 are independent of GraphQL listener layout and advertised client URLs.
 The default/`--all` omits Storefront while publication is unavailable.
-See [API runtime roles](runbooks/api-runtime-roles.md) for shared/dedicated
+See [API runtime roles](api-runtime-roles.md) for shared/dedicated
 listener settings, bind hosts, independent Smart HTTP/catalog budgets,
 role-specific readiness and `api.advertised.{admin,storefront,git_http}`
 URL/disclosure settings. Advertisements must match across deployment replicas;
@@ -687,6 +687,21 @@ before starting it. The command also accepts the existing Scylla environment
 variables, including password, so private connection material need not appear
 in arguments.
 
+The default active keyspace name is `gitstore`; a different name does not
+establish schema compatibility. With automatic migration enabled, the API
+checks applied migration history, applies compatible pending migrations,
+validates the current Product schema, and records the active protocol marker
+automatically. No Product activation or retained-keyspace settings are needed.
+Activation does not delete, copy, or rewrite existing rows. The marker records
+the configured keyspace and protocol; it is not proof that Product data is
+ready. Scylla's public Product listing path remains hard-closed and returns a
+retryable not-ready result; marker creation does not enable listing. Product
+mutations have a separate admission gate, so do not infer their availability
+from activation or migration success. Incompatible migration history, schema,
+or activation markers prevent startup. Schema migration does not make
+mixed-version writers safe; exclude writers that do not implement the current
+protocol.
+
 The operator must create the keyspace first. `/app/api gitctl migrate` uses the same
 distributed migration lock as API startup, exits nonzero on failure and starts
 no API listeners or CDC readers. Both startup modes require a complete,
@@ -734,9 +749,9 @@ below bounds journal behavior; it does not enable or disable it.
 
 CDC retention and the journal sequence layout are fixed. Tune these settings
 only when addressing replay volume, subscriber backpressure, or materializer
-freshness. For rollout and recovery procedures, see the
-[catalog lifecycle runbook](runbooks/catalog-lifecycle.md) and
-[controller watch/status runbook](runbooks/controller-watch-status.md).
+freshness. For rollout, see [catalog lifecycle](catalog-lifecycle.md). For
+recovery, see the [catalog lifecycle runbook](runbooks/catalog-lifecycle.md)
+and [controller watch/status runbook](runbooks/controller-watch-status.md).
 
 ### Scylla projection operations
 
@@ -870,9 +885,10 @@ The JSON record's `format` field is required and is not a TOML bootstrap
 setting. Do not place real signing records or private-key values in TOML, the
 shared `/config/gitstore.toml` file, Git, command-line arguments, or logs.
 
-Static controller API tokens are not supported. See [Controller
-authentication](runbooks/controller-auth.md) for enrollment, rotation,
-readiness, and recovery procedures.
+Static controller API tokens are not supported. See [Controller authentication
+and enrollment](controller-authentication.md) for setup and enrollment, and
+the [controller authentication runbook](runbooks/controller-auth.md) for
+rotation, credential failures, and recovery.
 
 Controller checkpoints are stored under `controller.checkpoint.dir`. Keep this
 directory on persistent storage across process restarts; see the

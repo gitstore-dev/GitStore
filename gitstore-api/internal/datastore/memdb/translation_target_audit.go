@@ -5,9 +5,12 @@ package memdb
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/google/uuid"
 	gomemdb "github.com/hashicorp/go-memdb"
 )
@@ -18,6 +21,12 @@ var translationTargetAuditTables = [...]struct{ kind, table string }{
 	{"CategoryTaxonomy", "category_taxonomy"},
 	{"Collection", "collection"},
 	{"File", "file"},
+}
+
+// A policy change forces saved coverage through material verification again.
+func (*memdbDatastore) TranslationTargetCoverageVerificationDigest() string {
+	digest := sha256.Sum256([]byte("gitstore-memdb-target-coverage-material/v1\n" + translation.CapabilityDigest()))
+	return hex.EncodeToString(digest[:])
 }
 
 func (m *memdbDatastore) GetTranslationTargetAuditProgress(ctx context.Context, namespace string) (datastore.TranslationAuditProgress, error) {
@@ -287,6 +296,14 @@ func (m *memdbDatastore) VerifyTranslationTargetSourceCoverage(ctx context.Conte
 	if source == nil || identity == nil || source.Namespace != hint.Namespace ||
 		source.Name != hint.Target.Name || source.APIVersion != hint.Target.APIVersion || source.Kind != hint.Target.Kind ||
 		!source.CreationTimestamp.Equal(hint.CreationTimestamp) {
+		return datastore.ErrRepairRequired
+	}
+	// This verifies the observed source, not exclusion of direct writers.
+	digest, err := translation.TargetContentDigest(ctx, source.APIVersion, source.Kind, source.Spec, source.Body)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil || digest != identity.ContentDigest {
 		return datastore.ErrRepairRequired
 	}
 	id, _ := datastore.TranslationTargetFenceID(hint.Target)

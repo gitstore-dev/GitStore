@@ -23,6 +23,7 @@ valid target/profile combinations:
   namespace/recovery
   repository/lifecycle
   product/lifecycle
+  product/listing
   category/hierarchy
   scylla/soak
 
@@ -116,6 +117,14 @@ case "${target}/${profile}" in
     runner_kind=k6
     command=(make --no-print-directory _capacity-k6 CAPACITY_PROFILE=product-lifecycle "MODE=${mode}")
     ;;
+  product/listing)
+    [[ "${mode}" == production ]] || {
+      echo "Product listing acceptance requires MODE=production" >&2
+      exit 2
+    }
+    runner_kind=k6
+    command=(make --no-print-directory _capacity-k6 CAPACITY_PROFILE=product-listing "MODE=${mode}")
+    ;;
   category/hierarchy)
     # Spec 057: k6 mutation/filter load plus the SC-007/SC-009 domain verifier.
     # Concurrent Git pushes come from a companion driver (see the README).
@@ -185,6 +194,20 @@ if [[ "${CAPACITY_DRY_RUN:-0}" == "1" ]]; then
   printf '%q ' "${command[@]}"
   printf '\n'
   exit 0
+fi
+
+if [[ "${CAPACITY_RBAC_WORKLOAD:-0}" == "1" ]]; then
+  for variable_name in CAPACITY_RBAC_SEED_FILE CAPACITY_RBAC_TOPOLOGY_FILE; do
+    fixture_path="${!variable_name:-}"
+    [[ -n "${fixture_path}" ]] || {
+      echo "${variable_name} is required for an owned RBAC workload" >&2
+      exit 2
+    }
+    [[ -r "${fixture_path}" ]] || {
+      echo "${variable_name} must identify a readable fixture" >&2
+      exit 2
+    }
+  done
 fi
 
 cd "${repo_root}"

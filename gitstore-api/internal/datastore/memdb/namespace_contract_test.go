@@ -58,6 +58,26 @@ func TestMemdb_NamespaceContractRoundTripAndConflict(t *testing.T) {
 	assert.Equal(t, "# Updated namespace body\n", got.Body)
 }
 
+func TestMemdb_CreateNamespaceDefaultsMissingBirthTimestamp(t *testing.T) {
+	ds := newBackend(t)
+	ctx := context.Background()
+	ns := &datastore.Namespace{
+		UID:  "00000000-0000-0000-0000-000000000115",
+		Name: "timestamp-default",
+	}
+
+	require.NoError(t, ds.CreateNamespace(ctx, ns))
+	require.False(t, ns.CreationTimestamp.IsZero())
+
+	got, err := ds.GetNamespace(ctx, ns.UID)
+	require.NoError(t, err)
+	assert.Equal(t, ns.CreationTimestamp, got.CreationTimestamp)
+	listed, err := ds.ListNamespaces(ctx, datastore.PageParams{First: 10})
+	require.NoError(t, err)
+	require.Len(t, listed.Items, 1)
+	assert.Equal(t, ns.CreationTimestamp, listed.Items[0].CreationTimestamp)
+}
+
 func TestMemdb_NamespaceFullEnvelopeAndBodyAreDeepCopied(t *testing.T) {
 	ds := newBackend(t)
 	ctx := context.Background()

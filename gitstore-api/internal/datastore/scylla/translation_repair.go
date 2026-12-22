@@ -9,7 +9,6 @@ import (
 	"math"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
-	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/gocql/gocql"
 )
 
@@ -26,6 +25,9 @@ type TranslationAuditInspection struct {
 }
 
 func (s *ProjectionRepairService) RepairTranslationTargetAuditTurn(ctx context.Context, namespace string, limit int) (datastore.TranslationAuditProgress, error) {
+	if err := s.requireProductAlphaActivation(ctx); err != nil {
+		return datastore.TranslationAuditProgress{}, err
+	}
 	store, err := s.translationAuditStore()
 	if err != nil {
 		return datastore.TranslationAuditProgress{}, err
@@ -54,7 +56,7 @@ func (s *ProjectionRepairService) InspectTranslationTargetAuditTurn(ctx context.
 	}
 	result := TranslationAuditInspection{Progress: progress, NextPhase: progress.Phase}
 	cursor := progress.Cursor
-	if progress.DescriptorDigest != translation.CapabilityDigest() ||
+	if progress.DescriptorDigest != datastore.TranslationTargetCoverageVerificationDigest(store) ||
 		(progress.Phase != "Repairing" && progress.TargetMutationEpoch != epoch) {
 		result.NextPhase, cursor = "Repairing", ""
 	} else if progress.Phase == "Verified" {

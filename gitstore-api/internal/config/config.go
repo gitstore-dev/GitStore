@@ -506,6 +506,8 @@ type DatastoreConfig struct {
 
 // ScyllaConfig holds ScyllaDB connection parameters.
 // Credentials and TLS are optional (FR-013).
+const DefaultScyllaKeyspace = "gitstore"
+
 type ScyllaConfig struct {
 	AutoMigrate           bool     `mapstructure:"auto_migrate"`
 	Hosts                 []string `mapstructure:"hosts"`
@@ -626,7 +628,7 @@ func load(paths []string) (*Config, error) {
 	v.SetDefault("api.datastore.backend", "memdb")
 	v.SetDefault("api.datastore.scylla.hosts", []string{"localhost:9042"})
 	v.SetDefault("api.datastore.scylla.auto_migrate", true)
-	v.SetDefault("api.datastore.scylla.keyspace", "gitstore")
+	v.SetDefault("api.datastore.scylla.keyspace", DefaultScyllaKeyspace)
 	v.SetDefault("api.datastore.scylla.username", "")
 	v.SetDefault("api.datastore.scylla.password", "")
 	v.SetDefault("api.datastore.scylla.tls", false)

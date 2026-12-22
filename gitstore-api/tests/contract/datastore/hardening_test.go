@@ -23,12 +23,14 @@ const concurrentReservationTrials = 100
 func TestScyllaConcurrentNameReservationHasOneWinner(t *testing.T) {
 	requireScyllaHardeningEnvironment(t)
 	first, second := newScyllaDatastores(t)
+	namespace := newNamespace(datastore.NamespaceTierUser)
+	require.NoError(t, first.CreateNamespace(t.Context(), namespace))
 
 	for trial := 0; trial < concurrentReservationTrials; trial++ {
-		namespace := hardeningNamespace(trial)
-		name := "shared-name"
-		left := hardeningProduct(namespace, name, newID(), trial)
-		right := hardeningProduct(namespace, name, newID(), trial)
+		name := "shared-" + newID()
+		left := hardeningProduct(namespace.Name, name, newID(), trial)
+		right := hardeningProduct(namespace.Name, name, newID(), trial)
+		left.NamespaceUID, right.NamespaceUID = namespace.UID, namespace.UID
 
 		assertOneReservationWinner(t,
 			func() error { return first.CreateProduct(context.Background(), left) },
@@ -40,12 +42,14 @@ func TestScyllaConcurrentNameReservationHasOneWinner(t *testing.T) {
 func TestScyllaConcurrentUIDReservationHasOneWinner(t *testing.T) {
 	requireScyllaHardeningEnvironment(t)
 	first, second := newScyllaDatastores(t)
+	namespace := newNamespace(datastore.NamespaceTierUser)
+	require.NoError(t, first.CreateNamespace(t.Context(), namespace))
 
 	for trial := 0; trial < concurrentReservationTrials; trial++ {
-		namespace := hardeningNamespace(trial + concurrentReservationTrials)
 		uid := newID()
-		left := hardeningProduct(namespace, "left", uid, trial)
-		right := hardeningProduct(namespace, "right", uid, trial)
+		left := hardeningProduct(namespace.Name, "left-"+newID(), uid, trial)
+		right := hardeningProduct(namespace.Name, "right-"+newID(), uid, trial)
+		left.NamespaceUID, right.NamespaceUID = namespace.UID, namespace.UID
 
 		assertOneReservationWinner(t,
 			func() error { return first.CreateProduct(context.Background(), left) },

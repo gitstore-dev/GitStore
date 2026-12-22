@@ -100,24 +100,59 @@ func TestCategoryProductRecoveryResumesAndRepairsBothIndexes(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page.Items, 2)
 
-	product := products[0]
+	product, err := store.GetProduct(t.Context(), products[0].UID)
+	require.NoError(t, err)
 	productUID, err := gocql.ParseUUID(product.UID)
 	require.NoError(t, err)
+	namespaceUID, err := gocql.ParseUUID(product.NamespaceUID)
+	require.NoError(t, err)
 	shard := testCategoryProductShard(product.UID)
+	var scopeToken string
 	require.NoError(t, raw.Query(
-		"DELETE FROM category_products_by_category WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=?",
+		"SELECT scope_token FROM category_product_fences_by_category WHERE namespace=? AND category_uid=? AND shard=? AND row_kind='GUARD' AND creation_timestamp=? AND product_uid=?",
 		namespace, child.UID, shard, product.CreationTimestamp, productUID,
+	).WithContext(t.Context()).Scan(&scopeToken))
+	require.NotEmpty(t, scopeToken)
+	// Drift only the material, leaving the permanent ACTIVE guard intact.
+	require.NoError(t, raw.Query(
+		"UPDATE category_product_fences_by_category SET resource_version='0' WHERE namespace=? AND category_uid=? AND shard=? AND row_kind='LIVE' AND creation_timestamp=? AND product_uid=? AND scope_token=?",
+		namespace, child.UID, shard, product.CreationTimestamp, productUID, scopeToken,
+	).WithContext(t.Context()).Exec())
+	require.NoError(t, raw.Query(
+		"UPDATE category_product_material_by_product SET resource_version='0' WHERE namespace_uid=? AND product_uid=? AND scope_token=? AND category_uid=?",
+		namespaceUID, productUID, scopeToken, child.UID,
 	).WithContext(t.Context()).Exec())
 
 	staleCategoryUID := "stale-" + uuid.NewString()
-	require.NoError(t, raw.Query(
-		"INSERT INTO category_products_by_product (namespace,product_uid,category_uid,shard,resource_version,recovery_epoch) VALUES (?,?,?,?,?,?)",
-		namespace, productUID, staleCategoryUID, shard, product.ResourceVersion, "stale-epoch",
-	).WithContext(t.Context()).Exec())
-	require.NoError(t, raw.Query(
-		"INSERT INTO category_products_by_category (namespace,category_uid,shard,creation_timestamp,product_uid,resource_version,recovery_epoch) VALUES (?,?,?,?,?,?,?)",
-		namespace, staleCategoryUID, shard, product.CreationTimestamp, productUID, product.ResourceVersion, "stale-epoch",
-	).WithContext(t.Context()).Exec())
+	retiredCategoryUID := "retired-" + uuid.NewString()
+	retiredToken := "retired-" + uuid.NewString()
+	for _, drift := range []struct {
+		category, token, state string
+	}{
+		{staleCategoryUID, scopeToken, "ACTIVE"},
+		{retiredCategoryUID, retiredToken, "RETIRED"},
+	} {
+		batch := raw.NewBatch(gocql.LoggedBatch).WithContext(t.Context())
+		batch.Cons = gocql.Quorum
+		revision := uuid.NewString()
+		for _, rowKind := range []string{"GUARD", "LIVE"} {
+			state := drift.state
+			if rowKind == "LIVE" {
+				state = "ACTIVE"
+			}
+			batch.Query(
+				"INSERT INTO category_product_fences_by_category (namespace,category_uid,shard,row_kind,creation_timestamp,product_uid,namespace_uid,scope_token,state,resource_version,recovery_epoch,revision) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+				namespace, drift.category, shard, rowKind, product.CreationTimestamp, productUID,
+				namespaceUID, drift.token, state, product.ResourceVersion, "stale-epoch", revision,
+			)
+		}
+		require.NoError(t, raw.ExecuteBatch(batch))
+		require.NoError(t, raw.Query(
+			"INSERT INTO category_product_material_by_product (namespace_uid,product_uid,scope_token,category_uid,creation_timestamp,shard,state,resource_version,recovery_epoch) VALUES (?,?,?,?,?,?,?,?,?)",
+			namespaceUID, productUID, drift.token, drift.category, product.CreationTimestamp, shard,
+			drift.state, product.ResourceVersion, "stale-epoch",
+		).WithContext(t.Context()).Exec())
+	}
 
 	_, err = maintenance.MaintainCategoryProductIndex(t.Context(), 1)
 	require.NoError(t, err)
@@ -128,20 +163,60 @@ func TestCategoryProductRecoveryResumesAndRepairsBothIndexes(t *testing.T) {
 	page, err = index.ListCategoryProducts(t.Context(), namespace, child.UID, datastore.PageParams{First: 10})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 2)
-	require.NoError(t, raw.Query(
-		"SELECT product_uid FROM category_products_by_category WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=?",
-		namespace, child.UID, shard, product.CreationTimestamp, productUID,
-	).WithContext(t.Context()).Scan(&productUID))
-	err = raw.Query(
-		"SELECT product_uid FROM category_products_by_product WHERE namespace=? AND product_uid=? AND category_uid=?",
-		namespace, productUID, staleCategoryUID,
-	).WithContext(t.Context()).Scan(&productUID)
-	require.ErrorIs(t, err, gocql.ErrNotFound, "stale reverse membership must be removed")
+	for _, recovered := range []struct {
+		category, token, state string
+	}{
+		{child.UID, scopeToken, "ACTIVE"},
+		{staleCategoryUID, scopeToken, "ABSENT"},
+		{retiredCategoryUID, retiredToken, "RETIRED"},
+	} {
+		var state, version string
+		require.NoError(t, raw.Query(
+			"SELECT state,resource_version FROM category_product_material_by_product WHERE namespace_uid=? AND product_uid=? AND scope_token=? AND category_uid=?",
+			namespaceUID, productUID, recovered.token, recovered.category,
+		).WithContext(t.Context()).Consistency(gocql.Quorum).Scan(&state, &version))
+		require.Equal(t, recovered.state, state)
+		require.Equal(t, product.ResourceVersion, version)
+		// One partition read checks the atomic GUARD/LIVE invariant after repair.
+		iter := raw.Query(
+			"SELECT row_kind,state,namespace_uid,resource_version,revision FROM category_product_fences_by_category WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=? AND scope_token=? ALLOW FILTERING",
+			namespace, recovered.category, shard, product.CreationTimestamp, productUID, recovered.token,
+		).WithContext(t.Context()).Consistency(gocql.Quorum).Iter()
+		type materialRow struct {
+			state, version, revision string
+			namespaceUID             gocql.UUID
+		}
+		rows := make(map[string]materialRow)
+		var rowKind string
+		var row materialRow
+		for iter.Scan(&rowKind, &row.state, &row.namespaceUID, &row.version, &row.revision) {
+			require.NotContains(t, rows, rowKind)
+			rows[rowKind] = row
+		}
+		require.NoError(t, iter.Close())
+		require.Equal(t, recovered.state, rows["GUARD"].state)
+		require.Equal(t, namespaceUID, rows["GUARD"].namespaceUID)
+		require.NotEmpty(t, rows["GUARD"].revision)
+		if recovered.state == "ACTIVE" {
+			require.Len(t, rows, 2)
+			require.Equal(t, product.ResourceVersion, rows["LIVE"].version)
+			require.Equal(t, rows["GUARD"], rows["LIVE"], "ACTIVE guard and LIVE material must be one atomic revision")
+		} else {
+			require.Len(t, rows, 1, "ABSENT/RETIRED guards must survive without LIVE material")
+			page, err = index.ListCategoryProducts(t.Context(), namespace, recovered.category, datastore.PageParams{First: 10})
+			require.NoError(t, err)
+			require.Empty(t, page.Items)
+			require.False(t, page.HasNext)
+			require.False(t, page.HasPrevious)
+			require.Nil(t, page.StartCursor)
+			require.Nil(t, page.EndCursor)
+		}
+	}
 
 	mismatchedStatus := json.RawMessage(`{"resolved":{"category":{"name":"` + child.Name + `","path":["wrong-root","` + child.Name + `"]}}}`)
 	require.NoError(t, raw.Query(
-		"UPDATE products_by_key SET status=? WHERE namespace=? AND creation_timestamp=? AND uid=?",
-		string(mismatchedStatus), namespace, product.CreationTimestamp, productUID,
+		"UPDATE products_by_namespace_uid_shard SET status=? WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+		string(mismatchedStatus), namespaceUID, productNamespaceShardForTest(product.UID), product.CreationTimestamp, productUID,
 	).WithContext(t.Context()).Exec())
 	_, err = maintenance.MaintainCategoryProductIndex(t.Context(), 1)
 	require.NoError(t, err)
@@ -158,8 +233,8 @@ func TestCategoryProductRecoveryResumesAndRepairsBothIndexes(t *testing.T) {
 	_, err = readiness.BeginCategoryProductRead(t.Context(), namespace)
 	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
 	require.NoError(t, raw.Query(
-		"UPDATE products_by_key SET status=? WHERE namespace=? AND creation_timestamp=? AND uid=?",
-		string(product.Status), namespace, product.CreationTimestamp, productUID,
+		"UPDATE products_by_namespace_uid_shard SET status=? WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+		string(product.Status), namespaceUID, productNamespaceShardForTest(product.UID), product.CreationTimestamp, productUID,
 	).WithContext(t.Context()).Exec())
 	runCategoryProductRecoveryUntilSweepDone(t, maintenance)
 }

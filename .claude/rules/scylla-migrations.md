@@ -7,30 +7,26 @@ paths:
 # Scylla schema migrations (`gitstore-api/internal/datastore/scylla/migrations`)
 
 `gocqlx/migrate` applies the embedded `*.cql` files in lexical order and records
-each file's name and checksum in `gocqlx_migrate`. The runner refuses a keyspace
-whose recorded history no longer matches.
+each file's name and checksum in `gocqlx_migrate`. Startup completes an
+applied-checksum preflight before applying migrations and refuses incompatible
+recorded history. This does not require alpha designs to preserve old schemas
+or provide compatibility, conversion, activation settings or rollout machinery.
 
-Unless changes to existing checksums are explicitly approved, never edit an
-applied migration. Add incremental files for schema changes and preserve the
-supported upgrade path. Keyspaces already provisioned with explicitly approved
-updated files do not require conversion or reseeding. A breaking baseline reset
-requires a fresh keyspace and reseeding, not an edited migration ledger.
-Never delete deployment data implicitly.
-
-Alpha storage re-baselining may deliberately replace this historical layout,
-including removing redundant tables, under an explicitly reviewed baseline
-change. Specify retained-data conversion or an explicitly approved fresh
-keyspace, verification and recovery before changing the baseline. Do not edit
-recorded checksums, reseed an existing deployment or drop authority implicitly.
-Until that re-baseline is implemented, the bundle below remains the current
-schema, not a requirement to preserve every table forever.
+Alpha storage may be re-baselined to fix or simplify the design, including
+editing migration files and removing redundant tables. Document breaking
+changes. Never silently modify an applied migration ledger, delete existing
+deployment data or reset a keyspace; destructive actions require explicit
+authorization. The grouped baseline below is not a requirement to preserve
+every table forever.
 
 ## Baseline
 
-`001`–`009` are a one-time, per-resource baseline that replaced the earlier
-incremental history (`001_initial_schema.cql` … `014_file_watch_cdc.cql`).
-Keyspaces created from the old history must be recreated; there is no upgrade
-path across the baseline.
+The current grouped baseline contains exactly the twelve files below, defining
+92 tables and 9 materialized views with no `ALTER` statements. Later schema
+additions have been folded into their owning resource or infrastructure group.
+
+This bundle is incompatible with the former applied migration history. Existing
+stores are not automatically converted; do not imply otherwise.
 
 | File                        | Contents                                                                                                                                  |
 |-----------------------------|-------------------------------------------------------------------------------------------------------------------------------------------|
@@ -43,10 +39,11 @@ path across the baseline.
 | `007_collection.cql`        | `collections_by_*`                                                                                                                        |
 | `008_file.cql`              | `files_by_*`                                                                                                                              |
 | `009_service_account.cql`   | `service_accounts_by_*`, `service_account_assertion_replays`                                                                              |
+| `010_rbac.cql`              | RBAC authority and lookup tables                                                                                                         |
+| `011_translation.cql`       | Translation authority, lookup and recovery tables                                                                                        |
+| `012_admission_report.cql`  | Admission reports, discovery state and supporting recovery tables                                                                        |
 
-Existing incremental files after `009` remain part of the bundle.
-"One file per resource" describes the baseline only; absent explicit
-checksum-change approval, add incremental files rather than rewriting history.
+"One file per resource group" describes this baseline only.
 
 ## Conventions
 
@@ -57,9 +54,10 @@ checksum-change approval, add incremental files rather than rewriting history.
   - Repository's list projection `repositories_by_namespace` is partitioned by
     `(namespace, bucket)` to bound partition size, so its single authoritative
     row is `repositories_by_uid`.
-  - Product uses `products_by_key`, keyed by the complete resource identity
-    `((namespace, creation_timestamp, uid))`, with resource-sized name
-    reservations and thin 64-shard namespace listings.
+  - Product uses `products_by_namespace_uid_shard`, partitioned by immutable
+    `(namespace_uid, shard)`, with 64 stable UID shards and durable incarnation-
+    bound name and UID claims. Listings read shard authority directly;
+    `products_by_key` is a non-authoritative compatibility projection.
   - Other namespaced catalog kinds use `<plural>_by_namespace`, keyed
     `((namespace), creation_timestamp, uid)`, with `_by_uid` as a lookup.
 - A watched kind enables full-image CDC

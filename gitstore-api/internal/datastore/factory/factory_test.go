@@ -21,6 +21,22 @@ func TestNewDatastore_MemdbReturnsDatastore(t *testing.T) {
 	ds.Close() //nolint:errcheck
 }
 
+func TestNewDatastore_ScyllaNeedsNoActivationSettings(t *testing.T) {
+	// Empty hosts fail gocql configuration validation before session initialization.
+	cfg := config.DatastoreConfig{
+		Backend: "scylla",
+		Scylla: config.ScyllaConfig{
+			Hosts:    []string{},
+			Keyspace: "gitstore_v3",
+		},
+	}
+	ds, err := factory.NewDatastore(cfg, zap.NewNop())
+	require.Error(t, err)
+	assert.Nil(t, ds)
+	assert.Contains(t, err.Error(), "open session")
+	assert.Contains(t, err.Error(), "cluster config validation failed: no hosts provided")
+}
+
 func TestNewDatastore_UnknownBackendReturnsError(t *testing.T) {
 	cfg := config.DatastoreConfig{Backend: "postgres"}
 	ds, err := factory.NewDatastore(cfg, zap.NewNop())

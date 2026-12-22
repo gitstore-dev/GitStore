@@ -23,6 +23,12 @@ func TestProductVariantParentStatusPreflight(t *testing.T) {
 	cancel()
 	_, err = native.prepareProductVariantParentStatus(ctx, &datastore.Product{}, &datastore.Product{})
 	require.ErrorIs(t, err, context.Canceled)
+	_, err = native.prepareProductVariantParentStatus(t.Context(), &datastore.Product{}, &datastore.Product{})
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	_, err = native.prepareProductVariantParentStatus(t.Context(),
+		&datastore.Product{UID: "same", NamespaceUID: "old"},
+		&datastore.Product{UID: "same", NamespaceUID: "replacement"})
+	require.ErrorIs(t, err, datastore.ErrConflict)
 }
 
 func TestProductVariantParentStatusOwnerValidation(t *testing.T) {
@@ -71,7 +77,9 @@ func TestProductVariantParentStatusOwnerValidation(t *testing.T) {
 				owner.NextIdentity = `{"NamespaceUID":"` + key.NamespaceUID + `","MutationID":"other"}`
 				owner.Retiring = true
 			case "retiring metadata":
-				owner.Retiring = true
+				removal := intent
+				removal.NextPhase = datastore.ProductVariantRelationRemoved
+				owner = removal.mutation()
 			case "changed proof":
 				owner.NextIdentity = `{"NamespaceUID":"` + key.NamespaceUID + `","MutationID":"other"}`
 			case "unknown intent":
@@ -145,13 +153,13 @@ func TestProductVariantParentRemovalPhaseProof(t *testing.T) {
 }
 
 func TestProductVariantParentUpdateGrantScope(t *testing.T) {
-	namespace := uuid.NewString()
+	namespace, operation, token := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	previous := `{"NamespaceUID":"` + namespace + `","MutationID":"previous"}`
-	next := `{"NamespaceUID":"` + namespace + `","ContentDigest":"next","MutationID":"next"}`
+	next := `{"NamespaceUID":"` + namespace + `","ContentDigest":"next","MutationID":"` + operation + `","WriteToken":"` + token + `"}`
 	valid := translationTargetMutation{NamespaceUID: namespace, Namespace: "shop", Kind: "Product", Name: "parent",
 		UID: uuid.NewString(), CreationTimestamp: time.Now().UTC(), PreviousIdentity: &previous, NextIdentity: next,
-		ParentUpdateOperation: uuid.NewString()}
-	for _, change := range []string{"valid", "status and update", "same identity", "creating", "retiring", "wrong kind", "invalid operation", "wrong incarnation"} {
+		ParentUpdateOperation: operation, CancellationToken: token}
+	for _, change := range []string{"valid", "status and update", "same identity", "creating", "retiring", "wrong kind", "invalid operation", "wrong incarnation", "wrong source operation", "wrong source token"} {
 		t.Run(change, func(t *testing.T) {
 			mutation := valid
 			switch change {
@@ -169,6 +177,10 @@ func TestProductVariantParentUpdateGrantScope(t *testing.T) {
 				mutation.ParentUpdateOperation = "invalid"
 			case "wrong incarnation":
 				mutation.NamespaceUID = uuid.NewString()
+			case "wrong source operation":
+				mutation.NextIdentity = `{"NamespaceUID":"` + namespace + `","MutationID":"` + uuid.NewString() + `","WriteToken":"` + token + `"}`
+			case "wrong source token":
+				mutation.CancellationToken = uuid.NewString()
 			}
 			raw, err := json.Marshal(mutation)
 			require.NoError(t, err)

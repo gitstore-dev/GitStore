@@ -24,7 +24,7 @@ Namespace creation initializes all Product shard fences before publishing the Na
 | `mutation_operation_id` | Last operation applied | Supports idempotent retry/readback |
 | `namespace_state` (static) | Per-partition `ACTIVE` or `RETIRED` fence | Every authority LWT checks `ACTIVE` |
 
-Logical key: `((namespace_uid, shard), creation_timestamp, uid)`. Ordered listing reads directly from these authoritative rows in descending `(creation_timestamp, uid)` order. No separate Product listing projection is maintained. Deletion removes the row from the active listing only after the authoritative conditional transition; CDC retains the before/after image needed by the watch journal.
+Logical key: `((namespace_uid, shard), creation_timestamp, uid)`. Ordered listing requires a Namespace name and reads directly from these authoritative rows in descending `(creation_timestamp, uid)` order; datastore-wide Product listing is not supported. No separate Product listing projection is maintained. Deletion removes the row from the active listing only after the authoritative conditional transition; CDC retains the before/after image needed by the watch journal.
 
 ## Product Identity Claim
 
@@ -57,10 +57,11 @@ Intent creation precedes side effects. Pending work is queryable by a fixed work
 An opaque signed cursor binds:
 
 - Schema generation and Namespace UID.
-- Forward/backward direction.
 - Per-shard `(creation_timestamp, uid)` positions for the 64 bounded shards.
 - The cursor format version.
 
+A cursor is direction-neutral: the same edge cursor can be used as either
+`After` or `Before`; pagination direction is not bound into the cursor.
 A cursor for a deleted/recreated Namespace cannot continue against the new UID. A stale/invalid cursor returns a client-visible retryable or invalid-cursor error; it never silently restarts under another identity.
 
 ## Prior-Alpha Store

@@ -5,11 +5,13 @@ package scylla
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gocql/gocql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -65,6 +67,7 @@ type beforeMutationTestInjector struct {
 	previous failureInjector
 	action   string
 	run      func()
+	failure  error
 	once     sync.Once
 	after    bool
 }
@@ -72,6 +75,14 @@ type beforeMutationTestInjector struct {
 func (i *beforeMutationTestInjector) Inject(action string, point failurePoint) error {
 	if action == i.action && (point == failureBefore && !i.after || point == failureAfter && i.after) {
 		i.once.Do(i.run)
+		previousErr := i.previous.Inject(action, point)
+		if previousErr == nil {
+			return i.failure
+		}
+		if i.failure == nil {
+			return previousErr
+		}
+		return errors.Join(i.failure, previousErr)
 	}
 	return i.previous.Inject(action, point)
 }
@@ -88,6 +99,118 @@ func RunMutationBeforeForTest(store datastore.Datastore, action string, run func
 	previous := native.mutations.injector
 	native.mutations.injector = &beforeMutationTestInjector{previous: previous, action: action, run: run}
 	return func() { native.mutations.injector = previous }
+}
+
+func RunMutationBeforeWithErrorForTest(
+	store datastore.Datastore, action string, run func(), failure error,
+) func() {
+	native := store.(*scyllaDatastore)
+	previous := native.mutations.injector
+	native.mutations.injector = &beforeMutationTestInjector{
+		previous: previous, action: action, run: run, failure: failure,
+	}
+	return func() { native.mutations.injector = previous }
+}
+
+type eachMutationBeforeTestInjector struct {
+	previous failureInjector
+	action   string
+	run      func()
+}
+
+func (i *eachMutationBeforeTestInjector) Inject(action string, point failurePoint) error {
+	if action == i.action && point == failureBefore {
+		i.run()
+	}
+	return i.previous.Inject(action, point)
+}
+
+func RunEachMutationBeforeForTest(store datastore.Datastore, action string, run func()) func() {
+	native := store.(*scyllaDatastore)
+	previous := native.mutations.injector
+	native.mutations.injector = &eachMutationBeforeTestInjector{previous: previous, action: action, run: run}
+	return func() { native.mutations.injector = previous }
+}
+
+const (
+	ProductPendingIntentFaultPointForTest = productPendingIntentFaultPoint
+	ProductPendingIntentCountForTest      = productPendingIntentCount
+)
+
+func GenerateProductPendingIntentReceiptForTest(
+	ctx context.Context,
+	count, batchSize, concurrency int,
+	namespaceUID, keyspace string,
+	containerReceipt json.RawMessage,
+	produce func(context.Context, int, int) (ProductMutationIntentSnapshotForTest, error),
+) ([]byte, error) {
+	var container productPendingContainerReceipt
+	if err := json.Unmarshal(containerReceipt, &container); err != nil {
+		return nil, err
+	}
+	receipt, err := generateProductPendingIntentReceipt(ctx, count, batchSize, concurrency, namespaceUID, keyspace, container,
+		func(ctx context.Context, worker, index int) (productPendingIntent, error) {
+			snapshot, err := produce(ctx, worker, index)
+			if err != nil {
+				return productPendingIntent{}, err
+			}
+			return productPendingIntent{UID: snapshot.ProductUID, OperationID: snapshot.OperationID}, nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(receipt)
+}
+
+type ProductMutationIntentSnapshotForTest struct {
+	OperationID  string
+	NamespaceUID string
+	ProductUID   string
+	Operation    string
+	Phase        string
+}
+
+func FindProductMutationIntentForUIDForTest(
+	ctx context.Context, store datastore.Datastore, namespaceUID, productUID string,
+) (ProductMutationIntentSnapshotForTest, error) {
+	native, ok := store.(*scyllaDatastore)
+	if !ok {
+		return ProductMutationIntentSnapshotForTest{}, datastore.ErrInvalidArgument
+	}
+	namespace, err := gocql.ParseUUID(namespaceUID)
+	if err != nil || namespace == (gocql.UUID{}) {
+		return ProductMutationIntentSnapshotForTest{}, datastore.ErrInvalidArgument
+	}
+	uid, err := gocql.ParseUUID(productUID)
+	if err != nil || uid == (gocql.UUID{}) {
+		return ProductMutationIntentSnapshotForTest{}, datastore.ErrInvalidArgument
+	}
+	shard := productNamespaceShard(uid.String())
+	after := ""
+	for page := 0; page < 64; page++ {
+		rows, err := native.readProductMutationIntentPage(ctx, shard, after, 256)
+		if err != nil {
+			return ProductMutationIntentSnapshotForTest{}, err
+		}
+		for _, row := range rows {
+			if row.NamespaceUID != namespace || row.ProductUID != uid {
+				continue
+			}
+			payload, err := decodeProductIntentPayload(row)
+			if err != nil || payload.Next == nil || payload.Next.UID != uid || payload.Next.NamespaceUID != namespace {
+				return ProductMutationIntentSnapshotForTest{}, datastore.ErrRepairRequired
+			}
+			return ProductMutationIntentSnapshotForTest{
+				OperationID: row.OperationID, NamespaceUID: row.NamespaceUID.String(), ProductUID: row.ProductUID.String(),
+				Operation: row.Operation, Phase: row.Phase,
+			}, nil
+		}
+		if len(rows) < 256 {
+			break
+		}
+		after = rows[len(rows)-1].OperationID
+	}
+	return ProductMutationIntentSnapshotForTest{}, datastore.ErrNotFound
 }
 
 func TestMutationExecutorCompensatesInReverseOrder(t *testing.T) {

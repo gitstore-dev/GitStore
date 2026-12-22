@@ -102,12 +102,10 @@ For deterministic overlap coverage:
 Do not substitute a sequential test or a successful restart for an unverified
 overlap gate.
 
-Initial unreleased alpha activation may instead use a coordinated maintenance
-window that excludes incompatible development binaries, preserves retained
-state and uses fix-forward recovery with downgrades unsupported. Document that
-contract explicitly. A hypothetical prior release does not require migration,
-backfill or downgrade machinery; actual retained data and released contracts
-remain protected. Define a safe version window before claiming rolling upgrades.
+Unreleased alpha changes do not require migration, mixed-version compatibility
+or activation machinery for hypothetical deployments. Document breaking
+changes and never silently destroy existing data. Define a safe version window
+before claiming rolling upgrades.
 
 ## 2. Capacity/soak testing
 

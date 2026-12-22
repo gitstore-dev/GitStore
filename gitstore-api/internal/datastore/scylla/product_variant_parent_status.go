@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -193,7 +194,7 @@ func decodeProductVariantParentMutation(head *datastore.ProductVariantRelationHe
 		if intent.PreviousPhase != datastore.ProductVariantRelationStable || intent.NextSourceIdentity == "" ||
 			len(intent.NextSourceIdentity) > 512 || intent.NextSourceIdentity == intent.SourceIdentity ||
 			json.Unmarshal([]byte(intent.NextSourceIdentity), &next) != nil || next.NamespaceUID != intent.Key.NamespaceUID ||
-			next.ContentDigest == "" || next.MutationID == "" || next.WriteToken != "" || next.Canceled || next.Invalidated {
+			(!next.Invalidated && next.ContentDigest == "") || next.MutationID != intent.OperationID || next.Canceled {
 			return intent, datastore.ErrRepairRequired
 		}
 		id, err := uuid.Parse(next.MutationID)
@@ -233,6 +234,7 @@ func productVariantParentStatusDigest(product *datastore.Product) (string, error
 	}
 	// Candidate timestamps must compare at the precision stored by Scylla.
 	image := *product
+	image.MutationOperationID = ""
 	image.CreationTimestamp = image.CreationTimestamp.UTC().Truncate(time.Millisecond)
 	image.UpdateTimestamp = image.UpdateTimestamp.UTC().Truncate(time.Millisecond)
 	if image.DeletionTimestamp != nil {
@@ -258,6 +260,20 @@ func (intent productVariantParentMutationIntent) mutation() translationTargetMut
 	if intent.NextSourceIdentity != "" {
 		mutation.NextIdentity, mutation.ParentUpdateOperation = intent.NextSourceIdentity, intent.OperationID
 		mutation.ParentStatusOperation = ""
+		var next translationTargetSourceRecord
+		if json.Unmarshal([]byte(intent.NextSourceIdentity), &next) == nil {
+			mutation.CancellationToken = next.WriteToken
+		}
+	}
+	if mutation.Retiring {
+		var source translationTargetSourceRecord
+		if json.Unmarshal([]byte(intent.SourceIdentity), &source) == nil {
+			source.MutationID = intent.OperationID
+			if encoded, err := json.Marshal(source); err == nil {
+				mutation.NextIdentity = string(encoded)
+				mutation.CancellationToken = intent.OperationID
+			}
+		}
 	}
 	return mutation
 }
@@ -299,17 +315,29 @@ func (s *scyllaDatastore) prepareProductVariantParentMutation(ctx context.Contex
 	if previous == nil || candidate == nil {
 		return nil, datastore.ErrInvalidArgument
 	}
+	if candidate.UID != previous.UID || candidate.NamespaceUID != previous.NamespaceUID ||
+		candidate.Namespace != previous.Namespace || candidate.Name != previous.Name ||
+		!candidate.CreationTimestamp.Equal(previous.CreationTimestamp) {
+		return nil, datastore.ErrConflict
+	}
+	namespaceUID, err := gocql.ParseUUID(previous.NamespaceUID)
+	if err != nil || namespaceUID == (gocql.UUID{}) {
+		return nil, datastore.ErrProjectionNotReady
+	}
 	ctx, cancel, err := s.variantOperationBudget.Begin(ctx, namespaceCatalogReservationTimeout)
 	if err != nil {
 		return nil, err
 	}
 	defer cancel()
-	head, err := s.productVariantParentHead(ctx, previous.Namespace, previous.UID, previous.TranslationTargetSource.NamespaceUID)
+	head, err := s.productVariantParentHead(ctx, previous.Namespace, previous.UID, previous.NamespaceUID)
 	if err != nil || head == nil {
 		if err == nil && phase != productVariantRelationParentStatus {
 			return nil, datastore.ErrProjectionNotReady
 		}
 		return nil, err
+	}
+	if productParentRelationPreimage(ctx) == nil {
+		return nil, productVariantParentAuthorityUnavailable()
 	}
 	if head.Phase != datastore.ProductVariantRelationStable && head.Phase != datastore.ProductVariantRelationTerminating {
 		return nil, datastore.ErrConflict
@@ -331,34 +359,42 @@ func (s *scyllaDatastore) prepareProductVariantParentMutation(ctx context.Contex
 		(head.Phase != datastore.ProductVariantRelationTerminating || datastore.ProductVariantRelationBlocksDeletion(head)) {
 		return nil, datastore.ErrProjectionNotReady
 	}
+	if phase == productVariantRelationParentRemove {
+		if previous.DeletionTimestamp == nil || previous.DeletionTimestamp.IsZero() || len(previous.Finalizers) != 0 {
+			return nil, datastore.ErrConflict
+		}
+		var blocker string
+		err := s.session.Session.Query(
+			"SELECT dependent_uid FROM owner_reference_dependents WHERE namespace=? AND repository_id=? AND owner_uid=? AND block_owner_deletion=? AND dependent_kind > '' LIMIT 1",
+			previous.Namespace, previous.RepositoryID, previous.UID, true,
+		).WithContext(ctx).Consistency(gocql.Serial).Scan(&blocker)
+		if err == nil {
+			return nil, datastore.ErrConflict
+		}
+		if !errors.Is(err, gocql.ErrNotFound) {
+			return nil, err
+		}
+	}
 	if head.Epoch >= math.MaxInt64-1 {
 		return nil, datastore.ErrRepairRequired
 	}
-	var identity *string
-	var retired *bool
-	err = s.session.Session.Query(
-		"SELECT translation_source_identity,translation_retired FROM products_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?",
-		previous.Namespace, previous.CreationTimestamp, mustParseUUID(previous.UID),
-	).WithContext(ctx).Consistency(gocql.Serial).Scan(&identity, &retired)
+	row, err := s.readProductCanonicalRow(ctx, previous.Namespace, namespaceUID, previous.CreationTimestamp, mustParseUUID(previous.UID))
 	if err != nil {
 		return nil, err
 	}
-	if identity == nil || retired != nil {
+	if row.Namespace != previous.Namespace || row.Name != previous.Name || row.Shard != productNamespaceShard(previous.UID) ||
+		row.NamespaceState != "ACTIVE" || row.FenceGeneration < 1 || row.MutationOperationID != "" ||
+		row.TranslationSourceIdentity == "" || row.TranslationRetired != nil {
 		return nil, datastore.ErrProjectionNotReady
 	}
+	identity := row.TranslationSourceIdentity
 	before, err := productVariantParentStatusDigest(previous)
 	if err != nil {
 		return nil, err
 	}
-	if phase != productVariantRelationParentStatus {
-		current, err := s.getProductByKey(ctx, previous.Namespace, previous.CreationTimestamp, mustParseUUID(previous.UID))
-		if err != nil {
-			return nil, err
-		}
-		actual, err := productVariantParentStatusDigest(current)
-		if err != nil || actual != before {
-			return nil, datastore.ErrConflict
-		}
+	actual, err := productVariantParentStatusDigest(fromProductRow(row))
+	if err != nil || actual != before {
+		return nil, datastore.ErrConflict
 	}
 	after, err := productVariantParentStatusDigest(candidate)
 	if err != nil {
@@ -367,7 +403,16 @@ func (s *scyllaDatastore) prepareProductVariantParentMutation(ctx context.Contex
 	intent := productVariantParentMutationIntent{
 		Key: head.Key, OperationID: uuid.NewString(), Namespace: previous.Namespace, Name: previous.Name,
 		CreationTimestamp: previous.CreationTimestamp.UTC().Truncate(time.Millisecond), ExpectedVersion: previous.ResourceVersion, NextVersion: candidate.ResourceVersion,
-		PreviousDigest: before, NextDigest: after, SourceIdentity: *identity, PreviousPhase: head.Phase,
+		PreviousDigest: before, NextDigest: after, SourceIdentity: identity, PreviousPhase: head.Phase,
+	}
+	if frozen := productParentRelationPreimage(ctx); frozen != nil {
+		mutation, ok := ctx.Value(productMutationFenceKey{}).(productMutationIntent)
+		if !ok || mutation.OperationID == "" || mutation.NamespaceUID != namespaceUID ||
+			mutation.ProductUID.String() != previous.UID ||
+			!sameProductVariantRelationHead(head, normalizedProductParentRelationHead(frozen)) {
+			return nil, datastore.ErrConflict
+		}
+		intent.OperationID = mutation.OperationID
 	}
 	if phase == productVariantRelationParentLifecycle {
 		intent.NextPhase = datastore.ProductVariantRelationTerminating
@@ -376,15 +421,11 @@ func (s *scyllaDatastore) prepareProductVariantParentMutation(ctx context.Contex
 		intent.NextPhase = datastore.ProductVariantRelationRemoved
 	}
 	if phase == productVariantRelationParentUpdate {
-		row := toProductRow(candidate)
-		captured, err := s.prepareTranslationTargetSourceIdentity(ctx, row, false)
-		if err != nil {
-			return nil, err
+		nextIdentity, ok := ctx.Value(productParentNextSourceIdentityKey{}).(string)
+		if !ok || nextIdentity == "" {
+			return nil, datastore.ErrProjectionNotReady
 		}
-		if captured == nil || *captured != *identity {
-			return nil, datastore.ErrConflict
-		}
-		intent.NextSourceIdentity = row.TranslationSourceIdentity
+		intent.NextSourceIdentity = nextIdentity
 	}
 	next := *head
 	next.Epoch++
@@ -403,10 +444,6 @@ func (s *scyllaDatastore) prepareProductVariantParentMutation(ctx context.Contex
 		return nil, err
 	}
 	return &next, nil
-}
-
-func (s *scyllaDatastore) compareProductVariantParentStatus(ctx context.Context, head *datastore.ProductVariantRelationHead, candidate *datastore.Product) (bool, error) {
-	return s.compareProductVariantParentMutation(ctx, head, candidate, productVariantRelationParentStatus)
 }
 
 func (s *scyllaDatastore) compareProductVariantParentMutation(ctx context.Context, head *datastore.ProductVariantRelationHead, candidate *datastore.Product, phase datastore.ProductVariantRelationPhase) (bool, error) {
@@ -479,8 +516,11 @@ func (s *scyllaDatastore) publishProductVariantParentStatus(ctx context.Context,
 		return false, err
 	}
 	defer release()
+	if err := productVariantParentAuthorityUnavailable(); err != nil {
+		return false, err
+	}
 	return s.session.Query(
-		"UPDATE products_by_key SET resource_version=?,status=?,owner_references=? WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=? AND translation_retired=null AND translation_source_identity=?", nil,
+		"UPDATE products_by_key SET resource_version=?,status=?,owner_references=? WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=? AND translation_retired=null AND translation_source_identity=? AND product_canonical_fence=null", nil,
 	).WithContext(ctx).Bind(candidate.ResourceVersion, candidate.Status, candidate.OwnerReferences,
 		intent.Namespace, intent.CreationTimestamp, mustParseUUID(intent.Key.ProductUID), intent.ExpectedVersion, intent.SourceIdentity).ExecCASRelease()
 }
@@ -491,6 +531,9 @@ func (s *scyllaDatastore) publishProductVariantParentUpdate(ctx context.Context,
 		return false, err
 	}
 	defer release()
+	if err := productVariantParentAuthorityUnavailable(); err != nil {
+		return false, err
+	}
 	current, err := s.qualifyProductVariantParentPreimage(ctx, intent)
 	if err != nil || current == nil {
 		return false, err
@@ -506,7 +549,7 @@ func (s *scyllaDatastore) publishProductVariantParentUpdate(ctx context.Context,
 	return s.session.Query(
 		"UPDATE products_by_key SET generation=?,resource_version=?,revision=?,update_timestamp=?,update_actor=?,labels=?,annotations=?,"+
 			"source_path=?,git_commit_sha=?,git_ref=?,spec=?,body=?,translation_source_identity=? "+
-			"WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=? AND translation_retired=null AND translation_source_identity=?", nil,
+			"WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=? AND translation_retired=null AND translation_source_identity=? AND product_canonical_fence=null", nil,
 	).WithContext(ctx).Bind(
 		row.Generation, row.ResourceVersion, row.Revision, row.UpdateTimestamp, row.UpdateActor, row.Labels, row.Annotations,
 		row.SourcePath, row.GitCommitSHA, row.GitRef, row.Spec, row.Body, intent.NextSourceIdentity,
@@ -540,6 +583,9 @@ func (s *scyllaDatastore) publishProductVariantParentTermination(ctx context.Con
 		return false, err
 	}
 	defer release()
+	if err := productVariantParentAuthorityUnavailable(); err != nil {
+		return false, err
+	}
 	current, err := s.qualifyProductVariantParentPreimage(ctx, intent)
 	if err != nil || current == nil {
 		return false, err
@@ -547,7 +593,7 @@ func (s *scyllaDatastore) publishProductVariantParentTermination(ctx context.Con
 	return s.session.Query(
 		"UPDATE products_by_key SET resource_version=?,deletion_timestamp=?,finalizers=?,update_timestamp=?,update_actor=? "+
 			"WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=? AND translation_retired=null "+
-			"AND translation_source_identity=? AND deletion_timestamp=? AND finalizers=?", nil,
+			"AND translation_source_identity=? AND deletion_timestamp=? AND finalizers=? AND product_canonical_fence=null", nil,
 	).WithContext(ctx).Bind(
 		candidate.ResourceVersion, candidate.DeletionTimestamp, candidate.Finalizers, candidate.UpdateTimestamp, candidate.UpdateActor,
 		intent.Namespace, intent.CreationTimestamp, mustParseUUID(intent.Key.ProductUID), intent.ExpectedVersion, intent.SourceIdentity,
@@ -571,7 +617,8 @@ func (s *scyllaDatastore) finishProductVariantParentMutation(ctx context.Context
 	if head.Phase == productVariantRelationParentRemove {
 		return datastore.ErrRepairRequired
 	}
-	if source.UID != intent.Key.ProductUID || source.Namespace != intent.Namespace || source.Name != intent.Name ||
+	if source.UID != intent.Key.ProductUID || source.NamespaceUID != intent.Key.NamespaceUID ||
+		source.Namespace != intent.Namespace || source.Name != intent.Name ||
 		!source.CreationTimestamp.Equal(intent.CreationTimestamp) {
 		return datastore.ErrRepairRequired
 	}
@@ -661,7 +708,7 @@ func (s *scyllaDatastore) advanceProductVariantParentOwnerReferences(ctx context
 	return nil
 }
 
-// The caller must own this operation or prove abandonment before invoking recovery.
+// The Product intent owns parent recovery, including its Namespace shard fence.
 func (s *scyllaDatastore) recoverProductVariantParentMutation(ctx context.Context, head *datastore.ProductVariantRelationHead) (bool, error) {
 	ctx, cancel, err := s.variantOperationBudget.Begin(ctx, namespaceCatalogReservationTimeout)
 	if err != nil {
@@ -672,36 +719,50 @@ func (s *scyllaDatastore) recoverProductVariantParentMutation(ctx context.Contex
 	if err != nil {
 		return false, err
 	}
-	if head.Phase == productVariantRelationParentRemove {
-		if _, err := s.readProductVariantParentRemovalSource(ctx, intent); err != nil {
-			return false, err
-		}
-		if err := s.prepareTranslationTargetRetirement(ctx, "Product", intent.Namespace, intent.CreationTimestamp, intent.Key.ProductUID); err != nil {
-			return false, err
-		}
-		if err := s.closeProductVariantParentMutationClock(ctx, intent); err != nil {
-			return false, err
-		}
-		return s.finishProductVariantParentRemoval(ctx, head)
+	recoveryErr := s.recoverProductTranslationIntents(ctx)
+	current, _, err := s.readProductVariantRelationHead(ctx, intent.Key)
+	if err != nil {
+		return false, errors.Join(recoveryErr, err)
 	}
-	source, err := s.getProductByKey(ctx, intent.Namespace, intent.CreationTimestamp, mustParseUUID(intent.Key.ProductUID))
+	if isProductVariantParentMutationPhase(current.Phase) {
+		return false, errors.Join(datastore.ErrProjectionNotReady, recoveryErr)
+	}
+	if current.Phase == datastore.ProductVariantRelationRemoved {
+		retired, err := decodeProductVariantParentRetirement(current)
+		if err != nil || head.Phase != productVariantRelationParentRemove ||
+			!reflect.DeepEqual(retired.Removal, intent) || current.Epoch != head.Epoch+1 ||
+			current.BlockingCount != head.BlockingCount || current.CoverageEpoch != head.CoverageEpoch ||
+			current.CoveragePhase != head.CoveragePhase {
+			return false, datastore.ErrConflict
+		}
+		return true, nil
+	}
+	if current.Phase != intent.PreviousPhase && current.Phase != intent.NextPhase {
+		return false, datastore.ErrConflict
+	}
+	row, err := s.readProductCanonicalRow(ctx, intent.Namespace, mustParseUUID(intent.Key.NamespaceUID),
+		intent.CreationTimestamp, mustParseUUID(intent.Key.ProductUID))
+	if err != nil {
+		return false, errors.Join(recoveryErr, err)
+	}
+	if row.Namespace != intent.Namespace || row.Name != intent.Name || row.NamespaceState != "ACTIVE" ||
+		row.FenceGeneration < 1 || row.MutationOperationID != "" || row.TranslationRetired != nil {
+		return false, datastore.ErrProjectionNotReady
+	}
+	digest, err := productVariantParentStatusDigest(fromProductRow(row))
 	if err != nil {
 		return false, err
 	}
-	if source.Namespace != intent.Namespace || source.Name != intent.Name || !source.CreationTimestamp.Equal(intent.CreationTimestamp) {
-		return false, datastore.ErrRepairRequired
+	if head.Phase != productVariantRelationParentRemove &&
+		row.ResourceVersion == intent.NextVersion && digest == intent.NextDigest &&
+		current.ResourceVersion == intent.NextVersion {
+		return true, nil
 	}
-	if err := s.closeProductVariantParentMutationClock(ctx, intent); err != nil {
-		return false, err
+	if row.ResourceVersion == intent.ExpectedVersion && digest == intent.PreviousDigest &&
+		current.ResourceVersion == intent.ExpectedVersion {
+		return false, nil
 	}
-	source, err = s.getProductByKey(ctx, intent.Namespace, intent.CreationTimestamp, mustParseUUID(intent.Key.ProductUID))
-	if err != nil {
-		return false, err
-	}
-	if err := s.finishProductVariantParentMutation(ctx, head, source); err != nil {
-		return false, err
-	}
-	return source.ResourceVersion == intent.NextVersion, nil
+	return false, datastore.ErrConflict
 }
 
 func (s *scyllaDatastore) closeProductVariantParentMutationClock(ctx context.Context, intent productVariantParentMutationIntent) error {
@@ -754,7 +815,7 @@ func (s *scyllaDatastore) guardProductVariantParentMutation(ctx context.Context,
 		!intent.CreationTimestamp.Equal(mutation.CreationTimestamp) ||
 		mutation.PreviousIdentity == nil || *mutation.PreviousIdentity != intent.SourceIdentity || mutation.NextIdentity != expected.NextIdentity ||
 		mutation.ParentStatusOperation != expected.ParentStatusOperation || mutation.ParentUpdateOperation != expected.ParentUpdateOperation ||
-		mutation.Retiring != expected.Retiring {
+		mutation.Retiring != expected.Retiring || mutation.CancellationToken != expected.CancellationToken {
 		return datastore.ErrConflict
 	}
 	return nil
@@ -766,10 +827,14 @@ func (s *scyllaDatastore) publishProductVariantParentRemoval(ctx context.Context
 		return false, err
 	}
 	defer release()
+	if err := productVariantParentAuthorityUnavailable(); err != nil {
+		return false, err
+	}
 	current, err := s.qualifyProductVariantParentPreimage(ctx, intent)
 	if errors.Is(err, datastore.ErrNotFound) {
 		return false, nil
 	}
+
 	if err != nil || current == nil {
 		return false, err
 	}
@@ -794,11 +859,15 @@ func (s *scyllaDatastore) publishProductVariantParentRemoval(ctx context.Context
 	}
 	return s.session.Query(
 		"UPDATE products_by_key SET translation_retired=true WHERE namespace=? AND creation_timestamp=? AND uid=? "+
-			"IF resource_version=? AND translation_retired=null AND translation_source_identity=? AND deletion_timestamp=? AND finalizers=?", nil,
+			"IF resource_version=? AND translation_retired=null AND translation_source_identity=? AND deletion_timestamp=? AND finalizers=? AND product_canonical_fence=null", nil,
 	).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).Bind(
 		intent.Namespace, intent.CreationTimestamp, mustParseUUID(intent.Key.ProductUID), intent.ExpectedVersion, intent.SourceIdentity,
 		current.DeletionTimestamp, current.Finalizers,
 	).ExecCASRelease()
+}
+
+func productVariantParentAuthorityUnavailable() error {
+	return datastore.ErrProjectionNotReady
 }
 
 func (s *scyllaDatastore) readProductVariantParentRemovalSource(ctx context.Context, intent productVariantParentMutationIntent) (*productRow, error) {

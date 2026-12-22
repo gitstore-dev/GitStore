@@ -1660,6 +1660,960 @@ assert_dispatch namespace watch '_capacity-namespace-watch'
 assert_dispatch namespace recovery '_capacity-namespace-recovery'
 assert_dispatch repository lifecycle '_capacity-repository-lifecycle'
 assert_dispatch product lifecycle 'CAPACITY_PROFILE=product-lifecycle'
+product_listing_output="$(CAPACITY_DRY_RUN=1 "${dispatcher}" product listing production)"
+[[ "${product_listing_output}" == *"target=product profile=listing mode=production"* ]]
+[[ "${product_listing_output}" == *"CAPACITY_PROFILE=product-listing"* ]]
+for mode in diagnostic alpha; do
+  assert_rejected "Product listing accepted ${mode} mode" "${test_dir}/output" \
+    env CAPACITY_DRY_RUN=1 "${dispatcher}" product listing "${mode}"
+done
+if command -v node >/dev/null 2>&1; then
+  node - "${repo_root}/tests/capacity/profiles/product-listing.js" "${repo_root}/tests/capacity/fixtures/product-cursor-64.txt" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const crypto = require('node:crypto');
+const { TextEncoder } = require('node:util');
+const apiToken = crypto.randomBytes(32).toString('hex');
+const diagnosticToken = crypto.randomBytes(32).toString('hex');
+const source = fs.readFileSync(process.argv[2], 'utf8')
+  .replace(/^import .*;\r?\n/gm, '')
+  .replace('export const options', 'const options')
+  .replace('export default function ()', 'function runIteration()');
+
+function identityCursorDigest(identities) {
+  const encoder = new TextEncoder();
+  const payload = identities.flat().map(value => {
+    const bytes = encoder.encode(value);
+    return `${bytes.length}:${Buffer.from(bytes).toString('hex')};`;
+  }).join('');
+  return crypto.createHash('sha256').update(payload).digest('hex');
+}
+assert.equal(
+  identityCursorDigest([
+    ['uid-1', 'product-1', 'cursor-1'],
+    ['uid-2', 'product-2', 'cursor-2'],
+  ]),
+  '195d0b7510f9bab3d97377b0c9446b84ace49f0fc69c9e50b8a8a723315d5522',
+  'the k6 digest encoding must match the acknowledged Go page-index encoding',
+);
+function page(namespace, after, rows, hasNextPage, cursorPrefix, endCursorOverride) {
+  const edges = rows.map(([uid, name], index) => ({
+    cursor: `${cursorPrefix}-${index + 1}`,
+    node: { metadata: { uid, name, namespace: 'listing-fixture' } },
+  }));
+  const endCursor = endCursorOverride ?? edges.at(-1)?.cursor ?? '';
+  const expected = {
+    namespace,
+    lookupKey: crypto.createHash('sha256').update(`${namespace}\u0000${after}`).digest('hex'),
+    identityCursorDigest: identityCursorDigest(edges.map(edge => [
+      edge.node.metadata.uid, edge.node.metadata.name, edge.cursor,
+    ])),
+    count: edges.length,
+    hasNextPage,
+    endCursorSHA256: crypto.createHash('sha256').update(endCursor).digest('hex'),
+  };
+  return {
+    expected,
+    response: { data: { products: { edges, pageInfo: { endCursor, hasNextPage } } } },
+  };
+}
+function sortedIndex(...pages) {
+  return pages.map(item => item.expected).sort((a, b) => a.lookupKey.localeCompare(b.lookupKey));
+}
+function load(responses, pageIndex, indexDigestOverride) {
+  const metrics = {};
+  const calls = [];
+  let iteration = 0;
+  const indexData = JSON.stringify(pageIndex);
+  let responseList = responses;
+  const context = vm.createContext({
+    env: name => ({
+      PRODUCT_CAPACITY_API_A: 'http://api-a/admin/graphql',
+      PRODUCT_CAPACITY_API_B: 'http://api-b/admin/graphql',
+      PRODUCT_CAPACITY_NAMESPACE: 'listing-fixture', CAPACITY_TOKEN: apiToken,
+      CAPACITY_DIAGNOSTIC_TOKEN_FILE: '/private/profiling-token',
+      PRODUCT_CAPACITY_PAGE_INDEX: '/evidence/page-index.json',
+      PRODUCT_CAPACITY_PAGE_INDEX_SHA256: indexDigestOverride ??
+        crypto.createHash('sha256').update(indexData).digest('hex'),
+      PRODUCT_CAPACITY_PROCESS_INSTANCE_ID_A: 'fixture-process-a',
+      PRODUCT_CAPACITY_PROCESS_INSTANCE_ID_B: 'fixture-process-b',
+    })[name],
+    open: path => {
+      if (path === '/private/profiling-token') return `${diagnosticToken}\n`;
+      assert.equal(path, '/evidence/page-index.json');
+      return indexData;
+    },
+    sha256: (value) => crypto.createHash('sha256').update(value).digest('hex'),
+    TextEncoder,
+    SharedArray: class { constructor(_, load) { return load(); } },
+    Counter: class { constructor(name) { metrics[name] = []; this.name = name; }
+      add(value) { metrics[this.name].push(value); } },
+    Rate: class { constructor(name) { metrics[name] = []; this.name = name; }
+      add(value) { metrics[this.name].push(value); } },
+    execution: { scenario: { get iterationInTest() { return iteration; } } },
+    graphql(endpoint, token, query, variables, tags, extraHeaders) {
+      calls.push({ endpoint, token, variables, tags, extraHeaders });
+      return {
+        response: {
+          status: 200,
+          headers: {'x-gitstore-process-instance-id': iteration % 2 === 0
+            ? 'fixture-process-a' : 'fixture-process-b'},
+        },
+        body: responseList[iteration],
+      };
+    },
+  });
+  vm.runInContext(source +
+    '\nthis.run = runIteration; this.options = options; this.setAfter = value => { after = value; };',
+  context);
+  return {
+    context, metrics, calls,
+    run(index) { iteration = index; context.run(); },
+    setAfter(value) { context.setAfter(value); },
+  };
+}
+
+const first = page('listing-fixture', '', [['uid-a', 'name-a'], ['uid-b', 'name-b']], true, 'first');
+const second = page('listing-fixture', 'first-2', [['uid-c', 'name-c'], ['uid-d', 'name-d']], true, 'second');
+const third = page('listing-fixture', 'second-2', [['uid-e', 'name-e']], false, 'third');
+const valid = load([first.response, second.response, third.response], sortedIndex(first, second, third));
+assert.equal(valid.context.options.scenarios.product_listing.rate, 20);
+assert.equal(valid.context.options.scenarios.product_listing.duration, '30m');
+for (let index = 0; index < 3; index++) valid.run(index);
+assert.deepEqual(valid.metrics.product_listing_page_correctness, [true, true, true]);
+assert.deepEqual(valid.metrics.product_listing_unknown_page_cursor, [0, 0, 0]);
+assert.deepEqual(valid.metrics.product_listing_page_size_saturation, [0, 0, 0]);
+assert.equal(valid.calls[0].variables.first, 250);
+assert.equal(valid.calls[1].variables.after, 'first-2');
+assert.equal(valid.calls[0].extraHeaders['X-Gitstore-Diagnostic-Token'], diagnosticToken);
+
+const realCursor = fs.readFileSync(process.argv[3], 'utf8').trim();
+assert.ok(realCursor.length > 4096);
+assert.equal(crypto.createHash('sha256').update(realCursor).digest('hex'),
+  '204a2e9ec11656481742fceeecbcee9ad9e84facc574010a2a002f9ebcdbf26c');
+assert.equal(crypto.createHash('sha256').update(`dataset\u0000${realCursor}`).digest('hex'),
+  '6e61e74c7d51edc8b7ae987b4447a6325a8c46c48de9134229698768fc5dbe1d');
+const realFirst = page('listing-fixture', '', [['uid-a', 'name-a']], true, 'unused');
+realFirst.response.data.products.edges[0].cursor = realCursor;
+realFirst.response.data.products.pageInfo.endCursor = realCursor;
+realFirst.expected.endCursorSHA256 = crypto.createHash('sha256').update(realCursor).digest('hex');
+realFirst.expected.identityCursorDigest = identityCursorDigest([['uid-a', 'name-a', realCursor]]);
+const realSecond = page('listing-fixture', realCursor, [['uid-b', 'name-b']], false, 'next');
+const realRun = load([realFirst.response, realSecond.response], sortedIndex(realFirst, realSecond));
+realRun.run(0); realRun.run(1);
+assert.deepEqual(realRun.metrics.product_listing_page_correctness, [true, true]);
+assert.equal(realRun.calls[1].variables.after, realCursor);
+const wrongEnd = structuredClone(realFirst.response);
+wrongEnd.data.products.edges[0].cursor = 'changed';
+wrongEnd.data.products.pageInfo.endCursor = 'changed';
+const wrongEndRun = load([wrongEnd], sortedIndex(realFirst));
+wrongEndRun.run(0);
+assert.deepEqual(wrongEndRun.metrics.product_listing_page_correctness, [false]);
+assert.throws(() => load([], [{ ...first.expected, namespace: 'other' }]), /malformed/);
+assert.throws(() => load([], [{ ...second.expected }]), /no namespace root/);
+
+const repeatedAtDistanceTwo = page(
+  'listing-fixture', 'second-2', [['uid-a', 'name-a']], false, 'third',
+);
+const nonadjacentRepeat = load(
+  [first.response, second.response, repeatedAtDistanceTwo.response],
+  sortedIndex(first, second, third),
+);
+for (let index = 0; index < 3; index++) nonadjacentRepeat.run(index);
+assert.deepEqual(nonadjacentRepeat.metrics.product_listing_page_correctness, [true, true, false],
+  'an identity repeated after an intervening page must fail the exact expected-page digest');
+
+const omittedRow = page(
+  'listing-fixture', 'first-2', [['uid-c', 'name-c']], true, 'second', 'second-2',
+);
+const omission = load([first.response, omittedRow.response], sortedIndex(first, second));
+omission.run(0);
+omission.run(1);
+assert.deepEqual(omission.metrics.product_listing_page_correctness, [true, false],
+  'omitting one expected identity from a page must fail its exact count and digest');
+
+const unknownCursor = load([first.response], sortedIndex(first));
+unknownCursor.setAfter('not-in-acknowledged-index');
+unknownCursor.run(0);
+assert.deepEqual(unknownCursor.metrics.product_listing_unknown_page_cursor, [0, 1]);
+assert.deepEqual(unknownCursor.metrics.product_listing_page_correctness, [false],
+  'an incoming cursor absent from the acknowledged full-scan index must fail');
+
+const oversizedRows = Array.from({ length: 251 }, (_, index) => [`uid-${index}`, `name-${index}`]);
+const saturatedExpected = page('listing-fixture', '', oversizedRows.slice(0, 250), false, 'size');
+const saturated = load([
+  page('listing-fixture', '', oversizedRows, false, 'size').response,
+], sortedIndex(saturatedExpected));
+saturated.run(0);
+assert.deepEqual(saturated.metrics.product_listing_page_size_saturation, [0, 1]);
+assert.deepEqual(saturated.metrics.product_listing_page_correctness, [false],
+  'an oversized response must fail rather than truncate correctness evidence');
+
+const overLimitIndex = new Array(100001).fill({});
+assert.throws(
+  () => load([], overLimitIndex),
+  /saturated/,
+  'the shared offline page index must fail closed instead of truncating when saturated',
+);
+const overByteIndex = [{ ...first.expected, padding: 'x'.repeat(16 * 1024 * 1024) }];
+assert.throws(
+  () => load([], overByteIndex),
+  /byte bound/,
+  'the shared offline page index must fail closed at its byte bound',
+);
+assert.throws(
+  () => load([], sortedIndex(first), '0'.repeat(64)),
+  /does not match the acknowledged full-dataset proof/,
+  'k6 must reject an offline index that differs from the acknowledged verifier output',
+);
+
+const failedRequest = load([{ errors: [{ message: 'unavailable' }] }], sortedIndex(first));
+failedRequest.run(0);
+assert.deepEqual(failedRequest.metrics.product_listing_request_error_rate, [true],
+  'a failed request must be recorded by the independent error-rate gate');
+console.log('Product listing offline page-index profile contracts passed');
+JS
+fi
+if command -v node >/dev/null 2>&1 && command -v k6 >/dev/null 2>&1; then
+  node - "${repo_root}" "${test_dir}" <<'JS'
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const [root, dir] = process.argv.slice(2);
+const hash = value => crypto.createHash('sha256').update(value).digest('hex');
+const tuple = ['uid', 'name', 'cursor'];
+const identity = hash(tuple.map(value => `${Buffer.byteLength(value)}:${Buffer.from(value).toString('hex')};`).join(''));
+const index = JSON.stringify([{namespace:'fixture', lookupKey:hash('fixture\0'),
+  identityCursorDigest:identity, count:1, hasNextPage:false, endCursorSHA256:hash('cursor')}]);
+const indexPath = path.join(dir, 'k6-page-index.json');
+const wrapper = path.join(dir, 'k6-product-listing.js');
+const summary = path.join(dir, 'k6-summary.json');
+const diagnosticTokenPath = path.join(dir, 'k6-profiling-token');
+const apiTokenPath = path.join(dir, 'k6-api-token');
+const apiToken = crypto.randomBytes(32).toString('hex');
+const diagnosticToken = crypto.randomBytes(32).toString('hex');
+fs.writeFileSync(indexPath, index);
+fs.writeFileSync(diagnosticTokenPath, `${diagnosticToken}\n`, {mode:0o600});
+fs.writeFileSync(apiTokenPath, `${apiToken}\n`, {mode:0o600});
+fs.writeFileSync(wrapper, `import run from '${root}/tests/capacity/profiles/product-listing.js';\n` +
+  'export default run;\nexport const options = { vus: 1, iterations: 1, thresholds: { dropped_iterations: ["count==0"] } };\n');
+const server = http.createServer((req, res) => {
+  const instance = String(req.headers.host || '').startsWith('127.0.0.1:')
+    ? 'fixture-process-a' : 'fixture-process-b';
+  const authenticated = req.method === 'POST' && req.url === '/admin/graphql' &&
+    req.headers.authorization === `Bearer ${apiToken}` &&
+    req.headers['x-gitstore-diagnostic-token'] === diagnosticToken;
+  res.writeHead(authenticated ? 200 : 401, {
+    'Content-Type':'application/json',
+    'x-gitstore-process-instance-id':instance,
+  });
+  res.end(authenticated ? JSON.stringify({data:{products:{edges:[{cursor:'cursor',
+    node:{metadata:{uid:'uid',namespace:'fixture',name:'name'}}}],
+    pageInfo:{endCursor:'cursor',hasNextPage:false}}}}) :
+    JSON.stringify({errors:[{message:'unauthorized diagnostic request'}]}));
+});
+server.listen(0, '127.0.0.1', () => {
+  const port = server.address().port;
+  const env = {...process.env, TMPDIR:dir, PRODUCT_CAPACITY_API_A:`http://127.0.0.1:${port}/admin/graphql`,
+    PRODUCT_CAPACITY_API_B:`http://localhost:${port}/admin/graphql`, PRODUCT_CAPACITY_NAMESPACE:'fixture',
+    CAPACITY_TOKEN:fs.readFileSync(apiTokenPath, 'utf8').trim(),
+    CAPACITY_TOKEN_FILE:apiTokenPath,
+    PRODUCT_CAPACITY_PAGE_INDEX:indexPath, PRODUCT_CAPACITY_PAGE_INDEX_SHA256:hash(index),
+    CAPACITY_DIAGNOSTIC_TOKEN_FILE:diagnosticTokenPath,
+    PRODUCT_CAPACITY_PROCESS_INSTANCE_ID_A:'fixture-process-a',
+    PRODUCT_CAPACITY_PROCESS_INSTANCE_ID_B:'fixture-process-b'};
+  const child = spawn('k6', ['run', '--quiet', '--summary-export', summary, wrapper], {env, stdio:'inherit'});
+  child.on('error', error => { console.error(error); server.close(); process.exitCode = 1; });
+  child.on('exit', code => {
+    try {
+      assert.equal(code, 0, 'local k6 run failed');
+      const metrics = JSON.parse(fs.readFileSync(summary)).metrics;
+      for (const name of ['product_listing_unknown_page_cursor', 'product_listing_page_size_saturation']) {
+        assert.equal(metrics[name]?.count ?? metrics[name]?.values?.count, 0, `${name} must have a zero sample`);
+      }
+      assert.equal(metrics.dropped_iterations?.value ?? metrics.dropped_iterations?.count ??
+        metrics.dropped_iterations?.values?.count, 0, JSON.stringify(metrics.dropped_iterations));
+      assert.equal(metrics.product_listing_page_correctness?.value ??
+        metrics.product_listing_page_correctness?.values?.rate, 1);
+      assert.equal(metrics.product_listing_process_identity_missing?.count ??
+        metrics.product_listing_process_identity_missing?.values?.count, 0);
+      assert.equal(metrics.product_listing_process_identity_mismatch?.count ??
+        metrics.product_listing_process_identity_mismatch?.values?.count, 0);
+      console.log('Product listing local k6 zero-counter regression passed');
+    } catch (error) { console.error(error); process.exitCode = 1; }
+    server.close();
+  });
+});
+JS
+fi
+mkdir -p "${test_dir}/product-listing-bin"
+write_mock "${test_dir}/product-listing-bin/docker" <<'SH'
+#!/usr/bin/env bash
+if [[ "${1:-}" == inspect ]]; then
+  cat "${MOCK_DOCKER_INSPECT}"
+  exit 0
+fi
+if [[ "${1:-}" == exec && "${3:-}" == /app/api && "${4:-}" == gitctl && "${5:-}" == metrics ]]; then
+  if [[ "${2:-}" == api-a ]]; then
+    instance_id="${MOCK_DOCKER_METRICS_ID_A:-fixture-process-a}"
+    start_time="${MOCK_DOCKER_METRICS_START_A:-100}"
+  else
+    instance_id="${MOCK_DOCKER_METRICS_ID_B:-fixture-process-b}"
+    start_time="${MOCK_DOCKER_METRICS_START_B:-100}"
+  fi
+  printf 'process_start_time_seconds %s\ngitstore_api_process_instance_info{instance_id="%s"} 1\n' \
+    "${start_time}" "${instance_id}"
+  exit 0
+fi
+exit 2
+SH
+write_mock "${test_dir}/product-listing-bin/curl" <<'SH'
+#!/usr/bin/env bash
+# Simulate a proxy whose health and GraphQL routes reach different peers.
+url= header_file= body_file= write_out= auth_header= diagnostic_header=
+while (($#)); do
+  case "$1" in
+    -D) header_file="${2:-}"; shift 2 ;;
+    -o) body_file="${2:-}"; shift 2 ;;
+    -H)
+      case "${2:-}" in
+        Authorization:*) auth_header="${2#Authorization: }" ;;
+        X-Gitstore-Diagnostic-Token:*) diagnostic_header="${2#X-Gitstore-Diagnostic-Token: }" ;;
+      esac
+      shift 2 ;;
+    --write-out) write_out="${2:-}"; shift 2 ;;
+    http://*|https://*) url="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+diagnostic_expected="$(<"${MOCK_DIAGNOSTIC_TOKEN_FILE}")"
+api_token_expected="$(<"${CAPACITY_TOKEN_FILE}")"
+diagnostic_ok=false
+[[ "${diagnostic_header}" == "${diagnostic_expected}" ]] && diagnostic_ok=true
+bearer_ok=false
+[[ "${auth_header}" == "Bearer ${api_token_expected}" ]] && bearer_ok=true
+printf '%s diagnostic_token_authenticated=%s bearer_authenticated=%s\n' \
+  "${url}" "${diagnostic_ok}" "${bearer_ok}" >>"${MOCK_PRODUCT_PROBE_LOG}"
+
+case "${url}" in
+  */health)
+    if [[ "${write_out}" == '%{remote_ip}' ]]; then
+      if [[ "${url}" == "${CAPACITY_API_A%/}/health" ]]; then
+        printf '%s' "${MOCK_CURL_PEER_IP_A:-127.0.0.1}"
+      else
+        printf '%s' "${MOCK_CURL_PEER_IP_B:-127.0.0.1}"
+      fi
+    fi
+    exit 0 ;;
+  */metrics)
+    if [[ "${url}" == *48111* ]]; then
+      instance_id="${MOCK_CURL_METRICS_ID_A:-fixture-process-a}"
+      start_time="${MOCK_CURL_METRICS_START_A:-100}"
+    else
+      instance_id="${MOCK_CURL_METRICS_ID_B:-fixture-process-b}"
+      start_time="${MOCK_CURL_METRICS_START_B:-100}"
+    fi
+    printf 'process_start_time_seconds %s\ngitstore_api_process_instance_info{instance_id="%s"} 1\n' \
+      "${start_time}" "${instance_id}"
+    exit 0 ;;
+  */admin/graphql)
+    suffix=a
+    [[ "${url}" == *48111* ]] || suffix=b
+    instance_id="fixture-process-${suffix}"
+    status=200
+    [[ "${diagnostic_ok}" == true && "${bearer_ok}" == true ]] || status=401
+    if [[ "${MOCK_CURL_GRAPHQL_PEER_IP:-}" == 192.0.2.99 ]]; then
+      instance_id=proxy-process
+    fi
+    case "${MOCK_CURL_GRAPHQL_HEADER_MODE:-normal}" in
+      missing) header_name= ;;
+      mismatch) instance_id=unexpected-process; header_name=X-Gitstore-Process-Instance-Id ;;
+      stale) instance_id=stale-process; header_name=X-Gitstore-Process-Instance-Id ;;
+      normal) header_name=X-Gitstore-Process-Instance-Id ;;
+      *) exit 2 ;;
+    esac
+    if [[ "${suffix}" == a && "${MOCK_CURL_GRAPHQL_HEADER_MODE:-normal}" == normal ]]; then
+      header_name=x-gitstore-process-instance-id
+    fi
+    if [[ -n "${header_file}" ]]; then
+      printf 'HTTP/1.1 %s %s\r\n' "${status}" "$( [[ "${status}" == 200 ]] && printf OK || printf Unauthorized )" >"${header_file}"
+      [[ -z "${header_name}" ]] || printf '%s: %s\r\n' "${header_name}" "${instance_id}" >>"${header_file}"
+      printf '\r\n' >>"${header_file}"
+    fi
+    if [[ -n "${body_file}" ]]; then
+      if [[ "${status}" == 200 ]]; then
+        printf '{"data":{"products":{"edges":[],"pageInfo":{"endCursor":null,"hasNextPage":false}}}}' >"${body_file}"
+      else
+        printf '{"errors":[{"message":"unauthorized"}]}' >"${body_file}"
+      fi
+    fi
+    [[ "${status}" == 200 ]] && exit 0
+    exit 22 ;;
+esac
+exit 2
+SH
+write_mock "${test_dir}/product-listing-bin/go" <<'SH'
+#!/usr/bin/env bash
+index="${CAPACITY_EVIDENCE_DIR}/product-listing-page-index-${PRODUCT_CAPACITY_DATASET_PHASE}.json"
+namespace="${PRODUCT_CAPACITY_NAMESPACE}"
+lookup_key="$(printf '%s\0' "${namespace}" | shasum -a 256 | awk '{print $1}')"
+end_hash="$(printf '%s' 'cursor-1' | shasum -a 256 | awk '{print $1}')"
+jq -cn --arg namespace "${namespace}" --arg lookup "${lookup_key}" \
+  --arg identity "$(printf '%064d' 0)" --arg end "${end_hash}" '
+  [{namespace:$namespace,lookupKey:$lookup,
+    identityCursorDigest:$identity,count:1,hasNextPage:false,endCursorSHA256:$end}]
+' >"${index}"
+if [[ "${MOCK_PRODUCT_TWO_PAGES:-0}" == 1 ]]; then
+  for number in {1..100}; do
+    cursor="cursor-${number}"
+    second_key="$(printf '%s\0%s' "${namespace}" "${cursor}" | shasum -a 256 | awk '{print $1}')"
+    [[ "${second_key}" < "${lookup_key}" ]] && break
+  done
+  [[ "${second_key}" < "${lookup_key}" ]] || exit 2
+  end_hash="$(printf '%s' "${cursor}" | shasum -a 256 | awk '{print $1}')"
+  last_hash="$(printf '%s' 'last' | shasum -a 256 | awk '{print $1}')"
+  jq -c --arg end "${end_hash}" --arg last "${last_hash}" --arg key "${second_key}" '
+    .[0].endCursorSHA256=$end | .[0].hasNextPage=true |
+    [ (.[0] | .lookupKey=$key | .hasNextPage=false | .endCursorSHA256=$last), .[0] ]
+  ' "${index}" >"${index}.tmp"
+  mv "${index}.tmp" "${index}"
+fi
+if [[ -n "${MOCK_PRODUCT_INDEX_CURSOR:-}" ]]; then
+  end_hash="$(printf '%s' "${MOCK_PRODUCT_INDEX_CURSOR}" | shasum -a 256 | awk '{print $1}')"
+  jq --arg end "${end_hash}" '.[0].endCursorSHA256=$end' "${index}" \
+    >"${index}.tmp"
+  mv "${index}.tmp" "${index}"
+fi
+if [[ "${MOCK_PRODUCT_MISSING_ROOT:-0}" == 1 ]]; then
+  jq -c '.[0].lookupKey = ("f" * 64)' "${index}" >"${index}.tmp"
+  mv "${index}.tmp" "${index}"
+fi
+if [[ "${MOCK_PRODUCT_BAD_SCHEMA:-0}" == 1 ]]; then
+  jq -c '.[0].count = 251' "${index}" >"${index}.tmp"
+  mv "${index}.tmp" "${index}"
+fi
+# json.Marshal writes no trailing newline.
+printf '%s' "$(cat "${index}")" >"${index}.tmp"
+mv "${index}.tmp" "${index}"
+index_digest="$(shasum -a 256 "${index}" | awk '{print $1}')"
+[[ "${MOCK_PRODUCT_BAD_SHA:-0}" == 0 ]] || index_digest="$(printf '%064d' 9)"
+pages="$(jq 'length' "${index}")"
+jq -n --arg digest "${index_digest}" --arg phase "${PRODUCT_CAPACITY_DATASET_PHASE}" \
+  --arg manifest "$(printf '%064d' 2)" --arg set_digest "$(printf '%064d' 1)" --argjson pages "${pages}" '
+  {mode:"production",manifestSHA256:$manifest,setDigest:$set_digest,
+   pageIdentityIndexSHA256:$digest,
+   proof:{completedBeforeLoad:($phase=="before"),rows:5000000,pageLimit:250,pages:$pages},
+   replicas:[{rows:5000000,setDigest:$set_digest,maxPageRows:250,pages:$pages},
+             {rows:5000000,setDigest:$set_digest,maxPageRows:250,pages:$pages}]}
+' \
+  >"${CAPACITY_EVIDENCE_DIR}/product-listing-dataset-${PRODUCT_CAPACITY_DATASET_PHASE}.json"
+exit 0
+SH
+revision="$(git -C "${repo_root}" rev-parse HEAD)"
+image_digest="$(printf '%064d' 0)"
+jq -n --arg owner "product-listing-owned" --arg revision "${revision}" --arg digest "${image_digest}" '
+[
+  {Id:"container-id-a",Name:"/api-a",Image:("sha256:"+$digest),State:{Running:true},
+   Config:{Image:("ghcr.io/gitstore-dev/api@sha256:"+$digest),Env:["PRIVATE_FIXTURE=must-not-be-captured"],
+     Labels:{"com.docker.compose.project":$owner,"org.opencontainers.image.revision":$revision}},
+   NetworkSettings:{Networks:{capacity:{IPAddress:"172.30.0.2",GlobalIPv6Address:""}},
+     Ports:{"8080/tcp":[{HostIp:"127.0.0.1",HostPort:"48111"}]}}},
+  {Id:"container-id-b",Name:"/api-b",Image:("sha256:"+$digest),State:{Running:true},
+   Config:{Image:("ghcr.io/gitstore-dev/api@sha256:"+$digest),Env:["PRIVATE_FIXTURE=must-not-be-captured"],
+     Labels:{"com.docker.compose.project":$owner,"org.opencontainers.image.revision":$revision}},
+   NetworkSettings:{Networks:{capacity:{IPAddress:"172.30.0.3",GlobalIPv6Address:""}},
+     Ports:{"8080/tcp":[{HostIp:"0.0.0.0",HostPort:"48112"}]}}}
+]' >"${test_dir}/product-listing-docker-inspect.json"
+jq -n '{
+schemaVersion:1,
+services:{api:{build:"release",replicas:2},scylla:{nodes:3}}
+}' >"${test_dir}/product-listing-config.json"
+jq -n '{schemaVersion:1,topology:{apiReplicas:2,scyllaNodes:3}}' \
+>"${test_dir}/product-listing-environment.json"
+jq -n '{verified:true,products:5000000,targets:["target-a","target-b"],digest:([range(64)] | map("a") | join(""))}' \
+>"${test_dir}/product-listing-dataset-receipt.json"
+printf '{"namespace":"listing-fixture","name":"acknowledged"}\n' \
+>"${test_dir}/product-listing-dataset.jsonl"
+python3 - "${test_dir}/product-listing-token" \
+  "${test_dir}/product-listing-diagnostic-token" <<'PY'
+import os
+import secrets
+import sys
+
+for path in sys.argv[1:]:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write((secrets.token_hex(32) + "\n").encode())
+PY
+run_product_listing_preflight() {
+local evidence="$1" api_a="$2" api_b="$3"
+env PATH="${test_dir}/product-listing-bin:${PATH}" \
+  MOCK_PRODUCT_PROBE_LOG="${test_dir}/product-listing-probes.log" \
+  MOCK_DIAGNOSTIC_TOKEN_FILE="${test_dir}/product-listing-diagnostic-token" \
+  MOCK_DOCKER_INSPECT="${MOCK_DOCKER_INSPECT:-${test_dir}/product-listing-docker-inspect.json}" \
+  MOCK_PRODUCT_TWO_PAGES="${MOCK_PRODUCT_TWO_PAGES:-0}" \
+  MOCK_CURL_PEER_IP_A="${MOCK_CURL_PEER_IP_A:-127.0.0.1}" \
+  MOCK_CURL_PEER_IP_B="${MOCK_CURL_PEER_IP_B:-127.0.0.1}" \
+  MOCK_CURL_GRAPHQL_PEER_IP="${MOCK_CURL_GRAPHQL_PEER_IP:-}" \
+  MOCK_CURL_GRAPHQL_HEADER_MODE="${MOCK_CURL_GRAPHQL_HEADER_MODE:-normal}" \
+  MOCK_CURL_METRICS_ID_A="${MOCK_CURL_METRICS_ID_A:-fixture-process-a}" \
+  MOCK_CURL_METRICS_ID_B="${MOCK_CURL_METRICS_ID_B:-fixture-process-b}" \
+  MOCK_CURL_METRICS_START_A="${MOCK_CURL_METRICS_START_A:-100}" \
+  MOCK_CURL_METRICS_START_B="${MOCK_CURL_METRICS_START_B:-100}" \
+  MOCK_DOCKER_METRICS_ID_A="${MOCK_DOCKER_METRICS_ID_A:-fixture-process-a}" \
+  MOCK_DOCKER_METRICS_ID_B="${MOCK_DOCKER_METRICS_ID_B:-fixture-process-b}" \
+  MOCK_DOCKER_METRICS_START_A="${MOCK_DOCKER_METRICS_START_A:-100}" \
+  MOCK_DOCKER_METRICS_START_B="${MOCK_DOCKER_METRICS_START_B:-100}" \
+  MODE=production \
+  CAPACITY_EVIDENCE_DIR="${evidence}" \
+  CAPACITY_CONFIG_MANIFEST="${test_dir}/product-listing-config.json" \
+  CAPACITY_ENVIRONMENT_MANIFEST="${test_dir}/product-listing-environment.json" \
+  CAPACITY_API_REPLICAS=2 CAPACITY_CONTROLLER_REPLICAS=2 \
+  CAPACITY_SCYLLA_NODES="${PRODUCT_PREFLIGHT_NODES:-3}" CAPACITY_SCYLLA_SMP=1 \
+  CAPACITY_API_BUILD=release CAPACITY_CONTROLLER_BUILD=release CAPACITY_GIT_SERVICE_BUILD=release \
+  CAPACITY_API_A="${api_a}" CAPACITY_API_B="${api_b}" \
+  CAPACITY_CONTROLLER_A=http://controller-a CAPACITY_CONTROLLER_B=http://controller-b \
+  CAPACITY_OWNED_PROJECT=product-listing-owned CAPACITY_API_CONTAINERS=api-a,api-b \
+  PRODUCT_CAPACITY_API_A="${api_a}/admin/graphql" PRODUCT_CAPACITY_API_B="${api_b}/admin/graphql" \
+  PRODUCT_CAPACITY_NAMESPACE=listing-fixture \
+  PRODUCT_CAPACITY_DATASET_MANIFEST="${PRODUCT_PREFLIGHT_MANIFEST:-${test_dir}/product-listing-dataset.jsonl}" \
+  CAPACITY_DATASET_RECEIPT="${test_dir}/product-listing-dataset-receipt.json" \
+  CAPACITY_TOKEN="$(<"${test_dir}/product-listing-token")" \
+  CAPACITY_TOKEN_FILE="${test_dir}/product-listing-token" \
+  CAPACITY_DIAGNOSTIC_TOKEN_FILE="${PRODUCT_PREFLIGHT_DIAGNOSTIC_TOKEN_FILE:-${test_dir}/product-listing-diagnostic-token}" \
+  PRODUCT_PREFLIGHT_ROOT="${repo_root}" \
+  bash "${PRODUCT_PREFLIGHT_SCRIPT:-${repo_root}/tests/capacity/preflight/product-listing.sh}" "${evidence}"
+}
+
+mkdir -p "${test_dir}/product-listing-selective-proxy"
+MOCK_CURL_PEER_IP_A=172.30.0.2 MOCK_CURL_PEER_IP_B=172.30.0.3 \
+MOCK_CURL_GRAPHQL_PEER_IP=192.0.2.99 \
+  run_product_listing_preflight "${test_dir}/product-listing-selective-proxy" \
+  http://localhost:48111 http://localhost:48112 >/dev/null 2>&1 && {
+    echo "Product listing preflight accepted selective proxy GraphQL routing" >&2
+    exit 1
+  } || true
+mkdir -p "${test_dir}/product-listing-authorized-mock"
+run_product_listing_preflight "${test_dir}/product-listing-authorized-mock" \
+  http://localhost:48111 http://localhost:48112 >/dev/null
+jq -e '
+  .schemaVersion == 1 and
+  ([.identities[].processInstanceID] | sort) == ["fixture-process-a","fixture-process-b"] and
+  all(.identities[]; .processStartTimeSeconds == 100)
+' "${test_dir}/product-listing-authorized-mock/api-process-identities.json" >/dev/null || {
+  echo "Authorized Product listing mock did not prove the actual GraphQL response identity" >&2
+  exit 1
+}
+grep -Fq 'diagnostic_token_authenticated=true bearer_authenticated=true' \
+  "${test_dir}/product-listing-probes.log" || {
+  echo "Product listing mock did not authenticate the protected diagnostic GraphQL POST" >&2
+  exit 1
+}
+if grep -Fq "$(<"${test_dir}/product-listing-diagnostic-token")" \
+  "${test_dir}/product-listing-probes.log"; then
+  echo "Product listing diagnostic token leaked into probe evidence" >&2
+  exit 1
+fi
+
+mkdir -p "${test_dir}/product-listing-missing-response-id"
+if MOCK_PRODUCT_SKIP_IDENTITY=1 MOCK_CURL_GRAPHQL_HEADER_MODE=missing \
+  run_product_listing_preflight "${test_dir}/product-listing-missing-response-id" \
+  http://localhost:48111 http://localhost:48112 >"${test_dir}/output" 2>&1; then
+  echo "Product listing identity bypass environment accepted a GraphQL response without its process identity" >&2
+  exit 1
+fi
+grep -Fq 'actual GraphQL response identity is missing or mismatched' "${test_dir}/output"
+
+for fault in mismatch stale; do
+  mkdir -p "${test_dir}/product-listing-${fault}-response-id"
+  if MOCK_CURL_GRAPHQL_HEADER_MODE="${fault}" \
+    run_product_listing_preflight "${test_dir}/product-listing-${fault}-response-id" \
+    http://localhost:48111 http://localhost:48112 >"${test_dir}/output" 2>&1; then
+    echo "Product listing preflight accepted a ${fault} GraphQL process identity" >&2
+    exit 1
+  fi
+  grep -Fq 'actual GraphQL response identity is missing or mismatched' "${test_dir}/output"
+done
+
+mkdir -p "${test_dir}/product-listing-stale-metrics"
+if MOCK_CURL_METRICS_START_A=99 \
+  run_product_listing_preflight "${test_dir}/product-listing-stale-metrics" \
+  http://localhost:48111 http://localhost:48112 >"${test_dir}/output" 2>&1; then
+  echo "Product listing preflight accepted stale process start time" >&2
+  exit 1
+fi
+grep -Fq 'mismatched process identity' "${test_dir}/output"
+
+python3 - "${test_dir}/product-listing-wrong-diagnostic-token" <<'PY'
+import os
+import secrets
+import sys
+
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "wb") as stream:
+    stream.write((secrets.token_hex(32) + "\n").encode())
+PY
+mkdir -p "${test_dir}/product-listing-unauthorized-mock"
+if PRODUCT_PREFLIGHT_DIAGNOSTIC_TOKEN_FILE="${test_dir}/product-listing-wrong-diagnostic-token" \
+  run_product_listing_preflight "${test_dir}/product-listing-unauthorized-mock" \
+  http://localhost:48111 http://localhost:48112 >"${test_dir}/output" 2>&1; then
+  echo "Product listing accepted an unauthenticated diagnostic response" >&2
+  exit 1
+fi
+grep -Fq 'actual GraphQL identity probe failed' "${test_dir}/output"
+product_preflight="${repo_root}/tests/capacity/preflight/product-listing.sh"
+guard_exit_line=1
+for restored_gate in \
+  capacity_preflight_controller_topology \
+  services.api.replicas \
+  services.scylla.nodes \
+  CAPACITY_OWNED_PROJECT \
+  CAPACITY_DATASET_RECEIPT \
+  docker\ inspect \
+  remote_ip \
+  api-endpoint-bindings.json \
+  PRODUCT_CAPACITY_DATASET_PHASE=before \
+  16777216 \
+  pageIdentityIndexSHA256 \
+  preflight-environment.json; do
+  awk -v guard="${guard_exit_line}" -v marker="${restored_gate}" \
+    'NR > guard && index($0, marker) { found = 1 } END { exit !found }' \
+    "${product_preflight}" || {
+    echo "Product listing preflight is missing its restored post-guard gate: ${restored_gate}" >&2
+    exit 1
+  }
+done
+
+# Exercise only the retained post-guard gate, never the deployed entrypoint.
+retained_preflight="${test_dir}/product-listing-retained-preflight.sh"
+{
+  printf '%s\n' 'set -euo pipefail' 'root="${PRODUCT_PREFLIGHT_ROOT}"' \
+    '. "${root}/tests/capacity/lib/preflight.sh"' 'mode="$(capacity_preflight_mode)"' \
+    'api_a="${PRODUCT_CAPACITY_API_A}"' 'api_b="${PRODUCT_CAPACITY_API_B}"'
+  awk -v guard="${guard_exit_line}" 'NR > guard { print }' "${product_preflight}"
+} >"${retained_preflight}"
+binding_fixture="${test_dir}/product-listing-retained-bindings.sh"
+{
+  printf '%s\n' 'set -euo pipefail' 'evidence="$1"' \
+    'processes="${evidence}/api-processes.json"' 'bindings="${evidence}/api-endpoint-bindings.json"'
+  awk '/^jq -en / { emit = 1 } /^identity_json=/ { exit } emit { print }' \
+    "${repo_root}/tests/capacity/verifiers/product-listing.sh"
+} >"${binding_fixture}"
+page_index_compare="${test_dir}/product-listing-page-index-compare.sh"
+awk '/^page_indexes_semantically_equal\(\)/ { emit = 1 } emit { print } emit && /^}/ { exit }' \
+  "${repo_root}/tests/capacity/verifiers/product-listing.sh" >"${page_index_compare}"
+awk '/^page_index_proofs_match_files\(\)/ { emit = 1 } emit { print } emit && /^}/ { exit }' \
+  "${repo_root}/tests/capacity/verifiers/product-listing.sh" >>"${page_index_compare}"
+source "${page_index_compare}"
+PRODUCT_PREFLIGHT_SCRIPT="${retained_preflight}"
+export MOCK_PRODUCT_TWO_PAGES=1
+for nodes in 3 4; do
+  jq --argjson nodes "${nodes}" '.services.scylla.nodes=$nodes' \
+    "${test_dir}/product-listing-config.json" >"${test_dir}/product-config-next.json"
+  mv "${test_dir}/product-config-next.json" "${test_dir}/product-listing-config.json"
+  jq --argjson nodes "${nodes}" '.topology.scyllaNodes=$nodes' \
+    "${test_dir}/product-listing-environment.json" >"${test_dir}/product-env-next.json"
+  mv "${test_dir}/product-env-next.json" "${test_dir}/product-listing-environment.json"
+  retained_evidence="${test_dir}/product-listing-retained-${nodes}"
+  mkdir -p "${retained_evidence}"
+  PRODUCT_PREFLIGHT_NODES="${nodes}" run_product_listing_preflight \
+    "${retained_evidence}" http://localhost:48111 http://localhost:48112
+  bash "${binding_fixture}" "${retained_evidence}"
+  jq -e 'all(.[];
+    (keys | sort) == ["Config","Id","Image","Name","NetworkSettings","State"] and
+    (.Config | keys | sort) == ["Image","Labels"] and
+    (.State | keys) == ["Running"] and
+    (.NetworkSettings | keys | sort) == ["Networks","Ports"])' \
+    "${retained_evidence}/api-processes.json" >/dev/null
+  cmp "${test_dir}/product-listing-dataset-receipt.json" "${retained_evidence}/dataset-receipt.json"
+  jq -e 'all(.endpointBackends[];
+    (.endpointPort | type) == "string" and (.publishedMapping.hostPort | type) == "string")' \
+    "${retained_evidence}/api-endpoint-bindings.json" >/dev/null
+  [[ "$(tail -c 1 "${retained_evidence}/product-listing-page-index-before.json")" == ']' ]]
+  jq -e --argjson nodes "${nodes}" '
+    .topology.scyllaNodes == $nodes and .topology.controllerReplicas == 2 and
+    .endpoints.controllerA == "http://controller-a" and .builds.controller == "release"
+  ' "${retained_evidence}/preflight-environment.json" >/dev/null
+done
+PRODUCT_PREFLIGHT_NODES=4
+for artifact in dataset-receipt.json api-processes.json api-endpoint-bindings.json api-process-identities.json \
+  preflight-environment.json summary.json product-listing-dataset-before.json \
+  product-listing-dataset-after.json product-listing-page-index-before.json \
+  product-listing-page-index-after.json; do
+  stale_evidence="${test_dir}/product-listing-stale-${artifact}"
+  mkdir -p "${stale_evidence}"
+  printf 'retained\n' >"${stale_evidence}/${artifact}"
+  assert_rejected "Retained Product gate overwrote ${artifact}" "${test_dir}/output" \
+    run_product_listing_preflight "${stale_evidence}" http://localhost:48111 http://localhost:48112
+  grep -Fq 'requires fresh evidence' "${test_dir}/output"
+  [[ "$(cat "${stale_evidence}/${artifact}")" == retained ]]
+done
+for fault in sha root schema; do
+  fault_evidence="${test_dir}/product-listing-bad-${fault}"
+  mkdir -p "${fault_evidence}"
+  case "${fault}" in
+    sha) export MOCK_PRODUCT_BAD_SHA=1 ;;
+    root) export MOCK_PRODUCT_MISSING_ROOT=1 ;;
+    schema) export MOCK_PRODUCT_BAD_SCHEMA=1 ;;
+  esac
+  assert_rejected "Retained Product gate accepted invalid ${fault}" "${test_dir}/output" \
+    run_product_listing_preflight "${fault_evidence}" http://localhost:48111 http://localhost:48112
+  grep -Eq 'malformed or incomplete|does not match the acknowledged' "${test_dir}/output"
+  unset MOCK_PRODUCT_BAD_SHA MOCK_PRODUCT_MISSING_ROOT MOCK_PRODUCT_BAD_SCHEMA
+done
+for fault in udp host-ip ambiguous; do
+  bad_inspect="${test_dir}/product-listing-inspect-${fault}.json"
+  case "${fault}" in
+    udp) filter='.[0].NetworkSettings.Ports |= with_entries(.key = "8080/udp")' ;;
+    host-ip) filter='.[0].NetworkSettings.Ports["8080/tcp"][0].HostIp = "::"' ;;
+    ambiguous) filter='.[0].NetworkSettings.Ports["8081/tcp"] = .[0].NetworkSettings.Ports["8080/tcp"]' ;;
+  esac
+  jq "${filter}" "${test_dir}/product-listing-docker-inspect.json" >"${bad_inspect}"
+  fault_evidence="${test_dir}/product-listing-bad-${fault}"
+  mkdir -p "${fault_evidence}"
+  MOCK_DOCKER_INSPECT="${bad_inspect}" assert_rejected \
+    "Retained Product gate accepted ${fault} mapping" "${test_dir}/output" \
+    run_product_listing_preflight "${fault_evidence}" http://localhost:48111 http://localhost:48112
+  grep -Fq 'endpoint-to-peer bindings are invalid' "${test_dir}/output"
+done
+mkdir -p "${test_dir}/product-listing-mismatched-nodes"
+PRODUCT_PREFLIGHT_NODES=3 assert_rejected "Retained Product gate accepted mismatched nodes" \
+  "${test_dir}/output" run_product_listing_preflight "${test_dir}/product-listing-mismatched-nodes" \
+  http://localhost:48111 http://localhost:48112
+grep -Fq 'configuration must match' "${test_dir}/output"
+jq '.services.scylla.nodes=3' "${test_dir}/product-listing-config.json" \
+  >"${test_dir}/product-config-next.json"
+mv "${test_dir}/product-config-next.json" "${test_dir}/product-listing-config.json"
+mkdir -p "${test_dir}/product-listing-mismatched-environment"
+PRODUCT_PREFLIGHT_NODES=3 assert_rejected "Retained Product gate accepted mismatched environment nodes" \
+  "${test_dir}/output" run_product_listing_preflight \
+  "${test_dir}/product-listing-mismatched-environment" \
+  http://localhost:48111 http://localhost:48112
+grep -Fq 'environment must match' "${test_dir}/output"
+jq '.services.scylla.nodes=4' "${test_dir}/product-listing-config.json" \
+  >"${test_dir}/product-config-next.json"
+mv "${test_dir}/product-config-next.json" "${test_dir}/product-listing-config.json"
+for fault in relative symlink; do
+  fault_evidence="${test_dir}/product-listing-manifest-${fault}"
+  mkdir -p "${fault_evidence}"
+  if [[ "${fault}" == relative ]]; then
+    manifest=".gitstore/shell-tests/$(basename "${test_dir}")/product-listing-dataset.jsonl"
+  else
+    manifest="${test_dir}/product-listing-linked-manifest"
+    ln -s "${test_dir}/product-listing-dataset.jsonl" "${manifest}"
+  fi
+  PRODUCT_PREFLIGHT_MANIFEST="${manifest}" assert_rejected "Retained Product gate accepted ${fault} manifest" \
+    "${test_dir}/output" run_product_listing_preflight "${fault_evidence}" \
+    http://localhost:48111 http://localhost:48112
+  grep -Fq 'retained acknowledged Product manifest' "${test_dir}/output"
+done
+mkdir -p "${test_dir}/product-listing-dangling-evidence"
+ln -s "${test_dir}/not-present" "${test_dir}/product-listing-dangling-evidence/summary.json"
+assert_rejected "Retained Product gate accepted dangling evidence symlink" "${test_dir}/output" \
+  run_product_listing_preflight "${test_dir}/product-listing-dangling-evidence" \
+  http://localhost:48111 http://localhost:48112
+grep -Fq 'requires fresh evidence' "${test_dir}/output"
+cp "${test_dir}/product-listing-dataset-receipt.json" "${test_dir}/product-listing-original-receipt.json"
+jq '.targets += ["target-c"]' "${test_dir}/product-listing-original-receipt.json" \
+  >"${test_dir}/product-listing-dataset-receipt.json"
+mkdir -p "${test_dir}/product-listing-three-targets"
+assert_rejected "Retained Product gate accepted three receipt targets" "${test_dir}/output" \
+  run_product_listing_preflight "${test_dir}/product-listing-three-targets" \
+  http://localhost:48111 http://localhost:48112
+grep -Fq 'retained dataset receipt is invalid' "${test_dir}/output"
+mv "${test_dir}/product-listing-original-receipt.json" "${test_dir}/product-listing-dataset-receipt.json"
+cp "${test_dir}/product-listing-dataset-receipt.json" \
+  "${test_dir}/product-listing-original-receipt.json"
+jq '.targets = [.targets[0], .targets[0], .targets[1]]' \
+  "${test_dir}/product-listing-original-receipt.json" \
+  >"${test_dir}/product-listing-dataset-receipt.json"
+mkdir -p "${test_dir}/product-listing-duplicate-three-targets"
+assert_rejected "Retained Product gate accepted three receipt targets with two unique values" "${test_dir}/output" \
+  run_product_listing_preflight "${test_dir}/product-listing-duplicate-three-targets" \
+  http://localhost:48111 http://localhost:48112
+grep -Fq 'retained dataset receipt is invalid' "${test_dir}/output"
+mv "${test_dir}/product-listing-original-receipt.json" \
+  "${test_dir}/product-listing-dataset-receipt.json"
+unset PRODUCT_PREFLIGHT_SCRIPT PRODUCT_PREFLIGHT_NODES MOCK_PRODUCT_TWO_PAGES
+echo 'Product listing retained preflight synthetic contracts passed'
+
+mkdir -p "${test_dir}/product-listing-verifier"
+jq -n --arg digest "$(printf '%064d' 1)" --arg manifest "$(printf '%064d' 2)" \
+  --arg index_digest "$(printf '%064d' 3)" '
+{
+  mode:"production",manifestSHA256:$manifest,setDigest:$digest,
+  pageIdentityIndexSHA256:$index_digest,
+  proof:{completedBeforeLoad:true,rows:5000000,pageLimit:250,pages:1},
+  replicas:[{rows:5000000,setDigest:$digest,maxPageRows:250,pages:1},
+            {rows:5000000,setDigest:$digest,maxPageRows:250,pages:1}]
+}' >"${test_dir}/product-listing-verifier/product-listing-dataset-before.json"
+jq '.proof.completedBeforeLoad = false' \
+"${test_dir}/product-listing-verifier/product-listing-dataset-before.json" \
+>"${test_dir}/product-listing-verifier/product-listing-dataset-after.json"
+lookup_key="$(printf 'listing-fixture\0' | shasum -a 256 | awk '{print $1}')"
+end_hash="$(printf '%s' 'cursor-1' | shasum -a 256 | awk '{print $1}')"
+jq -cn --arg lookup "${lookup_key}" --arg identity "$(printf '%064d' 0)" --arg end "${end_hash}" '
+  [{namespace:"listing-fixture",lookupKey:$lookup,
+    identityCursorDigest:$identity,count:1,hasNextPage:false,endCursorSHA256:$end}]
+' >"${test_dir}/product-listing-verifier/product-listing-page-index-before.json"
+cp "${test_dir}/product-listing-verifier/product-listing-page-index-before.json" \
+"${test_dir}/product-listing-verifier/product-listing-page-index-after.json"
+page_index_before="${test_dir}/product-listing-verifier/product-listing-page-index-before.json"
+page_index_after="${test_dir}/product-listing-verifier/product-listing-page-index-after.json"
+jq 'map(to_entries | reverse | from_entries)' "${page_index_before}" \
+  >"${page_index_after}"
+if ! page_indexes_semantically_equal "${page_index_before}" "${page_index_after}"; then
+  echo "Product listing page-index comparison rejected formatted equivalent Go JSON" >&2
+  exit 1
+fi
+before_index_digest="$(shasum -a 256 "${page_index_before}" | awk '{print $1}')"
+after_index_digest="$(shasum -a 256 "${page_index_after}" | awk '{print $1}')"
+[[ "${before_index_digest}" != "${after_index_digest}" ]] || {
+  echo "Product listing serialization fixture did not produce different byte digests" >&2
+  exit 1
+}
+jq --arg digest "${before_index_digest}" \
+'.pageIdentityIndexSHA256 = $digest' \
+"${test_dir}/product-listing-verifier/product-listing-dataset-before.json" \
+>"${test_dir}/product-listing-verifier/dataset-before-indexed.json"
+mv "${test_dir}/product-listing-verifier/dataset-before-indexed.json" \
+"${test_dir}/product-listing-verifier/product-listing-dataset-before.json"
+jq --arg digest "${after_index_digest}" \
+'.pageIdentityIndexSHA256 = $digest' \
+"${test_dir}/product-listing-verifier/product-listing-dataset-after.json" \
+>"${test_dir}/product-listing-verifier/dataset-after-indexed.json"
+mv "${test_dir}/product-listing-verifier/dataset-after-indexed.json" \
+"${test_dir}/product-listing-verifier/product-listing-dataset-after.json"
+if ! page_index_proofs_match_files "${page_index_before}" "${page_index_after}" \
+  "${test_dir}/product-listing-verifier/product-listing-dataset-before.json" \
+  "${test_dir}/product-listing-verifier/product-listing-dataset-after.json"; then
+  echo "Product listing page-index proof rejected distinct correct byte digests" >&2
+  exit 1
+fi
+jq --arg digest "${before_index_digest}" \
+'.pageIdentityIndexSHA256 = $digest' \
+"${test_dir}/product-listing-verifier/product-listing-dataset-after.json" \
+>"${test_dir}/product-listing-verifier/dataset-after-wrong-indexed.json"
+if page_index_proofs_match_files "${page_index_before}" "${page_index_after}" \
+  "${test_dir}/product-listing-verifier/product-listing-dataset-before.json" \
+  "${test_dir}/product-listing-verifier/dataset-after-wrong-indexed.json"; then
+  echo "Product listing page-index proof accepted a digest from the other serialization" >&2
+  exit 1
+fi
+jq '.[0].count = 2' "${page_index_before}" \
+  >"${test_dir}/product-listing-verifier/page-index-changed.json"
+if page_indexes_semantically_equal "${page_index_before}" \
+  "${test_dir}/product-listing-verifier/page-index-changed.json"; then
+  echo "Product listing page-index comparison accepted a changed payload" >&2
+  exit 1
+fi
+cp "${test_dir}/product-listing-docker-inspect.json" \
+"${test_dir}/product-listing-verifier/api-processes.json"
+jq -n '
+{schemaVersion:1,endpointBackends:[
+  {endpointIndex:1,containerId:"container-id-a",containerName:"api-a",peerIP:"172.30.0.2",
+   bindingMethod:"container-network-ip"},
+  {endpointIndex:2,containerId:"container-id-b",containerName:"api-b",peerIP:"172.30.0.3",
+   bindingMethod:"container-network-ip"}
+]} ' >"${test_dir}/product-listing-verifier/api-endpoint-bindings.json"
+jq -n '
+{metrics:{
+  http_reqs:{count:36000},
+  product_listing_requests:{count:36000},
+  product_listing_valid_pages:{count:36000},
+  product_listing_requests_api_a:{count:18000},
+  product_listing_requests_api_b:{count:18000},
+  product_listing_request_error_rate:{value:0},
+  product_listing_request_error_rate_api_a:{value:0},
+  product_listing_request_error_rate_api_b:{value:0},
+  product_listing_page_correctness:{value:1},
+  product_listing_process_identity_missing:{count:0},
+  product_listing_process_identity_mismatch:{count:0},
+  product_listing_unknown_page_cursor:{count:0},
+  product_listing_page_size_saturation:{count:0},
+  product_listing_rows:{count:9000000},
+  dropped_iterations:{count:0},
+  http_req_failed:{value:0},
+  http_req_duration:{"p(95)":500,"p(99)":1000},
+  "http_req_duration{replica:0}":{"p(95)":500,"p(99)":1000},
+  "http_req_duration{replica:1}":{"p(95)":500,"p(99)":1000},
+  "http_req_failed{replica:0}":{value:0},
+  "http_req_failed{replica:1}":{value:0}
+}}' >"${test_dir}/product-listing-verifier/summary.json"
+assert_rejected "Product listing verifier promoted health-only endpoint bindings and passing load metrics" \
+  "${test_dir}/output" env PATH="${test_dir}/product-listing-bin:${PATH}" \
+  CAPACITY_EVIDENCE_DIR="${test_dir}/product-listing-verifier" \
+  PRODUCT_CAPACITY_NAMESPACE=listing-fixture \
+  "${repo_root}/tests/capacity/verifiers/product-listing.sh" \
+  "${test_dir}/product-listing-verifier"
+grep -Eq "identity|process|missing|mismatched|evidence is incomplete" "${test_dir}/output"
+[[ ! -e "${test_dir}/product-listing-verifier/product-listing-verifier.json" ]] || {
+  echo "Product listing verifier emitted a pass receipt without request-bound GraphQL process proof" >&2
+  exit 1
+}
+jq -n '
+{schemaVersion:1,identities:[
+  {endpoint:"http://localhost:48111/admin/graphql",processInstanceID:"fixture-process-a",
+   processStartTimeSeconds:100,container:"api-a"},
+  {endpoint:"http://localhost:48112/admin/graphql",processInstanceID:"fixture-process-b",
+   processStartTimeSeconds:100,container:"api-b"}
+]}' >"${test_dir}/product-listing-verifier/api-process-identities.json"
+cp -R "${test_dir}/product-listing-verifier" \
+  "${test_dir}/product-listing-verifier-restarted"
+run_product_listing_verifier() {
+  local evidence="$1"
+  env PATH="${test_dir}/product-listing-bin:${PATH}" \
+    CAPACITY_EVIDENCE_DIR="${evidence}" \
+    CAPACITY_TOKEN="$(<"${test_dir}/product-listing-token")" \
+    CAPACITY_TOKEN_FILE="${test_dir}/product-listing-token" \
+    CAPACITY_DIAGNOSTIC_TOKEN_FILE="${test_dir}/product-listing-diagnostic-token" \
+    PRODUCT_CAPACITY_NAMESPACE=listing-fixture \
+    MOCK_DIAGNOSTIC_TOKEN_FILE="${test_dir}/product-listing-diagnostic-token" \
+    MOCK_PRODUCT_PROBE_LOG="${test_dir}/product-listing-probes.log" \
+    MOCK_CURL_GRAPHQL_HEADER_MODE=normal \
+    "${repo_root}/tests/capacity/verifiers/product-listing.sh" "${evidence}"
+}
+run_product_listing_verifier "${test_dir}/product-listing-verifier" >/dev/null || {
+  echo "Product listing verifier rejected an authorized, process-bound GraphQL response" >&2
+  exit 1
+}
+jq -e '
+  .passed == true and
+  ([.apiProcesses[].processInstanceID] | sort) == ["fixture-process-a","fixture-process-b"]
+' "${test_dir}/product-listing-verifier/product-listing-verifier.json" >/dev/null || {
+  echo "Product listing verifier did not report the proven live process identities" >&2
+  exit 1
+}
+if env PATH="${test_dir}/product-listing-bin:${PATH}" \
+  CAPACITY_EVIDENCE_DIR="${test_dir}/product-listing-verifier-restarted" \
+  CAPACITY_TOKEN="$(<"${test_dir}/product-listing-token")" \
+  CAPACITY_TOKEN_FILE="${test_dir}/product-listing-token" \
+  CAPACITY_DIAGNOSTIC_TOKEN_FILE="${test_dir}/product-listing-diagnostic-token" \
+  PRODUCT_CAPACITY_NAMESPACE=listing-fixture \
+  MOCK_DIAGNOSTIC_TOKEN_FILE="${test_dir}/product-listing-diagnostic-token" \
+  MOCK_PRODUCT_PROBE_LOG="${test_dir}/product-listing-probes.log" \
+  MOCK_CURL_GRAPHQL_HEADER_MODE=normal \
+  MOCK_CURL_METRICS_ID_A=fixture-process-restarted \
+  MOCK_DOCKER_METRICS_ID_A=fixture-process-restarted \
+  MOCK_CURL_METRICS_START_A=101 MOCK_DOCKER_METRICS_START_A=101 \
+  "${repo_root}/tests/capacity/verifiers/product-listing.sh" \
+  "${test_dir}/product-listing-verifier-restarted" >"${test_dir}/output" 2>&1; then
+  echo "Product listing verifier accepted a backend restarted during load" >&2
+  exit 1
+fi
+grep -Fq 'process restarted, changed identity' "${test_dir}/output" || {
+  cat "${test_dir}/output" >&2
+  echo "Product listing restart rejection lacked its process-restart diagnostic" >&2
+  exit 1
+}
+[[ ! -e "${test_dir}/product-listing-verifier-restarted/product-listing-verifier.json" ]] || {
+  echo "Product listing verifier retained a pass receipt after detecting a restart" >&2
+  exit 1
+}
 assert_dispatch category hierarchy 'CAPACITY_PROFILE=category-hierarchy'
 assert_dispatch scylla soak '_capacity-scylla-soak'
 
@@ -1675,12 +2629,22 @@ for target_profile in 'api readiness' 'namespace watch'; do
     output="$(CAPACITY_RBAC_WORKLOAD=1 CAPACITY_DRY_RUN=1 "${dispatcher}" "${rbac_target}" "${rbac_profile}" "${mode}")"
     [[ "${output}" == *"_capacity-namespace-watch"* && "${output}" == *"CAPACITY_RBAC_WORKLOAD=1"* ]]
   done
-  if CAPACITY_RBAC_WORKLOAD=1 CAPACITY_RBAC_SEED_FILE= CAPACITY_RBAC_TOPOLOGY_FILE= \
-    CAPACITY_EVIDENCE_DIR="${test_dir}/rbac-missing-fixture" \
-    "${dispatcher}" "${rbac_target}" "${rbac_profile}" diagnostic >/dev/null 2>&1; then
+  missing_fixture_evidence="${test_dir}/rbac-missing-fixture"
+  if missing_fixture_output="$(CAPACITY_RBAC_WORKLOAD=1 CAPACITY_RBAC_SEED_FILE= CAPACITY_RBAC_TOPOLOGY_FILE= \
+    CAPACITY_RUN_ID=missing-fixture CAPACITY_EVIDENCE_DIR="${missing_fixture_evidence}" \
+    "${dispatcher}" "${rbac_target}" "${rbac_profile}" diagnostic 2>&1)"; then
     echo "public RBAC load ran without its owned seed and topology preflight" >&2
     exit 1
   fi
+  [[ "${missing_fixture_output}" == *"CAPACITY_RBAC_SEED_FILE is required"* ]] || {
+    printf '%s\n' "${missing_fixture_output}" >&2
+    echo "RBAC dispatch did not reject a missing seed before preflight" >&2
+    exit 1
+  }
+  [[ ! -e "${missing_fixture_evidence}" ]] || {
+    echo "RBAC dispatch created evidence before validating the owned fixture" >&2
+    exit 1
+  }
 done
 if CAPACITY_RBAC_WORKLOAD=1 CAPACITY_DRY_RUN=1 "${dispatcher}" repository lifecycle diagnostic >/dev/null 2>&1; then
   echo "unsupported RBAC family fell back to an ordinary driver" >&2
@@ -2457,6 +3421,62 @@ if PATH="${test_dir}/chaos-bin:${PATH}" CHAOS_CONFIRM=1 CHAOS_RBAC=0 CHAOS_TRANS
 fi
 jq -e '.restored and (.faultWindow.confirmed | not) and .exitCode != 0' \
   "${test_dir}/chaos/api-restart/peer-changed/metadata.json" >/dev/null
+
+product_keyspace="gitstore_t027_owned"
+product_receipt="${test_dir}/product-pending-intents.json"
+jq -n --arg keyspace "${product_keyspace}" --arg owner "owned-test" \
+  '{schema:"t027.owned-keyspace/v1",namespaceUID:"12345678-1234-1234-1234-123456789abc",keyspace:$keyspace,
+    owner:$owner,ownershipLabel:"com.docker.compose.project",
+    containerReceipt:{containerID:"owned-identity",owner:$owner,ownershipLabel:"com.docker.compose.project",role:"scylla"}}' >"${product_receipt}"
+for rejection in mixed-domain missing-peer peer-owner singleton-git controller invalid-selector; do
+  target=gitstore-api-a; peer=gitstore-api-b; profile=api-restart
+  product=1; translation=0; peer_owner=owned-test
+  case "${rejection}" in
+    mixed-domain) translation=1 ;;
+    missing-peer) peer="" ;;
+    peer-owner) peer_owner=another-owner ;;
+    singleton-git) target=gitstore-git-service ;;
+    controller) profile=controller-restart; target=gitstore-controller-a; peer=gitstore-controller-b ;;
+    invalid-selector) product=true ;;
+  esac
+  start="$(python3 -c 'import time; print(time.time_ns() // 1000000)')"
+  marker="${test_dir}/product-chaos-reject-${rejection}"
+  if PATH="${test_dir}/chaos-bin:${PATH}" CHAOS_CONFIRM=1 CHAOS_PRODUCT="${product}" CHAOS_TRANSLATION="${translation}" \
+    CHAOS_OWNER=owned-test CHAOS_TARGET="${target}" CHAOS_PEER_TARGET="${peer}" MOCK_CHAOS_PEER_OWNER="${peer_owner}" \
+    CHAOS_PRODUCT_KEYSPACE="${product_keyspace}" CHAOS_PRODUCT_NAMESPACE_UID="12345678-1234-1234-1234-123456789abc" \
+    CHAOS_PRODUCT_KEYSPACE_RECEIPT="${product_receipt}" CHAOS_WINDOW_START_MILLIS="${start}" CHAOS_WINDOW_END_MILLIS="$((start + 30000))" \
+    MOCK_CHAOS_MARKER="${marker}" CHAOS_EVIDENCE_DIR="${test_dir}/chaos" \
+    "${repo_root}/scripts/run-chaos.sh" "${profile}" >/dev/null 2>&1; then
+    echo "Product chaos accepted invalid ${rejection} preflight" >&2
+    exit 1
+  fi
+  [[ ! -e "${marker}" ]]
+done
+for profile in api-restart journal-interruption; do
+  target=gitstore-api-a; restart=1
+  if [[ "${profile}" == journal-interruption ]]; then target=gitstore-scylla; restart=0; fi
+  start="$(python3 -c 'import time; print(time.time_ns() // 1000000)')"
+  PATH="${test_dir}/chaos-bin:${PATH}" CHAOS_CONFIRM=1 CHAOS_PRODUCT=1 CHAOS_OWNER=owned-test \
+    CHAOS_PRODUCT_KEYSPACE="${product_keyspace}" CHAOS_PRODUCT_NAMESPACE_UID="12345678-1234-1234-1234-123456789abc" \
+    CHAOS_PRODUCT_KEYSPACE_RECEIPT="${product_receipt}" CHAOS_TARGET="${target}" CHAOS_PEER_TARGET=gitstore-api-b MOCK_CHAOS_RESTART="${restart}" \
+    CHAOS_WINDOW_START_MILLIS="${start}" CHAOS_WINDOW_END_MILLIS="$((start + 30000))" \
+    MOCK_CHAOS_MARKER="${test_dir}/product-chaos-${profile}" CHAOS_RUN_ID=product \
+    CHAOS_EVIDENCE_DIR="${test_dir}/chaos" "${repo_root}/scripts/run-chaos.sh" "${profile}" >/dev/null
+  jq -e '.domain == "product" and .kind == "physical" and .injected and .restored and
+    .faultWindow.confirmed and (.domainRecoveryVerified == false)' \
+    "${test_dir}/chaos/${profile}/product/metadata.json" >/dev/null
+done
+
+start="$(python3 -c 'import time; print(time.time_ns() // 1000000)')"
+if PATH="${test_dir}/chaos-bin:${PATH}" CHAOS_CONFIRM=1 CHAOS_PRODUCT=1 CHAOS_OWNER=owned-test \
+  CHAOS_TARGET=gitstore-api-a CHAOS_PEER_TARGET=gitstore-api-b \
+  CHAOS_WINDOW_START_MILLIS="${start}" CHAOS_WINDOW_END_MILLIS="$((start + 30000))" \
+  MOCK_CHAOS_MARKER="${test_dir}/product-chaos-missing-receipt" CHAOS_EVIDENCE_DIR="${test_dir}/chaos" \
+  "${repo_root}/scripts/run-chaos.sh" api-restart >/dev/null 2>&1; then
+  echo "Product chaos injected without an owned keyspace/container receipt" >&2
+  exit 1
+fi
+[[ ! -e "${test_dir}/product-chaos-missing-receipt" ]]
 
 source_revision="$(git -C "${repo_root}" rev-parse HEAD)"
 image_digest="$(printf 'a%.0s' {1..64})"

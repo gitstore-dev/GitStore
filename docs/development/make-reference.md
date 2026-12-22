@@ -143,7 +143,7 @@ contracts and committed Go/Rust stubs use the
 Checks can compile/run Go helpers or tests; `check` is not synonymous with a
 documentation-only linter. Infrastructure checks do not provision resources.
 For reviewed provisioning with `make bootstrap TARGET=infrastructure`, follow
-the [DigitalOcean runbook](../runbooks/digitalocean-provisioning.md).
+the [DigitalOcean provisioning guide](../digitalocean-provisioning.md).
 
 ## Local fixtures, credentials and cleanup
 

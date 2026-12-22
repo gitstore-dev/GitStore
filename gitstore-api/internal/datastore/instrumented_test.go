@@ -32,6 +32,44 @@ type variantBudgetStore struct {
 	budget  datastore.ProductVariantOperationBudget
 }
 
+type projectionMaintenanceStore struct {
+	datastore.Datastore
+	calls int
+}
+
+func (s *projectionMaintenanceStore) NamespaceBucketProjectionMaintenanceStore() datastore.NamespaceBucketProjectionMaintenanceStore {
+	return s
+}
+
+func (s *projectionMaintenanceStore) TranslationProjectionMaintenanceStore() datastore.TranslationProjectionMaintenanceStore {
+	return s
+}
+
+func (s *projectionMaintenanceStore) MaintainNamespaceBucketProjection(context.Context) (bool, error) {
+	s.calls++
+	return false, datastore.ErrConflict
+}
+
+func (s *projectionMaintenanceStore) MaintainTranslationProjections(context.Context) (bool, error) {
+	s.calls++
+	return false, datastore.ErrConflict
+}
+
+func TestInstrumentedProjectionMaintenanceCapabilities(t *testing.T) {
+	meter := observabilitytest.Meter(t, prometheus.NewRegistry(), "gitstore/datastore")
+	unsupported := datastore.NewInstrumentedDatastoreWithMeter(&variantBudgetStore{}, "test", zap.NewNop(), meter)
+	require.Nil(t, unsupported.(datastore.NamespaceBucketProjectionMaintenanceCapable).NamespaceBucketProjectionMaintenanceStore())
+	require.Nil(t, unsupported.(datastore.TranslationProjectionMaintenanceCapable).TranslationProjectionMaintenanceStore())
+
+	backend := &projectionMaintenanceStore{}
+	wrapped := datastore.NewInstrumentedDatastoreWithMeter(backend, "test", zap.NewNop(), meter)
+	_, err := wrapped.(datastore.NamespaceBucketProjectionMaintenanceCapable).NamespaceBucketProjectionMaintenanceStore().MaintainNamespaceBucketProjection(t.Context())
+	require.ErrorIs(t, err, datastore.ErrConflict)
+	_, err = wrapped.(datastore.TranslationProjectionMaintenanceCapable).TranslationProjectionMaintenanceStore().MaintainTranslationProjections(t.Context())
+	require.ErrorIs(t, err, datastore.ErrConflict)
+	require.Equal(t, 2, backend.calls)
+}
+
 func (s *variantBudgetStore) ProductVariantOperationBudget() *datastore.ProductVariantOperationBudget {
 	return &s.budget
 }

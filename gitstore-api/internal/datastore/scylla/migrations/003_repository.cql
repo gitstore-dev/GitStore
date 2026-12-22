@@ -1,7 +1,5 @@
--- Repository. repositories_by_uid is authoritative and the CDC watch source.
--- repositories_by_namespace is a bucketed list projection that bounds
--- per-namespace partition size;
-
+-- Repository authority and CDC watch source.
+;
 CREATE TABLE IF NOT EXISTS repositories_by_uid (
     uid                  uuid PRIMARY KEY,
     namespace            text,
@@ -34,6 +32,8 @@ CREATE TABLE IF NOT EXISTS repositories_by_uid (
 ) WITH cdc = {'enabled': 'true', 'preimage': 'full', 'postimage': 'true', 'ttl': '1209600'}
   AND gc_grace_seconds = 864000;
 
+-- Bucketed list projection bounds per-namespace partition size.
+;
 CREATE TABLE IF NOT EXISTS repositories_by_namespace (
     namespace          text,
     bucket             text,
@@ -42,6 +42,26 @@ CREATE TABLE IF NOT EXISTS repositories_by_namespace (
     PRIMARY KEY ((namespace, bucket), creation_timestamp, uid)
 ) WITH CLUSTERING ORDER BY (creation_timestamp DESC, uid DESC)
   AND gc_grace_seconds = 864000;
+
+CREATE TABLE IF NOT EXISTS resources_by_repository (
+    repository_id uuid,
+    shard tinyint,
+    kind text,
+    uid uuid,
+    namespace text,
+    name text,
+    creation_timestamp timestamp,
+    translation_coordination_version text,
+    translation_projection_retired boolean,
+    product_membership_fence text,
+    PRIMARY KEY ((repository_id, shard), kind, uid)
+) WITH gc_grace_seconds = 864000;
+
+CREATE TABLE IF NOT EXISTS repository_catalog_projection_state (
+    repository_id uuid PRIMARY KEY,
+    membership_ready boolean,
+    deleted boolean
+) WITH gc_grace_seconds = 864000;
 
 CREATE TABLE IF NOT EXISTS repositories_by_bucket (
     bucket             text,

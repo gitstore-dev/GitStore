@@ -229,6 +229,9 @@ func encodeNamespaceCatalogOwner(owner datastore.ProductVariantNamespaceOperatio
 
 func decodeNamespaceCatalogOwner(raw string) (datastore.ProductVariantNamespaceOperation, error) {
 	var record namespaceCatalogOwnerRecord
+	if validProductCatalogOwner(raw) {
+		return record.Operation, datastore.ErrConflict
+	}
 	if len(raw) == 0 || len(raw) > datastore.MaxProductVariantIntentBytes || !json.Valid([]byte(raw)) {
 		return record.Operation, datastore.ErrRepairRequired
 	}

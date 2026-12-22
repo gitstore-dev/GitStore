@@ -45,9 +45,13 @@ func diskFixture(kind, name, version, group string) checkpoint.DiskItem {
 func TestDiskStoreGenerationsPreservePendingWorkForEveryKind(t *testing.T) {
 	for _, kind := range []string{"Product", "CategoryTaxonomy", "Namespace", "Repository"} {
 		t.Run(kind, func(t *testing.T) {
-			s, err := checkpoint.OpenDiskStore(t.TempDir(), kind)
+			dir := t.TempDir()
+			s, err := checkpoint.OpenDiskStore(dir, kind)
 			require.NoError(t, err)
 			defer s.Close()
+			info, err := os.Stat(filepath.Join(dir, kind+".disk"))
+			require.NoError(t, err)
+			require.True(t, info.IsDir())
 			a := diskFixture(kind, "a", "1", "old")
 			b := diskFixture(kind, "b", "1", "old")
 			gen, err := s.BeginSnapshot(t.Context())
@@ -578,7 +582,7 @@ func TestDiskStoreRejectsMetadataThatCouldDeleteActiveDataOrReuseWorkTokens(t *t
 			staging, err := s.BeginSnapshot(t.Context())
 			require.NoError(t, err)
 			require.NoError(t, s.Close())
-			raw, err := leveldb.OpenFile(filepath.Join(dir, "Product.disk-v2"), nil)
+			raw, err := leveldb.OpenFile(filepath.Join(dir, "Product.disk"), nil)
 			require.NoError(t, err)
 			value := active
 			if metadata == "sequence" {

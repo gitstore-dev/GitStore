@@ -27,16 +27,17 @@
   `make pr-ready`; do not make capacity, soak, chaos or complete deployed
   mixed-version rehearsals prerequisites of every implementation. Record
   deferred qualification and require it before corresponding production claims.
-- Use supported released-version windows or a documented coordinated initial
-  unreleased alpha activation with retained state and fix-forward recovery.
-  Exclude incompatible development binaries during activation; do not invent
-  prior-release upgrade/downgrade machinery for hypothetical deployments.
+- Alpha plans must prioritize usable functionality and simple correct designs.
+  Do not invent compatibility, upgrade/downgrade, activation machinery or
+  configuration for hypothetical deployments. Document breaking changes and
+  never silently destroy existing data.
 - Storage planning is mechanism-neutral: evaluate database indexes/views and
   explicit tables per resource/access pattern and dependency group. Require
   zero routine operator projection work with bounded automatic drift convergence;
   distinguish derived projections from authority, claims and lifecycle guards.
-  Alpha schema re-baselining is allowed with explicit retained-data safety;
-  do not assume a fixed ScyllaDB version before GA.
+  Alpha schema re-baselining is allowed without legacy compatibility;
+  do not silently destroy existing data or assume a fixed ScyllaDB version
+  before GA.
 
 ## Inherited planning baseline
 

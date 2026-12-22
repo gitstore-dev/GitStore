@@ -11,6 +11,7 @@ package datastore_contract_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -26,14 +27,51 @@ import (
 
 func newID() string { return uuid.New().String() }
 
+func prepareProductContracts(t *testing.T, ds datastore.Datastore) {
+	t.Helper()
+	maintenance, ok := ds.(interface {
+		AdvanceProductMutationDirtyCoverage(context.Context, int) error
+		AdvanceProductMutationDirtyRecovery(context.Context, int, int) error
+		RecoverProductMutationIntents(context.Context, int) (int, error)
+	})
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	for range 8 {
+		processed, err := maintenance.RecoverProductMutationIntents(ctx, 64)
+		require.NoError(t, err)
+		if processed == 0 {
+			break
+		}
+	}
+	require.NoError(t, maintenance.AdvanceProductMutationDirtyCoverage(ctx, 64))
+	for range 128 {
+		err := maintenance.AdvanceProductMutationDirtyRecovery(ctx, 64, 16)
+		if !errors.Is(err, datastore.ErrProjectionNotReady) {
+			require.NoError(t, err)
+		}
+		_, err = ds.ListProducts(ctx, "test-ns", datastore.PageParams{First: 1})
+		if err == nil {
+			return
+		}
+		require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+		require.NoError(t, ctx.Err())
+	}
+	t.Fatal("Product contract fixture did not certify within bounded recovery turns")
+}
+
 func newProduct() *datastore.Product {
 	return &datastore.Product{
 		UID:               newID(),
 		Namespace:         "test-ns",
+		NamespaceUID:      "00000000-0000-4000-8000-000000000001",
 		Name:              "product-" + newID()[:8],
 		APIVersion:        "catalog.gitstore.dev/v1beta1",
 		Kind:              "Product",
-		CreationTimestamp: time.Now(),
+		ResourceVersion:   "1",
+		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
 	}
 }
 
@@ -224,6 +262,14 @@ func runOwnerReferenceLifecycleContract(t *testing.T, ds datastore.Datastore) {
 func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 	t.Helper()
 	ctx := context.Background()
+	require.NoError(t, ds.CreateNamespace(ctx, &datastore.Namespace{
+		UID:               "00000000-0000-4000-8000-000000000001",
+		Name:              "test-ns",
+		Tier:              datastore.NamespaceTierUser,
+		CreationTimestamp: time.Now(),
+		ResourceVersion:   "1",
+	}))
+	prepareProductContracts(t, ds)
 
 	t.Run("Translation/SourceCAS", func(t *testing.T) {
 		runTranslationSourceContract(t, ds)
@@ -410,7 +456,11 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 	})
 
 	t.Run("Product/OwnerCAS", func(t *testing.T) {
-		original := &datastore.Product{UID: newID(), Namespace: "cas-ns", Name: "cas-" + newID()[:8], ResourceVersion: "1", CreationTimestamp: time.Now(), Annotations: map[string]string{"gitstore.dev/owner": "alice"}, Body: "original"}
+		namespace := newNamespace(datastore.NamespaceTierUser)
+		require.NoError(t, ds.CreateNamespace(ctx, namespace))
+		original := newProduct()
+		original.Namespace, original.NamespaceUID = namespace.Name, namespace.UID
+		original.Annotations, original.Body = map[string]string{"gitstore.dev/owner": "alice"}, "original"
 		require.NoError(t, ds.CreateProduct(ctx, original))
 		winner := *original
 		winner.ResourceVersion = "2"
@@ -626,7 +676,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 			UID: repositoryID, Namespace: namespace.Name, Name: "catalog",
 		}))
 		product := newProduct()
-		product.Namespace, product.RepositoryID = namespace.Name, repositoryID
+		product.Namespace, product.NamespaceUID, product.RepositoryID = namespace.Name, namespace.UID, repositoryID
 		product.ResourceVersion, product.Generation = "1", 1
 		product.Spec = json.RawMessage(`{"title":"Original Title"}`)
 		product.Body, product.GitCommitSHA = "original body", "original-commit"
@@ -784,6 +834,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 		require.NoError(t, ds.CreateRepository(ctx, catalogRepository))
 		product := newProduct()
 		product.Namespace = activeNamespace.Name
+		product.NamespaceUID = activeNamespace.UID
 		product.Generation, product.ResourceVersion, product.Revision = 7, "9", "main@sha1:product"
 		product.CreationActor, product.UpdateTimestamp, product.UpdateActor = "creator", now.Add(time.Minute), "updater"
 		product.CreationTimestamp = now
@@ -961,6 +1012,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 	})
 
 	t.Run("Product/ListAll", func(t *testing.T) {
+		prepareProductContracts(t, ds)
 		before, err := ds.ListProducts(ctx, "test-ns", datastore.PageParams{})
 		require.NoError(t, err)
 
@@ -969,6 +1021,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 		require.NoError(t, ds.CreateProduct(ctx, p1))
 		require.NoError(t, ds.CreateProduct(ctx, p2))
 
+		prepareProductContracts(t, ds)
 		after, err := ds.ListProducts(ctx, "test-ns", datastore.PageParams{})
 		require.NoError(t, err)
 		assert.Equal(t, len(before.Items)+2, len(after.Items))
@@ -978,6 +1031,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 		require.NoError(t, ds.CreateProduct(ctx, newProduct()))
 		require.NoError(t, ds.CreateProduct(ctx, newProduct()))
 
+		prepareProductContracts(t, ds)
 		result, err := ds.ListProducts(ctx, "test-ns", datastore.PageParams{First: 1})
 		require.NoError(t, err)
 		assert.Len(t, result.Items, 1)
@@ -1696,6 +1750,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 
 		p := newProduct()
 		p.Namespace = ns.Name
+		p.NamespaceUID = ns.UID
 		p.RepositoryID = repo.UID
 		require.NoError(t, ds.CreateProduct(ctx, p))
 		has, err = ds.HasCatalogResources(ctx, repo.UID)

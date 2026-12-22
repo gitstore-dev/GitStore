@@ -1,5 +1,5 @@
--- File. files_by_namespace is authoritative and the CDC watch source;
-
+-- File authority and CDC watch source.
+;
 CREATE TABLE IF NOT EXISTS files_by_namespace (
     namespace text,
     creation_timestamp timestamp,
@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS files_by_namespace (
     spec text,
     body text,
     status text,
+    translation_retired boolean,
+    translation_source_identity text,
     PRIMARY KEY ((namespace), creation_timestamp, uid)
 ) WITH cdc = {'enabled': 'true', 'preimage': 'full', 'postimage': 'true', 'ttl': '1209600'};
 CREATE TABLE IF NOT EXISTS files_by_name (

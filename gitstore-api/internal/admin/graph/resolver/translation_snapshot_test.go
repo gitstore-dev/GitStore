@@ -39,7 +39,7 @@ func TestTranslationStoredObservationDisclosesOnlyAuthorizedTargetEvidence(t *te
 	require.Contains(t, string(stored), "accepted-target", "read-time redaction must not modify storage")
 }
 
-func TestTranslationValidationSnapshotRequiresCertifiedAuthorizedAbsence(t *testing.T) {
+func TestTranslationValidationSnapshotRejectsUnattestedAbsence(t *testing.T) {
 	for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
 		t.Run(kind, func(t *testing.T) {
 			root, _, source := newTranslationReadFixture(t)
@@ -71,37 +71,20 @@ func TestTranslationValidationSnapshotRequiresCertifiedAuthorizedAbsence(t *test
 				}
 			}
 			snapshot, err = root.readTranslationValidationSnapshot(ctx, source.Namespace, source.Name, id, source.ResourceVersion)
-			require.NoError(t, err)
-			require.NotNil(t, snapshot)
-			require.Nil(t, snapshot.Target, "certified absence is an authorized negative snapshot")
-			require.Nil(t, snapshot.Binding.BoundUID)
-			require.Equal(t, source.SourceDigest, snapshot.SourceDigest)
-			require.Equal(t, source.NamespaceID, snapshot.NamespaceUID)
-			require.NotContains(t, snapshot.Observation.Resolved, "target")
+			require.Error(t, err, "manual verification cannot attest the writer fleet")
+			require.Nil(t, snapshot)
 			data, rejected := managedContractRequest(t, root, controller, fmt.Sprintf(`query {
 				translationValidationSnapshot(namespace:%q,name:%q,sourceID:%q,sourceVersion:%q) {
 					sourceID target { evidence { uid } }
 				}
 			}`, source.Namespace, source.Name, id, source.ResourceVersion), nil)
-			require.Empty(t, rejected)
-			require.Contains(t, data["translationValidationSnapshot"], "target")
-			require.Nil(t, data["translationValidationSnapshot"]["target"])
+			require.NotEmpty(t, rejected)
+			require.Empty(t, data["translationValidationSnapshot"])
 			if kind == "Product" {
 				provider := &translationControllerAuthorizer{AuthZProvider: root.registry.AuthZ(), denyTarget: true}
 				root.registry = auth.NewProviderRegistry(nil, provider, nil)
 				snapshot, err = root.readTranslationValidationSnapshot(ctx, source.Namespace, source.Name, id, source.ResourceVersion)
 				require.Error(t, err, "coverage must not bypass target-read permission")
-				require.Nil(t, snapshot)
-				provider.denyTarget = false
-				provider.onTarget = func() {
-					changed := *source
-					changed.ResourceVersion, changed.SourceDigest = "5", "later-source"
-					changed.Body += "later source body"
-					changed.Generation++
-					require.NoError(t, root.store.(datastore.TranslationCapable).TranslationStore().UpdateTranslation(ctx, &changed, source.ResourceVersion))
-				}
-				snapshot, err = root.readTranslationValidationSnapshot(ctx, source.Namespace, source.Name, id, source.ResourceVersion)
-				require.Error(t, err, "negative snapshots require the same final source-version fence")
 				require.Nil(t, snapshot)
 			}
 		})
@@ -131,23 +114,61 @@ func TestTranslationPublicGuardsPreserveOnlyCertifiedAuthorizedAbsence(t *testin
 				}
 			}
 		}
-		expected, reason := catalog.ConditionUnknown, "Unavailable"
-		if certified {
-			expected, reason = catalog.ConditionFalse, "TargetNotFound"
-		}
 		_, observed, err := root.guardTranslationStatus(ctx, source)
 		require.NoError(t, err)
-		requireGuardCondition(t, observed, expected, reason)
+		requireGuardCondition(t, observed, catalog.ConditionUnknown, "Unavailable")
 		page, err := root.guardTranslationStatusPage(ctx, []*datastore.Translation{source})
 		require.NoError(t, err)
 		require.Len(t, page, 1)
-		requireGuardCondition(t, page[0].status, expected, reason)
+		requireGuardCondition(t, page[0].status, catalog.ConditionUnknown, "Unavailable")
 	}
 	provider := &translationControllerAuthorizer{AuthZProvider: root.registry.AuthZ(), denyTarget: true}
 	root.registry = auth.NewProviderRegistry(nil, provider, nil)
 	_, observed, err := root.guardTranslationStatus(ctx, source)
 	require.NoError(t, err)
 	requireGuardCondition(t, observed, catalog.ConditionUnknown, "Forbidden")
+}
+
+func TestTranslationValidationSnapshotRejectsChangedSourceDuringRevalidation(t *testing.T) {
+	root, _, source := newTranslationReadFixture(t)
+	store := root.store.(datastore.TranslationCapable).TranslationStore()
+	source.SourceDigest, source.ResourceVersion = "accepted-source-digest", "4"
+	require.NoError(t, store.UpdateTranslation(t.Context(), source, "3"))
+
+	controller := &auth.Principal{Subject: "system:serviceaccount:gitstore-controller-manager",
+		ServiceAccountUID: uuid.NewString(), AuthMethod: "serviceaccount-jwt"}
+	root.rbacValidator = &admission.RBACValidator{ManagedStore: root.store, ControllerSubject: controller.Subject}
+	require.NoError(t, root.store.CreateServiceAccount(t.Context(), &datastore.ServiceAccount{
+		UID: controller.ServiceAccountUID, Name: "gitstore-controller-manager",
+	}))
+	ctx := auth.ContextWithPrincipal(t.Context(), controller)
+	target := &datastore.Product{
+		UID: uuid.NewString(), Namespace: source.Namespace, Name: "laptop", APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product",
+		CreationActor: "target-owner", Generation: 1, ResourceVersion: "1",
+		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
+		Spec:              json.RawMessage(`{"title":"Original"}`), Body: "original target",
+	}
+	require.NoError(t, root.store.CreateProduct(ctx, target))
+
+	provider := &translationControllerAuthorizer{AuthZProvider: root.registry.AuthZ()}
+	root.registry = auth.NewProviderRegistry(nil, provider, nil)
+	id := mustEncodeNodeID(nodeKindTranslation, source.UID)
+	snapshot, err := root.readTranslationValidationSnapshot(ctx, source.Namespace, source.Name, id, source.ResourceVersion)
+	require.NoError(t, err)
+	require.NotNil(t, snapshot.Target, "the baseline snapshot must contain positive target evidence")
+	require.Equal(t, target.UID, snapshot.Target.Evidence.UID)
+
+	provider.onTarget = func() {
+		changed, err := store.GetTranslation(ctx, source.UID)
+		require.NoError(t, err)
+		changed.SourceDigest, changed.ResourceVersion = "later-source", "5"
+		changed.Generation++
+		changed.Body += " later source body"
+		require.NoError(t, store.UpdateTranslation(ctx, changed, source.ResourceVersion))
+	}
+	snapshot, err = root.readTranslationValidationSnapshot(ctx, source.Namespace, source.Name, id, source.ResourceVersion)
+	require.Error(t, err, "source version changes during target authorization must invalidate the snapshot")
+	require.Nil(t, snapshot)
 }
 
 func TestTranslationValidationSnapshotPreservesRawFieldsAndFences(t *testing.T) {
@@ -288,8 +309,13 @@ func TestTranslationValidationSnapshotPreservesRawFieldsAndFences(t *testing.T) 
 		require.NoError(t, root.store.UpdateProduct(ctx, current, "2"))
 	}
 	snapshot, err = root.readTranslationValidationSnapshot(ctx, source.Namespace, source.Name, id, source.ResourceVersion)
-	require.NoError(t, err, "status-only version churn must not invalidate an unpinned material snapshot")
+	require.NoError(t, err, "a Product version advance can be reproved from authoritative material")
 	require.Equal(t, "3", snapshot.Target.Evidence.ResourceVersion)
+	current, err := root.store.GetProduct(ctx, target.UID)
+	require.NoError(t, err)
+	current.ResourceVersion, current.Generation = "4", 3
+	current.Spec = json.RawMessage(`{"title":"Reproved"}`)
+	require.NoError(t, root.store.UpdateProduct(ctx, current, "3"))
 	_, err = root.readTranslationValidationSnapshot(ctx, source.Namespace, source.Name, mustEncodeNodeID(nodeKindTranslation, uuid.NewString()), source.ResourceVersion)
 	require.Error(t, err)
 	_, err = root.readTranslationValidationSnapshot(ctx, source.Namespace, source.Name, id, "old")

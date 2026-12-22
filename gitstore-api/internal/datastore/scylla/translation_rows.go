@@ -21,17 +21,16 @@ func (s *scyllaDatastore) TranslationIndexStore() datastore.TranslationIndexStor
 
 type translationSourceRow struct {
 	productRow
-	NamespaceUID                gocql.UUID `db:"namespace_uid"`
-	SourceBlobOID               string     `db:"source_blob_oid"`
-	SourceDigest                string     `db:"source_digest"`
-	RawSource                   []byte     `db:"raw_source"`
-	ReferenceEpoch              string     `db:"reference_epoch"`
-	CoordinationVersion         string     `db:"coordination_version"`
-	Phase                       string     `db:"phase"`
-	BindingSnapshot             string     `db:"binding_snapshot"`
-	MaintenanceIntent           string     `db:"maintenance_intent"`
-	RevalidationVersion         string     `db:"revalidation_version"`
-	ExpectedCoordinationVersion string     `db:"expected_coordination_version"`
+	SourceBlobOID               string `db:"source_blob_oid"`
+	SourceDigest                string `db:"source_digest"`
+	RawSource                   []byte `db:"raw_source"`
+	ReferenceEpoch              string `db:"reference_epoch"`
+	CoordinationVersion         string `db:"coordination_version"`
+	Phase                       string `db:"phase"`
+	BindingSnapshot             string `db:"binding_snapshot"`
+	MaintenanceIntent           string `db:"maintenance_intent"`
+	RevalidationVersion         string `db:"revalidation_version"`
+	ExpectedCoordinationVersion string `db:"expected_coordination_version"`
 }
 
 var translationSourceTable = table.New(table.Metadata{
@@ -66,7 +65,8 @@ func toTranslationSourceRow(source *datastore.Translation) *translationSourceRow
 	return &translationSourceRow{
 		productRow: productRow{
 			Namespace: source.Namespace, CreationTimestamp: source.CreationTimestamp,
-			UID: mustParseUUID(source.UID), Name: source.Name, APIVersion: source.APIVersion, Kind: source.Kind,
+			NamespaceUID: mustParseUUID(source.NamespaceID),
+			UID:          mustParseUUID(source.UID), Name: source.Name, APIVersion: source.APIVersion, Kind: source.Kind,
 			Generation: source.Generation, ResourceVersion: source.ResourceVersion, Revision: source.Revision,
 			CreationActor: source.CreationActor, UpdateTimestamp: source.UpdateTimestamp, UpdateActor: source.UpdateActor,
 			Labels: source.Labels, Annotations: source.Annotations, OwnerReferences: string(source.OwnerReferences),
@@ -74,8 +74,8 @@ func toTranslationSourceRow(source *datastore.Translation) *translationSourceRow
 			SourcePath: source.SourcePath, GitCommitSHA: source.GitCommitSHA, GitRef: source.GitRef,
 			Spec: string(source.Spec), Body: source.Body, Status: string(source.Status),
 		},
-		NamespaceUID: mustParseUUID(source.NamespaceID), SourceBlobOID: source.SourceBlobOID,
-		SourceDigest: source.SourceDigest, RawSource: source.RawSource,
+		SourceBlobOID: source.SourceBlobOID,
+		SourceDigest:  source.SourceDigest, RawSource: source.RawSource,
 	}
 }
 
@@ -118,6 +118,9 @@ func (s *scyllaDatastore) readTranslationSourceRow(ctx context.Context, namespac
 }
 
 func (s *scyllaDatastore) insertTranslationSourceRow(ctx context.Context, row *translationSourceRow) (bool, error) {
+	if err := s.mutations.injector.Inject("insert-translation-source", failureBefore); err != nil {
+		return false, err
+	}
 	statement, names := translationSourceTable.Insert()
 	query := s.session.Query(statement+" IF NOT EXISTS", names).WithContext(ctx).BindStruct(row)
 	query.Consistency(gocql.Quorum)

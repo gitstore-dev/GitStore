@@ -71,8 +71,8 @@ func TestTranslationCDCOnlyPublishesAcceptedPublicTransitions(t *testing.T) {
 			}
 			if test.afterPhase == "Retired" {
 				after = &translationSourceRow{productRow: productRow{
-					UID: after.UID, CreationTimestamp: after.CreationTimestamp, ResourceVersion: after.ResourceVersion,
-				}, NamespaceUID: after.NamespaceUID, Phase: after.Phase, CoordinationVersion: after.CoordinationVersion}
+					UID: after.UID, NamespaceUID: after.NamespaceUID, CreationTimestamp: after.CreationTimestamp, ResourceVersion: after.ResourceVersion,
+				}, Phase: after.Phase, CoordinationVersion: after.CoordinationVersion}
 			}
 			at := gocql.TimeUUID()
 			changes, err := translationCDCFrameChanges("translation-stream", at, before, []*translationSourceRow{after})

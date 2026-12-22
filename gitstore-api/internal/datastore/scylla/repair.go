@@ -28,70 +28,124 @@ func (s *scyllaDatastore) RepairRBACProjection(ctx context.Context, tier string,
 	if !rbac.ValidTier(tier) {
 		return datastore.RBACError(rbac.ErrInvalid)
 	}
-	state, steps, err := s.readRBACTier(ctx, tier)
+	return repairRBACProjection(ctx, tier, revision, s.readRBACTier, func(ctx context.Context, step rbacRepairStep) error {
+		var err error
+		if step.Removed {
+			err = s.retireRBACProjectionRow(ctx, tier, rbacEntry(step.Key),
+				"INSERT INTO rbac_resources_by_id (uid,deleted) VALUES (?,true) IF NOT EXISTS", []any{step.UID},
+				"UPDATE rbac_resources_by_id SET deleted=true,tier=null,entry=null WHERE uid=? IF tier=? AND entry=? AND deleted=false",
+				[]any{step.UID, tier, rbacEntry(step.Key)},
+				"SELECT tier,entry,deleted FROM rbac_resources_by_id WHERE uid=?", step.UID)
+		} else {
+			entry := rbacEntry(step.Key)
+			err = s.ensureRBACProjectionRow(ctx, tier, entry,
+				"INSERT INTO rbac_resources_by_id (uid,tier,entry,deleted) VALUES (?,?,?,false) IF NOT EXISTS",
+				[]any{step.UID, tier, entry},
+				"SELECT tier,entry,deleted FROM rbac_resources_by_id WHERE uid=?", step.UID)
+		}
+		if err != nil {
+			return err
+		}
+		if step.Removed && step.BeforeRoleUID != "" {
+			err = s.retireRBACProjectionRow(ctx, tier, rbacEntry(step.Key),
+				"INSERT INTO rbac_bindings_by_role (role_uid,binding_uid,deleted) VALUES (?,?,true) IF NOT EXISTS",
+				[]any{step.BeforeRoleUID, step.UID},
+				"UPDATE rbac_bindings_by_role SET deleted=true,tier=null,entry=null WHERE role_uid=? AND binding_uid=? IF tier=? AND entry=? AND deleted=false",
+				[]any{step.BeforeRoleUID, step.UID, tier, rbacEntry(step.Key)},
+				"SELECT tier,entry,deleted FROM rbac_bindings_by_role WHERE role_uid=? AND binding_uid=?", step.BeforeRoleUID, step.UID)
+		} else if step.AfterRoleUID != "" {
+			entry := rbacEntry(step.Key)
+			err = s.ensureRBACProjectionRow(ctx, tier, entry,
+				"INSERT INTO rbac_bindings_by_role (role_uid,binding_uid,tier,entry,deleted) VALUES (?,?,?,?,false) IF NOT EXISTS",
+				[]any{step.AfterRoleUID, step.UID, tier, entry},
+				"SELECT tier,entry,deleted FROM rbac_bindings_by_role WHERE role_uid=? AND binding_uid=?", step.AfterRoleUID, step.UID)
+		}
+		if err != nil {
+			return err
+		}
+		return nil
+	}, func(ctx context.Context, tier string, revision uint64) (bool, error) {
+		return s.session.Session.Query("UPDATE rbac_resources_by_scope SET repair=? WHERE tier=? AND entry=? IF revision=?",
+			[]byte("[]"), tier, "", revision).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
+	})
+}
+
+func repairRBACProjection(ctx context.Context, tier string, revision uint64,
+	read func(context.Context, string) (rbac.TierState, []rbacRepairStep, error),
+	apply func(context.Context, rbacRepairStep) error,
+	clear func(context.Context, string, uint64) (bool, error),
+) error {
+	state, steps, err := read(ctx, tier)
 	if err != nil {
 		return err
 	}
 	if state.Revision != revision {
 		return datastore.RBACError(rbac.ErrConflict)
 	}
-	err = runRBACSteps(ctx, steps, func(ctx context.Context, step rbacRepairStep) error {
-		var err error
-		if step.Removed {
-			// UID tombstones prevent delayed repair from resurrecting a lookup.
-			err = s.session.Session.Query("UPDATE rbac_resources_by_id SET deleted=true,tier=null,entry=null WHERE uid=?", step.UID).
-				WithContext(ctx).Consistency(gocql.Quorum).Exec()
-		} else {
-			_, err = s.session.Session.Query("INSERT INTO rbac_resources_by_id (uid,tier,entry,deleted) VALUES (?,?,?,false) IF NOT EXISTS",
-				step.UID, tier, rbacEntry(step.Key)).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
-		}
-		if err != nil {
-			return err
-		}
-		if step.Removed && step.BeforeRoleUID != "" {
-			err = s.session.Session.Query("UPDATE rbac_bindings_by_role SET deleted=true,tier=null,entry=null WHERE role_uid=? AND binding_uid=?",
-				step.BeforeRoleUID, step.UID).WithContext(ctx).Consistency(gocql.Quorum).Exec()
-		} else if step.AfterRoleUID != "" {
-			_, err = s.session.Session.Query("INSERT INTO rbac_bindings_by_role (role_uid,binding_uid,tier,entry,deleted) VALUES (?,?,?,?,false) IF NOT EXISTS",
-				step.AfterRoleUID, step.UID, tier, rbacEntry(step.Key)).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
-		}
-		if err != nil {
-			return err
-		}
-		return nil
-	})
-	if err != nil {
+	if err := runRBACSteps(ctx, steps, apply); err != nil {
 		return err
 	}
 	if len(steps) == 0 {
+		// Pending is defined by a nonempty decoded repair list.
 		return nil
 	}
-	applied, err := s.session.Session.Query("UPDATE rbac_resources_by_scope SET repair=? WHERE tier=? AND entry=? IF revision=?",
-		[]byte("[]"), tier, "", revision).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
+	return finishRBACRepair(ctx, tier, revision, clear)
+}
+
+func (s *scyllaDatastore) retireRBACProjectionRow(ctx context.Context, tier, entry, insert string, values []any, update string, updateValues []any, read string, key ...any) error {
+	applied, err := s.session.Session.Query(insert, values...).WithContext(ctx).
+		Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
+	if err != nil || applied {
+		return err
+	}
+	applied, err = s.session.Session.Query(update, updateValues...).WithContext(ctx).
+		Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
+	if err != nil || applied {
+		return err
+	}
+	var currentTier, currentEntry *string
+	var deleted *bool
+	err = s.session.Session.Query(read, key...).WithContext(ctx).Consistency(gocql.Serial).
+		Scan(&currentTier, &currentEntry, &deleted)
 	if err != nil {
 		return err
 	}
-	if !applied {
-		return confirmRBACRepair(ctx, state, func(ctx context.Context) (rbac.TierState, error) {
-			current, _, err := s.readRBACTier(ctx, tier)
-			return current, err
-		})
+	if deleted != nil && *deleted {
+		return nil
+	}
+	return fmt.Errorf("scylla: RBAC projection cannot be retired for %s/%s: %w", tier, entry, datastore.RBACError(rbac.ErrConflict))
+}
+
+func (s *scyllaDatastore) ensureRBACProjectionRow(ctx context.Context, tier, entry, insert string, values []any, read string, key ...any) error {
+	applied, err := s.session.Session.Query(insert, values...).WithContext(ctx).
+		Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
+	if err != nil || applied {
+		return err
+	}
+	var currentTier, currentEntry *string
+	var deleted *bool
+	err = s.session.Session.Query(read, key...).WithContext(ctx).Consistency(gocql.Serial).
+		Scan(&currentTier, &currentEntry, &deleted)
+	if err != nil {
+		return err
+	}
+	if currentTier == nil || *currentTier != tier || currentEntry == nil || *currentEntry != entry || deleted == nil || *deleted {
+		return fmt.Errorf("scylla: RBAC projection belongs to a different or retired resource: %w", datastore.RBACError(rbac.ErrConflict))
 	}
 	return nil
 }
 
-func confirmRBACRepair(ctx context.Context, before rbac.TierState, read func(context.Context) (rbac.TierState, error)) error {
-	current, err := read(ctx)
+func finishRBACRepair(ctx context.Context, tier string, revision uint64, clear func(context.Context, string, uint64) (bool, error)) error {
+	applied, err := clear(ctx, tier, revision)
 	if err != nil {
 		return err
 	}
-	// A peer may finish the same repair before a status write advances the tier.
-	if current.TierID == before.TierID && current.Revision > before.Revision &&
-		current.Projection == before.Projection && !current.ProjectionPending &&
-		current.NamespaceRetired == before.NamespaceRetired {
-		return nil
+	if !applied {
+		// The same projection identity can recur after intervening revisions.
+		// Only the original revision CAS can confirm this repair.
+		return datastore.RBACError(rbac.ErrConflict)
 	}
-	return datastore.RBACError(rbac.ErrConflict)
+	return nil
 }
 
 func runRBACSteps[T any](ctx context.Context, steps []T, apply func(context.Context, T) error) error {
@@ -223,14 +277,20 @@ type RepairPlan struct {
 }
 
 type RepairResult struct {
-	PlannedActions            int        `json:"plannedActions"`
-	AppliedActions            int        `json:"appliedActions"`
-	PlannedRepositoryFences   int        `json:"plannedRepositoryFences"`
-	CompletedRepositoryFences int        `json:"completedRepositoryFences"`
-	Verification              RepairPlan `json:"verification"`
+	PlannedActions            int                 `json:"plannedActions"`
+	AppliedActions            int                 `json:"appliedActions"`
+	PlannedRepositoryFences   int                 `json:"plannedRepositoryFences"`
+	CompletedRepositoryFences int                 `json:"completedRepositoryFences"`
+	Verification              RepairPlan          `json:"verification"`
+	OriginalPlan              *RepairPlan         `json:"originalPlan,omitempty"`
+	BlockedFindings           []ProjectionFinding `json:"blockedFindings,omitempty"`
+	BlockedActions            []RepairAction      `json:"blockedActions,omitempty"`
 }
 
+var ErrProjectionRepairBlocked = fmt.Errorf("%w: projection repair partially applied or blocked; unresolved findings require attention", datastore.ErrRepairRequired)
+
 type projectionRepairStore interface {
+	RequireProductAlphaActivation(context.Context) error
 	Snapshot(context.Context) (ProjectionSnapshot, error)
 	LookupResource(context.Context, RepairAction) (*AuthoritativeResource, error)
 	ApplyAction(context.Context, RepairAction) (bool, error)
@@ -256,6 +316,9 @@ func (s *ProjectionRepairService) translationAuditStore() (*scyllaDatastore, err
 }
 
 func (s *ProjectionRepairService) RepairTranslationAuditTurn(ctx context.Context, namespace string, limit int) (datastore.TranslationAuditProgress, error) {
+	if err := s.requireProductAlphaActivation(ctx); err != nil {
+		return datastore.TranslationAuditProgress{}, err
+	}
 	store, err := s.translationAuditStore()
 	if err != nil {
 		return datastore.TranslationAuditProgress{}, err
@@ -329,16 +392,61 @@ func (s *ProjectionRepairService) Audit(ctx context.Context) (RepairPlan, error)
 }
 
 func (s *ProjectionRepairService) Apply(ctx context.Context, plan RepairPlan) (RepairResult, error) {
-	if s == nil || s.store == nil {
-		return RepairResult{}, errors.New("projection repair service is not initialized")
-	}
-	if err := ValidateRepairPlan(plan); err != nil {
+	if err := s.requireProductAlphaActivation(ctx); err != nil {
 		return RepairResult{}, err
 	}
 	result := RepairResult{
 		PlannedActions:          len(plan.Actions) + len(plan.RetiredTargetRows),
 		PlannedRepositoryFences: len(plan.NamespaceRepositoryFences),
 	}
+	execution := plan
+	execution.Findings = nil
+	for _, finding := range plan.Findings {
+		if finding.Repairable {
+			execution.Findings = append(execution.Findings, finding)
+		} else {
+			result.BlockedFindings = append(result.BlockedFindings, finding)
+		}
+	}
+	if len(result.BlockedFindings) != 0 {
+		original := plan
+		result.OriginalPlan = &original
+	}
+	// Validate every supplied action, including those that will be blocked.
+	if err := ValidateRepairPlan(execution); err != nil {
+		return result, err
+	}
+	if len(result.BlockedFindings) != 0 {
+		blockers := append([]ProjectionFinding(nil), result.BlockedFindings...)
+		blocked := make([]bool, len(plan.Actions))
+		for changed := true; changed; {
+			changed = false
+			for i, action := range plan.Actions {
+				if !blocked[i] && repairActionBlocked(action, blockers) {
+					blocked[i], changed = true, true
+					blockers = append(blockers, ProjectionFinding{
+						Kind: action.Kind, UID: action.UID, Expected: action.After, Actual: action.Before,
+					})
+				}
+			}
+		}
+		execution.Actions = nil
+		for i, action := range plan.Actions {
+			if blocked[i] {
+				result.BlockedActions = append(result.BlockedActions, action)
+			} else {
+				execution.Actions = append(execution.Actions, action)
+			}
+		}
+		// Global cleanup and fence completion require a clean audit.
+		execution.RetiredTargetRows = nil
+		execution.ServiceAccountEnrollments = nil
+		execution.NamespaceRepositoryFences = nil
+	}
+	if err := ValidateRepairPlan(execution); err != nil {
+		return result, err
+	}
+	plan = execution
 	if len(plan.RetiredTargetRows) > 0 {
 		cleaner, ok := s.store.(interface {
 			CleanupRetiredTargetRows(context.Context, []AuthoritativeResource) error
@@ -396,6 +504,10 @@ func (s *ProjectionRepairService) Apply(ctx context.Context, plan RepairPlan) (R
 	if err != nil {
 		return result, fmt.Errorf("post-repair audit: %w", err)
 	}
+	if len(result.BlockedFindings) != 0 {
+		result.Verification = verification
+		return result, ErrProjectionRepairBlocked
+	}
 	if len(verification.Findings) != 0 || len(verification.ServiceAccountEnrollments) != 0 {
 		result.Verification = verification
 		return result, fmt.Errorf("post-repair verification found %d projection inconsistencies", len(verification.Findings))
@@ -427,6 +539,42 @@ func (s *ProjectionRepairService) Apply(ctx context.Context, plan RepairPlan) (R
 		}
 	}
 	return result, nil
+}
+
+func repairActionBlocked(action RepairAction, findings []ProjectionFinding) bool {
+	for _, finding := range findings {
+		if finding.Kind == "" || finding.UID == "" || (finding.Expected == nil && finding.Actual == nil) {
+			return true
+		}
+		if finding.Kind == action.Kind && finding.UID == action.UID {
+			return true
+		}
+		for _, conflict := range []*ProjectionRecord{finding.Expected, finding.Actual} {
+			if conflict == nil {
+				continue
+			}
+			if conflict.resourceKind() == action.Kind && conflict.UID == action.UID {
+				return true
+			}
+			for _, row := range []*ProjectionRecord{action.Before, action.After} {
+				if row == nil {
+					continue
+				}
+				if conflict.Table == row.Table && conflict.Key() == row.Key() {
+					return true
+				}
+				if conflict.resourceKind() == action.Kind && conflict.Namespace == row.Namespace &&
+					((conflict.Name != "" && conflict.Name == row.Name) ||
+						(conflict.SKU != "" && conflict.SKU == row.SKU)) {
+					return true
+				}
+				if finding.Kind == "Namespace" && conflict.Name != "" && conflict.Name == row.Namespace {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func BuildRepairPlan(snapshot ProjectionSnapshot) (RepairPlan, error) {
@@ -464,12 +612,16 @@ func BuildRepairPlan(snapshot ProjectionSnapshot) (RepairPlan, error) {
 	}
 
 	actualByKey := make(map[string]ProjectionRecord, len(snapshot.Projections))
+	productListingsByUID := make(map[string]bool)
 	for _, projection := range snapshot.Projections {
 		key := projectionMapKey(projection)
 		if _, exists := actualByKey[key]; exists {
 			return RepairPlan{}, fmt.Errorf("snapshot contains duplicate physical projection key %s/%s", projection.Table, projection.Key())
 		}
 		actualByKey[key] = projection
+		if projection.Table == productsByNamespaceShard {
+			productListingsByUID[projection.UID] = true
+		}
 	}
 
 	plan := RepairPlan{
@@ -481,8 +633,13 @@ func BuildRepairPlan(snapshot ProjectionSnapshot) (RepairPlan, error) {
 			Table: authoritativeTable(row.Kind), UID: row.UID, Namespace: row.Namespace,
 			Name: row.Name, CreationTimestamp: row.CreationTimestamp, ResourceVersion: row.ResourceVersion,
 		}
+		repairable := row.Kind != "Product"
+		reason := "authoritative row belongs to a permanently retired target UID"
+		if !repairable {
+			reason = "retired Product compatibility rows require fenced recovery; automatic cleanup is unavailable"
+		}
 		plan.Findings = append(plan.Findings, finding(FindingDangling, row.Kind, row.UID,
-			ProjectionRecord{}, actual, true, "authoritative row belongs to a permanently retired target UID"))
+			ProjectionRecord{}, actual, repairable, reason))
 	}
 	for _, resource := range snapshot.Authoritative {
 		if resource.Kind == "ServiceAccount" && resource.EnrollmentIncomplete {
@@ -502,6 +659,25 @@ func BuildRepairPlan(snapshot ProjectionSnapshot) (RepairPlan, error) {
 			if !repairable {
 				reason = "CategoryTaxonomy locators are repaired by fenced locator maintenance"
 			}
+			if expected.Table == productsByNamespaceShard {
+				repairable = false
+				reason = "Product namespace-shard listing insertion requires integrated production proof of namespace incarnation, authority identity, and mutation fencing"
+				if productListingsByUID[expected.UID] {
+					reason = "a conflicting Product listing exists at another key; conflict resolution requires integrated production proof and cannot insert or delete listings"
+				}
+			}
+			if expected.Table == "products_by_identity" {
+				repairable = false
+				reason = "Product name projection requires fenced recovery"
+			}
+			if expected.Table == "products_by_uid" {
+				repairable = false
+				reason = "Product UID projection requires fenced recovery"
+			}
+			if expected.Table == categoryAncestorIndexTable {
+				repairable = false
+				reason = "category ancestor insertion requires a cross-table mutation fence"
+			}
 			plan.Findings = append(plan.Findings, finding(FindingMissing, resource.Kind, expected.UID, expected, ProjectionRecord{}, repairable, reason))
 			if repairable {
 				plan.Actions = append(plan.Actions, insertAction(resource, expected))
@@ -511,6 +687,18 @@ func BuildRepairPlan(snapshot ProjectionSnapshot) (RepairPlan, error) {
 			reason := "projection values do not match the authoritative row"
 			if !repairable {
 				reason = "CategoryTaxonomy locators are repaired by fenced locator maintenance"
+			}
+			if actual.Table == productsByNamespaceShard {
+				repairable = false
+				reason = "stale Product listing must be preserved; listing updates require integrated production proof and mutation fencing"
+			}
+			if actual.Table == "products_by_identity" {
+				repairable = false
+				reason = "Product name projection requires fenced recovery"
+			}
+			if actual.Table == "products_by_uid" {
+				repairable = false
+				reason = "Product UID projection requires fenced recovery"
 			}
 			plan.Findings = append(plan.Findings, finding(FindingStale, resource.Kind, expected.UID, expected, actual, repairable, reason))
 			if repairable {
@@ -536,6 +724,14 @@ func BuildRepairPlan(snapshot ProjectionSnapshot) (RepairPlan, error) {
 				reason = "CategoryTaxonomy locators are repaired by fenced locator maintenance"
 			} else if !projectionDeleteRepairable(actual.Table) {
 				reason = "projection participates in write reservation and cannot be deleted safely online"
+			}
+			if actual.Table == categoryAncestorIndexTable && !competingClaimsKey {
+				repairable = false
+				reason = "category ancestor deletion requires a cross-table mutation fence"
+			}
+			if actual.Table == productsByNamespaceShard {
+				repairable = false
+				reason = "conflicting Product listing must be preserved; conflict resolution requires integrated production proof and cannot insert or delete listings"
 			}
 			plan.Findings = append(plan.Findings, finding(FindingStale, resource.Kind, expected.UID, expected, actual, repairable, reason))
 			if repairable {
@@ -568,8 +764,28 @@ func BuildRepairPlan(snapshot ProjectionSnapshot) (RepairPlan, error) {
 			}
 			if !repairable && categoryTaxonomyLocatorRequiresMaintenance(actual.Table) {
 				reason = "CategoryTaxonomy locators are repaired by fenced locator maintenance"
+			} else if !repairable && actual.Table == categoryAncestorIndexTable {
+				reason = "category ancestor deletion requires a cross-table mutation fence"
+			} else if !repairable && actual.Table == productsByNamespaceShard {
+				reason = "Product listing deletion requires integrated production proof and mutation fencing"
 			} else if !repairable {
 				reason = "projection may be an in-flight write reservation and cannot be deleted safely online"
+			}
+			if actual.Table == categoryAncestorIndexTable {
+				repairable = false
+				reason = "category ancestor deletion requires a cross-table mutation fence"
+			}
+			if actual.Table == productsByNamespaceShard {
+				repairable = false
+				reason = "Product listing without authority may be an in-flight write; deletion requires integrated production proof of namespace incarnation, authority absence, and mutation fencing"
+			}
+			if actual.Table == "products_by_identity" {
+				repairable = false
+				reason = "Product name projection requires fenced recovery"
+			}
+			if actual.Table == "products_by_uid" {
+				repairable = false
+				reason = "Product UID projection requires fenced recovery"
 			}
 			plan.Findings = append(plan.Findings, finding(FindingDangling, kind, actual.UID, ProjectionRecord{}, actual, repairable, reason))
 			if repairable {
@@ -597,12 +813,17 @@ func BuildRepairPlan(snapshot ProjectionSnapshot) (RepairPlan, error) {
 				reason = "projection participates in write reservation and cannot be deleted safely online"
 			}
 		}
+		if actual.Table == productsByNamespaceShard {
+			repairable = false
+			reason = "conflicting or duplicate Product listing must be preserved; deletion requires integrated production proof and mutation fencing"
+		}
 		expectedForFinding := firstProjection(owned)
 		if actual.Table == "category_ancestor_index" {
 			// One category owns several index rows; key the finding by the
 			// stale row rather than an arbitrary owned one.
 			findingType, expectedForFinding = FindingStale, ProjectionRecord{}
-			reason = "ancestor row is not part of the category's current resolved path"
+			repairable = false
+			reason = "category ancestor deletion requires a cross-table mutation fence"
 		}
 		plan.Findings = append(plan.Findings, finding(findingType, kind, actual.UID, expectedForFinding, actual, repairable, reason))
 		if repairable {
@@ -646,6 +867,9 @@ func ValidateRepairPlan(plan RepairPlan) error {
 	}
 	for i, finding := range plan.Findings {
 		if !finding.Repairable {
+			if finding.Table == categoryAncestorIndexTable {
+				return fmt.Errorf("%w: finding %d for %s/%s: %s", datastore.ErrRepairRequired, i, finding.Table, finding.Key, finding.Reason)
+			}
 			return fmt.Errorf("finding %d for %s/%s is not automatically repairable: %s", i, finding.Table, finding.Key, finding.Reason)
 		}
 	}
@@ -694,6 +918,10 @@ func ValidateRepairPlan(plan RepairPlan) error {
 			if action.Before.Table != action.After.Table {
 				return fmt.Errorf("action %d update cannot change projection tables", i)
 			}
+			if action.Before.UID != action.After.UID || action.Before.Key() != action.After.Key() ||
+				action.Before.resourceKind() != action.After.resourceKind() {
+				return fmt.Errorf("action %d update cannot change projection identity", i)
+			}
 		case RepairDelete:
 			if action.Before == nil || action.After != nil {
 				return fmt.Errorf("action %d delete requires only a before projection", i)
@@ -709,14 +937,39 @@ func ValidateRepairPlan(plan RepairPlan) error {
 		if categoryTaxonomyLocatorRequiresMaintenance(projection.Table) {
 			return fmt.Errorf("action %d must be repaired by fenced CategoryTaxonomy locator maintenance", i)
 		}
+		if action.Type == RepairDelete && projection.Table == categoryAncestorIndexTable {
+			return fmt.Errorf("%w: action %d cannot delete category ancestor rows without a cross-table mutation fence", datastore.ErrRepairRequired, i)
+		}
+		if projection.Table == productsByNamespaceShard && action.Type != RepairInsert {
+			return fmt.Errorf("%w: action %d cannot modify or delete Product listing rows", datastore.ErrRepairRequired, i)
+		}
+		if projection.Table == productsByNamespaceShard && (action.ResourceNamespace == "" ||
+			action.ResourceCreationTimestamp.IsZero() || projection.Namespace != action.ResourceNamespace ||
+			!projection.CreationTimestamp.Equal(action.ResourceCreationTimestamp) ||
+			projection.Shard != productNamespaceShard(action.UID) || projection.Name == "") {
+			return fmt.Errorf("action %d Product listing does not match the authority identity", i)
+		}
 		if action.Type == RepairDelete && !projectionDeleteRepairable(projection.Table) && !action.RequireRetiredTargetUID {
 			return fmt.Errorf("action %d cannot delete reservation projection %s safely online", i, projection.Table)
+		}
+		if projection.Table == "products_by_identity" {
+			return fmt.Errorf("%w: action %d requires fenced Product name maintenance", datastore.ErrRepairRequired, i)
+		}
+		if projection.Table == "products_by_uid" {
+			return fmt.Errorf("%w: action %d requires fenced Product UID maintenance", datastore.ErrRepairRequired, i)
 		}
 		if projection.UID != action.UID {
 			return fmt.Errorf("action %d uid does not match its projection owner", i)
 		}
 		if projection.resourceKind() != action.Kind {
 			return fmt.Errorf("action %d kind does not match projection table %s", i, projection.Table)
+		}
+		if action.Type == RepairInsert && projection.Table == categoryAncestorIndexTable &&
+			projection.ResourceVersion != action.ExpectedResourceVersion {
+			return fmt.Errorf("action %d category ancestor version does not match authority", i)
+		}
+		if action.Type == RepairInsert && projection.Table == categoryAncestorIndexTable {
+			return fmt.Errorf("%w: action %d cannot insert category ancestor rows without a cross-table mutation fence", datastore.ErrRepairRequired, i)
 		}
 	}
 	return nil
@@ -833,12 +1086,6 @@ func expectedProjections(resource AuthoritativeResource) (result []ProjectionRec
 		listing := base
 		listing.Table, listing.Shard = productsByNamespaceShard, productNamespaceShard(resource.UID)
 		result = append(result, listing)
-		for _, categoryUID := range resource.CategoryUIDs {
-			forward, reverse := base, base
-			forward.Table, forward.CategoryUID, forward.Shard = "category_products_by_category", categoryUID, categoryProductShard(resource.UID)
-			reverse.Table, reverse.CategoryUID, reverse.Shard = "category_products_by_product", categoryUID, categoryProductShard(resource.UID)
-			result = append(result, forward, reverse)
-		}
 		return result
 	case "CategoryTaxonomy":
 		result := catalogProjections(base, "category_taxonomies_by_name", "category_taxonomies_by_uid")
@@ -988,8 +1235,6 @@ var projectionTableKinds = map[string]string{
 	"category_taxonomies_by_name":        "CategoryTaxonomy",
 	"category_taxonomies_by_uid":         "CategoryTaxonomy",
 	"category_ancestor_index":            "CategoryTaxonomy",
-	"category_products_by_category":      "Product",
-	"category_products_by_product":       "Product",
 	"collections_by_name":                "Collection",
 	"collections_by_uid":                 "Collection",
 	"product_variants_by_name":           "ProductVariant",
@@ -1126,6 +1371,7 @@ func projectionDeleteRepairable(table string) bool {
 		"namespace_mappings_by_repository",
 		"products_by_identity",
 		"products_by_uid",
+		productsByNamespaceShard,
 		"category_taxonomies_by_name",
 		"category_taxonomies_by_uid",
 		"collections_by_name",
@@ -1161,8 +1407,13 @@ type auditRow struct {
 	InitialOperationID             *string     `db:"initial_operation_id"`
 	InitialWriteFence              *string     `db:"initial_write_fence"`
 	TranslationRetired             *bool       `db:"translation_retired"`
+	TranslationSourceIdentity      *string     `db:"translation_source_identity"`
 	TranslationCoordinationVersion string      `db:"translation_coordination_version"`
 	TranslationProjectionRetired   *bool       `db:"translation_projection_retired"`
+	ProductMembershipFence         *string     `db:"product_membership_fence"`
+	ProductListingState            *string     `db:"product_projection_state"`
+	ProductNameFence               *string     `db:"product_name_fence"`
+	ProductUIDFence                *string     `db:"product_uid_fence"`
 	EnrollmentComplete             bool        `db:"enrollment_complete"`
 	Kind                           string      `db:"kind"`
 	UID                            gocql.UUID  `db:"uid"`
@@ -1184,6 +1435,41 @@ type auditRow struct {
 	RepositoryCreationEpoch        *int64      `db:"repository_creation_epoch"`
 	PendingRepositoryCreations     *int64      `db:"pending_repository_creations"`
 	CatalogOwnerOperation          *string     `db:"owner_operation"`
+}
+
+func (s *scyllaProjectionRepairStore) scanProductAuditRows(ctx context.Context) ([]auditRow, error) {
+	iter := s.session.Session.Query("SELECT * FROM products_by_key").WithContext(ctx).Iter()
+	var rows []auditRow
+	for {
+		row, ok := scanProductListingSweepRow(iter)
+		if !ok {
+			break
+		}
+		if row.markerOnly() {
+			continue
+		}
+		audit := auditRow{
+			UID: row.uid, Namespace: row.resource.Namespace, CreationTimestamp: row.resource.CreationTimestamp,
+			TranslationRetired: row.translationRetired, TranslationSourceIdentity: row.translationSourceIdentity,
+		}
+		if row.name != nil {
+			audit.Name = *row.name
+		}
+		if row.version != nil {
+			audit.ResourceVersion = *row.version
+		}
+		if row.status != nil {
+			audit.Status = *row.status
+		}
+		if row.repositoryID != nil {
+			audit.RepositoryID = *row.repositoryID
+		}
+		rows = append(rows, audit)
+	}
+	if err := iter.Close(); err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionSnapshot, error) {
@@ -1223,7 +1509,7 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 		{"ServiceAccount", "service_accounts_by_cluster_name", "enrollment_complete,"},
 		{"Namespace", "namespaces_by_uid", "repository_creation_epoch,pending_repository_creations,"},
 		{"Repository", "repositories_by_uid", "namespace,"},
-		{"Product", "products_by_key", "namespace,status,repository_id,translation_retired,"},
+		{"Product", "products_by_key", "namespace,status,repository_id,translation_retired,translation_source_identity,"},
 		{"CategoryTaxonomy", "category_taxonomies_by_namespace", "namespace,status,repository_id,translation_retired,"},
 		{"Collection", "collections_by_namespace", "namespace,repository_id,translation_retired,"},
 		{"ProductVariant", "product_variants_by_namespace", "namespace,sku,product_ref_name,repository_id,translation_retired,"},
@@ -1234,12 +1520,29 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 			"SELECT %s uid,name,resource_version,creation_timestamp FROM %s",
 			source.extraCols, source.table,
 		)
-		rows, err := s.scanAuditRows(ctx, statement)
+		var rows []auditRow
+		var err error
+		if source.kind == "Product" {
+			rows, err = s.scanProductAuditRows(ctx)
+		} else {
+			rows, err = s.scanAuditRows(ctx, statement)
+		}
 		if err != nil {
 			return ProjectionSnapshot{}, fmt.Errorf("audit authoritative table %s: %w", source.table, err)
 		}
 		for _, row := range rows {
 			if row.TranslationRetired != nil {
+				if source.kind == "Product" && *row.TranslationRetired && row.TranslationSourceIdentity == nil {
+					sentinel, err := readProductProjectionRetirement(ctx, s.session.Session, row.Namespace, row.CreationTimestamp, row.UID)
+					if err != nil {
+						return ProjectionSnapshot{}, err
+					}
+					if !sentinel {
+						return ProjectionSnapshot{}, datastore.ErrRepairRequired
+					}
+					retiredUIDs[resourceKey(source.kind, row.UID.String())] = true
+					continue
+				}
 				proven, err := translationTargetPrimaryRetired(ctx, s.session.Session, AuthoritativeResource{
 					Kind: source.kind, UID: row.UID.String(), Namespace: row.Namespace, CreationTimestamp: row.CreationTimestamp,
 				})
@@ -1254,6 +1557,16 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 		}
 		for _, row := range rows {
 			if retiredUIDs[resourceKey(source.kind, row.UID.String())] {
+				if source.kind == "Product" && row.TranslationRetired != nil && *row.TranslationRetired && row.TranslationSourceIdentity == nil {
+					sentinel, err := readProductProjectionRetirement(ctx, s.session.Session, row.Namespace, row.CreationTimestamp, row.UID)
+					if err != nil {
+						return ProjectionSnapshot{}, err
+					}
+					if !sentinel {
+						return ProjectionSnapshot{}, datastore.ErrRepairRequired
+					}
+					continue
+				}
 				snapshot.retiredTargetRows = append(snapshot.retiredTargetRows, AuthoritativeResource{
 					Kind: source.kind, UID: row.UID.String(), Namespace: row.Namespace, Name: row.Name,
 					CreationTimestamp: row.CreationTimestamp, ResourceVersion: row.ResourceVersion,
@@ -1359,7 +1672,7 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 		columns string
 		uid     func(auditRow) gocql.UUID
 	}{
-		{repositoryResourcesTable, "repository_id,shard,kind,uid,namespace,name,creation_timestamp,translation_coordination_version,translation_projection_retired", rowUID},
+		{repositoryResourcesTable, "repository_id,shard,kind,uid,namespace,name,creation_timestamp,translation_coordination_version,translation_projection_retired,product_membership_fence", rowUID},
 		{"files_by_name", "namespace,name,uid,creation_timestamp", rowUID},
 		{"service_accounts_by_cluster_uid", "uid,name,creation_timestamp", rowUID},
 		{"service_accounts_by_cluster_bucket", "bucket,uid,name,creation_timestamp", rowUID},
@@ -1370,9 +1683,9 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 		{"repositories_by_bucket", "bucket,creation_timestamp,uid", rowUID},
 		{"namespace_mappings", "namespace,name,repository_id", rowRepositoryID},
 		{"namespace_mappings_by_repository", "repository_id,namespace,name", rowRepositoryID},
-		{"products_by_identity", "namespace,name,uid,creation_timestamp", rowUID},
-		{"products_by_uid", "uid,namespace,creation_timestamp", rowUID},
-		{productsByNamespaceShard, "namespace,shard,creation_timestamp,uid", rowUID},
+		{"products_by_identity", "namespace,name,uid,creation_timestamp,product_name_fence", rowUID},
+		{"products_by_uid", "uid,namespace,creation_timestamp,product_uid_fence", rowUID},
+		{productsByNamespaceShard, "namespace,shard,creation_timestamp,uid,product_projection_state", rowUID},
 		{"category_taxonomies_by_name", "namespace,name,uid,creation_timestamp", rowUID},
 		{"category_taxonomies_by_uid", "uid,namespace,creation_timestamp", rowUID},
 		{"collections_by_name", "namespace,name,uid,creation_timestamp", rowUID},
@@ -1382,8 +1695,6 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 		{"product_variants_by_sku", "namespace,sku,uid,creation_timestamp", rowUID},
 		{"product_variants_by_product_ref", "namespace,product_ref_name,creation_timestamp,uid", rowUID},
 		{"category_ancestor_index", "namespace,ancestor,depth,descendant,descendant_uid,resource_version", func(row auditRow) gocql.UUID { return row.DescendantUID }},
-		{"category_products_by_category", "namespace,category_uid,shard,creation_timestamp,product_uid AS uid", rowUID},
-		{"category_products_by_product", "namespace,category_uid,shard,product_uid AS uid", rowUID},
 	}
 	for _, source := range projections {
 		rows, err := s.scanAuditRows(ctx, "SELECT "+source.columns+" FROM "+source.table)
@@ -1407,6 +1718,32 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 			}
 		}
 		for _, row := range rows {
+			if source.table == "products_by_uid" && row.ProductUIDFence != nil {
+				fence, err := decodeProductNameFence(*row.ProductUIDFence)
+				if err != nil {
+					return ProjectionSnapshot{}, err
+				}
+				if fence.State == "VACANT" || fence.State == productListingReserved || fence.State == productListingRetired {
+					continue
+				}
+			}
+			if source.table == "products_by_identity" && row.ProductNameFence != nil {
+				fence, err := decodeProductNameFence(*row.ProductNameFence)
+				if err != nil {
+					return ProjectionSnapshot{}, err
+				}
+				if fence.State == "VACANT" || fence.State == productListingReserved || fence.State == productListingRetired {
+					continue
+				}
+			}
+			if source.table == productsByNamespaceShard && row.ProductListingState != nil {
+				if *row.ProductListingState == productListingReserved || *row.ProductListingState == productListingRetired {
+					continue
+				}
+				if *row.ProductListingState != productListingLive {
+					return ProjectionSnapshot{}, datastore.ErrRepairRequired
+				}
+			}
 			if source.table == "product_variants_by_uid" && (row.InitialNamespaceUID != nil || row.InitialName != nil ||
 				row.InitialOperationID != nil || row.InitialWriteFence != nil) {
 				continue
@@ -1414,6 +1751,12 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 			if source.table == repositoryResourcesTable {
 				_, native := nativeMemberships[nativeMembershipKey{row.RepositoryID, row.UID, row.Shard}]
 				if native && row.Kind == "ProductVariant" {
+					continue
+				}
+				if row.Kind == "" && row.ProductMembershipFence != nil {
+					if _, err := decodeProductRepositoryFence(*row.ProductMembershipFence); err != nil {
+						return ProjectionSnapshot{}, err
+					}
 					continue
 				}
 				if row.Kind == "" && row.TranslationCoordinationVersion != "" {
@@ -1496,6 +1839,9 @@ func (s *scyllaProjectionRepairStore) LookupResource(ctx context.Context, action
 		}
 		return nil, nil
 	}
+	if action.Kind == "Product" && actionTable(action) == repositoryResourcesTable {
+		return s.lookupProductRepositoryAuthority(ctx, action.UID)
+	}
 	var rows []auditRow
 	var statement string
 	var args []any
@@ -1526,13 +1872,22 @@ func (s *scyllaProjectionRepairStore) LookupResource(ctx context.Context, action
 		}
 		if namespace == "" || created.IsZero() {
 			var locator productUIDRow
-			err := s.session.Query("SELECT uid,namespace,creation_timestamp FROM products_by_uid WHERE uid=?", nil).
+			err := s.session.Query("SELECT uid,namespace,creation_timestamp,product_uid_fence FROM products_by_uid WHERE uid=?", nil).
 				WithContext(ctx).Bind(mustRepairUUID(action.UID)).GetRelease(&locator)
 			if errors.Is(err, gocql.ErrNotFound) {
 				return nil, nil
 			}
 			if err != nil {
 				return nil, fmt.Errorf("locate Product repair authority: %w", err)
+			}
+			if locator.Fence != nil {
+				fence, err := decodeProductNameFence(*locator.Fence)
+				if err != nil {
+					return nil, err
+				}
+				if fence.State != "LEGACY" && fence.State != productListingLive {
+					return nil, datastore.ErrProjectionNotReady
+				}
 			}
 			namespace, created = locator.Namespace, locator.CreationTimestamp
 		}
@@ -1548,10 +1903,17 @@ func (s *scyllaProjectionRepairStore) LookupResource(ctx context.Context, action
 		if action.Kind == "ProductVariant" {
 			extras = ",sku,product_ref_name"
 		}
+		if action.Kind == "CategoryTaxonomy" {
+			extras = ",status"
+		}
 		statement = "SELECT uid,namespace,name,resource_version,creation_timestamp" + extras + " FROM " + table + " WHERE namespace=?"
 		args = []any{namespace}
 	}
-	if err := s.session.Query(statement, nil).WithContext(ctx).Bind(args...).SelectRelease(&rows); err != nil {
+	query := s.session.Query(statement, nil).WithContext(ctx).Bind(args...)
+	if action.Kind == "Product" {
+		query = query.Consistency(gocql.Serial)
+	}
+	if err := query.SelectRelease(&rows); err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
@@ -1574,11 +1936,19 @@ func (s *scyllaProjectionRepairStore) LookupResource(ctx context.Context, action
 					return nil, nil
 				}
 			}
-			return &AuthoritativeResource{
+			resource := &AuthoritativeResource{
 				Kind: action.Kind, UID: action.UID, Namespace: row.Namespace, Name: row.Name,
 				ResourceVersion: row.ResourceVersion, CreationTimestamp: row.CreationTimestamp,
 				SKU: row.SKU, ProductRefName: row.ProductRefName,
-			}, nil
+			}
+			if action.Kind == "CategoryTaxonomy" {
+				path, err := datastore.CategoryResolvedPath(row.Status)
+				if err != nil {
+					return nil, fmt.Errorf("category %s/%s status: %w", row.Namespace, row.Name, err)
+				}
+				resource.ResolvedPath = path
+			}
+			return resource, nil
 		}
 	}
 	return nil, nil
@@ -1620,28 +1990,42 @@ func mustRepairUUID(value string) gocql.UUID {
 }
 
 func (s *scyllaProjectionRepairStore) ApplyAction(ctx context.Context, action RepairAction) (applied bool, retErr error) {
-	projection := action.Before
-	if projection == nil {
-		projection = action.After
+	if action.Kind == "Product" && actionTable(action) == repositoryResourcesTable {
+		return s.repairProductRepository(ctx, action)
 	}
-	if projection != nil && projection.Table == categoryAncestorIndexTable {
-		store := &scyllaDatastore{session: s.session}
-		if err := store.invalidateCategoryAncestorNamespaceState(ctx, projection.Namespace); err != nil {
-			return false, err
-		}
-		defer func() {
-			if err := store.invalidateCategoryAncestorNamespaceState(ctx, projection.Namespace); err != nil {
-				applied = false
-				retErr = errors.Join(retErr, fmt.Errorf("scylla: invalidate category ancestor coverage after projection repair: %w", err))
-			}
-		}()
+	if (action.Before != nil && action.Before.Table == "products_by_identity") ||
+		(action.After != nil && action.After.Table == "products_by_identity") {
+		return false, fmt.Errorf("%w: Product name maintenance requires a sink fence", datastore.ErrRepairRequired)
+	}
+	if (action.Before != nil && action.Before.Table == "products_by_uid") ||
+		(action.After != nil && action.After.Table == "products_by_uid") {
+		return false, fmt.Errorf("%w: Product UID maintenance requires a sink fence", datastore.ErrRepairRequired)
+	}
+	if (action.Before != nil && action.Before.Table == categoryAncestorIndexTable) ||
+		(action.After != nil && action.After.Table == categoryAncestorIndexTable) {
+		return false, fmt.Errorf("%w: category ancestor projection mutation requires a cross-table mutation fence", datastore.ErrRepairRequired)
 	}
 	switch action.Type {
 	case RepairInsert:
+		if action.After.Table == productsByNamespaceShard {
+			resource := AuthoritativeResource{Kind: action.Kind, UID: action.UID, Namespace: action.ResourceNamespace,
+				Name: action.After.Name, CreationTimestamp: action.ResourceCreationTimestamp, ResourceVersion: action.ExpectedResourceVersion}
+			expected := productListingProjection(resource)
+			if !action.After.Equal(expected) {
+				return false, fmt.Errorf("%w: Product listing action does not match authority identity", datastore.ErrRepairRequired)
+			}
+			return s.RepairMissingProductListing(ctx, resource)
+		}
 		return s.insertProjection(ctx, *action.After)
 	case RepairUpdate:
+		if action.Before.Table == productsByNamespaceShard {
+			return false, fmt.Errorf("%w: Product listing updates are not safe", datastore.ErrRepairRequired)
+		}
 		return s.updateProjection(ctx, *action.Before, *action.After)
 	case RepairDelete:
+		if action.Before.Table == productsByNamespaceShard {
+			return false, fmt.Errorf("%w: Product listing deletes are not safe", datastore.ErrRepairRequired)
+		}
 		resource, err := s.LookupResource(ctx, action)
 		if err != nil {
 			return false, err
@@ -1709,6 +2093,7 @@ func (s *scyllaProjectionRepairStore) insertProjection(ctx context.Context, row 
 		statement, args := guardLegacyProductVariantRepositoryWrite(row,
 			"INSERT INTO "+row.Table+" (repository_id,shard,kind,uid,namespace,name,creation_timestamp) VALUES (?,?,?,?,?,?,?) IF NOT EXISTS",
 			[]any{mustRepairUUID(row.RepositoryID), row.Shard, row.Kind, uid, row.Namespace, row.Name, row.CreationTimestamp})
+		statement, args = guardLegacyProductRepositoryWrite(row, statement, args)
 		return s.session.Query(statement, nil).WithContext(ctx).Bind(args...).ExecCASRelease()
 	}
 	var statement string
@@ -1741,12 +2126,10 @@ func (s *scyllaProjectionRepairStore) insertProjection(ctx context.Context, row 
 	case "product_variants_by_product_ref":
 		statement, args = "INSERT INTO product_variants_by_product_ref (namespace,product_ref_name,creation_timestamp,uid) VALUES (?,?,?,?) IF NOT EXISTS", []any{row.Namespace, row.ProductRefName, row.CreationTimestamp, uid}
 	case "category_ancestor_index":
-		statement = "INSERT INTO category_ancestor_index (namespace,ancestor,depth,descendant,descendant_uid,resource_version) VALUES (?,?,?,?,?,?) IF NOT EXISTS"
-		args = []any{row.Namespace, row.Ancestor, int8(row.Depth), row.Name, uid, row.ResourceVersion}
-	case "category_products_by_category":
-		statement, args = "INSERT INTO category_products_by_category (namespace,category_uid,shard,creation_timestamp,product_uid,resource_version) VALUES (?,?,?,?,?,?) IF NOT EXISTS", []any{row.Namespace, row.CategoryUID, row.Shard, row.CreationTimestamp, uid, row.ResourceVersion}
-	case "category_products_by_product":
-		statement, args = "INSERT INTO category_products_by_product (namespace,product_uid,category_uid,shard,resource_version) VALUES (?,?,?,?,?) IF NOT EXISTS", []any{row.Namespace, uid, row.CategoryUID, row.Shard, row.ResourceVersion}
+		// A row-local IF NOT EXISTS cannot fence a concurrent authority change.
+		return false, fmt.Errorf("%w: category ancestor insertion requires a cross-table mutation fence", datastore.ErrRepairRequired)
+	case "category_products_by_category", "category_products_by_product":
+		return false, fmt.Errorf("%w: obsolete category membership tables are not active projections", datastore.ErrRepairRequired)
 	default:
 		return false, fmt.Errorf("unsupported projection table %q", row.Table)
 	}
@@ -1759,6 +2142,7 @@ func (s *scyllaProjectionRepairStore) updateProjection(ctx context.Context, befo
 		statement, args := guardLegacyProductVariantRepositoryWrite(after,
 			"UPDATE "+after.Table+" SET namespace=?,name=?,creation_timestamp=? WHERE repository_id=? AND shard=? AND kind=? AND uid=? IF namespace=? AND name=? AND creation_timestamp=?",
 			[]any{after.Namespace, after.Name, after.CreationTimestamp, mustRepairUUID(after.RepositoryID), after.Shard, after.Kind, uid, before.Namespace, before.Name, before.CreationTimestamp})
+		statement, args = guardLegacyProductRepositoryWrite(after, statement, args)
 		return s.session.Query(statement, nil).WithContext(ctx).Bind(args...).ExecCASRelease()
 	}
 	var statement string
@@ -1797,6 +2181,7 @@ func (s *scyllaProjectionRepairStore) deleteProjection(ctx context.Context, row 
 		statement, args := guardLegacyProductVariantRepositoryWrite(row,
 			"DELETE FROM "+row.Table+" WHERE repository_id=? AND shard=? AND kind=? AND uid=? IF EXISTS",
 			[]any{mustRepairUUID(row.RepositoryID), row.Shard, row.Kind, mustRepairUUID(row.UID)})
+		statement, args = guardLegacyProductRepositoryWrite(row, statement, args)
 		return s.session.Query(statement, nil).WithContext(ctx).Bind(args...).ExecCASRelease()
 	}
 	uid := mustRepairUUID(row.UID)
@@ -1830,11 +2215,9 @@ func (s *scyllaProjectionRepairStore) deleteProjection(ctx context.Context, row 
 	case "product_variants_by_product_ref":
 		statement, args = "DELETE FROM product_variants_by_product_ref WHERE namespace=? AND product_ref_name=? AND creation_timestamp=? AND uid=? IF EXISTS", []any{row.Namespace, row.ProductRefName, row.CreationTimestamp, uid}
 	case "category_ancestor_index":
-		statement, args = "DELETE FROM category_ancestor_index WHERE namespace=? AND ancestor=? AND depth=? AND descendant=? IF descendant_uid=?", []any{row.Namespace, row.Ancestor, int8(row.Depth), row.Name, uid}
-	case "category_products_by_category":
-		statement, args = "DELETE FROM category_products_by_category WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=? IF EXISTS", []any{row.Namespace, row.CategoryUID, row.Shard, row.CreationTimestamp, uid}
-	case "category_products_by_product":
-		statement, args = "DELETE FROM category_products_by_product WHERE namespace=? AND product_uid=? AND category_uid=? IF EXISTS", []any{row.Namespace, uid, row.CategoryUID}
+		statement, args = "DELETE FROM category_ancestor_index WHERE namespace=? AND ancestor=? AND depth=? AND descendant=? IF descendant_uid=? AND resource_version=?", []any{row.Namespace, row.Ancestor, int8(row.Depth), row.Name, uid, row.ResourceVersion}
+	case "category_products_by_category", "category_products_by_product":
+		return false, fmt.Errorf("%w: obsolete category membership tables are not active projections", datastore.ErrRepairRequired)
 	default:
 		return false, fmt.Errorf("unsupported projection table %q", row.Table)
 	}

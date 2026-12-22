@@ -41,7 +41,7 @@ var catalogCDCSources = map[string]catalogCDCSource{
 	"ServiceAccount": {table: "service_accounts_by_cluster_name", clusterScoped: true, payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
 		return marshalServiceAccountCDC(serviceAccountCDCRow(rows))
 	}},
-	"Product": {table: "products_by_key", payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
+	"Product": {table: "products_by_namespace_uid_shard", payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
 		return marshalCDCImage(catalogCDCRow(rows), fromProductRow)
 	}},
 	"ProductVariant": {table: "product_variants_by_namespace", payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
@@ -86,7 +86,7 @@ func (s *scyllaDatastore) runCatalogResourceCDC(ctx context.Context, materialize
 	sequencer.persistProgress = func(ctx context.Context, progress map[string]gocql.UUID) error {
 		return s.saveCDCProgressBatch(ctx, lease, kind, progress)
 	}
-	if kind == "RBAC" || kind == "ServiceAccount" || kind == "Translation" || kind == "ProductVariant" {
+	if kind == "RBAC" || kind == "ServiceAccount" || kind == "Translation" || kind == "ProductVariant" || kind == "Product" {
 		var err error
 		if kind == "ProductVariant" {
 			sequencer.persistReadProgress, err = s.productVariantTableReadProgress(runCtx, lease, source.table)
@@ -278,6 +278,19 @@ func (c *catalogCDCConsumer) changes(change scyllacdc.Change) ([]watchjournal.Ch
 	if c.decodeChanges != nil {
 		return c.decodeChanges(c.streamID, change)
 	}
+	if c.kind == "CategoryTaxonomy" && len(change.Delta) > 0 && len(change.PreImage) == 0 && len(change.PostImage) == 0 {
+		return nil, fmt.Errorf("%w: CategoryTaxonomy CDC delta has no full images", datastore.ErrNamespaceWatchDiscontinuity)
+	}
+	if c.kind == "Product" && len(change.Delta) > 0 && len(change.PreImage) == 0 && len(change.PostImage) == 0 {
+		if len(change.Delta) > catalogCDCMaxRowsPerChange {
+			return nil, fmt.Errorf("%w: Product CDC frame exceeds %d deltas", datastore.ErrNamespaceWatchDiscontinuity, catalogCDCMaxRowsPerChange)
+		}
+		for _, row := range change.Delta {
+			if !catalogCDCProductStaticDelta(row) {
+				return nil, fmt.Errorf("%w: Product CDC delta has no full images", datastore.ErrNamespaceWatchDiscontinuity)
+			}
+		}
+	}
 	if len(change.PreImage) > catalogCDCMaxRowsPerChange || len(change.PostImage) > catalogCDCMaxRowsPerChange {
 		return nil, fmt.Errorf("%w: %s CDC frame exceeds %d row images", datastore.ErrNamespaceWatchDiscontinuity, c.kind, catalogCDCMaxRowsPerChange)
 	}
@@ -290,8 +303,10 @@ func (c *catalogCDCConsumer) changes(change scyllacdc.Change) ([]watchjournal.Ch
 	for side, rows := range [][]*scyllacdc.ChangeRow{change.PreImage, change.PostImage} {
 		for _, row := range rows {
 			envelope := catalogCDCRow([]*scyllacdc.ChangeRow{row})
-			if envelope == nil || envelope.UID == (gocql.UUID{}) || envelope.Name == "" ||
-				(!c.clusterScoped && envelope.Namespace == "") || (c.clusterScoped && envelope.Namespace != "") {
+			if c.kind == "Product" && catalogCDCProductFenceOnlyImage(envelope) {
+				continue
+			}
+			if !catalogCDCImageHasIdentity(envelope, c.clusterScoped, c.kind) {
 				return nil, fmt.Errorf("%w: %s CDC image has no authoritative identity", datastore.ErrNamespaceWatchDiscontinuity, c.kind)
 			}
 			pair := images[envelope.UID]
@@ -302,8 +317,7 @@ func (c *catalogCDCConsumer) changes(change scyllacdc.Change) ([]watchjournal.Ch
 				pair = &image{envelope: envelope}
 				images[envelope.UID] = pair
 			}
-			if pair.envelope.Namespace != envelope.Namespace || !pair.envelope.CreationTimestamp.Equal(envelope.CreationTimestamp) ||
-				(c.clusterScoped && pair.envelope.Name != envelope.Name) {
+			if !catalogCDCSameImmutableKey(c.kind, c.clusterScoped, pair.envelope, envelope) {
 				return nil, fmt.Errorf("%w: %s CDC images disagree on immutable key", datastore.ErrNamespaceWatchDiscontinuity, c.kind)
 			}
 			if side == 0 {
@@ -328,6 +342,10 @@ func (c *catalogCDCConsumer) changes(change scyllacdc.Change) ([]watchjournal.Ch
 		beforeLive, afterLive, err := catalogCDCLiveImages(pair.beforeEnvelope, pair.afterEnvelope)
 		if err != nil {
 			return nil, fmt.Errorf("%s CDC retirement: %w", c.kind, err)
+		}
+		if c.kind == "Product" && beforeLive && afterLive &&
+			pair.beforeEnvelope.ResourceVersion == pair.afterEnvelope.ResourceVersion {
+			continue
 		}
 		if beforeLive {
 			before, err = c.payload([]*scyllacdc.ChangeRow{pair.before})
@@ -362,6 +380,76 @@ func (c *catalogCDCConsumer) changes(change scyllacdc.Change) ([]watchjournal.Ch
 		})
 	}
 	return changes, nil
+}
+
+func catalogCDCImageHasIdentity(envelope *productRow, clusterScoped bool, kind string) bool {
+	requiresCreationTimestamp := kind == "Product" || kind == "CategoryTaxonomy"
+	if envelope == nil || envelope.UID == (gocql.UUID{}) || envelope.Name == "" {
+		return false
+	}
+	if kind == "Product" && (envelope.NamespaceUID == (gocql.UUID{}) ||
+		envelope.Shard < 0 || int(envelope.Shard) >= productNamespaceShardCount ||
+		productNamespaceShard(envelope.UID.String()) != envelope.Shard) {
+		return false
+	}
+	return ((!clusterScoped && envelope.Namespace != "") || (clusterScoped && envelope.Namespace == "")) &&
+		(!requiresCreationTimestamp || !envelope.CreationTimestamp.IsZero())
+}
+
+func catalogCDCProductFenceOnlyImage(envelope *productRow) bool {
+	return envelope != nil && envelope.UID == (gocql.UUID{}) && envelope.CreationTimestamp.IsZero() &&
+		envelope.NamespaceUID != (gocql.UUID{}) && envelope.Shard >= 0 &&
+		int(envelope.Shard) < productNamespaceShardCount && envelope.NamespaceState != "" &&
+		envelope.Namespace == "" && envelope.Name == ""
+}
+
+func catalogCDCProductStaticDelta(row *scyllacdc.ChangeRow) bool {
+	if row == nil {
+		return false
+	}
+	for _, column := range []string{"namespace_uid", "shard"} {
+		if _, ok := row.GetValue(column); !ok {
+			return false
+		}
+	}
+	uid, ok := row.GetValue("uid")
+	if !ok {
+		return false
+	}
+	if uid != nil {
+		value, ok := uid.(*gocql.UUID)
+		if !ok || value != nil {
+			return false
+		}
+	}
+	created, ok := row.GetValue("creation_timestamp")
+	if !ok {
+		return false
+	}
+	if created != nil {
+		value, ok := created.(*time.Time)
+		if !ok || value != nil {
+			return false
+		}
+	}
+	return catalogCDCProductStaticDeltaIdentity(row.GetOperation(), catalogCDCRow([]*scyllacdc.ChangeRow{row}))
+}
+
+func catalogCDCProductStaticDeltaIdentity(operation scyllacdc.OperationType, envelope *productRow) bool {
+	return (operation == scyllacdc.Insert || operation == scyllacdc.Update) &&
+		envelope != nil && envelope.NamespaceUID != (gocql.UUID{}) && envelope.Shard >= 0 &&
+		int(envelope.Shard) < productNamespaceShardCount &&
+		envelope.UID == (gocql.UUID{}) && envelope.CreationTimestamp.IsZero()
+}
+
+func catalogCDCSameImmutableKey(kind string, clusterScoped bool, before, after *productRow) bool {
+	if before == nil || after == nil || before.Namespace != after.Namespace ||
+		!before.CreationTimestamp.Equal(after.CreationTimestamp) ||
+		(clusterScoped && before.Name != after.Name) {
+		return false
+	}
+	return kind != "Product" ||
+		(before.NamespaceUID == after.NamespaceUID && before.Shard == after.Shard)
 }
 
 func catalogCDCLiveImages(before, after *productRow) (bool, bool, error) {
@@ -402,6 +490,8 @@ func catalogCDCRow(rows []*scyllacdc.ChangeRow) *productRow {
 	row := rows[0]
 	scyllaRow := &productRow{}
 	scyllaRow.TranslationRetired = optionalCDCBool(row, "translation_retired")
+	assignCDC(row, "namespace_uid", &scyllaRow.NamespaceUID)
+	assignCDC(row, "shard", &scyllaRow.Shard)
 	assignCDC(row, "namespace", &scyllaRow.Namespace)
 	assignCDC(row, "creation_timestamp", &scyllaRow.CreationTimestamp)
 	assignCDC(row, "uid", &scyllaRow.UID)
@@ -426,6 +516,10 @@ func catalogCDCRow(rows []*scyllacdc.ChangeRow) *productRow {
 	assignCDC(row, "spec", &scyllaRow.Spec)
 	assignCDC(row, "body", &scyllaRow.Body)
 	assignCDC(row, "status", &scyllaRow.Status)
+	assignCDC(row, "mutation_operation_id", &scyllaRow.MutationOperationID)
+	assignCDC(row, "namespace_state", &scyllaRow.NamespaceState)
+	assignCDC(row, "fence_generation", &scyllaRow.FenceGeneration)
+	assignCDC(row, "lifecycle_operation_id", &scyllaRow.LifecycleOperationID)
 	return scyllaRow
 }
 

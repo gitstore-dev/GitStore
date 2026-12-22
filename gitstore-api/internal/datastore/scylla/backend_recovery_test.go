@@ -43,6 +43,31 @@ func TestMigrationHistoryRequiresEveryCompletedUnchangedFile(t *testing.T) {
 	require.NoError(t, validateMigrationHistory([]migrate.Info{valid}, bundle), "match the library's optional final semicolon")
 }
 
+func TestMigrationPreflightAcceptsOnlyCompatiblePartialPrefix(t *testing.T) {
+	first := []byte("CREATE TABLE a (id text PRIMARY KEY);ALTER TABLE a ADD value text;")
+	second := []byte("CREATE TABLE b (id text PRIMARY KEY);")
+	bundle := fstest.MapFS{
+		"001.cql": &fstest.MapFile{Data: first},
+		"002.cql": &fstest.MapFile{Data: second},
+	}
+	partial := migrate.Info{Name: "001.cql", Checksum: fmt.Sprintf("%x", md5.Sum(first)), Done: 1, EndTime: time.Now()}
+	remaining, err := migrationHistoryRemaining([]migrate.Info{partial}, bundle)
+	require.NoError(t, err)
+	require.Len(t, remaining["001.cql"], 2)
+
+	later := migrate.Info{Name: "002.cql", Checksum: fmt.Sprintf("%x", md5.Sum(second)), Done: 1, EndTime: time.Now()}
+	_, err = migrationHistoryRemaining([]migrate.Info{partial, later}, bundle)
+	require.ErrorContains(t, err, "incomplete before a later migration")
+
+	for _, invalid := range []migrate.Info{
+		{Name: partial.Name, Checksum: "different", Done: partial.Done, EndTime: partial.EndTime},
+		{Name: partial.Name, Checksum: partial.Checksum, Done: 3, EndTime: partial.EndTime},
+	} {
+		_, err = migrationHistoryRemaining([]migrate.Info{invalid}, bundle)
+		require.Error(t, err)
+	}
+}
+
 func TestCatalogueRowsPreserveCanonicalEnvelope(t *testing.T) {
 	now := time.Date(2026, time.August, 19, 12, 0, 0, 0, time.UTC)
 	deletedAt := now.Add(time.Hour)

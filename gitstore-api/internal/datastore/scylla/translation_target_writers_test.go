@@ -24,6 +24,69 @@ import (
 	"go.uber.org/zap"
 )
 
+func TestTranslationProductWriterRequiresCurrentNamespaceShardFence(t *testing.T) {
+	first, _, raw := newIsolatedTestStores(t)
+	fences := first.(datastore.TranslationTargetWriteFenceStore)
+	for _, invalidation := range []string{"retired-shard", "missing-shard", "namespace-uid-mismatch"} {
+		t.Run(invalidation, func(t *testing.T) {
+			namespace := &datastore.Namespace{
+				UID: newID(), Name: "product-target-fence-" + newID(), Tier: datastore.NamespaceTierOrganization,
+				CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
+			}
+			require.NoError(t, first.CreateNamespace(t.Context(), namespace))
+			product := newProduct(namespace.Name, "fenced-"+newID())
+			product.Generation, product.ResourceVersion = 1, "1"
+			require.NoError(t, first.CreateProduct(t.Context(), product))
+			current, err := first.GetProduct(t.Context(), product.UID)
+			require.NoError(t, err)
+			key := datastore.TranslationTargetKey{
+				NamespaceUID: namespace.UID, APIVersion: current.APIVersion, Kind: current.Kind, Name: current.Name,
+			}
+			before, err := fences.GetTranslationTargetFence(t.Context(), key)
+			if errors.Is(err, datastore.ErrNotFound) {
+				before = nil
+			} else {
+				require.NoError(t, err)
+			}
+			shard := productNamespaceShardForTest(product.UID)
+			switch invalidation {
+			case "retired-shard":
+				require.NoError(t, raw.Query(
+					"UPDATE products_by_namespace_uid_shard SET namespace_state='RETIRED',fence_generation=2 WHERE namespace_uid=? AND shard=?",
+				).WithContext(t.Context()).Bind(mustProductUUID(t, namespace.UID), shard).Exec())
+			case "missing-shard":
+				require.NoError(t, raw.Query(
+					"DELETE FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=?",
+				).WithContext(t.Context()).Bind(mustProductUUID(t, namespace.UID), shard).Exec())
+			case "namespace-uid-mismatch":
+				require.NoError(t, raw.Query(
+					"UPDATE namespaces_by_name SET uid=? WHERE name=?",
+				).WithContext(t.Context()).Bind(mustProductUUID(t, newID()), namespace.Name).Exec())
+			}
+
+			updated := *current
+			updated.Labels = map[string]string{"fence-check": "must-not-commit"}
+			require.Error(t, first.UpdateProduct(t.Context(), &updated, current.ResourceVersion))
+
+			after, err := fences.GetTranslationTargetFence(t.Context(), key)
+			if errors.Is(err, datastore.ErrNotFound) {
+				after = nil
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, before, after, "a rejected Product mutation must not advance Translation target state")
+			var resourceVersion string
+			var labels map[string]string
+			require.NoError(t, raw.Query(
+				"SELECT resource_version,labels FROM products_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?",
+				namespace.Name, current.CreationTimestamp, mustProductUUID(t, product.UID),
+			).WithContext(t.Context()).Consistency(gocql.Serial).Scan(&resourceVersion, &labels))
+			require.Equal(t, current.ResourceVersion, resourceVersion)
+			require.Equal(t, current.Labels, labels)
+		})
+	}
+}
+
 func TestTranslationNativeTargetWriteDiscovery(t *testing.T) {
 	type maintenance interface {
 		ListTranslationTargetMaintenanceNamespaces(context.Context, string, int) (datastore.TranslationDependentPage, error)
@@ -369,12 +432,7 @@ func TestTranslationNativeTargetWriteDiscovery(t *testing.T) {
 				require.Equal(t, product.Body, live.Body, "invalidating proof must not retire a live resource")
 			}
 			if operation == "delete-after-stable" {
-				var uid gocql.UUID
-				err := raw.Query(
-					"SELECT uid FROM products_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?",
-					product.Namespace, product.CreationTimestamp, mustTranslationUUID(t, product.UID),
-				).Consistency(gocql.Serial).Scan(&uid)
-				require.ErrorIs(t, err, gocql.ErrNotFound, "stable name absence must not discard unfinished physical retirement work")
+				requireProductProjectionRetirementSentinel(t, raw, product)
 			}
 		})
 	}
@@ -383,8 +441,9 @@ func TestTranslationNativeTargetWriteDiscovery(t *testing.T) {
 func TestTranslationNativeRecoversAbortedUpdateWithSourceCASProof(t *testing.T) {
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_target_abort"
+	cfg = coordinatedRepairConfig(cfg)
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	registerKeyspaceCleanup(t, scyllaAddr, cfg.Keyspace)
 	first, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = first.Close() })
@@ -592,10 +651,88 @@ func TestTranslationNativeRecoversAbortedUpdateWithSourceCASProof(t *testing.T) 
 }
 
 func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
+	t.Run("ProductAuthorityIdentityCAS", func(t *testing.T) {
+		_, writer, _, raw := newCoordinatedRepairStores(t)
+		ctx := t.Context()
+		for _, mode := range []string{"unchanged", "changed", "empty", "null"} {
+			t.Run(mode, func(t *testing.T) {
+				namespace := &datastore.Namespace{UID: newID(), Name: "identity-cas-" + newID()}
+				require.NoError(t, writer.CreateNamespace(ctx, namespace))
+				product := newProduct(namespace.Name, "product-"+newID())
+				product.ResourceVersion, product.Generation = "1", 0
+				product.Spec, product.Body = json.RawMessage(`{"title":"Original"}`), "original"
+				require.NoError(t, writer.CreateProduct(ctx, product))
+				namespaceUID := mustTranslationUUID(t, namespace.UID)
+				uid, shard := mustTranslationUUID(t, product.UID), productNamespaceShardForTest(product.UID)
+				selectRow := func() *gocql.Query {
+					return raw.Query(
+						"SELECT body,resource_version,translation_source_identity FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+						namespaceUID, shard, product.CreationTimestamp, uid,
+					).Consistency(gocql.Serial)
+				}
+				setIdentity := func(value any) {
+					require.NoError(t, raw.Query(
+						"UPDATE products_by_namespace_uid_shard SET translation_source_identity=? WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+						value, namespaceUID, shard, product.CreationTimestamp, uid,
+					).Exec())
+				}
+				var beforeBody, beforeVersion string
+				var beforeIdentity *string
+				require.NoError(t, selectRow().Scan(&beforeBody, &beforeVersion, &beforeIdentity))
+				require.NotNil(t, beforeIdentity)
+				desired := *product
+				desired.Generation, desired.ResourceVersion, desired.Body = 1, "2", "updated"
+				var restore func()
+				switch mode {
+				case "changed":
+					var identity datastore.TranslationTargetSourceIdentity
+					require.NoError(t, json.Unmarshal([]byte(*beforeIdentity), &identity))
+					identity.WriteToken = newID()
+					encoded, err := json.Marshal(identity)
+					require.NoError(t, err)
+					restore = scylla.RunMutationBeforeForTest(writer, "publish-target-source", func() {
+						setIdentity(string(encoded))
+					})
+				case "empty":
+					setIdentity("")
+				case "null":
+					setIdentity(nil)
+				}
+				err := writer.UpdateProduct(ctx, &desired, "1")
+				if restore != nil {
+					restore()
+				}
+				var afterBody, afterVersion string
+				var afterIdentity *string
+				require.NoError(t, selectRow().Scan(&afterBody, &afterVersion, &afterIdentity))
+				if mode == "unchanged" {
+					require.NoError(t, err)
+					require.Equal(t, "updated", afterBody)
+					require.Equal(t, "2", afterVersion)
+					return
+				}
+				if mode == "changed" {
+					require.ErrorIs(t, err, datastore.ErrConflict)
+					require.NotEqual(t, beforeIdentity, afterIdentity)
+				} else {
+					require.ErrorIs(t, err, datastore.ErrRepairRequired)
+					if mode == "null" {
+						require.Nil(t, afterIdentity)
+					} else {
+						require.NotNil(t, afterIdentity)
+						require.Empty(t, *afterIdentity)
+					}
+				}
+				require.Equal(t, beforeBody, afterBody)
+				require.Equal(t, beforeVersion, afterVersion)
+			})
+		}
+	})
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_target_identity"
+	cfg = coordinatedRepairConfig(cfg)
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	registerKeyspaceCleanup(t, scyllaAddr, cfg.Keyspace)
 	store, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
@@ -609,11 +746,15 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 	repair, err := scylla.OpenProjectionRepairService(cfg)
 	require.NoError(t, err)
 	t.Cleanup(repair.Close)
-	resumeCatalog := func(t *testing.T) {
+	resumeCatalog := func(t *testing.T, kind string) {
 		t.Helper()
-		// Faulted legacy writes retain their generic reservation; this fixture is quiescent.
 		plan, err := repair.Audit(t.Context())
 		require.NoError(t, err)
+		if kind == "Product" {
+			require.Empty(t, plan.NamespaceRepositoryFences)
+			return
+		}
+		// Faulted legacy writes retain their generic reservation; this fixture is quiescent.
 		require.Len(t, plan.NamespaceRepositoryFences, 1)
 		require.True(t, plan.NamespaceRepositoryFences[0].Catalog)
 		require.Equal(t, namespace.UID, plan.NamespaceRepositoryFences[0].UID)
@@ -637,23 +778,56 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 			require.NoError(t, writeNativeTranslationTarget(t.Context(), store, product, true, ""))
 			legacy := *product
 			legacy.UID, legacy.Namespace = newID(), "missing-"+newID()
-			require.NoError(t, writeNativeTranslationTarget(t.Context(), store, &legacy, true, ""),
-				"private metadata must preserve existing source creation without a Namespace row")
+			legacyNamespaceUID := ""
+			if kind == "Product" {
+				legacyNamespace := &datastore.Namespace{
+					UID: newID(), Name: legacy.Namespace, Tier: datastore.NamespaceTierOrganization,
+					CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
+				}
+				require.NoError(t, store.CreateNamespace(t.Context(), legacyNamespace))
+				legacyNamespaceUID = legacyNamespace.UID
+			}
+			err := writeNativeTranslationTarget(t.Context(), store, &legacy, true, "")
+			if kind == "Product" {
+				require.NoError(t, err)
+			} else {
+				require.NoError(t, err, "private metadata must preserve existing source creation without a Namespace row")
+			}
+			sourceSelect := func(columns string, source *datastore.Product, namespaceUID string) *gocql.Query {
+				if kind == "Product" {
+					return raw.Query(
+						"SELECT "+columns+" FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+						mustTranslationUUID(t, namespaceUID), productNamespaceShardForTest(source.UID), source.CreationTimestamp, mustTranslationUUID(t, source.UID),
+					).Consistency(gocql.Serial)
+				}
+				return raw.Query(
+					"SELECT "+columns+" FROM "+tables[kind]+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
+					source.Namespace, source.CreationTimestamp, mustTranslationUUID(t, source.UID),
+				).Consistency(gocql.Serial)
+			}
+			setSourceIdentity := func(value any) {
+				t.Helper()
+				if kind == "Product" {
+					require.NoError(t, raw.Query(
+						"UPDATE products_by_namespace_uid_shard SET translation_source_identity=? WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+						value, mustTranslationUUID(t, namespace.UID), productNamespaceShardForTest(product.UID), product.CreationTimestamp, mustTranslationUUID(t, product.UID),
+					).Exec())
+					return
+				}
+				require.NoError(t, raw.Query(
+					"UPDATE "+tables[kind]+" SET translation_source_identity=? WHERE namespace=? AND creation_timestamp=? AND uid=?",
+					value, product.Namespace, product.CreationTimestamp, mustTranslationUUID(t, product.UID),
+				).Exec())
+			}
 			var legacyIdentity string
-			require.NoError(t, raw.Query(
-				"SELECT translation_source_identity FROM "+tables[kind]+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
-				legacy.Namespace, legacy.CreationTimestamp, mustTranslationUUID(t, legacy.UID),
-			).Consistency(gocql.Serial).Scan(&legacyIdentity))
+			require.NoError(t, sourceSelect("translation_source_identity", &legacy, legacyNamespaceUID).Scan(&legacyIdentity))
 			var unproven datastore.TranslationTargetSourceIdentity
 			require.NoError(t, json.Unmarshal([]byte(legacyIdentity), &unproven))
-			require.Empty(t, unproven.NamespaceUID)
+			require.Equal(t, legacyNamespaceUID, unproven.NamespaceUID)
 			require.Empty(t, unproven.WriteToken)
 			readIdentity := func() datastore.TranslationTargetSourceIdentity {
 				var encoded string
-				require.NoError(t, raw.Query(
-					"SELECT translation_source_identity FROM "+tables[kind]+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
-					product.Namespace, product.CreationTimestamp, mustTranslationUUID(t, product.UID),
-				).Consistency(gocql.Serial).Scan(&encoded))
+				require.NoError(t, sourceSelect("translation_source_identity", product, namespace.UID).Scan(&encoded))
 				var identity datastore.TranslationTargetSourceIdentity
 				require.NoError(t, json.Unmarshal([]byte(encoded), &identity))
 				return identity
@@ -677,15 +851,16 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 			product.Status, product.ResourceVersion = json.RawMessage(`{"observedGeneration":2}`), "3"
 			require.NoError(t, writeNativeTranslationTarget(t.Context(), store, product, false, "2"))
 			require.Equal(t, changed, readIdentity(), "status-only content keeps the exact material identity")
+			var originalIdentity string
+			if kind == "Product" {
+				require.NoError(t, sourceSelect("translation_source_identity", product, namespace.UID).Scan(&originalIdentity))
+			}
 			marker := changed
 			marker.WriteToken = newID()
 			encodedMarker, err := json.Marshal(marker)
 			require.NoError(t, err)
 			restore := scylla.RunMutationBeforeForTest(store, "publish-target-source", func() {
-				require.NoError(t, raw.Query(
-					"UPDATE "+tables[kind]+" SET translation_source_identity=? WHERE namespace=? AND creation_timestamp=? AND uid=?",
-					string(encodedMarker), product.Namespace, product.CreationTimestamp, mustTranslationUUID(t, product.UID),
-				).Exec())
+				setSourceIdentity(string(encodedMarker))
 			})
 			product.Body, product.ResourceVersion = "paused writer", "4"
 			err = writeNativeTranslationTarget(t.Context(), store, product, false, "3")
@@ -693,29 +868,55 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 			require.ErrorIs(t, err, datastore.ErrConflict, "a paused source writer cannot overwrite a newer private ownership marker")
 			require.Equal(t, marker, readIdentity())
 			var body, version string
-			require.NoError(t, raw.Query(
-				"SELECT body,resource_version FROM "+tables[kind]+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
-				product.Namespace, product.CreationTimestamp, mustTranslationUUID(t, product.UID),
-			).Consistency(gocql.Serial).Scan(&body, &version))
+			require.NoError(t, sourceSelect("body,resource_version", product, namespace.UID).Scan(&body, &version))
 			require.Equal(t, "changed\r\n", body)
 			require.Equal(t, "3", version)
 			product.Body, product.ResourceVersion = body, version
+			if kind == "Product" {
+				setSourceIdentity(originalIdentity)
+				processed, recoveryErr := store.(productMutationIntentRecoverer).RecoverProductMutationIntents(t.Context(), 32)
+				require.NoError(t, recoveryErr)
+				require.Positive(t, processed)
+			}
 			legacyNamespace := newID()
 			previousNamespace := `{"NamespaceUID":"` + legacyNamespace + `"}`
-			for _, prior := range []any{previousNamespace, "", nil} {
-				require.NoError(t, raw.Query(
-					"UPDATE "+tables[kind]+" SET translation_source_identity=? WHERE namespace=? AND creation_timestamp=? AND uid=?",
-					prior, product.Namespace, product.CreationTimestamp, mustTranslationUUID(t, product.UID),
-				).Exec())
-				expected := product.ResourceVersion
-				product.Generation++
-				product.ResourceVersion, err = datastore.AdvanceTranslationIndexVersion(expected)
+			previousIdentities := []any{previousNamespace, "", nil}
+			if kind == "Product" {
+				currentIdentity, err := json.Marshal(changed)
 				require.NoError(t, err)
-				product.Body += "legacy\n"
-				require.NoError(t, writeNativeTranslationTarget(t.Context(), store, product, false, expected))
+				previousIdentities = append(previousIdentities, string(currentIdentity))
+			}
+			for _, prior := range previousIdentities {
+				setSourceIdentity(prior)
+				expected := product.ResourceVersion
+				desired := *product
+				desired.Generation++
+				desired.ResourceVersion, err = datastore.AdvanceTranslationIndexVersion(expected)
+				require.NoError(t, err)
+				desired.Body += "legacy\n"
+				err = writeNativeTranslationTarget(t.Context(), store, &desired, false, expected)
+				if kind == "Product" && prior != previousIdentities[len(previousIdentities)-1] {
+					require.ErrorIs(t, err, datastore.ErrRepairRequired)
+					var actualIdentity *string
+					require.NoError(t, sourceSelect("body,resource_version,translation_source_identity", product, namespace.UID).
+						Scan(&body, &version, &actualIdentity))
+					require.Equal(t, product.Body, body)
+					require.Equal(t, expected, version)
+					if prior == nil {
+						require.Nil(t, actualIdentity)
+					} else {
+						require.NotNil(t, actualIdentity)
+						require.Equal(t, prior, *actualIdentity)
+					}
+					continue
+				}
+				require.NoError(t, err)
+				*product = desired
 				current := readIdentity()
 				if prior == previousNamespace {
 					require.Equal(t, legacyNamespace, current.NamespaceUID, "mutation cannot replace original namespace ownership")
+				} else if kind == "Product" {
+					require.Equal(t, namespace.UID, current.NamespaceUID)
 				} else {
 					require.Empty(t, current.NamespaceUID, "legacy mutation cannot silently adopt today's namespace incarnation")
 				}
@@ -742,10 +943,7 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 				NamespaceUID: namespace.UID, WriteToken: seed.Token, ContentDigest: digest,
 			})
 			require.NoError(t, err)
-			require.NoError(t, raw.Query(
-				"UPDATE "+tables[kind]+" SET translation_source_identity=? WHERE namespace=? AND creation_timestamp=? AND uid=?",
-				string(seedIdentity), product.Namespace, product.CreationTimestamp, mustTranslationUUID(t, product.UID),
-			).Exec())
+			setSourceIdentity(string(seedIdentity))
 			expected := product.ResourceVersion
 			product.Generation++
 			product.ResourceVersion, err = datastore.AdvanceTranslationIndexVersion(expected)
@@ -779,7 +977,7 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 			require.Equal(t, datastore.TranslationTargetStable, recovered.Phase)
 			require.Equal(t, product.ResourceVersion, recovered.Evidence.ResourceVersion)
 			require.Equal(t, interrupted.Token, recovered.Token)
-			resumeCatalog(t)
+			resumeCatalog(t, kind)
 			if kind == "File" {
 				beforeStatus := readIdentity()
 				statusResult, err := store.UpdateFileStatus(t.Context(), product.Namespace, product.Name, datastore.FileStatusPatch{ResourceVersion: product.ResourceVersion})
@@ -795,27 +993,18 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 			for _, corrupt := range []string{
 				"{", `{"NamespaceUID":"invalid"}`, string(make([]byte, 513)),
 			} {
-				require.NoError(t, raw.Query(
-					"UPDATE "+tables[kind]+" SET translation_source_identity=? WHERE namespace=? AND creation_timestamp=? AND uid=?",
-					corrupt, product.Namespace, product.CreationTimestamp, mustTranslationUUID(t, product.UID),
-				).Exec())
+				setSourceIdentity(corrupt)
 				desired := *product
 				desired.ResourceVersion, err = datastore.AdvanceTranslationIndexVersion(product.ResourceVersion)
 				require.NoError(t, err)
 				desired.Body = "cannot overwrite corrupt ownership"
 				require.ErrorIs(t, writeNativeTranslationTarget(t.Context(), store, &desired, false, product.ResourceVersion), datastore.ErrRepairRequired)
-				require.NoError(t, raw.Query(
-					"SELECT body,resource_version FROM "+tables[kind]+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
-					product.Namespace, product.CreationTimestamp, mustTranslationUUID(t, product.UID),
-				).Consistency(gocql.Serial).Scan(&body, &version))
+				require.NoError(t, sourceSelect("body,resource_version", product, namespace.UID).Scan(&body, &version))
 				require.Equal(t, product.Body, body)
 				require.Equal(t, product.ResourceVersion, version)
-				resumeCatalog(t)
+				resumeCatalog(t, kind)
 			}
-			require.NoError(t, raw.Query(
-				"UPDATE "+tables[kind]+" SET translation_source_identity=? WHERE namespace=? AND creation_timestamp=? AND uid=?",
-				string(deletableIdentity), product.Namespace, product.CreationTimestamp, mustTranslationUUID(t, product.UID),
-			).Exec())
+			setSourceIdentity(string(deletableIdentity))
 			if kind == "Product" || kind == "CategoryTaxonomy" {
 				if kind == "Product" {
 					terminating, markErr := store.(datastore.ProductLifecycleStore).MarkProductTerminating(
@@ -859,8 +1048,9 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 func TestTranslationNativeCreationPublishesSourceOwnedEvidence(t *testing.T) {
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_target_birth"
+	cfg = coordinatedRepairConfig(cfg)
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	registerKeyspaceCleanup(t, scyllaAddr, cfg.Keyspace)
 	store, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
@@ -941,7 +1131,7 @@ func TestTranslationNativeLegacyWritersDoNotInferNamespaceOwnership(t *testing.T
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_target_legacy"
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	registerKeyspaceCleanup(t, scyllaAddr, cfg.Keyspace)
 	backend, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backend.Close() })
@@ -1047,8 +1237,9 @@ func TestTranslationNativeLegacyWritersDoNotInferNamespaceOwnership(t *testing.T
 func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_target_birth_recovery"
+	cfg = coordinatedRepairConfig(cfg)
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	registerKeyspaceCleanup(t, scyllaAddr, cfg.Keyspace)
 	first, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = first.Close() })
@@ -1763,7 +1954,7 @@ func TestTranslationRetiredTargetRejectsDelayedProductAndRepair(t *testing.T) {
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_target_retirement"
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	registerKeyspaceCleanup(t, scyllaAddr, cfg.Keyspace)
 	first, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = first.Close() })
@@ -1836,8 +2027,9 @@ func TestTranslationRetiredTargetRejectsDelayedProductAndRepair(t *testing.T) {
 func TestTranslationTargetRetirementRecoversInterruptedPublicationAndCompaction(t *testing.T) {
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_target_interrupted"
+	cfg = coordinatedRepairConfig(cfg)
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	registerKeyspaceCleanup(t, scyllaAddr, cfg.Keyspace)
 	first, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = first.Close() })
@@ -1913,10 +2105,38 @@ func TestTranslationTargetRetirementRecoversInterruptedPublicationAndCompaction(
 }
 
 func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
+	t.Run("ProductAuthorityRetiredAndMissing", func(t *testing.T) {
+		_, store, _, raw := newCoordinatedRepairStores(t)
+		ctx := t.Context()
+		namespace := &datastore.Namespace{UID: newID(), Name: "authority-reads-" + newID()}
+		require.NoError(t, store.CreateNamespace(ctx, namespace))
+		product := newProduct(namespace.Name, "product-"+newID())
+		product.Generation, product.ResourceVersion = 1, "1"
+		require.NoError(t, store.CreateProduct(ctx, product))
+		namespaceUID, uid := mustTranslationUUID(t, namespace.UID), mustTranslationUUID(t, product.UID)
+		shard := productNamespaceShardForTest(product.UID)
+		require.NoError(t, raw.Query(
+			"UPDATE products_by_namespace_uid_shard SET translation_retired=true WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+			namespaceUID, shard, product.CreationTimestamp, uid,
+		).Exec())
+		_, err := store.GetProduct(ctx, product.UID)
+		require.ErrorIs(t, err, datastore.ErrNotFound)
+		_, err = store.GetProductByName(ctx, namespace.Name, product.Name)
+		require.ErrorIs(t, err, datastore.ErrNotFound)
+		require.NoError(t, raw.Query(
+			"DELETE FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+			namespaceUID, shard, product.CreationTimestamp, uid,
+		).Exec())
+		_, err = store.GetProduct(ctx, product.UID)
+		require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+		_, err = store.GetProductByName(ctx, namespace.Name, product.Name)
+		require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	})
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_target_point"
+	cfg = coordinatedRepairConfig(cfg)
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	registerKeyspaceCleanup(t, scyllaAddr, cfg.Keyspace)
 	backend, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backend.Close() })
@@ -1942,16 +2162,23 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 			if target.kind == "File" {
 				apiVersion = "storage.gitstore.dev/v1beta1"
 			}
-			require.NoError(t, raw.Query(
-				"INSERT INTO "+target.table+" (namespace,creation_timestamp,uid,name,api_version,kind,generation,resource_version) VALUES (?,?,?,?,?,?,?,?)",
-				namespace.Name, created, key, name, apiVersion, target.kind, int64(1), "1",
-			).Exec())
-			require.NoError(t, raw.Query(
-				"INSERT INTO "+target.uidTable+" (uid,namespace,creation_timestamp) VALUES (?,?,?)", key, namespace.Name, created,
-			).Exec())
-			require.NoError(t, raw.Query(
-				"INSERT INTO "+target.nameTable+" (namespace,name,uid,creation_timestamp) VALUES (?,?,?,?)", namespace.Name, name, key, created,
-			).Exec())
+			if target.kind == "Product" {
+				product := newProduct(namespace.Name, name)
+				product.UID, product.CreationTimestamp = uid, created
+				product.Generation, product.ResourceVersion = 1, "1"
+				require.NoError(t, backend.CreateProduct(t.Context(), product))
+			} else {
+				require.NoError(t, raw.Query(
+					"INSERT INTO "+target.table+" (namespace,creation_timestamp,uid,name,api_version,kind,generation,resource_version) VALUES (?,?,?,?,?,?,?,?)",
+					namespace.Name, created, key, name, apiVersion, target.kind, int64(1), "1",
+				).Exec())
+				require.NoError(t, raw.Query(
+					"INSERT INTO "+target.uidTable+" (uid,namespace,creation_timestamp) VALUES (?,?,?)", key, namespace.Name, created,
+				).Exec())
+				require.NoError(t, raw.Query(
+					"INSERT INTO "+target.nameTable+" (namespace,name,uid,creation_timestamp) VALUES (?,?,?,?)", namespace.Name, name, key, created,
+				).Exec())
+			}
 			if target.kind == "CategoryTaxonomy" {
 				insertCategoryTaxonomyIdentityClaims(t, raw, namespace.Name, name, key, created)
 			}
@@ -1991,10 +2218,24 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 			byUID, byName = read()
 			require.ErrorIs(t, byUID, datastore.ErrNotFound)
 			require.ErrorIs(t, byName, datastore.ErrNotFound)
-			require.NoError(t, raw.Query(
-				"UPDATE "+target.table+" SET translation_retired=true WHERE namespace=? AND creation_timestamp=? AND uid=?",
-				namespace.Name, created, key,
-			).Exec())
+			if target.kind == "Product" {
+				namespaceUID := mustTranslationUUID(t, namespace.UID)
+				var authorityNamespaceUID gocql.UUID
+				require.NoError(t, raw.Query(
+					"SELECT namespace_uid FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+					namespaceUID, productNamespaceShardForTest(uid), created, key,
+				).Consistency(gocql.Serial).Scan(&authorityNamespaceUID))
+				require.Equal(t, namespaceUID, authorityNamespaceUID)
+				require.NoError(t, raw.Query(
+					"UPDATE products_by_namespace_uid_shard SET translation_retired=true WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+					namespaceUID, productNamespaceShardForTest(uid), created, key,
+				).Exec())
+			} else {
+				require.NoError(t, raw.Query(
+					"UPDATE "+target.table+" SET translation_retired=true WHERE namespace=? AND creation_timestamp=? AND uid=?",
+					namespace.Name, created, key,
+				).Exec())
+			}
 			if target.kind == "CategoryTaxonomy" {
 				maintenance := backend.(datastore.CategoryTaxonomyLocatorMaintenanceCapable).CategoryTaxonomyLocatorMaintenanceStore()
 				runCategoryTaxonomyLocatorRecoveryUntilReady(
@@ -2043,9 +2284,14 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 	require.NoError(t, err)
 	for _, row := range retiredRows {
 		var retired bool
-		require.NoError(t, raw.Query(
+		err := raw.Query(
 			"SELECT retired FROM translation_target_tombstones_by_uid WHERE kind=? AND uid=?", row.Kind, mustTranslationUUID(t, row.UID),
-		).Scan(&retired))
+		).Scan(&retired)
+		if row.Kind == "Product" {
+			require.ErrorIs(t, err, gocql.ErrNotFound, "repair must not fabricate retirement without a Product delete intent")
+			continue
+		}
+		require.NoError(t, err)
 		require.True(t, retired, "repair publishes permanent UID retirement before compacting source proof")
 	}
 	variants, err := backend.ListProductVariants(t.Context(), namespace.Name, datastore.PageParams{First: 1})

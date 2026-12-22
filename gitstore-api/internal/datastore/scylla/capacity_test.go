@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gocql/gocql"
 )
 
@@ -48,7 +49,7 @@ func loadCapacityConfig(t *testing.T) capacityConfig {
 	soakDuration := envDuration(t, "GITSTORE_SCYLLA_CAPACITY_SOAK_DURATION", 0)
 	return capacityConfig{
 		Address:       address,
-		Keyspace:      envString("GITSTORE_SCYLLA_CAPACITY_KEYSPACE", "gitstore"),
+		Keyspace:      envString("GITSTORE_SCYLLA_CAPACITY_KEYSPACE", config.DefaultScyllaKeyspace),
 		Namespace:     envString("GITSTORE_SCYLLA_CAPACITY_NAMESPACE", "gitstore-capacity"),
 		Bucket:        envString("GITSTORE_SCYLLA_CAPACITY_BUCKET", time.Now().UTC().Format("2006-01")),
 		Products:      envInt(t, "GITSTORE_SCYLLA_CAPACITY_PRODUCTS", 5_000_000),

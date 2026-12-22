@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -89,10 +90,16 @@ type Server struct {
 	runtimeCancel                             context.CancelFunc
 	targetMaintenanceDone                     chan struct{}
 	reportMaintenanceDone                     chan struct{}
+	namespaceBucketMaintenanceDone            chan struct{}
+	translationProjectionMaintenanceDone      chan struct{}
 	serviceAccountProjectionMaintenanceDone   chan struct{}
 	categoryAncestorProjectionMaintenanceDone chan struct{}
 	categoryProductProjectionMaintenanceDone  chan struct{}
 	categoryTaxonomyLocatorMaintenanceDone    chan struct{}
+	productProjectionMaintenanceDone          chan struct{}
+	productMutationRecoveryDone               chan struct{}
+	productMutationRecovery                   productMutationIntentRecoverer
+	productMutationReadiness                  *productMutationRecoveryReadiness
 	rbacEvidence                              *rbacRuntimeEvidence
 }
 
@@ -113,6 +120,10 @@ type repositoryCDCRunner interface {
 type catalogCDCRunner interface {
 	CatalogCDCKinds() []string
 	RunCatalogCDC(context.Context, string, *watchjournal.Materializer, datastore.ResourceWatchLease, time.Duration, time.Duration, func()) error
+}
+
+type productMutationIntentRecoverer interface {
+	RecoverProductMutationIntents(context.Context, int) (int, error)
 }
 
 type namespaceWatchRuntime struct {
@@ -244,6 +255,18 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 	rawStore, err := dsfactory.NewDatastore(cfg.Api.Datastore, log, cfg.Api.Watch.Journal)
 	if err != nil {
 		return nil, fmt.Errorf("create datastore: %w", err)
+	}
+	var productMutationRecovery productMutationIntentRecoverer
+	if recoverer, ok := rawStore.(productMutationIntentRecoverer); ok {
+		productMutationRecovery = recoverer
+	}
+	productMutationReadiness := &productMutationRecoveryReadiness{}
+	if dirty, ok := rawStore.(productMutationDirtyAdvancer); ok {
+		productMutationReadiness.check = dirty.CheckProductMutationDirtyRecovery
+	}
+	if productMutationRecovery == nil && cfg.Api.Datastore.Backend == "memdb" {
+		// MemDB has no durable mutation-intent queue; writes complete in-process.
+		productMutationReadiness.setReady(true)
 	}
 	var namespaceWatch *namespaceWatchRuntime
 	var resourceJournal datastore.ResourceWatchJournal
@@ -381,6 +404,10 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 			return namespaceWatchReadiness(ctx, namespaceWatch, clock.Now())
 		}
 	}
+	roleReady.productListingReady = func(ctx context.Context) error {
+		return productActivationReadiness(ctx, namespaceWatch, productMutationReadiness,
+			cfg.Api.Datastore.Backend != "memdb", clock.Now())
+	}
 
 	// The same admission runtime serves post-receive batches and synchronous
 	// GraphQL committed-manifest convergence. Build it before the GraphQL schema
@@ -422,6 +449,10 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 	}()
 	var httpEndpoints []httpEndpoint
 	if cfg.Api.HasRole(config.RoleAdmin) {
+		diagnosticToken := ""
+		if cfg.Api.Profiling.URI != "" {
+			diagnosticToken = cfg.Api.Profiling.Token
+		}
 		gqlRouter, err := NewGraphQLHandler(GraphQLHandlerDeps{
 			ProvisionNamespaceRepository: provisionNamespace,
 			RegisterCleanup:              registerCleanup,
@@ -444,6 +475,9 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 			RateLimitPerSecond:           cfg.Api.RateLimit.PerSecond,
 			RateLimitBurst:               cfg.Api.RateLimit.Burst,
 			PushLimits:                   cfg.PushLimits,
+			ProductListingReady:          roleReady.productListingReady,
+			ProcessInstanceID:            instanceID,
+			DiagnosticToken:              diagnosticToken,
 		})
 		if err != nil {
 			return nil, err
@@ -546,21 +580,23 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 	constructed = true
 
 	return &Server{
-		cfg:              cfg,
-		log:              log,
-		store:            store,
-		gitClient:        gitClient,
-		httpServers:      endpoints,
-		connections:      connections,
-		grpcServer:       grpcServer,
-		grpcListener:     grpcListener,
-		authReloader:     authReloader,
-		providerShutdown: providerShutdowns,
-		namespaceWatch:   namespaceWatch,
-		endpointCleanup:  endpointCleanup,
-		bootstrap:        bootstrap,
-		roleReady:        roleReady,
-		rbacEvidence:     evidence,
+		cfg:                      cfg,
+		log:                      log,
+		store:                    store,
+		gitClient:                gitClient,
+		httpServers:              endpoints,
+		connections:              connections,
+		grpcServer:               grpcServer,
+		grpcListener:             grpcListener,
+		authReloader:             authReloader,
+		providerShutdown:         providerShutdowns,
+		namespaceWatch:           namespaceWatch,
+		endpointCleanup:          endpointCleanup,
+		bootstrap:                bootstrap,
+		roleReady:                roleReady,
+		productMutationRecovery:  productMutationRecovery,
+		productMutationReadiness: productMutationReadiness,
+		rbacEvidence:             evidence,
 	}, nil
 }
 
@@ -603,6 +639,33 @@ func namespaceWatchReadiness(ctx context.Context, runtime *namespaceWatchRuntime
 	maxLag := runtime.cfg.Materializer.MaxLag
 	if bounds.ProgressAt.IsZero() || now.Sub(bounds.ProgressAt) > maxLag {
 		return watchjournal.ErrMaterializerNotReady
+	}
+	return nil
+}
+
+func productActivationReadiness(ctx context.Context, runtime *namespaceWatchRuntime, recovery *productMutationRecoveryReadiness, requireCDC bool, now time.Time) error {
+	if runtime == nil || runtime.journal == nil || recovery.Ready(ctx) != nil {
+		return errRoleUnavailable
+	}
+	if err := namespaceWatchReadiness(ctx, runtime, now); err != nil {
+		return errRoleUnavailable
+	}
+	if !requireCDC {
+		return nil
+	}
+	if runtime.catalogRunner == nil || !slices.Contains(runtime.catalogRunner.CatalogCDCKinds(), "Product") {
+		return errRoleUnavailable
+	}
+	bounds, err := runtime.journal.Bounds(ctx)
+	if err != nil {
+		return errRoleUnavailable
+	}
+	readiness := watchjournal.NewReadiness(runtime.cfg.Materializer.MaxLag)
+	if err := watchjournal.RefreshSourceReadiness(ctx, runtime.journal, bounds, readiness, []string{"Product"}); err != nil {
+		return errRoleUnavailable
+	}
+	if err := readiness.Check(now); err != nil {
+		return errRoleUnavailable
 	}
 	return nil
 }
@@ -893,6 +956,13 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 func (s *Server) Start() {
 	runCtx, runCancel := context.WithCancel(context.Background())
 	s.runtimeCancel = runCancel
+	if s.productMutationRecovery != nil {
+		s.productMutationRecoveryDone = make(chan struct{})
+		go func() {
+			defer close(s.productMutationRecoveryDone)
+			runProductMutationRecovery(runCtx, s.productMutationRecovery, s.productMutationReadiness, s.log)
+		}()
+	}
 	if capable, ok := s.store.(datastore.ServiceAccountProjectionMaintenanceCapable); ok {
 		if maintenance := capable.ServiceAccountProjectionMaintenanceStore(); maintenance != nil {
 			s.serviceAccountProjectionMaintenanceDone = make(chan struct{})
@@ -935,6 +1005,33 @@ func (s *Server) Start() {
 			defer close(s.reportMaintenanceDone)
 			runAdmissionReportMaintenance(runCtx, maintenance, s.log)
 		}()
+	}
+	if capable, ok := s.store.(datastore.NamespaceBucketProjectionMaintenanceCapable); ok {
+		if maintenance := capable.NamespaceBucketProjectionMaintenanceStore(); maintenance != nil {
+			s.namespaceBucketMaintenanceDone = make(chan struct{})
+			go func() {
+				defer close(s.namespaceBucketMaintenanceDone)
+				runNamespaceBucketProjectionMaintenance(runCtx, maintenance, s.log)
+			}()
+		}
+	}
+	if capable, ok := s.store.(datastore.TranslationProjectionMaintenanceCapable); ok {
+		if maintenance := capable.TranslationProjectionMaintenanceStore(); maintenance != nil {
+			s.translationProjectionMaintenanceDone = make(chan struct{})
+			go func() {
+				defer close(s.translationProjectionMaintenanceDone)
+				runTranslationProjectionMaintenance(runCtx, maintenance, s.log)
+			}()
+		}
+	}
+	if capable, ok := s.store.(datastore.ProductProjectionMaintenanceCapable); ok {
+		if maintenance := capable.ProductProjectionMaintenanceStore(); maintenance != nil {
+			s.productProjectionMaintenanceDone = make(chan struct{})
+			go func() {
+				defer close(s.productProjectionMaintenanceDone)
+				runProductProjectionMaintenance(runCtx, maintenance, s.log)
+			}()
+		}
 	}
 	if capable, ok := s.store.(datastore.TranslationTargetMaintenanceCapable); ok {
 		if maintenance := capable.TranslationTargetMaintenanceStore(); maintenance != nil {
@@ -1042,6 +1139,15 @@ func (s *Server) Close() {
 		}
 		timer.Stop()
 	}
+	if s.productMutationRecoveryDone != nil {
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-s.productMutationRecoveryDone:
+		case <-timer.C:
+			s.log.Warn("Product mutation recovery shutdown timed out")
+		}
+		timer.Stop()
+	}
 	if s.categoryAncestorProjectionMaintenanceDone != nil {
 		timer := time.NewTimer(namespaceWatchStopTimeout)
 		select {
@@ -1090,6 +1196,33 @@ func (s *Server) Close() {
 		case <-s.targetMaintenanceDone:
 		case <-timer.C:
 			s.log.Warn("Translation target maintenance shutdown timed out")
+		}
+		timer.Stop()
+	}
+	if s.namespaceBucketMaintenanceDone != nil {
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-s.namespaceBucketMaintenanceDone:
+		case <-timer.C:
+			s.log.Warn("Namespace bucket projection maintenance shutdown timed out")
+		}
+		timer.Stop()
+	}
+	if s.translationProjectionMaintenanceDone != nil {
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-s.translationProjectionMaintenanceDone:
+		case <-timer.C:
+			s.log.Warn("Translation projection maintenance shutdown timed out")
+		}
+		timer.Stop()
+	}
+	if s.productProjectionMaintenanceDone != nil {
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-s.productProjectionMaintenanceDone:
+		case <-timer.C:
+			s.log.Warn("Product listing projection maintenance shutdown timed out")
 		}
 		timer.Stop()
 	}

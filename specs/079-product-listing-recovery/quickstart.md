@@ -6,8 +6,8 @@
 - `gitstore-api/internal/datastore/memdb`: backend-neutral Product ordering and pagination contract parity.
 - `gitstore-api/internal/app`: bounded, observable automatic intent recovery and readiness integration.
 - `gitstore-controller-manager/internal/listwatch`: preserve cursor-before-list, bounded replay, and fail-closed relist behavior.
-- `gitstore-api/internal/datastore/scylla/migrations`: new active schema generation without rewriting the retained prior keyspace ledger.
-- `docs/`: explain the supported fresh-store activation, retained prior store, fix-forward behavior, and exceptional recovery boundaries.
+- `gitstore-api/internal/datastore/scylla/migrations`: the unversioned `gitstore` alpha schema baseline; incompatible migration history fails closed without rewriting existing data.
+- `docs/`: document the `gitstore` default, automatic protocol activation, and the independent Product readiness gates.
 
 ## Local Correctness Workflow
 
@@ -30,13 +30,12 @@
 4. Run tagged Scylla contracts against an isolated test-owned keyspace. Record the exact server image/build and configuration. Exercise multi-replica intent ownership, static-row LWT conditions, interrupted migration, duplicate/lost acknowledgements, CDC replay, and namespace deletion/recreation.
 5. Run `make lint`, `git diff --check`, and the full default `make pr-ready` before PR readiness. Run `graphify update .` after source changes.
 
-## Activation Safety
+## Activation and Safety
 
-- Set the new active keyspace generation (`gitstore_v2` for the development default) and run the supported schema preparation/validation path.
-- Do not drop volumes, rewrite the old migration ledger, copy old Product rows, or point new binaries at the prior keyspace.
-- Exclude incompatible old binaries during initial unreleased-alpha activation.
-- Keep the prior keyspace unchanged for offline export. Any failure after activation is fixed forward; downgrade is unsupported.
-- Listing traffic becomes ready only after schema validation, Namespace UID fences, Product watch source readiness, and pending mutation recovery have explicit healthy state.
+- The target alpha schema has one unversioned `gitstore` baseline. There are no supported `gitstore_v1`, `gitstore_v2`, or `gitstore_v3` generations or prior-alpha compatibility contract.
+- Startup validates applied migration checksums, applies compatible pending migrations when enabled, validates the Product schema, and records the active protocol marker automatically.
+- Activation preserves existing rows in place. The marker is not readiness proof; Product reads and mutations remain fail-closed until identity, coverage, and freshness proofs are established.
+- Do not create a versioned keyspace, copy, purge, or rewrite Product data, or infer readiness from schema validation alone.
 
 ## Deferred Production Qualification
 

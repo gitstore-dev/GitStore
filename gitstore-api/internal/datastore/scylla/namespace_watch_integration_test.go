@@ -822,7 +822,7 @@ func TestProductCDCReaderMaterializesTerminationEvent(t *testing.T) {
 	capable, ok := store.(datastore.ResourceWatchCapable)
 	require.True(t, ok)
 	journal := capable.ResourceWatchJournal()
-	lease, acquired, err := journal.AcquireLease(context.Background(), "product-integration-reader", time.Now().UTC(), 2*time.Minute)
+	lease, acquired, err := journal.AcquireLease(context.Background(), "product-integration-reader", time.Now().UTC(), 30*time.Minute)
 	require.NoError(t, err)
 	require.True(t, acquired)
 	t.Cleanup(func() { require.NoError(t, journal.ReleaseLease(context.Background(), lease)) })
@@ -842,8 +842,20 @@ func TestProductCDCReaderMaterializesTerminationEvent(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Product CDC reader did not become ready")
 	}
+	bounds, err := journal.Bounds(context.Background())
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		progress, err := journal.LoadProgress(context.Background(), watchjournal.SourceReadFrontierKey("Product"))
+		return err == nil && string(progress.Position) == bounds.Epoch && !progress.UpdatedAt.IsZero()
+	}, 30*time.Second, 100*time.Millisecond, "Product CDC must publish its own epoch-bound read frontier")
 
-	product := newProduct("cdc-products", "terminating-"+newID()[:8])
+	namespace := "cdc-products"
+	namespaceUID := newID()
+	require.NoError(t, store.CreateNamespace(context.Background(), &datastore.Namespace{
+		UID: namespaceUID, Name: namespace,
+	}))
+	activateProductNamespaceFences(t, newRawSession(t), mustProductUUID(t, namespaceUID))
+	product := newProduct(namespace, "terminating-"+newID()[:8])
 	product.ResourceVersion = "1"
 	require.NoError(t, store.CreateProduct(context.Background(), product))
 
@@ -1304,7 +1316,7 @@ func TestTranslationCDCReaderPublishesOnlyCommittedPublicSourceAcrossReplacement
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_translation_cdc"
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	registerKeyspaceCleanup(t, scyllaAddr, cfg.Keyspace)
 	open := func() datastore.Datastore {
 		store, err := scylla.New(cfg, zap.NewNop(), 0)
 		require.NoError(t, err)

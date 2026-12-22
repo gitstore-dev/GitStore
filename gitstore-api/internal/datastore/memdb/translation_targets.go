@@ -8,6 +8,7 @@ import (
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/translation"
 )
 
 func (m *memdbDatastore) ReadTranslationTargetNamespaceMetadata(ctx context.Context, name string) (*datastore.TranslationTargetNamespaceMetadata, error) {
@@ -65,6 +66,17 @@ func (m *memdbDatastore) ReadTranslationTargetMetadata(ctx context.Context, fenc
 	if source == nil || identity == nil {
 		return nil, datastore.ErrRepairRequired
 	}
+	materialVerified := false
+	if fence.Target.Kind == "Product" {
+		digest, err := translation.TargetContentDigest(ctx, source.APIVersion, source.Kind, source.Spec, source.Body)
+		if err != nil {
+			return nil, err
+		}
+		if digest != identity.ContentDigest {
+			return nil, datastore.ErrRepairRequired
+		}
+		materialVerified = true
+	}
 	return &datastore.TranslationTargetMetadata{
 		Evidence: catalog.TranslationTargetEvidence{
 			APIVersion: source.APIVersion, Kind: source.Kind, Namespace: source.Namespace, Name: source.Name,
@@ -72,7 +84,7 @@ func (m *memdbDatastore) ReadTranslationTargetMetadata(ctx context.Context, fenc
 			ResourceVersion: source.ResourceVersion, ContentDigest: identity.ContentDigest,
 		},
 		SourceIdentity: *identity, CreationTimestamp: source.CreationTimestamp, Active: source.DeletionTimestamp == nil,
-		OwnerSub: source.EffectiveOwnerSub(),
+		OwnerSub: source.EffectiveOwnerSub(), MaterialContentVerified: materialVerified,
 	}, nil
 }
 

@@ -77,8 +77,9 @@ cat >"${format_root}/bin/go" <<'MOCK'
 set -euo pipefail
 case "$*" in
   "env GOROOT") cat .goroot ;;
-  "env GOPATH") printf '%s\n' "${FORMAT_TEST_ROOT}" ;;
-  "vet ./..."|"install honnef.co/go/tools/cmd/staticcheck@latest") ;;
+  "env GOBIN") printf '%s\n' "${FORMAT_TEST_GOBIN:-}" ;;
+  "env GOPATH") printf '%s\n' "${FORMAT_TEST_GOPATH:-${FORMAT_TEST_ROOT}}" ;;
+  "vet ./...") ;;
   *) echo "unexpected Go invocation in formatter regression" >&2; exit 1 ;;
 esac
 MOCK
@@ -99,12 +100,14 @@ esac
 MOCK
 cp "${format_root}/selected-a/bin/gofmt" "${format_root}/selected b/bin/gofmt"
 printf '#!/usr/bin/env bash\nexit 0\n' >"${format_root}/bin/cargo"
-cp "${format_root}/bin/cargo" "${format_root}/bin/staticcheck"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${PWD}" >>"${FORMAT_TEST_ROOT}/staticcheck.log"\n' >"${format_root}/bin/staticcheck"
 chmod +x "${format_root}/bin/go" "${format_root}/bin/gofmt" \
   "${format_root}/bin/cargo" "${format_root}/bin/staticcheck" \
   "${format_root}/selected-a/bin/gofmt" "${format_root}/selected b/bin/gofmt"
 run_format_lint() {
-  PATH="${format_root}/bin:${PATH}" FORMAT_TEST_ROOT="${format_root}" FORMAT_TEST_MODE="$1" \
+  PATH="${format_root}/bin:/usr/bin:/bin:/usr/sbin:/sbin" FORMAT_TEST_ROOT="${format_root}" \
+    FORMAT_TEST_GOBIN="${FORMAT_TEST_GOBIN:-}" FORMAT_TEST_GOPATH="${FORMAT_TEST_GOPATH:-}" \
+    FORMAT_TEST_MODE="$1" \
     make --no-print-directory -C "${repo_root}" lint \
     GO_MODULE_DIRS="${format_root}/module-a ${format_root}/module-b" \
     API_DIR="${format_root}/module-a" GIT_SERVICE_DIR="${format_root}/module-a" \
@@ -116,6 +119,7 @@ if grep -q 'unexpected PATH formatter invocation' "${format_root}/lint.log"; the
 fi
 printf '%s\n' "${format_root}/module-a" "${format_root}/module-b" >"${format_root}/expected.log"
 cmp "${format_root}/expected.log" "${format_root}/formatter.log"
+cmp "${format_root}/expected.log" "${format_root}/staticcheck.log"
 if run_format_lint unformatted; then
   echo "lint accepted an unformatted Go source file" >&2; exit 1
 fi
@@ -124,6 +128,25 @@ if run_format_lint failed; then
   echo "lint masked a selected formatter failure" >&2; exit 1
 fi
 grep -q 'selected formatter failed' "${format_root}/lint.log"
+mkdir -p "${format_root}/go bin"
+mv "${format_root}/bin/staticcheck" "${format_root}/go bin/staticcheck"
+export FORMAT_TEST_GOBIN="${format_root}/go bin"
+: >"${format_root}/staticcheck.log"
+run_format_lint clean
+cmp "${format_root}/expected.log" "${format_root}/staticcheck.log"
+mkdir -p "${format_root}/fallback/bin"
+mv "${format_root}/go bin/staticcheck" "${format_root}/fallback/bin/staticcheck"
+unset FORMAT_TEST_GOBIN
+export FORMAT_TEST_GOPATH="${format_root}/fallback"
+: >"${format_root}/staticcheck.log"
+run_format_lint clean
+cmp "${format_root}/expected.log" "${format_root}/staticcheck.log"
+rm "${format_root}/fallback/bin/staticcheck"
+if run_format_lint clean; then
+  echo "lint accepted a missing staticcheck" >&2; exit 1
+fi
+grep -q 'go install honnef.co/go/tools/cmd/staticcheck@latest' "${format_root}/lint.log"
+unset FORMAT_TEST_GOPATH
 
 # CI's shared gitci namespace is not the admin user's personal namespace.
 ci_bootstrap_count=0

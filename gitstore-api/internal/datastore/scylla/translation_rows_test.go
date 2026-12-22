@@ -5,13 +5,30 @@ package scylla
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gocql/gocql"
 	"github.com/google/uuid"
+	"github.com/scylladb/gocqlx/v3"
 	"github.com/stretchr/testify/require"
 )
+
+func TestTranslationSourceRowNamespaceUIDUsesSingleMappedField(t *testing.T) {
+	namespace := gocql.MustRandomUUID()
+	row := toTranslationSourceRow(&datastore.Translation{UID: uuid.NewString(), NamespaceID: namespace.String()})
+	mapped := gocqlx.DefaultMapper.FieldByName(reflect.ValueOf(row).Elem(), "namespace_uid")
+	require.True(t, mapped.IsValid())
+	require.Equal(t, namespace, mapped.Interface())
+	require.Equal(t, namespace, row.productRow.NamespaceUID)
+
+	replacement := gocql.MustRandomUUID()
+	mapped.Set(reflect.ValueOf(replacement))
+	require.Equal(t, replacement, row.NamespaceUID)
+	require.Equal(t, replacement.String(), row.source().NamespaceID)
+}
 
 func TestTranslationSourceRowPreservesEnvelopeAndBindingEvidence(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)

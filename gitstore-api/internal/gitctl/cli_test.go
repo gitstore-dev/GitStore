@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -236,6 +237,23 @@ func TestMigrateRunsExplicitlyWithDeadlineAndReportsFailure(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("invalid arguments opened a migration connection: %d calls", calls)
+	}
+}
+
+func TestScyllaKeyspaceDefaultsAndOverrides(t *testing.T) {
+	t.Setenv("GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE", "")
+	flags, cfg := newScyllaFlagSet("migrate", io.Discard)
+	if err := flags.Parse(nil); err != nil || cfg().Keyspace != "gitstore" {
+		t.Fatalf("unexpected default keyspace: %q, err=%v", cfg().Keyspace, err)
+	}
+	t.Setenv("GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE", "custom_env")
+	flags, cfg = newScyllaFlagSet("migrate", io.Discard)
+	if err := flags.Parse(nil); err != nil || cfg().Keyspace != "custom_env" {
+		t.Fatalf("environment override ignored: %q, err=%v", cfg().Keyspace, err)
+	}
+	flags, cfg = newScyllaFlagSet("migrate", io.Discard)
+	if err := flags.Parse([]string{"--keyspace", "custom_flag"}); err != nil || cfg().Keyspace != "custom_flag" {
+		t.Fatalf("flag override ignored: %q, err=%v", cfg().Keyspace, err)
 	}
 }
 
@@ -618,6 +636,23 @@ func TestProjectionRepairConfirmedAppliesAndVerifies(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), `"appliedActions": 1`) {
 		t.Fatalf("stdout = %q, want applied action summary", stdout.String())
+	}
+}
+
+func TestProjectionRepairConfirmedReportsBlockedPartialResult(t *testing.T) {
+	finding := scylla.ProjectionFinding{Kind: "Product", UID: "uid", Table: "products_by_namespace_shard", Repairable: false}
+	plan := scylla.RepairPlan{Findings: []scylla.ProjectionFinding{finding}}
+	client := &fakeProjectionRepairClient{
+		plan: plan, applyErr: scylla.ErrProjectionRepairBlocked,
+		result: scylla.RepairResult{AppliedActions: 1, OriginalPlan: &plan, BlockedFindings: []scylla.ProjectionFinding{finding}},
+	}
+	withFakeProjectionClient(t, client)
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"scylla-projection-repair", "--confirm"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "incomplete: 1 actions applied, 1 findings blocked") ||
+		!strings.Contains(stdout.String(), `"originalPlan"`) || !strings.Contains(stdout.String(), `"blockedFindings"`) ||
+		!strings.Contains(stdout.String(), `"appliedActions": 1`) {
+		t.Fatalf("partial result code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
 }
 

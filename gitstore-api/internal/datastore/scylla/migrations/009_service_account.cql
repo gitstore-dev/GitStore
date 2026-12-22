@@ -1,4 +1,5 @@
--- ServiceAccount, listing projection and assertion replay protection;
+-- ServiceAccount authority, listing projection, and assertion replay protection
+;
 
 CREATE TABLE IF NOT EXISTS service_accounts_by_cluster_name (
     creation_timestamp timestamp,
@@ -14,7 +15,7 @@ CREATE TABLE IF NOT EXISTS service_accounts_by_cluster_name (
     public_keys        text,
     enrollment_complete boolean,
     PRIMARY KEY ((name))
-);
+) WITH cdc = {'enabled': 'true', 'preimage': 'full', 'postimage': 'true', 'ttl': '1209600'};
 
 CREATE TABLE IF NOT EXISTS service_accounts_by_cluster_uid (
     uid uuid, name text, creation_timestamp timestamp,
@@ -32,4 +33,11 @@ CREATE TABLE IF NOT EXISTS service_accounts_by_cluster_bucket (
 CREATE TABLE IF NOT EXISTS service_account_assertion_replays (
     jti_digest text PRIMARY KEY,
     consumed_at timestamp
+);
+
+CREATE TABLE IF NOT EXISTS service_account_projection_discovery_by_id (
+    id text,
+    version text,
+    paging_state blob,
+    PRIMARY KEY ((id))
 );

@@ -4,6 +4,7 @@
 package scylla
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,28 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMigrationNumericPrefixOrder(t *testing.T) {
+	entries, err := migrations.Files.ReadDir(".")
+	require.NoError(t, err)
+
+	previous := -1
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".cql") {
+			continue
+		}
+		prefix, _, ok := strings.Cut(entry.Name(), "_")
+		require.True(t, ok, "migration has no numeric prefix: %s", entry.Name())
+		require.Len(t, prefix, 3, "migration prefix must be three digits: %s", entry.Name())
+		for _, digit := range prefix {
+			require.True(t, digit >= '0' && digit <= '9', "invalid migration prefix: %s", entry.Name())
+		}
+		number, err := strconv.Atoi(prefix)
+		require.NoError(t, err, "invalid migration prefix: %s", entry.Name())
+		require.Greater(t, number, previous, "duplicate or out-of-order migration prefix: %s", entry.Name())
+		previous = number
+	}
+}
 
 func TestNamespaceTablesMatchQueryAccessPatterns(t *testing.T) {
 	assert.Equal(t, []string{"uid"}, NamespaceByUID.Metadata().PartKey)
@@ -155,12 +178,17 @@ func TestNamespaceMigrationUsesQueryFirstNamespaceTables(t *testing.T) {
 	assert.NotContains(t, schema, "identifier")
 	assert.NotContains(t, schema, "display_name")
 	assert.NotContains(t, schema, "'all'")
-	assert.Equal(t, strings.Count(schema, "CREATE TABLE IF NOT EXISTS"), strings.Count(schema, "gc_grace_seconds = 864000"))
+	assert.Equal(t,
+		strings.Count(schema, "CREATE TABLE IF NOT EXISTS")-1,
+		strings.Count(schema, "gc_grace_seconds = 864000"),
+		"namespace retirement closure table uses the Scylla default GC grace",
+	)
+	assert.Contains(t, schema, "CREATE TABLE IF NOT EXISTS namespace_retirement_closures_by_operation")
 	assert.NotContains(t, schema, "TimeWindowCompactionStrategy")
 }
 
-// The schema retains its per-resource baseline and existing incremental files.
-func TestScyllaSchemaIsPerResourceBaseline(t *testing.T) {
+// The migration bundle is fixed and ordered; new schema changes append a migration.
+func TestScyllaSchemaUsesSettledMigrationBundle(t *testing.T) {
 	entries, err := migrations.Files.ReadDir(".")
 	require.NoError(t, err)
 
@@ -181,28 +209,25 @@ func TestScyllaSchemaIsPerResourceBaseline(t *testing.T) {
 		"007_collection.cql",
 		"008_file.cql",
 		"009_service_account.cql",
-		"010_category_ancestor_index.cql",
-		"011_category_product_index.cql",
-		"012_repository_resource_membership.cql",
-		"013_service_account_cdc.cql",
-		"014_rbac.cql",
-		"015_translation.cql",
-		"016_admission_report.cql",
-		"017_admission_diagnostics.cql",
-		"018_product_variant_lifecycle.cql",
-		"019_admission_discovery.cql",
-		"020_category_ancestor_index_recovery.cql",
-		"021_category_product_projection_recovery.cql",
-		"022_category_taxonomy_locator_claims.cql",
-		"023_product_authority_listing.cql",
+		"010_rbac.cql",
+		"011_translation.cql",
+		"012_admission_report.cql",
+		"013_category_product_fences.cql",
+		"014_product_registry.cql",
+		"015_product_listing_fence.cql",
+		"016_product_name_fence.cql",
+		"017_product_uid_fence.cql",
+		"018_product_canonical_fence.cql",
 	}, names)
 }
 
-func TestRepositoryMembershipMigrationDefinesOnlySharedTables(t *testing.T) {
-	content, err := migrations.Files.ReadFile("012_repository_resource_membership.cql")
+func TestRepositoryMigrationDefinesSharedTables(t *testing.T) {
+	content, err := migrations.Files.ReadFile("003_repository.cql")
 	require.NoError(t, err)
 	schema := string(content)
-	assert.Equal(t, 2, strings.Count(schema, "CREATE TABLE"))
+	assert.Equal(t, 5, strings.Count(schema, "CREATE TABLE"))
+	assert.Contains(t, schema, "CREATE TABLE IF NOT EXISTS repositories_by_uid (")
+	assert.Contains(t, schema, "CREATE TABLE IF NOT EXISTS repositories_by_namespace (")
 	assert.Contains(t, schema, "CREATE TABLE IF NOT EXISTS resources_by_repository (")
 	assert.Contains(t, schema, "PRIMARY KEY ((repository_id, shard), kind, uid)")
 	assert.Contains(t, schema, "CREATE TABLE IF NOT EXISTS repository_catalog_projection_state (")

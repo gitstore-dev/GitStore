@@ -4,6 +4,7 @@
 package scylla
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,37 @@ import (
 	"github.com/gocql/gocql"
 	"github.com/google/uuid"
 )
+
+var translationVariantNativeCursor = []byte("gitstore-variant-native-v1:")
+
+// Resolve by the complete source key rather than the UID/name projections.
+// Coexisting authorities for the same key are an unresolved conflict.
+func (s *scyllaDatastore) translationTargetAuditTable(ctx context.Context, kind, namespace string, created time.Time, uid gocql.UUID) (string, error) {
+	table := authoritativeTable(kind)
+	if kind != "ProductVariant" {
+		return table, nil
+	}
+	found := ""
+	for _, candidate := range []string{table, "product_variants_by_key"} {
+		var id gocql.UUID
+		err := s.session.Session.Query("SELECT uid FROM "+candidate+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
+			namespace, created, uid).WithContext(ctx).Consistency(gocql.Serial).Scan(&id)
+		if errors.Is(err, gocql.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if id != uid || found != "" {
+			return "", datastore.ErrRepairRequired
+		}
+		found = candidate
+	}
+	if found == "" {
+		return "", datastore.ErrNotFound
+	}
+	return found, nil
+}
 
 func (s *scyllaDatastore) GetTranslationTargetAuditProgress(ctx context.Context, namespace string) (datastore.TranslationAuditProgress, error) {
 	fail := func(err error) (datastore.TranslationAuditProgress, error) {
@@ -59,6 +91,14 @@ func (s *scyllaDatastore) RepairTranslationTargetAuditTurn(ctx context.Context, 
 		name, nameErr := s.translationTargetAuditNamespace(ctx, namespace)
 		if nameErr != nil {
 			return fail(nameErr)
+		}
+		if nameErr := s.checkTranslationTargetAuditNamespaceLifetime(ctx, name, mustParseUUID(namespace)); nameErr != nil {
+			return fail(nameErr)
+		}
+		if errors.Is(err, errProductTranslationAuditPending) {
+			if recoveryErr := s.recoverProductTranslationIntents(ctx); recoveryErr != nil {
+				return fail(errors.Join(err, recoveryErr))
+			}
 		}
 		// Classification and revocation use the same frozen owner. A racing
 		// proved writer must not inherit cancellation from an unproved grant.
@@ -194,16 +234,36 @@ func (s *scyllaDatastore) ListTranslationTargetSourceAudit(ctx context.Context, 
 	if err != nil {
 		return fail(err)
 	}
+	if layout == 0 {
+		return s.listProductTranslationSourceAudit(ctx, namespace, name, state, limit)
+	}
 	kinds := [...]string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"}
 	kind := kinds[layout]
-	rows := s.session.Session.Query("SELECT namespace,creation_timestamp,uid,name,api_version,resource_version,translation_retired FROM " + authoritativeTable(kind)).
+	native := layout == 1 && bytes.HasPrefix(state, translationVariantNativeCursor)
+	table := authoritativeTable(kind)
+	columns := "namespace,creation_timestamp,uid,name,api_version,resource_version,translation_retired"
+	if native {
+		table = "product_variants_by_key"
+		state = state[len(translationVariantNativeCursor):]
+		columns += ",namespace_uid"
+	}
+	rows := s.session.Session.Query("SELECT " + columns + " FROM " + table).
 		WithContext(ctx).Consistency(gocql.Quorum).PageSize(limit).PageState(state).Iter()
 	page := datastore.TranslationTargetSourceAuditPage{}
 	var owner, targetName, version, resourceVersion string
 	var uid gocql.UUID
 	var created time.Time
 	var primaryRetired *bool
-	for rows.Scan(&owner, &created, &uid, &targetName, &version, &resourceVersion, &primaryRetired) {
+	var namespaceUID *gocql.UUID
+	destinations := []any{&owner, &created, &uid, &targetName, &version, &resourceVersion, &primaryRetired}
+	if native {
+		destinations = append(destinations, &namespaceUID)
+	}
+	for {
+		namespaceUID = nil
+		if !rows.Scan(destinations...) {
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			_ = rows.Close()
 			return fail(err)
@@ -213,7 +273,70 @@ func (s *scyllaDatastore) ListTranslationTargetSourceAudit(ctx context.Context, 
 			_ = rows.Close()
 			return fail(datastore.ErrRepairRequired)
 		}
-		if owner != name {
+		if native {
+			// Namespace identity precedes name filtering: unknown ownership
+			// or a current UID under the wrong name cannot prove coverage.
+			if namespaceUID == nil || *namespaceUID == (gocql.UUID{}) {
+				_ = rows.Close()
+				return fail(datastore.ErrRepairRequired)
+			}
+			if namespaceUID.String() != namespace {
+				// Exclusion is based on the authority, not a possibly stale
+				// global scan image. Never turn a disappearing or changed row
+				// into evidence that the current lifetime is complete.
+				if uid == (gocql.UUID{}) || created.IsZero() {
+					_ = rows.Close()
+					return fail(datastore.ErrRepairRequired)
+				}
+				var current *gocql.UUID
+				err := s.session.Session.Query(
+					"SELECT namespace_uid FROM product_variants_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?",
+					owner, created, uid,
+				).WithContext(ctx).Consistency(gocql.Serial).Scan(&current)
+				if errors.Is(err, gocql.ErrNotFound) {
+					_ = rows.Close()
+					return fail(datastore.ErrConflict)
+				}
+				if err != nil {
+					_ = rows.Close()
+					return fail(err)
+				}
+				if current == nil || *current == (gocql.UUID{}) {
+					_ = rows.Close()
+					return fail(datastore.ErrRepairRequired)
+				}
+				if *current != *namespaceUID {
+					_ = rows.Close()
+					return fail(datastore.ErrConflict)
+				}
+				continue
+			}
+			if owner != name {
+				_ = rows.Close()
+				return fail(datastore.ErrRepairRequired)
+			}
+		} else if owner != name {
+			continue
+		}
+		if native && primaryRetired != nil {
+			if !*primaryRetired {
+				_ = rows.Close()
+				return fail(datastore.ErrRepairRequired)
+			}
+			row, err := s.readProductVariantSourceAuthority(ctx, owner, created, uid.String())
+			if err != nil {
+				_ = rows.Close()
+				return fail(err)
+			}
+			source, err := productVariantRetiredSource(row)
+			if err != nil {
+				_ = rows.Close()
+				return fail(err)
+			}
+			if err := s.qualifyProductVariantUIDRetirement(ctx, source); err != nil {
+				_ = rows.Close()
+				return fail(err)
+			}
 			continue
 		}
 		var retired *bool
@@ -221,6 +344,10 @@ func (s *scyllaDatastore) ListTranslationTargetSourceAudit(ctx context.Context, 
 			"SELECT retired FROM translation_target_tombstones_by_uid WHERE kind=? AND uid=?", kind, uid,
 		).WithContext(ctx).Consistency(gocql.Serial).Scan(&retired)
 		if err == nil && (retired == nil || *retired) {
+			if native {
+				_ = rows.Close()
+				return fail(datastore.ErrRepairRequired)
+			}
 			continue
 		}
 		if err != nil && !errors.Is(err, gocql.ErrNotFound) {
@@ -243,7 +370,11 @@ func (s *scyllaDatastore) ListTranslationTargetSourceAudit(ctx context.Context, 
 	if err := rows.Close(); err != nil {
 		return fail(err)
 	}
-	if len(next) == 0 {
+	if layout == 1 && !native && len(next) == 0 {
+		next = append([]byte(nil), translationVariantNativeCursor...)
+	} else if native && len(next) != 0 {
+		next = append(append([]byte(nil), translationVariantNativeCursor...), next...)
+	} else if len(next) == 0 {
 		layout++
 	}
 	if layout < len(kinds) {
@@ -277,21 +408,49 @@ func (s *scyllaDatastore) RecoverTranslationTargetSourceAudit(ctx context.Contex
 	if namespace != hint.Namespace {
 		return datastore.ErrRepairRequired
 	}
+	if hint.Target.Kind == "Product" {
+		return s.recoverProductTranslationSourceAudit(ctx, hint)
+	}
+	table, err := s.translationTargetAuditTable(ctx, hint.Target.Kind, namespace, hint.CreationTimestamp, uid)
+	if errors.Is(err, datastore.ErrNotFound) {
+		return datastore.ErrConflict
+	}
+	if err != nil {
+		return err
+	}
 	var name, version string
-	err = s.session.Session.Query("SELECT name,resource_version FROM "+authoritativeTable(hint.Target.Kind)+
+	var namespaceUID *gocql.UUID
+	columns := "name,resource_version"
+	destinations := []any{&name, &version}
+	if table == "product_variants_by_key" {
+		columns += ",namespace_uid"
+		destinations = append(destinations, &namespaceUID)
+	}
+	err = s.session.Session.Query("SELECT "+columns+" FROM "+table+
 		" WHERE namespace=? AND creation_timestamp=? AND uid=?", namespace, hint.CreationTimestamp, uid).
-		WithContext(ctx).Consistency(gocql.Serial).Scan(&name, &version)
+		WithContext(ctx).Consistency(gocql.Serial).Scan(destinations...)
 	if errors.Is(err, gocql.ErrNotFound) {
 		return datastore.ErrConflict
 	}
 	if err != nil {
 		return err
 	}
+	if table == "product_variants_by_key" {
+		if namespaceUID == nil || *namespaceUID == (gocql.UUID{}) {
+			return datastore.ErrRepairRequired
+		}
+		if namespaceUID.String() != hint.Target.NamespaceUID {
+			return datastore.ErrConflict
+		}
+	}
 	if name != hint.Target.Name || version != hint.ResourceVersion {
 		return datastore.ErrConflict
 	}
 	fence, err := s.GetTranslationTargetFence(ctx, hint.Target)
 	if errors.Is(err, datastore.ErrNotFound) {
+		if table == "product_variants_by_key" {
+			return datastore.ErrRepairRequired
+		}
 		return s.backfillTranslationTargetSource(ctx, hint, nil)
 	}
 	if err != nil {
@@ -302,10 +461,16 @@ func (s *scyllaDatastore) RecoverTranslationTargetSourceAudit(ctx context.Contex
 			(fence.Intent.NextUID != hint.UID && fence.Intent.PreviousUID != hint.UID) {
 			return datastore.ErrConflict
 		}
+		if table == "product_variants_by_key" {
+			return s.recoverNativeVariantTranslationAudit(ctx, hint, fence)
+		}
 		if err := s.RecoverTranslationTargetWrite(ctx, hint.Target); err != nil {
 			return err
 		}
 		return datastore.ErrConflict
+	}
+	if table == "product_variants_by_key" {
+		return s.VerifyTranslationTargetSourceCoverage(ctx, hint)
 	}
 	evidence, err := s.ReadTargetEvidence(ctx, hint.Target)
 	if errors.Is(err, datastore.ErrRepairRequired) && fence.Evidence == nil {
@@ -335,18 +500,48 @@ func (s *scyllaDatastore) VerifyTranslationTargetSourceCoverage(ctx context.Cont
 	if namespace != hint.Namespace {
 		return datastore.ErrRepairRequired
 	}
-	retired, err := translationTargetUIDRetired(ctx, s.session.Session, hint.Target.Kind, mustParseUUID(hint.UID))
-	if err != nil || retired {
+	if hint.Target.Kind == "Product" {
+		return s.verifyProductTranslationSourceCoverage(ctx, hint)
+	}
+	table, err := s.translationTargetAuditTable(ctx, hint.Target.Kind, namespace, hint.CreationTimestamp, mustParseUUID(hint.UID))
+	if errors.Is(err, datastore.ErrNotFound) {
+		return datastore.ErrConflict
+	}
+	if err != nil {
 		return err
 	}
-	var name, version, kind string
+	if table == "product_variants_by_key" {
+		var marker *bool
+		err := s.session.Session.Query("SELECT retired FROM translation_target_tombstones_by_uid WHERE kind=? AND uid=?",
+			hint.Target.Kind, mustParseUUID(hint.UID)).WithContext(ctx).Consistency(gocql.Serial).Scan(&marker)
+		if err == nil {
+			// A native retirement reservation or tombstone is not a live head.
+			return datastore.ErrConflict
+		}
+		if !errors.Is(err, gocql.ErrNotFound) {
+			return err
+		}
+	} else {
+		retired, err := translationTargetUIDRetired(ctx, s.session.Session, hint.Target.Kind, mustParseUUID(hint.UID))
+		if err != nil || retired {
+			return err
+		}
+	}
+	var name, version, kind, spec, body string
 	var identity *string
 	var primaryRetired *bool
+	var namespaceUID *gocql.UUID
+	columns := "name,api_version,kind,translation_source_identity,translation_retired,spec,body"
+	destinations := []any{&name, &version, &kind, &identity, &primaryRetired, &spec, &body}
+	if table == "product_variants_by_key" {
+		columns += ",namespace_uid"
+		destinations = append(destinations, &namespaceUID)
+	}
 	err = s.session.Session.Query(
-		"SELECT name,api_version,kind,translation_source_identity,translation_retired FROM "+
-			authoritativeTable(hint.Target.Kind)+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
+		"SELECT "+columns+" FROM "+
+			table+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
 		namespace, hint.CreationTimestamp, mustParseUUID(hint.UID),
-	).WithContext(ctx).Consistency(gocql.Serial).Scan(&name, &version, &kind, &identity, &primaryRetired)
+	).WithContext(ctx).Consistency(gocql.Serial).Scan(destinations...)
 	if errors.Is(err, gocql.ErrNotFound) {
 		retired, err := translationTargetUIDRetired(ctx, s.session.Session, hint.Target.Kind, mustParseUUID(hint.UID))
 		if err != nil || retired {
@@ -357,6 +552,14 @@ func (s *scyllaDatastore) VerifyTranslationTargetSourceCoverage(ctx context.Cont
 	if err != nil {
 		return err
 	}
+	if table == "product_variants_by_key" {
+		if namespaceUID == nil || *namespaceUID == (gocql.UUID{}) {
+			return datastore.ErrRepairRequired
+		}
+		if namespaceUID.String() != hint.Target.NamespaceUID {
+			return datastore.ErrConflict
+		}
+	}
 	var source translationTargetSourceRecord
 	if primaryRetired != nil {
 		return datastore.ErrConflict
@@ -365,12 +568,34 @@ func (s *scyllaDatastore) VerifyTranslationTargetSourceCoverage(ctx context.Cont
 		identity == nil || len(*identity) > 512 || json.Unmarshal([]byte(*identity), &source) != nil || source.Invalidated {
 		return datastore.ErrRepairRequired
 	}
+	if err := validateTranslationTargetCoverageMaterial(ctx, hint, source.TranslationTargetSourceIdentity, spec, body); err != nil {
+		return err
+	}
+	if table == "product_variants_by_key" {
+		row, err := s.readProductVariantSource(ctx, namespace, hint.CreationTimestamp, hint.UID)
+		if err != nil {
+			return err
+		}
+		if row.NamespaceUID.String() != hint.Target.NamespaceUID || row.Name != name ||
+			row.APIVersion != version || row.ResourceVersion != hint.ResourceVersion ||
+			row.TranslationSourceIdentity != *identity || row.Spec != spec || row.Body != body {
+			return datastore.ErrConflict
+		}
+		if row.MutationIntent != nil || row.PendingBucket != nil {
+			return datastore.ErrRepairRequired
+		}
+	}
 	fence, err := s.GetTranslationTargetFence(ctx, hint.Target)
 	if errors.Is(err, datastore.ErrNotFound) {
 		return datastore.ErrRepairRequired
 	}
 	if err != nil {
 		return err
+	}
+	if table == "product_variants_by_key" && fence.Phase == datastore.TranslationTargetUpdating {
+		// The repair pass must delegate to the native lifecycle owner; it
+		// cannot certify an in-flight head as settled source coverage.
+		return datastore.ErrRepairRequired
 	}
 	if intent := fence.Intent; intent != nil {
 		var proof translationTargetSourceProof
@@ -397,6 +622,9 @@ func (s *scyllaDatastore) VerifyTranslationTargetSourceCoverage(ctx context.Cont
 }
 
 func (s *scyllaDatastore) backfillTranslationTargetSource(ctx context.Context, hint datastore.TranslationTargetSourceAuditHint, current *datastore.TranslationTargetFence) error {
+	if hint.Target.Kind == "Product" {
+		return s.backfillProductTranslationTarget(ctx, hint)
+	}
 	row := productRow{Namespace: hint.Namespace, UID: mustParseUUID(hint.UID), CreationTimestamp: hint.CreationTimestamp}
 	var identity *string
 	var retired *bool
@@ -487,6 +715,9 @@ func (s *scyllaDatastore) backfillTranslationTargetSource(ctx context.Context, h
 }
 
 func (s *scyllaDatastore) recoverTranslationTargetBackfill(ctx context.Context, fence *datastore.TranslationTargetFence) error {
+	if fence.Target.Kind == "Product" {
+		return datastore.ErrProjectionNotReady
+	}
 	intent, target := fence.Intent, fence.Target
 	var proof translationTargetSourceProof
 	var previous translationTargetSourceRecord
@@ -502,13 +733,14 @@ func (s *scyllaDatastore) recoverTranslationTargetBackfill(ctx context.Context, 
 		var identity *string
 		var retired *bool
 		var deletion *time.Time
+		var spec, body string
 		err := s.session.Session.Query(
-			"SELECT name,api_version,kind,generation,resource_version,revision,translation_source_identity,translation_retired,deletion_timestamp FROM "+
+			"SELECT name,api_version,kind,generation,resource_version,revision,translation_source_identity,translation_retired,deletion_timestamp,spec,body FROM "+
 				authoritativeTable(target.Kind)+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
 			proof.Namespace, intent.CreationTimestamp, mustParseUUID(intent.NextUID),
 		).WithContext(ctx).Consistency(gocql.Serial).Scan(
 			&evidence.Name, &evidence.APIVersion, &evidence.Kind, &evidence.Generation, &evidence.ResourceVersion,
-			&evidence.Revision, &identity, &retired, &deletion)
+			&evidence.Revision, &identity, &retired, &deletion, &spec, &body)
 		if errors.Is(err, gocql.ErrNotFound) {
 			proven, proofErr := translationTargetUIDRetired(ctx, s.session.Session, target.Kind, mustParseUUID(intent.NextUID))
 			if proofErr != nil {
@@ -545,6 +777,9 @@ func (s *scyllaDatastore) recoverTranslationTargetBackfill(ctx context.Context, 
 				return datastore.ErrRepairRequired
 			}
 			evidence.ContentDigest = source.ContentDigest
+			if err := verifyTranslationTargetRecoveryMaterial(ctx, evidence, spec, body); err != nil {
+				return err
+			}
 			return s.CompleteTranslationTargetWrite(ctx, target, fence.Token, evidence)
 		}
 		if *identity != *proof.PreviousIdentity {

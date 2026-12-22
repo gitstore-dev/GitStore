@@ -27,12 +27,15 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gitstore-dev/gitstore/api/internal/validate"
 	"github.com/gitstore-dev/gitstore/translation"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -207,6 +210,30 @@ func TestNamespaceCapacityTranslationCorpusAcrossHelperProcesses(t *testing.T) {
 			require.Equal(t, entry.accepted, response.Accepted, "%s/%s: %v", name, entry.name, response.Errors)
 		}
 	}
+}
+
+func TestNamespaceCapacityTranslationUnprovedAbsenceUnavailable(t *testing.T) {
+	server := newNamespaceCapacityServer(t)
+	request := proto.Clone(namespaceCapacityCases(t)[0].request).(*catalogv1.ValidateResourcesRequest)
+	var missing *catalogv1.ResourceBlob
+	for _, blob := range request.Trees[0].ProposedBlobs {
+		if strings.HasPrefix(blob.Path, "translations/") && strings.Contains(string(blob.Content), "    name: laptop\n") {
+			blob.Content = []byte(strings.Replace(string(blob.Content), "    name: laptop\n", "    name: missing-laptop\n", 1))
+			missing = blob
+			break
+		}
+	}
+	require.NotNil(t, missing)
+	ctx, signed, err := namespaceCapacitySignedRequest(t.Context(), request)
+	require.NoError(t, err)
+	_, err = server.ValidateResources(ctx, signed)
+	require.Equal(t, codes.Unavailable, status.Code(err))
+
+	principal := &auth.Principal{Subject: "capacity-validator", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+	_, err = server.ValidateManifest(auth.ContextWithPrincipal(t.Context(), principal), admission.ManifestValidationRequest{
+		RepositoryID: request.RepositoryId, Path: missing.Path, NewContent: missing.Content,
+	})
+	require.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func TestNamespaceCapacityMixedCorpusScheduling(t *testing.T) {
@@ -794,6 +821,39 @@ func namespaceCapacityCases(t *testing.T) []namespaceCapacityCase {
 func newNamespaceCapacityServer(t *testing.T) *Server {
 	t.Helper()
 	store := testutil.NewNamespacePolicyDatastore(t, namespaceCapacityRepositoryID, "00000000-0000-0000-0000-000000000002")
+	raw, err := os.ReadFile("testdata/translation/corpus.json")
+	require.NoError(t, err)
+	var corpus struct{ Targets map[string]string }
+	require.NoError(t, json.Unmarshal(raw, &corpus))
+	for kind, document := range corpus.Targets {
+		document = strings.ReplaceAll(document, "acme-store", "gitstore-system")
+		parsed, body, err := validate.NewParser().ParseResource(strings.NewReader(document))
+		require.NoError(t, err)
+		entry, supported, err := newParsedEntry("target.md", parsed, body, "gitstore-system")
+		require.NoError(t, err)
+		require.True(t, supported)
+		comparable, ok := comparableForParsed(parsed, body, "gitstore-system")
+		require.True(t, ok)
+		spec, err := json.Marshal(comparable.Spec)
+		require.NoError(t, err)
+		uid, namespace, name := uuid.NewString(), entry.identity.Namespace, entry.identity.Name
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		switch kind {
+		case "Product":
+			err = store.CreateProduct(t.Context(), &datastore.Product{APIVersion: comparable.APIVersion, Kind: kind, Namespace: namespace, Name: name, UID: uid, Generation: 1, ResourceVersion: "1", CreationTimestamp: now, Spec: spec, Body: string(body)})
+		case "ProductVariant":
+			err = store.CreateProductVariant(t.Context(), &datastore.ProductVariant{APIVersion: comparable.APIVersion, Kind: kind, Namespace: namespace, Name: name, UID: uid, SKU: parsed.ProductVariant.Spec.SKU, ProductRefName: parsed.ProductVariant.Spec.ProductRef.Name, Generation: 1, ResourceVersion: "1", CreationTimestamp: now, Spec: spec, Body: string(body)})
+		case "CategoryTaxonomy":
+			err = store.CreateCategoryTaxonomy(t.Context(), &datastore.CategoryTaxonomy{APIVersion: comparable.APIVersion, Kind: kind, Namespace: namespace, Name: name, UID: uid, Generation: 1, ResourceVersion: "1", CreationTimestamp: now, Spec: spec, Body: string(body)})
+		case "Collection":
+			err = store.CreateCollection(t.Context(), &datastore.Collection{APIVersion: comparable.APIVersion, Kind: kind, Namespace: namespace, Name: name, UID: uid, Generation: 1, ResourceVersion: "1", CreationTimestamp: now, Spec: spec, Body: string(body)})
+		case "File":
+			err = store.CreateFile(t.Context(), &datastore.File{APIVersion: comparable.APIVersion, Kind: kind, Namespace: namespace, Name: name, UID: uid, Generation: 1, ResourceVersion: "1", CreationTimestamp: now, Spec: spec, Body: string(body)})
+		default:
+			t.Fatalf("unsupported Translation corpus target kind %q", kind)
+		}
+		require.NoError(t, err)
+	}
 	namespace, err := store.GetNamespaceByName(t.Context(), "gitstore-system")
 	require.NoError(t, err)
 	audit := store.(datastore.TranslationTargetAuditStore)
@@ -805,7 +865,7 @@ func newNamespaceCapacityServer(t *testing.T) *Server {
 			break
 		}
 	}
-	require.Equal(t, "Verified", progress.Phase, "missing-target facts require an actual completed coverage audit")
+	require.Equal(t, "Verified", progress.Phase, "the fixture must complete target coverage audit")
 	server, err := NewServer(ServerDeps{
 		Store: store, Logger: zap.NewNop(), ServiceSecret: namespaceCapacityServiceSecret,
 		Registry: auth.NewProviderRegistry(nil, testutil.NewAllowAllAuthZ(), nil),

@@ -90,6 +90,8 @@ func clearEnv(t *testing.T) func() {
 		"GITSTORE_API__DATASTORE__SCYLLA__HOSTS",
 		"GITSTORE_API__DATASTORE__SCYLLA__AUTO_MIGRATE",
 		"GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE",
+		"GITSTORE_API__DATASTORE__SCYLLA__PRODUCT_ALPHA_ACTIVATION",
+		"GITSTORE_API__DATASTORE__SCYLLA__PRODUCT_ALPHA_RETAINED_KEYSPACE",
 		"GITSTORE_API__DATASTORE__SCYLLA__USERNAME",
 		"GITSTORE_API__DATASTORE__SCYLLA__PASSWORD",
 		"GITSTORE_API__DATASTORE__SCYLLA__TLS",
@@ -988,6 +990,34 @@ func TestScyllaAutoMigrationCanBeDisabled(t *testing.T) {
 	cfg, err = LoadFrom(path)
 	require.NoError(t, err)
 	require.True(t, cfg.Api.Datastore.Scylla.AutoMigrate)
+}
+
+func TestScyllaKeyspaceDefaultAndOverrides(t *testing.T) {
+	defer clearEnv(t)()
+	setRequiredAuth(t)
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, nil, 0600))
+
+	cfg, err := LoadFrom(path)
+	require.NoError(t, err)
+	require.Equal(t, "gitstore", cfg.Api.Datastore.Scylla.Keyspace)
+
+	require.NoError(t, os.WriteFile(path, []byte("[api.datastore.scylla]\nkeyspace = \"custom_config\"\n"), 0600))
+	cfg, err = LoadFrom(path)
+	require.NoError(t, err)
+	require.Equal(t, "custom_config", cfg.Api.Datastore.Scylla.Keyspace)
+
+	t.Setenv("GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE", "custom_env")
+	cfg, err = LoadFrom(path)
+	require.NoError(t, err)
+	require.Equal(t, "custom_env", cfg.Api.Datastore.Scylla.Keyspace)
+}
+
+func TestScyllaConfigLoadsWithoutProductActivationSettings(t *testing.T) {
+	defer clearEnv(t)()
+	setRequiredAuth(t)
+	_, err := Load()
+	require.NoError(t, err)
 }
 
 func TestLoadFromFiles_OverlayMergesOnTopOfBase(t *testing.T) {

@@ -111,9 +111,9 @@ func TestTranslationTargetValidationMetricsDistinguishAbsenceAndFailure(t *testi
 			parsed, body, err := validate.NewParser().ParseResource(strings.NewReader(translationLimitSource(t)))
 			require.NoError(t, err)
 			result, err := server.validateTranslationManifestTarget(ctx, parsed, body, "acme-store", nil)
-			if mode == "accepted" || mode == "unresolved" {
+			if mode == "accepted" {
 				require.NoError(t, err)
-				require.Equal(t, mode == "accepted", result.TargetResolved)
+				require.True(t, result.TargetResolved)
 			} else {
 				require.Error(t, err)
 				require.Nil(t, result)
@@ -121,6 +121,9 @@ func TestTranslationTargetValidationMetricsDistinguishAbsenceAndFailure(t *testi
 			outcome := mode
 			if mode == "work-unavailable" {
 				outcome = "overloaded"
+			}
+			if mode == "unresolved" {
+				outcome = "unavailable"
 			}
 			require.Equal(t, map[string]float64{"target/" + outcome: 1}, translationMetricSamples(t, registry, "validation"))
 		})

@@ -1252,9 +1252,14 @@ func (s *scyllaDatastore) readProductVariantProjectionClosedParent(ctx context.C
 	err = s.session.Session.Query(`SELECT uid FROM products_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?`,
 		namespace, birth, mustParseUUID(head.Key.ProductUID)).WithContext(ctx).Consistency(gocql.Serial).Scan(&uid)
 	if err == nil {
-		return nil, "PARENT_UNVERIFIED", nil
-	}
-	if !errors.Is(err, gocql.ErrNotFound) {
+		sentinel, sentinelErr := readProductProjectionRetirement(ctx, s.session.Session, namespace, birth, uid)
+		if sentinelErr != nil {
+			return nil, "READ_FAILED", sentinelErr
+		}
+		if !sentinel {
+			return nil, "PARENT_UNVERIFIED", nil
+		}
+	} else if !errors.Is(err, gocql.ErrNotFound) {
 		return nil, "READ_FAILED", err
 	}
 	digest, err := productVariantProjectionOwnerDigest(closed)
@@ -1292,14 +1297,19 @@ func (s *scyllaDatastore) readProductVariantProjectionHeadParent(ctx context.Con
 	}
 	var namespace string
 	var created time.Time
+	var uidFenceRaw *string
 	uid := mustParseUUID(head.Key.ProductUID)
-	err := s.session.Session.Query(`SELECT namespace,creation_timestamp FROM products_by_uid WHERE uid=?`, uid).
-		WithContext(ctx).Consistency(gocql.Serial).Scan(&namespace, &created)
+	err := s.session.Session.Query(`SELECT namespace,creation_timestamp,product_uid_fence FROM products_by_uid WHERE uid=?`, uid).
+		WithContext(ctx).Consistency(gocql.Serial).Scan(&namespace, &created, &uidFenceRaw)
 	if errors.Is(err, gocql.ErrNotFound) {
 		return nil, "PARENT_MISSING", nil
 	}
 	if err != nil {
 		return nil, "READ_FAILED", err
+	}
+	visible, err := productUIDProjectionVisible(uidFenceRaw, head.Key.NamespaceUID)
+	if err != nil || !visible {
+		return nil, "PARENT_UNVERIFIED", nil
 	}
 	if namespace == "" || len(namespace) > 253 || !utf8.ValidString(namespace) ||
 		strings.ContainsRune(namespace, 0) || created.IsZero() || frozenNamespace != "" && namespace != frozenNamespace {
@@ -1350,6 +1360,13 @@ func (s *scyllaDatastore) readProductVariantProjectionRemovedParent(ctx context.
 	if retired == nil || !*retired || parent.Namespace == "" || len(parent.Namespace) > 253 ||
 		!utf8.ValidString(parent.Namespace) || strings.ContainsRune(parent.Namespace, 0) || parent.CreationTimestamp.IsZero() {
 		return nil, "PARENT_UNVERIFIED", nil
+	}
+	sentinel, err := readProductProjectionRetirement(ctx, s.session.Session, parent.Namespace, parent.CreationTimestamp, mustParseUUID(parent.UID))
+	if err != nil {
+		return nil, "READ_FAILED", err
+	}
+	if sentinel {
+		return nil, "PARENT_MISSING", nil
 	}
 	var repository *gocql.UUID
 	var proof string

@@ -10,11 +10,12 @@ agents or developers recording their work. Add or update only information that
 helps an operator deploy, configure, monitor, diagnose, recover or safely
 maintain a supported GitStore deployment.
 
-- Include prerequisites, supported commands and configuration, symptoms,
-  actionable metrics and thresholds, safety precautions, recovery steps,
-  rollback procedures and verification of the outcome where relevant.
-- Describe current supported behavior concisely. Explain implementation details
-  only when they change an operator's decision or action.
+- Lead with the problem or task, then supported commands and how to verify the
+  result. Include only prerequisites, safety warnings, configuration, metrics
+  and rollback guidance needed for that task. Make commands accurate and do not
+  present manual intervention as routine when recovery is automatic.
+- Use short, scannable sections. Explain implementation details only when they
+  change an operator's decision or action.
 - Do not append task progress, investigation diaries, experiment histories,
   intermediate successes or failures, run IDs, commit-by-commit comparisons,
   profiler dumps, internal planning references or private evidence paths.

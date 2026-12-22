@@ -10,8 +10,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
 	"github.com/gitstore-dev/gitstore/api/internal/health"
 	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gitstore-dev/gitstore/observability"
@@ -19,6 +22,71 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
+
+type probeStore struct {
+	testutil.StubStore
+	get func(context.Context, string) (*datastore.Namespace, error)
+}
+
+func (s *probeStore) GetNamespace(ctx context.Context, id string) (*datastore.Namespace, error) {
+	return s.get(ctx, id)
+}
+
+func (s *probeStore) ListProducts(context.Context, string, datastore.PageParams) (*datastore.PageResult[datastore.Product], error) {
+	panic("readiness must not list Products")
+}
+
+func TestReadyDatastoreProbe(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name string
+		get  func(context.Context, string) (*datastore.Namespace, error)
+		want int
+	}{
+		{"missing namespace", func(context.Context, string) (*datastore.Namespace, error) {
+			return nil, datastore.ErrNotFound
+		}, http.StatusOK},
+		{"existing namespace", func(context.Context, string) (*datastore.Namespace, error) {
+			return &datastore.Namespace{}, nil
+		}, http.StatusOK},
+		{"failed read", func(context.Context, string) (*datastore.Namespace, error) {
+			return nil, errors.New("datastore unavailable")
+		}, http.StatusServiceUnavailable},
+		{"deadline", func(ctx context.Context, _ string) (*datastore.Namespace, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &probeStore{get: func(ctx context.Context, id string) (*datastore.Namespace, error) {
+				assert.Equal(t, "00000000-0000-0000-0000-000000000000", id)
+				return tc.get(ctx, id)
+			}}
+			h := health.NewHandler(health.HandlerDeps{Store: store})
+			router := gin.New()
+			router.GET("/ready", h.Ready)
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+			request := httptest.NewRequest(http.MethodGet, "/ready", nil).WithContext(ctx)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			require.Equal(t, tc.want, response.Code)
+		})
+	}
+}
+
+func TestProbeDatastoreFailsWithoutStoreOrWithCanceledContext(t *testing.T) {
+	require.Error(t, health.ProbeDatastore(t.Context(), nil))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, health.ProbeDatastore(ctx, &testutil.StubStore{}), context.Canceled)
+}
+
+func TestProbeDatastoreWithEmptyMemdb(t *testing.T) {
+	store, err := memdb.New()
+	require.NoError(t, err)
+	require.NoError(t, health.ProbeDatastore(t.Context(), store))
+}
 
 // T014: GET /metrics returns 200 and content-type text/plain (Prometheus exposition format).
 func TestMetricsEndpoint(t *testing.T) {

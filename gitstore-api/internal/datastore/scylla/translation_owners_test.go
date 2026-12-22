@@ -114,8 +114,9 @@ func TestTranslationOwnerProjectionRejectsCorruptRetryFences(t *testing.T) {
 func TestTranslationRepositoryMembershipRetainsRetryFencesAndSkipsGenericRepair(t *testing.T) {
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_translation_ownership"
+	cfg = coordinatedRepairConfig(cfg)
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	registerKeyspaceCleanup(t, scyllaAddr, cfg.Keyspace)
 	open := func() datastore.Datastore {
 		store, err := scylla.New(cfg, zap.NewNop(), 0)
 		require.NoError(t, err)

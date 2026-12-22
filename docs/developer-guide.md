@@ -314,6 +314,11 @@ make scylla PROFILE=cluster DETACH=1
 
 The cluster overlay uses `compose.scylla.cluster.yml`, creates three Scylla
 nodes, and initializes the `gitstore` keyspace with replication factor 3.
+Set `GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE` to select another keyspace for
+both initialization and the API. An override does not select a different schema
+generation or provide compatibility with an existing schema. Native API startup
+also loads `gitstore-api/.env`; an existing keyspace setting there overrides
+the default.
 Override `SCYLLA_CLUSTER_SMP` to change the CPU shard count per Scylla node,
 for example `SCYLLA_CLUSTER_SMP=2 make scylla PROFILE=cluster DETACH=1`.
 The default is `1`, with
@@ -2138,7 +2143,7 @@ Runtime pieces:
 - Paged GraphQL lists and `graphql-transport-ws` watches per registered kind
   (`internal/checkpoint`, `internal/listwatch`). Production runners persist
   projections, replay cursors, work, retry deadlines and quarantine in
-  `<Kind>.disk-v2` stores. They resume after replacement or relist after cursor
+  `<Kind>.disk` stores. They resume after replacement or relist after cursor
   expiry; legacy JSON snapshots are not loaded. Keep a separate checkpoint
   root for each concurrent process.
 
@@ -3247,7 +3252,7 @@ normalization. Raw target JSON value/depth limits and duplicate-member checks
 run before full decoding; cancellation stops further validation work and is not
 reported as invalid content. Ordinary Translation reads and their guard do not fetch target
 content. Missing target proof remains unavailable, not an asserted absence.
-Component contracts exercise independent disk-v2 replicas through the real
+Component contracts exercise independent disk-checkpoint replicas through the real
 GraphQL client and manager: conflicts and retry deadlines survive replacement,
 watch refresh settles retained work even with masked public status, and
 persisted fan-out work resumes. Controller imports and container wiring include
@@ -3259,8 +3264,8 @@ bodies, invalid UTF-8 and deferred targets, without adding a Rust semantic
 parser. Rejection formatting shares the API's golden fixtures; transport tests
 do not establish connected or deployed ingestion support.
 
-Internal Translation invalidation handoff reuses disk-v2's durable range
-requests and 256-item fan-out pages. Namespace/GVK-scoped name and UID indexes
+Internal Translation invalidation handoff reuses the disk checkpoint store's
+durable range requests and 256-item fan-out pages. Namespace/GVK-scoped name and UID indexes
 separate material changes from version-pin-only notifications; unknown material
 identity invalidates conservatively. The disk runner can stop a target event
 before its projection/cursor commit when dependency persistence fails. Coalesced
@@ -3333,7 +3338,11 @@ cursors count foreign rows against the page budget. Recovery rechecks source
 lifetime/version before the serialized evidence protocol, reloads observations
 after pending-write recovery and preserves unproved legacy ownership. This
 discovery/verification component does not backfill missing birth authority or
-certify a mutation-watermarked deployment cut.
+certify a mutation-watermarked deployment cut. Scylla traverses Product
+authority by Namespace UID and shard; audit progress from the earlier
+projection-based verification policy restarts under the current policy. An
+audit repair encountering a pending Product mutation delegates bounded
+recovery to the Product intent worker before retrying.
 Whole-page recovery validates every hint before starting work, then rechecks
 each original source observation before returning the continuation. Failed or
 raced work returns no accepted page; an empty sparse page is not completion.
@@ -3469,22 +3478,24 @@ turns compare epochs around discovery and verification, rejecting continuation
 when another source changes even if every observed page member is unchanged.
 These per-turn checks alone do not certify a complete namespace scan, backfill
 missing birth authority or authorize activation.
-Source-audit recovery can initialize material proof for all five target kinds
-when the source already retains its original namespace birth UID and now has
-canonical metadata. It preserves the complete public envelope, including body,
-status and resourceVersion. Memdb commits source proof and name evidence
-atomically. Native recovery uses a frozen same-source backfill intent and a
-conditional private-only source write, with retained UID enrollment before
-publication. Replacement APIs can finish committed proof or cancel the paused
-write before clearing its intent. Cancellation cannot invent prior evidence or
-retire the live source. Intervening material changes and delete/recreate lifetimes
-remain authoritative; sources missing birth authority remain unproved. The same
-path can restore proof after an unsupported transition returns to canonical
-metadata. Full-scan target coverage additionally requires the server-owned
-verification pass and a matching current epoch. This is coverage of participating
-writers, not a certificate for old replicas, Translation reverse indexes or
-activation. Mutation-clock observations and dry-run inspections never initialize
-an absent clock.
+Source-audit recovery can initialize material proof when the source already
+retains its original namespace birth UID and now has canonical metadata.
+It preserves the complete public envelope, including body, status and
+resourceVersion. Memdb commits source proof and name evidence atomically.
+Native recovery uses a frozen same-source backfill intent and a conditional
+private-only source write, with retained UID enrollment before publication.
+Product backfill uses its Namespace-UID/shard authority and durable Product
+intent; an unowned legacy Product mutation clock remains fail-closed.
+Replacement APIs can finish committed proof or
+cancel the paused write before clearing its intent. Cancellation cannot invent
+prior evidence or retire the live source. Intervening material changes and
+delete/recreate lifetimes remain authoritative; sources missing birth authority
+remain unproved. The same path can restore proof after an unsupported transition
+returns to canonical metadata. Full-scan target coverage additionally requires
+the server-owned verification pass and a matching current epoch. This is
+coverage of participating writers, not a certificate for old replicas,
+Translation reverse indexes or activation. Mutation-clock observations and
+dry-run inspections never initialize an absent clock.
 
 The source mutation epoch still observes every participating source CAS.
 The independent coverage epoch changes only when a source operation can

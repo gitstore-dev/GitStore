@@ -5,9 +5,11 @@ package datastore
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
@@ -42,6 +44,12 @@ var (
 	// ErrProjectionNotReady prevents serving an incomplete rebuilt projection
 	// during a rolling deployment.
 	ErrProjectionNotReady = errors.New("datastore: projection not ready")
+	// ErrProductRegistryRecoverySuspended prevents acquiring an unreleasable
+	// recovery barrier until registry cutover and release are implemented.
+	ErrProductRegistryRecoverySuspended = errors.New("datastore: product registry recovery suspended pending safe cutover")
+	// ErrProductRegistryCleanupPending permits unrelated recovery to continue
+	// while a previous shadow-import barrier is being rolled back.
+	ErrProductRegistryCleanupPending = errors.New("datastore: product registry barrier cleanup pending")
 )
 
 // DefaultPageSize is used when First/Last is zero.
@@ -164,13 +172,56 @@ type PageCursor struct {
 	CreatedAt    time.Time
 	ID           string
 	NamespaceUID string
+	Inclusive    bool
+}
+
+// EncodeCategoryProductPosition preserves the complete physical key and seek mode.
+func EncodeCategoryProductPosition(p *PageCursor) string {
+	if !p.Inclusive {
+		return base64.StdEncoding.EncodeToString([]byte("keyset|" + p.CreatedAt.Format(time.RFC3339Nano) + "|" + p.ID))
+	}
+	return base64.StdEncoding.EncodeToString([]byte("product-position-v1|" + p.CreatedAt.Format(time.RFC3339Nano) + "|" + base64.RawURLEncoding.EncodeToString([]byte(p.ID))))
+}
+
+func DecodeCategoryProductPosition(encoded string) (*PageCursor, error) {
+	raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil {
+		return nil, ErrInvalidArgument
+	}
+	parts := strings.SplitN(string(raw), "|", 3)
+	if len(parts) != 3 {
+		return nil, ErrInvalidArgument
+	}
+	created, err := time.Parse(time.RFC3339Nano, parts[1])
+	if err != nil || created.IsZero() {
+		return nil, ErrInvalidArgument
+	}
+	id := parts[2]
+	inclusive := parts[0] == "product-position-v1"
+	if inclusive {
+		decoded, err := base64.RawURLEncoding.Strict().DecodeString(id)
+		if err != nil {
+			return nil, ErrInvalidArgument
+		}
+		id = string(decoded)
+	} else if parts[0] != "keyset" {
+		return nil, ErrInvalidArgument
+	}
+	if !strings.Contains(id, "|") {
+		return nil, ErrInvalidArgument
+	}
+	return &PageCursor{CreatedAt: created, ID: id, Inclusive: inclusive}, nil
 }
 
 // PageResult wraps a paginated result from the datastore.
 type PageResult[T any] struct {
-	Items       []*T
+	Items []*T
+	// ItemCursors, when present, are aligned with Items.
+	ItemCursors []*PageCursor
 	HasNext     bool
 	HasPrevious bool
+	StartCursor *PageCursor
+	EndCursor   *PageCursor
 }
 
 // OwnerReferenceScope restricts dependent lookups to the owner's repository.
@@ -467,6 +518,8 @@ type ProductStore interface {
 	CreateProduct(ctx context.Context, p *Product) error
 	GetProduct(ctx context.Context, uid string) (*Product, error)
 	GetProductByName(ctx context.Context, namespace, name string) (*Product, error)
+	// ListProducts requires a nonempty namespace name; a UID alone is insufficient.
+	// An empty namespace returns ErrInvalidArgument.
 	ListProducts(ctx context.Context, namespace string, page PageParams) (*PageResult[Product], error)
 	// UpdateProduct replaces only the authorized snapshot. The expected version
 	// must match the durable row and the replacement must advance it once.
@@ -773,6 +826,8 @@ type CollectionStore interface {
 
 // NamespaceStore persists Namespace resources.
 type NamespaceStore interface {
+	// CreateNamespace assigns a creation timestamp when omitted, while
+	// preserving an explicitly supplied timestamp.
 	CreateNamespace(ctx context.Context, ns *Namespace) error
 	GetNamespace(ctx context.Context, uid string) (*Namespace, error)
 	GetNamespaceByName(ctx context.Context, name string) (*Namespace, error)

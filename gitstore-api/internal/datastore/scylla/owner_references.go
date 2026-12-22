@@ -45,6 +45,31 @@ func (s *scyllaDatastore) syncOwnerReferenceDependents(
 	namespace, repositoryID, dependentKind, dependentUID, name, resourceVersion string,
 	previous, current json.RawMessage,
 ) error {
+	if dependentKind == "Product" {
+		row := ownerReferenceDependentRow{Namespace: namespace, RepositoryID: repositoryID, DependentKind: dependentKind,
+			DependentUID: dependentUID, Name: name, ResourceVersion: resourceVersion}
+		intent, err := s.productDependentIntent(ctx, row)
+		if err != nil {
+			return err
+		}
+		if _, captured := ctx.Value(productMutationFenceKey{}).(productMutationIntent); !captured {
+			payload, err := decodeProductIntentPayload(intent)
+			if err != nil {
+				return err
+			}
+			var oldRefs, newRefs json.RawMessage
+			if payload.Previous != nil {
+				oldRefs = fromProductRow(payload.Previous).OwnerReferences
+			}
+			if payload.Next != nil {
+				newRefs = fromProductRow(payload.Next).OwnerReferences
+			}
+			if !ownerReferencePayloadEqual(previous, oldRefs) || !ownerReferencePayloadEqual(current, newRefs) {
+				return datastore.ErrConflict
+			}
+		}
+		ctx = productIntentContext(ctx, intent)
+	}
 	previousRefs, err := decodeOwnerReferences(previous)
 	if err != nil {
 		return err
@@ -53,13 +78,35 @@ func (s *scyllaDatastore) syncOwnerReferenceDependents(
 	if err != nil {
 		return err
 	}
+	previousRepositoryID := repositoryID
+	if intent, captured := ctx.Value(productMutationFenceKey{}).(productMutationIntent); captured && dependentKind == "Product" {
+		payload, err := decodeProductIntentPayload(intent)
+		if err != nil {
+			return err
+		}
+		if payload.Previous != nil {
+			previousRepositoryID = payload.Previous.RepositoryIDString()
+		}
+	}
+	if dependentKind == "Product" {
+		oldRows := productOwnerReferenceRows(namespace, previousRepositoryID, dependentUID, name, resourceVersion, previousRefs)
+		newRows := productOwnerReferenceRows(namespace, repositoryID, dependentUID, name, resourceVersion, currentRefs)
+		return syncProductOwnerReferenceRows(oldRows, newRows,
+			func(row ownerReferenceDependentRow) error {
+				return s.deleteOwnerReferenceDependent(ctx, row.Namespace, row.RepositoryID, row.OwnerUID,
+					row.BlockOwnerDeletion, row.DependentKind, row.DependentUID)
+			},
+			func(row ownerReferenceDependentRow) error {
+				return s.upsertOwnerReferenceDependent(ctx, row)
+			})
+	}
 	for _, ref := range previousRefs {
 		if ref.UID == "" {
 			continue
 		}
 		ownerRepositoryID := ref.RepositoryID
 		if ownerRepositoryID == "" {
-			ownerRepositoryID = repositoryID
+			ownerRepositoryID = previousRepositoryID
 		}
 		if err := s.deleteOwnerReferenceDependent(ctx, namespace, ownerRepositoryID, ref.UID, ref.BlockOwnerDeletion, dependentKind, dependentUID); err != nil {
 			return err
@@ -78,6 +125,63 @@ func (s *scyllaDatastore) syncOwnerReferenceDependents(
 			BlockOwnerDeletion: ref.BlockOwnerDeletion, DependentKind: dependentKind,
 			DependentUID: dependentUID, Name: name, ResourceVersion: resourceVersion,
 		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type productOwnerReferenceKey struct {
+	namespace, repository, owner, dependent string
+	blocking                                bool
+}
+
+func productOwnerReferenceRowKey(row ownerReferenceDependentRow) productOwnerReferenceKey {
+	return productOwnerReferenceKey{row.Namespace, row.RepositoryID, row.OwnerUID, row.DependentUID, row.BlockOwnerDeletion}
+}
+
+func productOwnerReferenceRows(namespace, repository, uid, name, version string, refs []catalog.OwnerReference) []ownerReferenceDependentRow {
+	var rows []ownerReferenceDependentRow
+	seen := make(map[productOwnerReferenceKey]bool)
+	for _, ref := range refs {
+		if ref.UID == "" {
+			continue
+		}
+		ownerRepository := ref.RepositoryID
+		if ownerRepository == "" {
+			ownerRepository = repository
+		}
+		row := ownerReferenceDependentRow{
+			Namespace: namespace, RepositoryID: ownerRepository, OwnerUID: ref.UID,
+			BlockOwnerDeletion: ref.BlockOwnerDeletion, DependentKind: "Product",
+			DependentUID: uid, Name: name, ResourceVersion: version,
+		}
+		key := productOwnerReferenceRowKey(row)
+		if !seen[key] {
+			seen[key] = true
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+func syncProductOwnerReferenceRows(
+	previous, current []ownerReferenceDependentRow,
+	remove, upsert func(ownerReferenceDependentRow) error,
+) error {
+	retained := make(map[productOwnerReferenceKey]bool, len(current))
+	for _, row := range current {
+		retained[productOwnerReferenceRowKey(row)] = true
+	}
+	for _, row := range previous {
+		if !retained[productOwnerReferenceRowKey(row)] {
+			if err := remove(row); err != nil {
+				return err
+			}
+		}
+	}
+	for _, row := range current {
+		if err := upsert(row); err != nil {
 			return err
 		}
 	}
@@ -119,6 +223,9 @@ func (s *scyllaDatastore) deleteOwnerReferenceDependent(
 }
 
 func (s *scyllaDatastore) writeLegacyOwnerReferenceDependent(ctx context.Context, row ownerReferenceDependentRow, statement string, args []any) error {
+	if row.DependentKind == "Product" {
+		return s.writeProductOwnerReferenceDependent(ctx, row, statement, args)
+	}
 	if row.DependentKind != "ProductVariant" {
 		return s.session.Query(statement, nil).WithContext(ctx).Bind(args...).ExecRelease()
 	}

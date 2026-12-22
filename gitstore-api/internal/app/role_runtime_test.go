@@ -19,15 +19,94 @@ import (
 	catalogv1 "github.com/gitstore-dev/gitstore/api/gen/gitstore/catalog/v1"
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/gitclient"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 )
+
+func TestRoleReadinessWithHealthyTransport(t *testing.T) {
+	listener := bufconn.Listen(1024 * 1024)
+	server := grpc.NewServer()
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	conn, err := grpc.NewClient("passthrough:///git",
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	conn.Connect()
+	require.Eventually(t, func() bool { return conn.GetState() == connectivity.Ready }, time.Second, time.Millisecond)
+
+	store := &testutil.StubStore{GetNamespaceFunc: func(context.Context, string) (*datastore.Namespace, error) {
+		return nil, datastore.ErrNotFound
+	}}
+	bootstrap := newBootstrapRuntime(nil, zap.NewNop())
+	bootstrap.complete.Store(true)
+	var authErr, journalErr error
+	readiness := &roleReadiness{
+		cfg:                 config.ApiConfig{Roles: []string{config.RoleAdmin}},
+		store:               store,
+		git:                 gitclient.NewClientFromConn(conn, "test"),
+		bootstrap:           bootstrap,
+		authorization:       func(context.Context) error { return authErr },
+		journal:             func(context.Context) error { return journalErr },
+		productListingReady: func(context.Context) error { return nil },
+	}
+	require.NoError(t, readiness.check(t.Context(), config.RoleAdmin))
+	authErr = errors.New("authorization unavailable")
+	require.ErrorIs(t, readiness.check(t.Context(), config.RoleAdmin), errRoleUnavailable)
+	authErr = nil
+	journalErr = errors.New("journal unavailable")
+	require.ErrorIs(t, readiness.check(t.Context(), config.RoleAdmin), errRoleUnavailable)
+	journalErr = nil
+	bootstrap.complete.Store(false)
+	require.ErrorIs(t, readiness.check(t.Context(), config.RoleAdmin), errRoleUnavailable)
+}
+
+func TestRoleReadinessDatastoreProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		get       func(context.Context) error
+		reachAuth bool
+	}{
+		{"missing namespace", func(context.Context) error { return datastore.ErrNotFound }, true},
+		{"existing namespace", func(context.Context) error { return nil }, true},
+		{"read failure", func(context.Context) error { return errors.New("datastore unavailable") }, false},
+		{"deadline", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			store := &testutil.StubStore{GetNamespaceFunc: func(ctx context.Context, id string) (*datastore.Namespace, error) {
+				require.Equal(t, "00000000-0000-0000-0000-000000000000", id)
+				err := tc.get(ctx)
+				return &datastore.Namespace{}, err
+			}}
+			readiness := &roleReadiness{
+				cfg:   config.ApiConfig{Roles: []string{config.RoleAdmin}},
+				store: store,
+				authorization: func(context.Context) error {
+					called = true
+					return nil
+				},
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+			// Git remains unavailable, so even a healthy datastore cannot make
+			// the role ready by itself.
+			require.ErrorIs(t, readiness.check(ctx, config.RoleAdmin), errRoleUnavailable)
+			require.Equal(t, tc.reachAuth, called)
+		})
+	}
+}
 
 func roleTestConfig(t *testing.T) *config.Config {
 	t.Helper()
@@ -357,6 +436,7 @@ func TestRoleReadinessIsolatesJournalFailureAndRecoversGitTransport(t *testing.T
 	require.NoError(t, err)
 	t.Cleanup(server.Close)
 	server.bootstrap.complete.Store(true)
+	server.productMutationReadiness.setReady(true)
 	var journalReady atomic.Bool
 	journalReady.Store(true)
 	server.roleReady.journal = func(context.Context) error {

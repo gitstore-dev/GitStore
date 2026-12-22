@@ -13,6 +13,7 @@ proposed designs and historical plans are not supported-feature references.
 - [Authorization group contract v1](authorization-groups-v1.md): effective
   membership and trusted-directory group names.
 - [Storefront boundary](storefront.md): current unavailable response and limits.
+- [Catalog lifecycle](catalog-lifecycle.md): admission, reconciliation and deletion.
 
 ### Catalogue and control-plane resources
 
@@ -30,7 +31,9 @@ proposed designs and historical plans are not supported-feature references.
 ## Operators
 
 - [Configuration reference](configuration.md)
-- [API runtime roles and deployment endpoints](runbooks/api-runtime-roles.md)
+- [API runtime roles and deployment endpoints](api-runtime-roles.md)
+- [Controller authentication and enrollment](controller-authentication.md)
+- [DigitalOcean provisioning](digitalocean-provisioning.md)
 - [Current architecture](architecture/README.md)
 - [Datastore resource storage](architecture/datastore-resource-storage.md)
 - [Operations and Recovery](runbooks/README.md): deployment, upgrade, rotation

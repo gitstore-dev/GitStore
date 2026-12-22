@@ -319,8 +319,8 @@ func (s *scyllaDatastore) RecoverTranslationCreation(ctx context.Context, uid st
 
 func (s *scyllaDatastore) fenceUnpublishedTranslation(ctx context.Context, identity *translationIdentityRow) (*translationSourceRow, error) {
 	row := &translationSourceRow{
-		productRow:   productRow{UID: identity.UID, CreationTimestamp: identity.CreatedAt, ResourceVersion: "1"},
-		NamespaceUID: identity.NamespaceUID, Phase: "Retired", CoordinationVersion: "1",
+		productRow: productRow{UID: identity.UID, NamespaceUID: identity.NamespaceUID, CreationTimestamp: identity.CreatedAt, ResourceVersion: "1"},
+		Phase:      "Retired", CoordinationVersion: "1",
 	}
 	applied, err := s.insertTranslationSourceRow(ctx, row)
 	if err != nil {

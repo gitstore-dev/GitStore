@@ -7,8 +7,10 @@ package scylla
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gocql/gocql"
 )
 
 func RecoverProductVariantParentMaintenanceForTest(ctx context.Context, store datastore.Datastore) error {
@@ -22,6 +24,79 @@ func CompareProductVariantRelationHeadForTest(ctx context.Context, store datasto
 func ReadProductVariantRelationHeadForTest(ctx context.Context, store datastore.Datastore, key datastore.ProductVariantRelationKey) (*datastore.ProductVariantRelationHead, error) {
 	head, _, err := store.(*scyllaDatastore).readProductVariantRelationHead(ctx, key)
 	return head, err
+}
+
+func RecoverUnstartedProductParentIntentForTest(
+	ctx context.Context,
+	store datastore.Datastore,
+	previous, next *datastore.Product,
+	frozen *datastore.ProductVariantRelationHead,
+) error {
+	native := store.(*scyllaDatastore)
+	namespaceUID, err := gocql.ParseUUID(previous.NamespaceUID)
+	if err != nil {
+		return err
+	}
+	productUID, err := gocql.ParseUUID(previous.UID)
+	if err != nil {
+		return err
+	}
+	operationID, err := gocql.RandomUUID()
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(productMutationPayload{
+		Previous: toProductRow(previous), Next: toProductRow(next), ParentRelation: frozen,
+	})
+	if err != nil {
+		return err
+	}
+	intent := productMutationIntent{
+		QueueShard: productNamespaceShard(previous.UID), ProductShard: productNamespaceShard(previous.UID),
+		OperationID: operationID.String(), NamespaceUID: namespaceUID, ProductUID: productUID,
+		CreationTimestamp: previous.CreationTimestamp, Operation: "update-status",
+		ExpectedResourceVersion: previous.ResourceVersion, TargetResourceVersion: next.ResourceVersion,
+		Payload: string(payload),
+	}
+	ensureLease := func() error { return ctx.Err() }
+	if err := native.fenceProductParentRelation(ctx, intent, frozen, ensureLease); err != nil {
+		return err
+	}
+	return native.recoverProductParentRelation(ctx, intent, frozen, false, ensureLease)
+}
+
+func PrepareProductVariantParentStatusForTest(ctx context.Context, store datastore.Datastore, previous, candidate *datastore.Product) error {
+	_, err := store.(*scyllaDatastore).prepareProductVariantParentStatus(ctx, previous, candidate)
+	return err
+}
+
+func UpdateProductParentStatusWithIntentForTest(ctx context.Context, store datastore.Datastore, namespace, name string, patch datastore.ProductStatusPatch) (*datastore.Product, error) {
+	native := store.(*scyllaDatastore)
+	product, err := native.GetProductByName(ctx, namespace, name)
+	if err != nil {
+		return nil, err
+	}
+	head, err := native.productVariantParentHead(ctx, namespace, product.UID, product.NamespaceUID)
+	if err != nil {
+		return nil, err
+	}
+	if head == nil {
+		return nil, datastore.ErrNotFound
+	}
+	return native.updateProductStatus(ctx, product, patch, head)
+}
+
+func DeleteProductParentWithIntentForTest(ctx context.Context, store datastore.Datastore, uid string) error {
+	native := store.(*scyllaDatastore)
+	product, err := native.GetProduct(ctx, uid)
+	if err != nil {
+		return err
+	}
+	return native.deleteProductFencedWithParent(ctx, product, product.ResourceVersion, true)
+}
+
+func UpdateProductParentWithIntentForTest(ctx context.Context, store datastore.Datastore, product *datastore.Product, expected string) error {
+	return store.(*scyllaDatastore).updateProductWithParent(ctx, product, expected, true)
 }
 
 func BindProductVariantRelationSourceForTest(ctx context.Context, store datastore.Datastore, key datastore.ProductVariantRelationKey, epoch uint64, operationID string) error {

@@ -40,7 +40,7 @@ func TestProductVariantNativeLegacyWriteIngressWithoutHandoff(t *testing.T) {
 	require.NoError(t, second.DeleteProductVariant(t.Context(), variant.UID))
 }
 
-func TestProductVariantStorageMigrationRetainsAuthorityAndHistory(t *testing.T) {
+func TestProductVariantBaselinePreservesAuthorityAndHistory(t *testing.T) {
 	root, err := openRootSession(scyllaAddr)
 	require.NoError(t, err)
 	t.Cleanup(root.Close)
@@ -55,7 +55,7 @@ func TestProductVariantStorageMigrationRetainsAuthorityAndHistory(t *testing.T) 
 	})
 	session := newRawSessionForKeyspace(t, keyspace)
 	require.NoError(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop(),
-		migrationSetThrough(t, "017_admission_diagnostics.cql")))
+		migrationSetThrough(t, "006_product_variant.cql")))
 	history := func() map[string]map[string]any {
 		rows, err := session.Query("SELECT name,checksum,done,writetime(done) FROM gocqlx_migrate").Iter().SliceMap()
 		require.NoError(t, err)
@@ -80,7 +80,7 @@ func TestProductVariantStorageMigrationRetainsAuthorityAndHistory(t *testing.T) 
 	for name, entry := range before {
 		require.Equal(t, entry, after[name], "retained migration history must not change")
 	}
-	require.Contains(t, after, "018_product_variant_lifecycle.cql")
+	require.Contains(t, after, "006_product_variant.cql")
 	require.Len(t, after, embeddedMigrationCount(t), "migrations append without rewriting applied history")
 	var retainedNamespaceUID *gocql.UUID
 	var retainedName, retainedOperation, retainedFence *string

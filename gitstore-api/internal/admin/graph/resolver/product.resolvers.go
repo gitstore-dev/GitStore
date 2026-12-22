@@ -189,11 +189,15 @@ func (r *queryResolver) Product(ctx context.Context, by model.ProductBy) (*model
 // Products is the resolver for the products field.
 func (r *queryResolver) Products(ctx context.Context, namespace string, first *int32, after *string, last *int32, before *string) (*model.ProductConnection, error) {
 	params := toPageParams(first, after, last, before)
-	result, err := r.service.GetProducts(ctx, namespace, params)
+	connection, err := r.service.GetProductConnection(ctx, namespace, params)
 	if err != nil {
+		if errors.Is(err, datastore.ErrProjectionNotReady) {
+			return nil, &gqlerror.Error{Err: err, Message: "Product listing is unavailable; retry shortly",
+				Extensions: map[string]any{"code": "PROJECTION_NOT_READY", "retryable": true}}
+		}
 		return nil, fmt.Errorf("failed to get products: %w", err)
 	}
-	return BuildProductConnection(result), nil
+	return connection, nil
 }
 
 // WatchProducts is the resolver for the watchProducts field.

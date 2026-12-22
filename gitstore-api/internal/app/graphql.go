@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/99designs/gqlgen/graphql/handler/transport"
 	"github.com/gin-gonic/gin"
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/generated"
+	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/resolver"
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
 	"github.com/gitstore-dev/gitstore/api/internal/admissionreport"
@@ -72,8 +74,18 @@ type GraphQLHandlerDeps struct {
 	RateLimitBurst     int
 	// ConnectionRegistry tracks authenticated ServiceAccount WebSockets for
 	// immediate local revocation. A fresh registry is created when omitted.
-	ConnectionRegistry *wsregistry.Registry
+	ConnectionRegistry  *wsregistry.Registry
+	ProductListingReady func(context.Context) error
+	ProcessInstanceID   string
+	DiagnosticToken     string
 }
+
+const (
+	diagnosticTokenHeader = "X-Gitstore-Diagnostic-Token"
+	processInstanceHeader = "X-Gitstore-Process-Instance-Id"
+)
+
+type diagnosticResponseKey struct{}
 
 // NewGraphQLHandler builds a GraphQL HTTP handler.
 func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
@@ -168,6 +180,9 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 	})
 	gqlServer.AroundOperations(authorizeMiddleware.GraphQLAuthorizer)
 	gqlServer.AroundFields(authorizeMiddleware.GraphQLFieldAuthorizer)
+	if deps.ProductListingReady != nil {
+		gqlServer.AroundFields(productListingFieldGuard(deps.ProductListingReady))
+	}
 	gqlServer.AroundFields(func(ctx context.Context, next graphql.Resolver) (any, error) {
 		field := graphql.GetFieldContext(ctx)
 		principal := auth.PrincipalFromContext(ctx)
@@ -177,6 +192,17 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 		return next(ctx)
 	})
 	gqlServer.AroundResponses(authorizeMiddleware.GraphQLResponseAuthorizer)
+	gqlServer.AroundResponses(func(ctx context.Context, next graphql.ResponseHandler) *graphql.Response {
+		response := next(ctx)
+		headers, _ := ctx.Value(diagnosticResponseKey{}).(http.Header)
+		principal := auth.PrincipalFromContext(ctx)
+		if headers != nil && principal != nil && principal.AuthMethod != "" && principal.AuthMethod != "none" &&
+			response != nil && response.Data != nil && len(response.Errors) == 0 {
+			headers.Set(processInstanceHeader, deps.ProcessInstanceID)
+			headers.Set("Cache-Control", "no-store")
+		}
+		return response
+	})
 
 	operationHandler := observability.HTTPHandler(gqlServer, deps.Logger)
 	gqlHandler := gin.HandlerFunc(func(c *gin.Context) {
@@ -188,6 +214,11 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 			return
 		}
 		ctx := security.ContextWithRemoteAddr(c.Request.Context(), c.RemoteIP())
+		tokens := c.Request.Header.Values(diagnosticTokenHeader)
+		if c.Request.Method == http.MethodPost && deps.ProcessInstanceID != "" && deps.DiagnosticToken != "" &&
+			len(tokens) == 1 && subtle.ConstantTimeCompare([]byte(tokens[0]), []byte(deps.DiagnosticToken)) == 1 {
+			ctx = context.WithValue(ctx, diagnosticResponseKey{}, c.Writer.Header())
+		}
 		c.Request = c.Request.WithContext(ctx)
 		operationHandler.ServeHTTP(c.Writer, c.Request)
 	})
@@ -231,6 +262,114 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 	r.GET("/admin/graphql", security.SecureHeaders, admission.middleware(), gqlHandler)
 	r.OPTIONS("/admin/graphql", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	return r, nil
+}
+
+func productListingUnavailable() *gqlerror.Error {
+	return &gqlerror.Error{Message: "Product listing is not ready", Extensions: map[string]any{
+		"code": "PROJECTION_NOT_READY", "retryable": true,
+	}}
+}
+
+func productListingFieldGuard(ready func(context.Context) error) graphql.FieldMiddleware {
+	check := func(ctx context.Context) bool {
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		return ready != nil && ready(ctx) == nil
+	}
+	return func(ctx context.Context, next graphql.Resolver) (any, error) {
+		field := graphql.GetFieldContext(ctx)
+		if field == nil || field.Field.Field == nil {
+			return next(ctx)
+		}
+		name := field.Field.Name
+		watch := field.Object == "Subscription" && (name == "watchProducts" ||
+			name == "watchResources" && field.Args["kind"] == "Product")
+		list := name == "products" && (field.Object == "Query" || field.Object == "Category" || field.Object == "Collection")
+		if !watch && !list {
+			return next(ctx)
+		}
+		if !check(ctx) {
+			if watch && graphql.HasOperationContext(ctx) {
+				transport.AddSubscriptionError(ctx, productListingUnavailable())
+				if name == "watchProducts" {
+					stream := make(chan *model.ProductWatchEvent)
+					close(stream)
+					return (<-chan *model.ProductWatchEvent)(stream), nil
+				}
+				stream := make(chan *model.WatchEvent)
+				close(stream)
+				return (<-chan *model.WatchEvent)(stream), nil
+			}
+			return nil, productListingUnavailable()
+		}
+		if !watch {
+			return next(ctx)
+		}
+		watchCtx, cancel := context.WithCancel(ctx)
+		result, err := next(watchCtx)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		switch stream := result.(type) {
+		case <-chan *model.ProductWatchEvent:
+			return guardProductWatch(watchCtx, cancel, stream, check), nil
+		case <-chan *model.WatchEvent:
+			return guardProductWatch(watchCtx, cancel, stream, check), nil
+		default:
+			cancel()
+			return nil, productListingUnavailable()
+		}
+	}
+}
+
+func guardProductWatch[T any](ctx context.Context, cancel context.CancelFunc, source <-chan T, ready func(context.Context) bool) <-chan T {
+	out := make(chan T)
+	go func() {
+		defer cancel()
+		defer close(out)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		fail := func() {
+			if graphql.HasOperationContext(ctx) {
+				transport.AddSubscriptionError(ctx, productListingUnavailable())
+			}
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if !ready(ctx) {
+					fail()
+					return
+				}
+			case event, ok := <-source:
+				if !ok {
+					return
+				}
+				if !ready(ctx) {
+					fail()
+					return
+				}
+			deliver:
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-ticker.C:
+						if !ready(ctx) {
+							fail()
+							return
+						}
+					case out <- event:
+						break deliver
+					}
+				}
+			}
+		}
+	}()
+	return out
 }
 
 type webSocketLifetimeCancelContextKey struct{}

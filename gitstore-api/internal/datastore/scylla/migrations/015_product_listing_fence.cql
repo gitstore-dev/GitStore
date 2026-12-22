@@ -1,0 +1,6 @@
+ALTER TABLE products_by_namespace_shard ADD product_claim_generation bigint;
+ALTER TABLE products_by_namespace_shard ADD product_operation_id text;
+ALTER TABLE products_by_namespace_shard ADD product_lease_epoch bigint;
+ALTER TABLE products_by_namespace_shard ADD product_lease_owner text;
+ALTER TABLE products_by_namespace_shard ADD product_namespace_uid uuid;
+ALTER TABLE products_by_namespace_shard ADD product_projection_state text;

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/stretchr/testify/assert"
@@ -139,6 +140,7 @@ func TestNormalizeNamespaceContract_CanonicalLegacyDefaults(t *testing.T) {
 
 	NormalizeNamespaceContract(ns)
 
+	assert.True(t, ns.CreationTimestamp.IsZero(), "legacy read normalization must not invent a birth timestamp")
 	assert.Equal(t, int64(1), ns.Generation)
 	assert.Equal(t, "1", ns.ResourceVersion)
 	var status struct {
@@ -150,6 +152,22 @@ func TestNormalizeNamespaceContract_CanonicalLegacyDefaults(t *testing.T) {
 	assert.NotNil(t, status.Conditions)
 	assert.Empty(t, status.Conditions)
 	assert.NotNil(t, ns.Finalizers)
+}
+
+func TestNormalizeNamespaceCreateContractDefaultsOnlyMissingBirthTimestamp(t *testing.T) {
+	now := time.Date(2026, 12, 21, 22, 0, 0, 123456789, time.FixedZone("test", 3600))
+	ns := &Namespace{}
+
+	NormalizeNamespaceCreateContract(ns, now)
+
+	assert.Equal(t, now.UTC().Truncate(time.Millisecond), ns.CreationTimestamp)
+	assert.Equal(t, int64(1), ns.Generation)
+	assert.Equal(t, "1", ns.ResourceVersion)
+
+	explicit := time.Date(2025, 1, 2, 3, 4, 5, 6789, time.FixedZone("other", -7*3600))
+	withExplicit := &Namespace{CreationTimestamp: explicit}
+	NormalizeNamespaceCreateContract(withExplicit, now)
+	assert.Equal(t, explicit, withExplicit.CreationTimestamp)
 }
 
 func TestNormalizeNamespaceContract_PreservesValidState(t *testing.T) {

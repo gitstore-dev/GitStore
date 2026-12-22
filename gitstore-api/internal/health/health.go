@@ -6,6 +6,7 @@ package health
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -209,15 +210,7 @@ func (h *Handler) performChecks(ctx context.Context) map[string]Check {
 }
 
 func (h *Handler) checkDatastore(ctx context.Context) Check {
-	if h.store == nil {
-		h.logger.Warn("Datastore check failed", zap.String("reason", "datastore not configured"))
-		return Check{
-			Status:  StatusUnhealthy,
-			Message: "datastore unavailable",
-		}
-	}
-	_, err := h.store.ListProducts(ctx, "", datastore.PageParams{First: 1})
-	if err != nil {
+	if err := ProbeDatastore(ctx, h.store); err != nil {
 		h.logger.Warn("Datastore check failed", zap.Error(err))
 		return Check{
 			Status:  StatusUnhealthy,
@@ -229,6 +222,25 @@ func (h *Handler) checkDatastore(ctx context.Context) Check {
 		Status:  StatusHealthy,
 		Message: "datastore operational",
 	}
+}
+
+// ProbeDatastore performs a bounded authoritative read without requiring any
+// resource to exist. The nil UUID is syntactically valid for both backends.
+func ProbeDatastore(ctx context.Context, store datastore.Datastore) error {
+	if store == nil {
+		return errors.New("datastore not configured")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := store.GetNamespace(ctx, "00000000-0000-0000-0000-000000000000")
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, datastore.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 // Metrics serves the Prometheus metrics endpoint using the default registry.

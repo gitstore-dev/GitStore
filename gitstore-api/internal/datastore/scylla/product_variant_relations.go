@@ -254,26 +254,44 @@ func (s *scyllaDatastore) readProductVariantRelationParentImage(ctx context.Cont
 	uid := mustParseUUID(key.ProductUID)
 	var locatedNamespace string
 	var created time.Time
-	err = s.session.Session.Query(`SELECT namespace,creation_timestamp FROM products_by_uid WHERE uid=?`, uid).
-		WithContext(ctx).Consistency(gocql.Serial).Scan(&locatedNamespace, &created)
+	var uidFenceRaw *string
+	err = s.session.Session.Query(`SELECT namespace,creation_timestamp,product_uid_fence FROM products_by_uid WHERE uid=?`, uid).
+		WithContext(ctx).Consistency(gocql.Serial).Scan(&locatedNamespace, &created, &uidFenceRaw)
 	if errors.Is(err, gocql.ErrNotFound) {
 		return nil, datastore.ErrProjectionNotReady
 	}
 	if err != nil {
 		return nil, fmt.Errorf("scylla: read Variant parent UID locator: %w", err)
 	}
+	visible, err := productUIDProjectionVisible(uidFenceRaw, namespaceUID)
+	if err != nil {
+		return nil, err
+	}
+	if !visible {
+		return nil, datastore.ErrProjectionNotReady
+	}
 	if locatedNamespace != namespace || created.IsZero() {
 		return nil, datastore.ErrRepairRequired
 	}
 	var namedUID gocql.UUID
 	var namedCreated time.Time
-	err = s.session.Session.Query(`SELECT uid,creation_timestamp FROM products_by_identity WHERE namespace=? AND name=?`, namespace, name).
-		WithContext(ctx).Consistency(gocql.Serial).Scan(&namedUID, &namedCreated)
+	var nameFenceRaw *string
+	err = s.session.Session.Query(`SELECT uid,creation_timestamp,product_name_fence FROM products_by_identity WHERE namespace=? AND name=?`, namespace, name).
+		WithContext(ctx).Consistency(gocql.Serial).Scan(&namedUID, &namedCreated, &nameFenceRaw)
 	if errors.Is(err, gocql.ErrNotFound) {
 		return nil, datastore.ErrProjectionNotReady
 	}
 	if err != nil {
 		return nil, fmt.Errorf("scylla: read Variant parent name reservation: %w", err)
+	}
+	if nameFenceRaw != nil {
+		fence, err := decodeProductNameFence(*nameFenceRaw)
+		if err != nil {
+			return nil, err
+		}
+		if fence.State != "LEGACY" && (fence.State != productListingLive || fence.NamespaceUID != namespaceUID) {
+			return nil, datastore.ErrProjectionNotReady
+		}
 	}
 	if namedUID != uid || !namedCreated.Equal(created) {
 		return nil, datastore.ErrRepairRequired
@@ -283,15 +301,18 @@ func (s *scyllaDatastore) readProductVariantRelationParentImage(ctx context.Cont
 	var proof string
 	var retired *bool
 	var spec *string
-	columns := "name,api_version,kind,resource_version,repository_id,deletion_timestamp,translation_source_identity,translation_retired"
-	destinations := []any{&parent.Name, &parent.APIVersion, &parent.Kind, &parent.ResourceVersion,
-		&repositoryUID, &parent.DeletionTimestamp, &proof, &retired}
+	var authorityNamespace, namespaceState, mutationOperation string
+	var fenceGeneration int64
+	columns := "namespace,name,api_version,kind,resource_version,repository_id,deletion_timestamp,translation_source_identity,translation_retired,namespace_state,fence_generation,mutation_operation_id"
+	destinations := []any{&authorityNamespace, &parent.Name, &parent.APIVersion, &parent.Kind, &parent.ResourceVersion,
+		&repositoryUID, &parent.DeletionTimestamp, &proof, &retired, &namespaceState, &fenceGeneration, &mutationOperation}
 	if includeOptions {
 		columns += ",spec"
 		destinations = append(destinations, &spec)
 	}
-	err = s.session.Session.Query("SELECT "+columns+` FROM products_by_key
-		WHERE namespace=? AND creation_timestamp=? AND uid=?`, namespace, created, uid).
+	err = s.session.Session.Query("SELECT "+columns+` FROM products_by_namespace_uid_shard
+		WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?`,
+		mustParseUUID(key.NamespaceUID), productNamespaceShard(key.ProductUID), created, uid).
 		WithContext(ctx).Consistency(gocql.Serial).Scan(destinations...)
 	if errors.Is(err, gocql.ErrNotFound) {
 		return nil, datastore.ErrProjectionNotReady
@@ -300,7 +321,11 @@ func (s *scyllaDatastore) readProductVariantRelationParentImage(ctx context.Cont
 		return nil, fmt.Errorf("scylla: read Variant parent authority metadata: %w", err)
 	}
 	var frozen translationTargetSourceRecord
-	if parent.Name != name || parent.APIVersion != "catalog.gitstore.dev/v1beta1" || parent.Kind != "Product" ||
+	if (namespaceState != "ACTIVE" && !(allowTerminating && namespaceState == "TERMINATING")) ||
+		fenceGeneration < 1 || mutationOperation != "" {
+		return nil, datastore.ErrProjectionNotReady
+	}
+	if authorityNamespace != namespace || parent.Name != name || parent.APIVersion != "catalog.gitstore.dev/v1beta1" || parent.Kind != "Product" ||
 		json.Unmarshal([]byte(proof), &frozen) != nil || frozen.NamespaceUID != key.NamespaceUID {
 		return nil, datastore.ErrRepairRequired
 	}

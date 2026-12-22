@@ -16,15 +16,40 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/resolver"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// encodeCursor creates an opaque cursor matching the format used by memdb and scylla backends.
+// encodeCursor creates an opaque keyset cursor for non-Product resources.
 func encodeCursor(createdAt time.Time, id string) string {
 	payload := fmt.Sprintf("keyset|%s|%s", createdAt.Format(time.RFC3339Nano), id)
 	return base64.StdEncoding.EncodeToString([]byte(payload))
+}
+
+func productPaginationNamespace(t *testing.T, ds datastore.Datastore) *datastore.Namespace {
+	t.Helper()
+	namespace := newNamespace(datastore.NamespaceTierUser)
+	require.NoError(t, ds.CreateNamespace(t.Context(), namespace))
+	return namespace
+}
+
+func productPaginationCursor(t *testing.T, ds datastore.Datastore, namespace *datastore.Namespace, page *datastore.PageResult[datastore.Product], edge int) string {
+	t.Helper()
+	provider, ok := ds.(datastore.ProductCursorKeyProvider)
+	require.True(t, ok)
+	key, err := provider.ProductCursorKey(t.Context())
+	require.NoError(t, err)
+	codec, err := datastore.NewProductCursorCodec(key)
+	require.NoError(t, err)
+	connection, err := resolver.BuildProductConnection(page, codec, datastore.ProductCursorScope{
+		SchemaGeneration: datastore.ProductCursorSchemaGeneration,
+		NamespaceUID:     namespace.UID,
+	})
+	require.NoError(t, err)
+	require.Greater(t, len(connection.Edges), edge)
+	return connection.Edges[edge].Cursor
 }
 
 // RunPaginationSuite exercises keyset pagination across all list operations.
@@ -35,10 +60,12 @@ func RunPaginationSuite(t *testing.T, ds datastore.Datastore) {
 	t.Helper()
 
 	t.Run("Products/BoundedPagination", func(t *testing.T) {
-		ns := "bounded-products-" + newID()[:8]
+		namespace := productPaginationNamespace(t, ds)
+		ns := namespace.Name
 		created := time.Now().UTC().Truncate(time.Millisecond)
 		for i := range datastore.MaxProductPageSize + 1 {
 			product := newProductInNS(ns)
+			product.NamespaceUID = namespace.UID
 			product.CreationTimestamp = created.Add(time.Duration(i) * time.Millisecond)
 			require.NoError(t, ds.CreateProduct(t.Context(), product))
 		}
@@ -71,56 +98,74 @@ func RunPaginationSuite(t *testing.T, ds datastore.Datastore) {
 
 	t.Run("Products/ForwardPagination", func(t *testing.T) {
 		ctx := context.Background()
-		ns := "test-" + newID()[:8]
+		namespace := productPaginationNamespace(t, ds)
+		ns := namespace.Name
 
 		products := make([]*datastore.Product, 5)
 		for i := range 5 {
 			products[i] = newProductInNS(ns)
+			products[i].NamespaceUID = namespace.UID
 			products[i].CreationTimestamp = time.Now().Add(time.Duration(i) * time.Second)
 			require.NoError(t, ds.CreateProduct(ctx, products[i]))
 		}
 
 		page1, err := ds.ListProducts(ctx, ns, datastore.PageParams{First: 2})
 		require.NoError(t, err)
-		assert.Len(t, page1.Items, 2)
+		require.Len(t, page1.Items, 2)
 		assert.True(t, page1.HasNext)
 		assert.False(t, page1.HasPrevious)
+		assert.Equal(t, []string{products[4].UID, products[3].UID}, []string{page1.Items[0].UID, page1.Items[1].UID})
 
 		assert.True(t, page1.Items[0].CreationTimestamp.After(page1.Items[1].CreationTimestamp) ||
 			page1.Items[0].CreationTimestamp.Equal(page1.Items[1].CreationTimestamp))
 
-		cursor := encodeCursor(page1.Items[1].CreationTimestamp, page1.Items[1].UID)
+		cursor := productPaginationCursor(t, ds, namespace, page1, 1)
 		page2, err := ds.ListProducts(ctx, ns, datastore.PageParams{First: 2, After: cursor})
 		require.NoError(t, err)
-		assert.Len(t, page2.Items, 2)
+		require.Len(t, page2.Items, 2)
 		assert.True(t, page2.HasNext)
 		assert.True(t, page2.HasPrevious)
+		assert.Equal(t, []string{products[2].UID, products[1].UID}, []string{page2.Items[0].UID, page2.Items[1].UID})
 
 		assert.True(t, page1.Items[1].CreationTimestamp.After(page2.Items[0].CreationTimestamp) ||
 			(page1.Items[1].CreationTimestamp.Equal(page2.Items[0].CreationTimestamp) &&
 				page1.Items[1].UID > page2.Items[0].UID))
 
-		cursor2 := encodeCursor(page2.Items[1].CreationTimestamp, page2.Items[1].UID)
+		cursor2 := productPaginationCursor(t, ds, namespace, page2, 1)
 		page3, err := ds.ListProducts(ctx, ns, datastore.PageParams{First: 2, After: cursor2})
 		require.NoError(t, err)
-		assert.Len(t, page3.Items, 1)
+		require.Len(t, page3.Items, 1)
+		assert.Equal(t, products[0].UID, page3.Items[0].UID)
 		assert.False(t, page3.HasNext)
 		assert.True(t, page3.HasPrevious)
+
+		backwardCursor := productPaginationCursor(t, ds, namespace, page2, 0)
+		backward, err := ds.ListProducts(ctx, ns, datastore.PageParams{Last: 2, Before: backwardCursor})
+		require.NoError(t, err)
+		require.Len(t, backward.Items, 2)
+		assert.Equal(t, []string{products[4].UID, products[3].UID}, []string{backward.Items[0].UID, backward.Items[1].UID})
+		reverseCursor := productPaginationCursor(t, ds, namespace, backward, 1)
+		forward, err := ds.ListProducts(ctx, ns, datastore.PageParams{First: 2, After: reverseCursor})
+		require.NoError(t, err)
+		require.Len(t, forward.Items, 2)
+		assert.Equal(t, []string{products[2].UID, products[1].UID}, []string{forward.Items[0].UID, forward.Items[1].UID})
 	})
 
 	t.Run("Products/BackwardPagination", func(t *testing.T) {
 		ctx := context.Background()
-		ns := "test-" + newID()[:8]
+		namespace := productPaginationNamespace(t, ds)
+		ns := namespace.Name
 
 		for i := range 5 {
 			p := newProductInNS(ns)
+			p.NamespaceUID = namespace.UID
 			p.CreationTimestamp = time.Now().Add(time.Duration(i) * time.Second)
 			require.NoError(t, ds.CreateProduct(ctx, p))
 		}
 
 		result, err := ds.ListProducts(ctx, ns, datastore.PageParams{Last: 2})
 		require.NoError(t, err)
-		assert.Len(t, result.Items, 2)
+		require.Len(t, result.Items, 2)
 		assert.False(t, result.HasNext)
 		assert.True(t, result.HasPrevious)
 
@@ -130,10 +175,12 @@ func RunPaginationSuite(t *testing.T, ds datastore.Datastore) {
 
 	t.Run("Products/BackwardWithBefore", func(t *testing.T) {
 		ctx := context.Background()
-		ns := "test-" + newID()[:8]
+		namespace := productPaginationNamespace(t, ds)
+		ns := namespace.Name
 
 		for i := range 5 {
 			p := newProductInNS(ns)
+			p.NamespaceUID = namespace.UID
 			p.CreationTimestamp = time.Now().Add(time.Duration(i) * time.Second)
 			require.NoError(t, ds.CreateProduct(ctx, p))
 		}
@@ -142,10 +189,11 @@ func RunPaginationSuite(t *testing.T, ds datastore.Datastore) {
 		require.NoError(t, err)
 		require.Len(t, page1.Items, 3)
 
-		startCursor := encodeCursor(page1.Items[2].CreationTimestamp, page1.Items[2].UID)
+		startCursor := productPaginationCursor(t, ds, namespace, page1, 2)
 		backward, err := ds.ListProducts(ctx, ns, datastore.PageParams{Last: 2, Before: startCursor})
 		require.NoError(t, err)
-		assert.Len(t, backward.Items, 2)
+		require.Len(t, backward.Items, 2)
+		assert.Equal(t, []string{page1.Items[0].UID, page1.Items[1].UID}, []string{backward.Items[0].UID, backward.Items[1].UID})
 		assert.True(t, backward.HasNext)
 	})
 
@@ -544,7 +592,7 @@ func RunPaginationSuite(t *testing.T, ds datastore.Datastore) {
 	})
 
 	t.Run("EmptyResult/Products", func(t *testing.T) {
-		ns := "test-" + newID()[:8]
+		ns := productPaginationNamespace(t, ds).Name
 		result, err := ds.ListProducts(context.Background(), ns, datastore.PageParams{First: 10})
 		require.NoError(t, err)
 		assert.Empty(t, result.Items)
@@ -566,10 +614,12 @@ func RunPaginationSuite(t *testing.T, ds datastore.Datastore) {
 
 	t.Run("Ordering/NewestFirst", func(t *testing.T) {
 		ctx := context.Background()
-		ns := "test-" + newID()[:8]
+		namespace := productPaginationNamespace(t, ds)
+		ns := namespace.Name
 
 		for i := range 5 {
 			p := newProductInNS(ns)
+			p.NamespaceUID = namespace.UID
 			p.CreationTimestamp = time.Now().Add(time.Duration(i) * time.Second)
 			require.NoError(t, ds.CreateProduct(ctx, p))
 		}
@@ -766,6 +816,8 @@ func newProductInNS(ns string) *datastore.Product {
 		Name:              "product-" + newID()[:8],
 		APIVersion:        "catalog.gitstore.dev/v1beta1",
 		Kind:              "Product",
+		Generation:        1,
+		ResourceVersion:   "1",
 		CreationTimestamp: time.Now(),
 	}
 }

@@ -111,6 +111,47 @@ and an unsupported generic kind returns `UNSUPPORTED_KIND`. Journal and CDC
 retention are finite: clients must be able to relist rather than treating
 replay as an unlimited event archive.
 
+### Translation recovery boundary
+
+Scylla Translation maintenance performs recurring bounded, durable repair of
+Translation source indexes across discovered Namespace lifetimes. Separate
+automatic target maintenance does not run target-source coverage verification.
+Target coverage can be inspected or advanced with bounded
+operator commands, but that pass is not proof that every deployed writer
+participates. Participating writers preserve or invalidate coverage according
+to their proof; older writers that bypass the protocol are not detected by the
+epoch. Deployment-wide exclusion of old writers is an operator prerequisite,
+not a built-in fleet capability gate.
+
+The target-absence helper checks the local descriptor, saved `Verified`
+progress, coverage epoch and repeated serialized vacancy observations. Even
+when these checks agree, it returns repair-required rather than asserting
+absence; same-push target creation does not bypass this check. A saved
+`Verified` phase is not fresh fleet evidence, and automatic target-source
+verification is disabled. Positive material reads validate an individual
+target's stable fence and authoritative metadata. Normally the source and
+fence resource versions must match. A Product status-only update advances the
+source version without advancing the fence; a positive read can reprove this
+strictly newer numeric version by recomputing the digest from authoritative
+Product spec and body. The digest, source identity, Namespace lifetime, write
+token, creation time and all other evidence must match, the Product must be
+active, and the stable fence must remain unchanged across the read. The read
+returns the newer version without updating the stored fence. Manual target
+recovery uses the same positive read for an existing stable fence. Other kinds
+do not have this version-advance exception. Unproved or contradictory material,
+malformed or regressing versions and inactive targets fail closed. The target
+coverage audit does not compare source and fence versions, so coverage can
+still report `Verified` while the positive proof is unusable. These individual
+checks do not attest the whole writer fleet or prove older API replicas are
+absent. Pending or conflicting evidence also fails closed. Admission remains
+enabled and is not a deployment-wide writer gate. These checks do not certify index
+completeness, all namespaces, replica compatibility, readiness or sustained
+capacity. The optional descriptor pin validates each configured binary
+locally; it does not attest the other replicas. See the
+[coordinated rollout procedure](../runbooks/translations.md#coordinated-target-recovery-rollout)
+for migration, fleet exclusion, retained-data recovery and persistent Product
+proof failures. Do not edit datastore state or bypass the proof checks.
+
 ## Reconciliation and status
 
 Controllers read through GraphQL, reconcile desired state, and write observed

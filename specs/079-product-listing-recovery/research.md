@@ -6,11 +6,11 @@ Use the ordered Product authority records as the Product namespace listing sourc
 
 Keep Product name and UID claims as durable identity authority, not rebuildable caches. Make multi-table mutations recoverable through durable, idempotent mutation intents with generation/operation tokens. An automatic bounded worker resumes incomplete intents and cleans dependent lookup state. A claim is never recreated merely because an authority scan did not find it; only a matching durable intent can authorize a claim transition.
 
-Use a new active Scylla keyspace/schema generation for the alpha contract. Keep the prior keyspace intact and outside the new binary's active read, write, and recovery paths.
+Use one unversioned Scylla schema baseline with the active keyspace default `gitstore`. There are no supported versioned keyspace generations or prior-alpha compatibility paths. Preserve existing data and fail closed on incompatible migration history rather than silently rewriting it.
 
-## Current Data Flow and Failure
+## Historical Pre-Redesign Data Flow and Failure
 
-The current Scylla baseline in `gitstore-api/internal/datastore/scylla/migrations/005_product.cql` stores the full Product in `products_by_key`, keyed by `(namespace, creation_timestamp, uid)`. It separately stores name and UID reservations in `products_by_identity` and `products_by_uid`, and ordered keys in `products_by_namespace_shard`.
+Before this redesign, the Scylla Product baseline in `gitstore-api/internal/datastore/scylla/migrations/005_product.cql` stored the full Product in `products_by_key`, keyed by `(namespace, creation_timestamp, uid)`. It separately stored name and UID reservations in `products_by_identity` and `products_by_uid`, and ordered keys in `products_by_namespace_shard`. The following failure analysis describes that prior schema, not the grouped unversioned baseline.
 
 `CreateProduct` in `scylla/backend.go` reserves name and UID, writes the listing row, then writes Product authority. `UpdateProduct` writes authority and then converges the name, UID, and listing rows. `UpdateProductStatus` mutates authority; deletion retires authority before deleting listing and releasing claims. `GetProduct`, `GetProductByName`, and `ListProducts` traverse the UID claim, name claim, and listing table respectively before reading Product authority. `catalog_cdc.go` publishes Product watch events from `products_by_key`.
 
@@ -62,9 +62,11 @@ The BATCH reference explicitly limits atomicity/isolation to operations belongin
 
 These are documentation guarantees, not qualification of GitStore's proposed schema. Before implementing production behavior, tests must run against and record the exact ScyllaDB build and verify static-row LWT conditions, duplicate/late acknowledgements, full-image CDC, keyset paging, and crash recovery.
 
-## Fresh Alpha Activation
+## Unversioned Alpha Baseline and Activation Gap
 
-`ScyllaConfig.Keyspace` is the active keyspace and `scylla.New` validates its complete migration history before exposing the datastore. The new alpha schema therefore uses a distinct active keyspace generation (development default `gitstore_v2`); the existing `gitstore` keyspace is not migrated, read, written, reseeded, or dropped by the new binary. The coordinated activation excludes incompatible old binaries, waits for new schema and recovery readiness, and is fix-forward only. Offline export from the preserved keyspace remains a separate explicit activity.
+`ScyllaConfig.Keyspace` is the active keyspace and defaults to the unversioned name `gitstore`. No `gitstore_v1`, `gitstore_v2`, or `gitstore_v3` keyspace generations exist as supported history. Explicit overrides select another configured keyspace; they do not imply schema compatibility. The grouped effective bundle in `plan.md` folds Product authority into `005_product.cql`; it is not a future incremental migration.
+
+Startup completes the applied-checksum preflight before migration application and rejects incompatible migration history before schema writes. After current schema validation, it records the active protocol marker automatically. This is not an in-place conversion or prior-version compatibility path. Existing rows remain in place, and the marker does not establish Product data readiness; identity, coverage, and freshness proofs continue to gate Product reads and mutations.
 
 ## Deferred Qualification
 

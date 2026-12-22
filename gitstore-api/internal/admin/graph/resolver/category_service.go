@@ -47,12 +47,18 @@ func decodeCategoryProductCursor(categoryUID, cursor string) (string, error) {
 func buildCategoryProductConnection(categoryUID string, result *datastore.PageResult[datastore.Product]) *model.ProductConnection {
 	edges := make([]*model.ProductEdge, len(result.Items))
 	for i, p := range result.Items {
-		edges[i] = &model.ProductEdge{Cursor: encodeCategoryProductCursor(categoryUID, EncodeKeysetCursor(p.CreationTimestamp, p.UID)), Node: DatastoreProductToGraphQL(p)}
+		position := &datastore.PageCursor{CreatedAt: p.CreationTimestamp, ID: p.UID + "|"}
+		if i < len(result.ItemCursors) && result.ItemCursors[i] != nil {
+			position = result.ItemCursors[i]
+		}
+		edges[i] = &model.ProductEdge{Cursor: encodeCategoryProductCursor(categoryUID, datastore.EncodeCategoryProductPosition(position)), Node: DatastoreProductToGraphQL(p)}
 	}
 	pi := &model.PageInfo{HasNextPage: result.HasNext, HasPreviousPage: result.HasPrevious}
 	if len(edges) > 0 {
 		start, end := edges[0].Cursor, edges[len(edges)-1].Cursor
 		pi.StartCursor, pi.EndCursor = &start, &end
+	} else {
+		pi.HasNextPage, pi.HasPreviousPage = false, false
 	}
 	return &model.ProductConnection{Edges: edges, PageInfo: pi}
 }

@@ -78,7 +78,8 @@ func TestTranslationControllerBindingRequiresEnrollmentAndFencesSourceEpoch(t *t
 	provider.onTarget = func() {
 		product, readErr := root.store.GetProduct(ctx, targetUID)
 		require.NoError(t, readErr)
-		product.ResourceVersion = "2"
+		product.ResourceVersion, product.Generation = "2", 2
+		product.Spec = json.RawMessage(`{"title":"Changed"}`)
 		require.NoError(t, root.store.UpdateProduct(ctx, product, "1"))
 	}
 	_, err = (&mutationResolver{root}).BindTranslationTarget(ctx, model.BindTranslationTargetInput{
@@ -131,8 +132,8 @@ func TestTranslationControllerBindingRequiresEnrollmentAndFencesSourceEpoch(t *t
 		}
 	}
 	retained, err := (&queryResolver{root}).TranslationBinding(ctx, source.Namespace, source.Name)
-	require.NoError(t, err, "certified target deletion cannot erase the sticky dependency identity")
-	require.Equal(t, &targetUID, retained.BoundUID)
+	require.Error(t, err, "unattested target deletion cannot authorize binding disclosure")
+	require.Nil(t, retained)
 	provider.denyTarget = true
 	_, err = (&queryResolver{root}).TranslationBinding(ctx, source.Namespace, source.Name)
 	require.Error(t, err, "certified absence does not bypass target-read authorization")

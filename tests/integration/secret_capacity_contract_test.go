@@ -599,8 +599,8 @@ func decodeSecretCapacityObservations(data []byte) (secretCapacityEvidence, erro
 	return observations, nil
 }
 
-// All fields, including zero-valued counters, are required. encoding/json alone
-// accepts duplicate keys, case-folded names and nulls for scalar observations.
+// All serialized fields, including zero-valued counters, are required. encoding/json
+// alone accepts duplicate keys, case-folded names and nulls for scalar observations.
 func decodeSecretCapacityJSON(data []byte, destination any) error {
 	invalid := errors.New("secret capacity: incomplete or invalid evidence JSON")
 	if len(data) == 0 || len(data) > secretCapacityJSONLimit {
@@ -645,9 +645,22 @@ func checkSecretCapacityJSON(decoder *json.Decoder, shape reflect.Type, depth in
 			return invalid
 		}
 		fields := make(map[string]reflect.Type, shape.NumField())
+		required := make(map[string]bool, shape.NumField())
 		for i := range shape.NumField() {
 			field := shape.Field(i)
-			fields[field.Tag.Get("json")] = field.Type
+			if field.PkgPath != "" {
+				continue
+			}
+			tag, tagged := field.Tag.Lookup("json")
+			name, options, _ := strings.Cut(tag, ",")
+			if tagged && name == "-" {
+				continue
+			}
+			if name == "" {
+				name = field.Name
+			}
+			fields[name] = field.Type
+			required[name] = !strings.Contains(","+options+",", ",omitempty,")
 		}
 		for decoder.More() {
 			key, err := decoder.Token()
@@ -664,8 +677,10 @@ func checkSecretCapacityJSON(decoder *json.Decoder, shape reflect.Type, depth in
 				return invalid
 			}
 		}
-		if len(fields) != 0 {
-			return invalid
+		for name := range fields {
+			if required[name] {
+				return invalid
+			}
 		}
 		token, err = decoder.Token()
 		if err != nil || token != json.Delim('}') {
@@ -1991,7 +2006,7 @@ func TestSecretCapacityRejectsMixedOrIncompleteComponents(t *testing.T) {
 }
 
 func TestSecretCapacityDatasetAcceptsAdmissionRevision(t *testing.T) {
-	row := secretCapacityProductAcknowledgment{Namespace: "capacity", Name: "product", Title: "Product", Revision: "main@sha1:" + strings.Repeat("a", 40)}
+	row := secretCapacityProductAcknowledgment{Namespace: "capacity", Name: "product", UID: "product-uid", Title: "Product", Revision: "main@sha1:" + strings.Repeat("a", 40)}
 	require.True(t, validSecretCapacityProduct(row, "capacity"))
 	for _, revision := range []string{"main@sha1:abc", "@sha1:" + strings.Repeat("a", 40), "bad\nbranch@sha1:" + strings.Repeat("a", 40)} {
 		row.Revision = revision
@@ -2081,8 +2096,8 @@ func TestSecretCapacityCPUSetBounds(t *testing.T) {
 func TestSecretCapacityDatasetReadsAcknowledgedFixtures(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "acknowledged.jsonl")
 	rows := []secretCapacityProductAcknowledgment{
-		{Namespace: "dataset", Name: "product-1", Title: "First", Revision: strings.Repeat("a", 40), Acknowledged: true},
-		{Namespace: "dataset", Name: "product-2", Title: "Second", Revision: strings.Repeat("b", 40), Acknowledged: true},
+		{Namespace: "dataset", Name: "product-1", UID: "product-1-uid", Title: "First", Revision: strings.Repeat("a", 40), Acknowledged: true},
+		{Namespace: "dataset", Name: "product-2", UID: "product-2-uid", Title: "Second", Revision: strings.Repeat("b", 40), Acknowledged: true},
 	}
 	writeSecretCapacityAcknowledgments(t, path, rows)
 	proof, err := readSecretCapacityAcknowledgments(t.Context(), path, "dataset")
@@ -2144,9 +2159,9 @@ func TestSecretCapacityDatasetRejectsUnsafeManifestShape(t *testing.T) {
 
 func TestSecretCapacityDatasetVerifiesBothPaginatedReplicas(t *testing.T) {
 	rows := []secretCapacityProductAcknowledgment{
-		{Namespace: "dataset", Name: "product-1", Title: "First", Revision: strings.Repeat("a", 40), Acknowledged: true},
-		{Namespace: "dataset", Name: "product-2", Title: "Second", Revision: strings.Repeat("b", 40), Acknowledged: true},
-		{Namespace: "dataset", Name: "product-3", Title: "Third", Revision: strings.Repeat("c", 40), Acknowledged: true},
+		{Namespace: "dataset", Name: "product-1", UID: "product-1-uid", Title: "First", Revision: strings.Repeat("a", 40), Acknowledged: true},
+		{Namespace: "dataset", Name: "product-2", UID: "product-2-uid", Title: "Second", Revision: strings.Repeat("b", 40), Acknowledged: true},
+		{Namespace: "dataset", Name: "product-3", UID: "product-3-uid", Title: "Third", Revision: strings.Repeat("c", 40), Acknowledged: true},
 	}
 	path := filepath.Join(t.TempDir(), "acknowledged.jsonl")
 	writeSecretCapacityAcknowledgments(t, path, rows)
@@ -2171,6 +2186,9 @@ func TestSecretCapacityDatasetVerifiesBothPaginatedReplicas(t *testing.T) {
 			}
 			if strings.Contains(input.Query, "totalCount") {
 				t.Error("dataset verification must not request an aggregate")
+			}
+			if !strings.Contains(input.Query, "uid") {
+				t.Error("dataset verification must request immutable Product UIDs")
 			}
 			if fault.Load() == 8 && input.Variables.After != nil && throttles.Add(1)%2 == 1 {
 				require.Equal(t, "2", *input.Variables.After)
@@ -2205,14 +2223,21 @@ func TestSecretCapacityDatasetVerifiesBothPaginatedReplicas(t *testing.T) {
 				if peer && fault.Load() == 2 {
 					row = rows[0]
 				}
-				edges = append(edges, map[string]any{"cursor": fmt.Sprint(i + 1),
-					"node": map[string]any{"metadata": map[string]string{"namespace": row.Namespace, "name": row.Name, "revision": row.Revision},
+				cursor := fmt.Sprint(i + 1)
+				if peer && fault.Load() == 12 {
+					cursor = "peer-" + cursor
+				}
+				edges = append(edges, map[string]any{"cursor": cursor,
+					"node": map[string]any{"metadata": map[string]string{"namespace": row.Namespace, "name": row.Name, "uid": row.UID, "revision": row.Revision},
 						"spec": map[string]string{"title": row.Title}}})
 			}
 			if peer && fault.Load() == 3 {
 				edges = nil
 			}
 			endCursor := fmt.Sprint(end)
+			if peer && fault.Load() == 12 {
+				endCursor = "peer-" + endCursor
+			}
 			if peer && fault.Load() == 4 && input.Variables.After != nil {
 				endCursor = *input.Variables.After
 				next = true
@@ -2247,7 +2272,10 @@ func TestSecretCapacityDatasetVerifiesBothPaginatedReplicas(t *testing.T) {
 	}
 	fault.Store(5)
 	_, err = verifySecretCapacityDataset(t.Context(), a.Client(), endpoints, "token", "dataset", path, 2, capacityModeDiagnostic)
-	require.NoError(t, err, "replicas may paginate the same immutable dataset in different orders")
+	require.ErrorContains(t, err, "API replicas have different page identity indexes", "replicas must agree on identity ordering")
+	fault.Store(12)
+	_, err = verifySecretCapacityDataset(t.Context(), a.Client(), endpoints, "token", "dataset", path, 2, capacityModeDiagnostic)
+	require.ErrorContains(t, err, "API replicas have different page identity indexes", "replicas must agree on cursor chains")
 	for failure := int64(6); failure <= 7; failure++ {
 		fault.Store(failure)
 		_, err = verifySecretCapacityDataset(t.Context(), a.Client(), endpoints, "token", "dataset", path, 2, capacityModeDiagnostic)
@@ -2298,6 +2326,13 @@ func TestSecretCapacityDatasetVerifiesBothPaginatedReplicas(t *testing.T) {
 	_, err = verifySecretCapacityDataset(t.Context(), a.Client(), endpoints, "token", "dataset", path, 2, capacityModeProduction)
 	require.Error(t, err, "a smaller fixture cannot certify the five-million-row gate")
 	require.Equal(t, before, calls.Load(), "reject undersized production fixtures before requesting pages")
+	t.Run("manifest without UID fails closed", func(t *testing.T) {
+		legacy := `{"namespace":"dataset","name":"product-1","title":"First","revision":"` + strings.Repeat("a", 40) + `","acknowledged":true}` + "\n"
+		require.NoError(t, os.WriteFile(path, []byte(legacy), 0600))
+		_, err := verifySecretCapacityDataset(t.Context(), a.Client(), endpoints, "token", "dataset", path, 2, capacityModeDiagnostic)
+		require.Error(t, err)
+		require.Equal(t, before, calls.Load(), "reject legacy manifests before requesting pages")
+	})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err = verifySecretCapacityDataset(ctx, a.Client(), endpoints, "token", "dataset", path, 2, capacityModeDiagnostic)

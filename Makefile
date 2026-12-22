@@ -167,6 +167,12 @@ CHAOS_PROFILE ?= api-restart
 CHAOS_TARGET ?=
 CHAOS_CONFIRM ?= 0
 CHAOS_EVIDENCE_DIR ?= $(ROOT)/.gitstore/chaos
+CHAOS_PRODUCT ?= 0
+CHAOS_PRODUCT_PENDING_INTENT_GENERATOR ?= 0
+CHAOS_PRODUCT_KEYSPACE ?=
+CHAOS_PRODUCT_KEYSPACE_RECEIPT ?=
+CHAOS_PRODUCT_NAMESPACE_UID ?=
+CHAOS_PRODUCT_SCYLLA_ADDR ?=
 PUMBA_IMAGE ?= ghcr.io/alexei-led/pumba:1.1.7
 CAPACITY_CHAOS_PROFILE ?=
 CAPACITY_CHAOS_TARGET ?=
@@ -235,6 +241,7 @@ help: ## Show available targets and common variables.
 	@printf "  CAPACITY_GIT_SERVICE_CONTAINER=<name>  Digest-pinned Git-service container\n"
 	@printf "  CHAOS_PROFILE=%s           Reusable Pumba fault profile\n" "$(CHAOS_PROFILE)"
 	@printf "  CHAOS_TARGET=<name>        Explicit GitStore container targeted by chaos\n"
+	@printf "  CHAOS_PRODUCT=1 CHAOS_PRODUCT_PENDING_INTENT_GENERATOR=1  Generate owned 1,000-intent Product fixture\n"
 	@printf "  NAMESPACE_WATCH_API_A=%s NAMESPACE_WATCH_API_B=%s\n" "$(NAMESPACE_WATCH_API_A)" "$(NAMESPACE_WATCH_API_B)"
 	@printf "  NAMESPACE_WATCH_REPLACEMENT_TRIGGER_FILE=<path> Required coordination signal for an actual replica restart\n"
 	@printf "  NAMESPACE_WATCH_TOKEN=<token> Required for the cross-replica Namespace watch probe\n"
@@ -519,6 +526,7 @@ else ifeq ($(TEST_TARGET),all)
 	@bash ./scripts/test-secret-capacity-evidence.sh
 	@cd "$(ROOT)/tests/integration" && GOWORK=off go test -count=1 -race -run 'Capacity|^Test(PushHelper|EndpointSplit|EndpointLoad|RepositoryController|TranslationAuthoring|TranslationIntegration)' .
 	@./scripts/test-make-workflow-dispatch.sh
+	@./scripts/test-chaos-product-generator-dispatch.sh
 	@./scripts/test-capacity-dispatch.sh
 	@./scripts/test-capacity-prometheus-export.sh
 	@./scripts/test-repository-capacity-stack.sh
@@ -601,6 +609,12 @@ chaos: ## Inject an opt-in container fault and retain structured evidence.
 		CHAOS_TARGET="$(CHAOS_TARGET)" \
 		CHAOS_CONFIRM="$(CHAOS_CONFIRM)" \
 		CHAOS_EVIDENCE_DIR="$(CHAOS_EVIDENCE_DIR)" \
+		CHAOS_PRODUCT="$(CHAOS_PRODUCT)" \
+		CHAOS_PRODUCT_PENDING_INTENT_GENERATOR="$(CHAOS_PRODUCT_PENDING_INTENT_GENERATOR)" \
+		CHAOS_PRODUCT_KEYSPACE="$(CHAOS_PRODUCT_KEYSPACE)" \
+		CHAOS_PRODUCT_KEYSPACE_RECEIPT="$(CHAOS_PRODUCT_KEYSPACE_RECEIPT)" \
+		CHAOS_PRODUCT_NAMESPACE_UID="$(CHAOS_PRODUCT_NAMESPACE_UID)" \
+		CHAOS_PRODUCT_SCYLLA_ADDR="$(CHAOS_PRODUCT_SCYLLA_ADDR)" \
 		PUMBA_IMAGE="$(PUMBA_IMAGE)" \
 		./scripts/run-chaos.sh "$(CHAOS_PROFILE)"
 
@@ -733,9 +747,22 @@ lint: ## Run Rust and Go lint checks, including shared Go modules.
 	@for dir in $(GO_MODULE_DIRS); do \
 		( cd "$$dir" && go vet ./... ) || exit 1; \
 	done
-	@cd "$(API_DIR)" && go install honnef.co/go/tools/cmd/staticcheck@latest
-	@for dir in $(GO_MODULE_DIRS); do \
-		( cd "$$dir" && "$$(go env GOPATH)"/bin/staticcheck ./... ) || exit 1; \
+	@staticcheck="$$(command -v staticcheck || true)"; \
+	if [ -z "$$staticcheck" ]; then \
+		gobin="$$(cd "$(API_DIR)" && go env GOBIN)" || exit 1; \
+		if [ -z "$$gobin" ]; then \
+			gopath="$$(cd "$(API_DIR)" && go env GOPATH)" || exit 1; \
+			gobin="$${gopath%%:*}/bin"; \
+		fi; \
+		if [ -x "$$gobin/staticcheck" ]; then staticcheck="$$gobin/staticcheck"; fi; \
+	fi; \
+	if [ -z "$$staticcheck" ]; then \
+		echo "staticcheck not found; install it with: go install honnef.co/go/tools/cmd/staticcheck@latest" >&2; \
+		exit 1; \
+	fi; \
+	case "$$staticcheck" in /*) ;; *) staticcheck="$$(cd "$$(dirname "$$staticcheck")" && pwd -P)/$$(basename "$$staticcheck")" || exit 1;; esac; \
+	for dir in $(GO_MODULE_DIRS); do \
+		( cd "$$dir" && "$$staticcheck" ./... ) || exit 1; \
 	done
 
 check: ## Run validation checks; TARGET=all, config, compose, licenses, credentials, or infrastructure.

@@ -147,24 +147,59 @@ func (s *Service) SetGitWriter(w GitWriter) {
 
 // GetProducts retrieves all products in a namespace from the datastore.
 func (s *Service) GetProducts(ctx context.Context, namespace string, params datastore.PageParams) (*datastore.PageResult[datastore.Product], error) {
+	result, _, err := s.getProducts(ctx, namespace, params)
+	return result, err
+}
+
+// GetProductConnection uses datastore-owned signing material for Product edges.
+func (s *Service) GetProductConnection(ctx context.Context, namespace string, params datastore.PageParams) (*model.ProductConnection, error) {
+	if params.First < 0 || params.Last < 0 {
+		return nil, fmt.Errorf("%w: incompatible Product pagination arguments", datastore.ErrInvalidArgument)
+	}
+	provider, ok := s.store.(datastore.ProductCursorKeyProvider)
+	if !ok {
+		return nil, datastore.ErrProductCursorKeyUnavailable
+	}
+	key, err := provider.ProductCursorKey(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", datastore.ErrProductCursorKeyUnavailable, err)
+	}
+	codec, err := datastore.NewProductCursorCodec(key)
+	if err != nil {
+		return nil, err
+	}
+	result, namespaceUID, err := s.getProducts(ctx, namespace, params)
+	if err != nil {
+		return nil, err
+	}
+	if len(result.Items) == 0 && ((params.Last > 0 && result.HasPrevious) || (params.Last == 0 && result.HasNext)) {
+		return nil, datastore.ErrProjectionNotReady
+	}
+	return BuildProductConnection(result, codec, datastore.ProductCursorScope{
+		SchemaGeneration: datastore.ProductCursorSchemaGeneration,
+		NamespaceUID:     namespaceUID,
+	})
+}
+
+func (s *Service) getProducts(ctx context.Context, namespace string, params datastore.PageParams) (*datastore.PageResult[datastore.Product], string, error) {
 	ns, err := s.store.GetNamespaceByName(ctx, namespace)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve Product Namespace: %w", err)
+		return nil, "", fmt.Errorf("failed to resolve Product Namespace: %w", err)
 	}
 	if params.NamespaceUID != "" && params.NamespaceUID != ns.UID {
-		return nil, fmt.Errorf("%w: Product cursor Namespace UID does not match the current Namespace", datastore.ErrInvalidArgument)
+		return nil, "", fmt.Errorf("%w: Product cursor Namespace UID does not match the current Namespace", datastore.ErrInvalidArgument)
 	}
 	params.NamespaceUID = ns.UID
 	result, err := s.store.ListProducts(ctx, namespace, params)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list products: %w", err)
+		return nil, "", fmt.Errorf("failed to list products: %w", err)
 	}
 	for _, product := range result.Items {
 		if product.NamespaceUID != ns.UID {
-			return nil, fmt.Errorf("%w: Product Namespace identity is unproven", datastore.ErrProjectionNotReady)
+			return nil, "", fmt.Errorf("%w: Product Namespace identity is unproven", datastore.ErrProjectionNotReady)
 		}
 	}
-	return result, nil
+	return result, ns.UID, nil
 }
 
 // GetProductByUID retrieves a product by UID.

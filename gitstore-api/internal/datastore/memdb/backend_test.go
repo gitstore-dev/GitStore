@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -164,31 +165,135 @@ func TestMemdb_CreateProduct_DuplicateNameReturnsAlreadyExists(t *testing.T) {
 func TestMemdb_ListProducts_Paginated(t *testing.T) {
 	ds := newBackend(t)
 	ctx := context.Background()
+	namespaceUID := "11111111-1111-4111-8111-111111111111"
+	require.NoError(t, ds.CreateNamespace(ctx, &datastore.Namespace{UID: namespaceUID, Name: "my-store"}))
 
 	p1 := productFixture("a0000000-0000-0000-0000-000000000010", "my-store", "product-10")
 	p2 := productFixture("a0000000-0000-0000-0000-000000000011", "my-store", "product-11")
 	p3 := productFixture("a0000000-0000-0000-0000-000000000012", "my-store", "product-12")
+	p1.NamespaceUID, p2.NamespaceUID, p3.NamespaceUID = namespaceUID, namespaceUID, namespaceUID
 
 	require.NoError(t, ds.CreateProduct(ctx, p1))
 	require.NoError(t, ds.CreateProduct(ctx, p2))
 	require.NoError(t, ds.CreateProduct(ctx, p3))
 
-	result, err := ds.ListProducts(ctx, "my-store", datastore.PageParams{First: 2})
+	result, err := ds.ListProducts(ctx, "my-store", datastore.PageParams{First: 2, NamespaceUID: namespaceUID})
 	require.NoError(t, err)
 	assert.Len(t, result.Items, 2)
 	assert.True(t, result.HasNext)
 }
 
+func TestMemdbCategoryProductDirectionalCursors(t *testing.T) {
+	ds := newBackend(t)
+	index := ds.(datastore.CategoryProductIndex)
+	created := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	var products []*datastore.Product
+	for i := 1; i <= 3; i++ {
+		p := productFixture(fmt.Sprintf("00000000-0000-0000-0000-%012d", i), "shop", fmt.Sprintf("product-%d", i))
+		p.CreationTimestamp = created
+		require.NoError(t, ds.CreateProduct(t.Context(), p))
+		require.NoError(t, index.ReplaceCategoryProductMembership(t.Context(), p, []string{"category"}))
+		products = append(products, p)
+	}
+	for _, backward := range []bool{false, true} {
+		t.Run(fmt.Sprintf("backward=%v", backward), func(t *testing.T) {
+			params := datastore.PageParams{First: 1}
+			if backward {
+				params = datastore.PageParams{Last: 1}
+			}
+			var initialBoundary *datastore.PageCursor
+			for turn := 0; turn < 3; turn++ {
+				page, err := index.ListCategoryProducts(t.Context(), "shop", "category", params)
+				require.NoError(t, err)
+				require.Len(t, page.Items, 1)
+				require.NotNil(t, page.StartCursor)
+				require.NotNil(t, page.EndCursor)
+				start, err := datastore.DecodeCategoryProductPosition(datastore.EncodeCategoryProductPosition(page.StartCursor))
+				require.NoError(t, err)
+				end, err := datastore.DecodeCategoryProductPosition(datastore.EncodeCategoryProductPosition(page.EndCursor))
+				require.NoError(t, err)
+				startUID, _, _ := strings.Cut(start.ID, "|")
+				endUID, _, _ := strings.Cut(end.ID, "|")
+				require.Equal(t, page.Items[0].UID, startUID)
+				require.Equal(t, page.Items[0].UID, endUID)
+				require.Equal(t, page.Items[0].CreationTimestamp, start.CreatedAt)
+				require.Equal(t, page.Items[0].CreationTimestamp, end.CreatedAt)
+				if turn == 0 {
+					initialBoundary = page.StartCursor
+				}
+				if page.HasPrevious {
+					require.NotNil(t, page.StartCursor)
+				}
+				if page.HasNext {
+					require.NotNil(t, page.EndCursor)
+				}
+				want := 2 - turn
+				if backward {
+					want = turn
+				}
+				require.Equal(t, products[want].UID, page.Items[0].UID)
+				boundary := page.EndCursor
+				if backward {
+					boundary = page.StartCursor
+				}
+				require.NotNil(t, boundary)
+				cursor := datastore.EncodeCategoryProductPosition(boundary)
+				if backward {
+					params.Before = cursor
+				} else {
+					params.After = cursor
+				}
+			}
+			empty, err := index.ListCategoryProducts(t.Context(), "shop", "category", params)
+			require.NoError(t, err)
+			require.Empty(t, empty.Items)
+			require.False(t, empty.HasNext)
+			require.False(t, empty.HasPrevious)
+			require.Nil(t, empty.StartCursor)
+			require.Nil(t, empty.EndCursor)
+			reverse := datastore.PageParams{Last: 1}
+			if backward {
+				reverse = datastore.PageParams{First: 1}
+			}
+			wantUID := products[1].UID
+			if backward {
+				reverse.After = params.Before
+			} else {
+				reverse.Before = params.After
+			}
+			resumed, err := index.ListCategoryProducts(t.Context(), "shop", "category", reverse)
+			require.NoError(t, err)
+			require.Len(t, resumed.Items, 1)
+			require.Equal(t, wantUID, resumed.Items[0].UID)
+			emptyReverse := datastore.PageParams{Last: 1, Before: datastore.EncodeCategoryProductPosition(initialBoundary)}
+			if backward {
+				emptyReverse = datastore.PageParams{First: 1, After: datastore.EncodeCategoryProductPosition(initialBoundary)}
+			}
+			terminal, err := index.ListCategoryProducts(t.Context(), "shop", "category", emptyReverse)
+			require.NoError(t, err)
+			require.Empty(t, terminal.Items)
+			require.False(t, terminal.HasNext)
+			require.False(t, terminal.HasPrevious)
+			require.Nil(t, terminal.StartCursor)
+			require.Nil(t, terminal.EndCursor)
+		})
+	}
+}
+
 func TestMemdb_ListProducts_ReturnsAll(t *testing.T) {
 	ds := newBackend(t)
 	ctx := context.Background()
+	namespaceUID := "22222222-2222-4222-8222-222222222222"
+	require.NoError(t, ds.CreateNamespace(ctx, &datastore.Namespace{UID: namespaceUID, Name: "my-store"}))
 	names := []string{"product-a", "product-b", "product-c"}
 	for i, name := range names {
 		uid := "a0000000-0000-0000-0000-00000000002" + string(rune('0'+i))
-		require.NoError(t, ds.CreateProduct(ctx, productFixture(uid, "my-store", name)))
+		product := productFixture(uid, "my-store", name)
+		product.NamespaceUID = namespaceUID
+		require.NoError(t, ds.CreateProduct(ctx, product))
 	}
 
-	result, err := ds.ListProducts(ctx, "my-store", datastore.PageParams{})
+	result, err := ds.ListProducts(ctx, "my-store", datastore.PageParams{NamespaceUID: namespaceUID})
 	require.NoError(t, err)
 	assert.Len(t, result.Items, 3)
 }

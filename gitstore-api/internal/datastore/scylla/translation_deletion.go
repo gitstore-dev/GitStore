@@ -215,8 +215,8 @@ func (s *scyllaDatastore) compactRetiredTranslation(ctx context.Context, row *tr
 		return err
 	}
 	next := &translationSourceRow{
-		productRow:   productRow{UID: row.UID, CreationTimestamp: row.CreationTimestamp, ResourceVersion: row.ResourceVersion},
-		NamespaceUID: row.NamespaceUID, Phase: "Retired", CoordinationVersion: version,
+		productRow: productRow{UID: row.UID, NamespaceUID: row.NamespaceUID, CreationTimestamp: row.CreationTimestamp, ResourceVersion: row.ResourceVersion},
+		Phase:      "Retired", CoordinationVersion: version,
 		ExpectedCoordinationVersion: row.CoordinationVersion,
 	}
 	metadata := translationSourceTable.Metadata()

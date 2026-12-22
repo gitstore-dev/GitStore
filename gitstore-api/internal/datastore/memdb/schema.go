@@ -19,6 +19,32 @@ type repositoryNamespaceOrderIndex struct{}
 
 type productNamespaceOrderIndex struct{}
 
+type productNamespaceUIDOrderIndex struct{}
+
+func (productNamespaceUIDOrderIndex) FromObject(raw interface{}) (bool, []byte, error) {
+	product := raw.(*datastore.Product)
+	return true, namespaceUIDOrderKey(product.Namespace, product.NamespaceUID, product.CreationTimestamp, product.UID), nil
+}
+
+func (productNamespaceUIDOrderIndex) FromArgs(args ...interface{}) ([]byte, error) {
+	if len(args) == 1 {
+		key, ok := args[0].(string)
+		if !ok {
+			return nil, datastore.ErrInvalidArgument
+		}
+		return []byte(key), nil
+	}
+	if len(args) != 2 {
+		return nil, datastore.ErrInvalidArgument
+	}
+	namespace, namespaceOK := args[0].(string)
+	namespaceUID, namespaceUIDOK := args[1].(string)
+	if !namespaceOK || !namespaceUIDOK {
+		return nil, datastore.ErrInvalidArgument
+	}
+	return namespaceUIDOrderPrefix(namespace, namespaceUID), nil
+}
+
 func (productNamespaceOrderIndex) FromObject(raw interface{}) (bool, []byte, error) {
 	product := raw.(*datastore.Product)
 	return true, namespaceOrderKey(product.Namespace, product.CreationTimestamp, product.UID), nil
@@ -41,7 +67,27 @@ func (repositoryNamespaceOrderIndex) FromObject(raw interface{}) (bool, []byte, 
 }
 
 func namespaceOrderKey(namespace string, createdAt time.Time, uid string) []byte {
-	key := append([]byte(namespace), 0)
+	key := namespaceOrderPrefix(namespace)
+	return append(key, productOrderPosition(createdAt, uid)...)
+}
+
+func namespaceUIDOrderKey(namespace, namespaceUID string, createdAt time.Time, uid string) []byte {
+	key := namespaceUIDOrderPrefix(namespace, namespaceUID)
+	return append(key, productOrderPosition(createdAt, uid)...)
+}
+
+func namespaceOrderPrefix(namespace string) []byte {
+	return append([]byte(namespace), 0)
+}
+
+func namespaceUIDOrderPrefix(namespace, namespaceUID string) []byte {
+	key := namespaceOrderPrefix(namespace)
+	key = binary.BigEndian.AppendUint64(key, uint64(len(namespaceUID)))
+	return append(key, namespaceUID...)
+}
+
+func productOrderPosition(createdAt time.Time, uid string) []byte {
+	key := make([]byte, 0, 12+len(uid))
 	key = binary.BigEndian.AppendUint64(key, ^(uint64(createdAt.Unix()) ^ (1 << 63)))
 	key = binary.BigEndian.AppendUint32(key, ^uint32(createdAt.Nanosecond()))
 	for _, value := range []byte(uid) {
@@ -108,8 +154,9 @@ var schema = &memdb.DBSchema{
 			},
 		},
 		"product": resourceTableSchema("product", map[string]*memdb.IndexSchema{
-			"repository_id":   optionalStringIndex("repository_id", "RepositoryID"),
-			"namespace_order": {Name: "namespace_order", Unique: true, Indexer: productNamespaceOrderIndex{}},
+			"repository_id":       optionalStringIndex("repository_id", "RepositoryID"),
+			"namespace_order":     {Name: "namespace_order", Unique: true, Indexer: productNamespaceOrderIndex{}},
+			"namespace_uid_order": {Name: "namespace_uid_order", Unique: true, Indexer: productNamespaceUIDOrderIndex{}},
 		}),
 		"product_variant_relation_head": {
 			Name: "product_variant_relation_head",

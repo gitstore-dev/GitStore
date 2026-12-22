@@ -532,9 +532,7 @@ func (s *scyllaDatastore) ApplyRBAC(ctx context.Context, write rbac.TierWrite) (
 		}
 		// Completed prior repair already established unchanged lookup links.
 		// Status/finalizer updates must not create another index-repair gap.
-		if change.Before == nil || change.After == nil ||
-			change.Before.Metadata.UID != change.After.Metadata.UID ||
-			step.BeforeRoleUID != step.AfterRoleUID {
+		if rbacChangeNeedsProjectionRepair(change, step) {
 			steps = append(steps, step)
 		}
 	}
@@ -558,6 +556,12 @@ func (s *scyllaDatastore) ApplyRBAC(ctx context.Context, write rbac.TierWrite) (
 		}
 	}
 	return plan.State, nil
+}
+
+func rbacChangeNeedsProjectionRepair(change rbac.PlannedChange, step rbacRepairStep) bool {
+	return change.Before == nil || change.After == nil ||
+		change.Before.Metadata.UID != change.After.Metadata.UID ||
+		step.BeforeRoleUID != step.AfterRoleUID
 }
 
 func (s *scyllaDatastore) executeRBACBatch(batch *gocqlx.Batch) error {

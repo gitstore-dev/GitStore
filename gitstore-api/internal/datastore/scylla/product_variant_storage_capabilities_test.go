@@ -153,3 +153,139 @@ func TestProductVariantStorageCapabilities(t *testing.T) {
 	}
 	require.Len(t, seen, 7)
 }
+
+func TestProductNamespaceListingMaterializedViewContract(t *testing.T) {
+	session := newRawSession(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	base := "product_listing_mv_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	view := base + "_listing"
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		require.NoError(t, session.Query(statement, args...).WithContext(ctx).Exec())
+	}
+
+	exec(fmt.Sprintf(`CREATE TABLE %s (
+		namespace text, creation_timestamp timestamp, uid uuid,
+		live_shard tinyint, resource_version text,
+		PRIMARY KEY ((namespace,creation_timestamp,uid)))`, base))
+	t.Cleanup(func() {
+		require.NoError(t, session.Query("DROP MATERIALIZED VIEW "+view).Exec())
+		require.NoError(t, session.Query("DROP TABLE "+base).Exec())
+	})
+
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	rows := []struct {
+		namespace string
+		shard     int8
+		created   time.Time
+		uid       gocql.UUID
+	}{
+		{"store-a", 0, created, gocql.UUID(uuid.MustParse("00000000-0000-4000-8000-000000000001"))},
+		{"store-a", 0, created, gocql.UUID(uuid.MustParse("00000000-0000-4000-8000-000000000003"))},
+		{"store-a", 1, created, gocql.UUID(uuid.MustParse("00000000-0000-4000-8000-000000000002"))},
+		{"store-a", 1, created.Add(-time.Second), gocql.UUID(uuid.MustParse("00000000-0000-4000-8000-000000000004"))},
+		{"store-b", 0, created, gocql.UUID(uuid.MustParse("00000000-0000-4000-8000-000000000005"))},
+	}
+	for _, row := range rows {
+		exec(fmt.Sprintf("INSERT INTO %s (namespace,creation_timestamp,uid,live_shard,resource_version) VALUES (?,?,?,?,?)", base),
+			row.namespace, row.created, row.uid, row.shard, "v1")
+	}
+
+	exec(fmt.Sprintf(`CREATE MATERIALIZED VIEW %s AS
+		SELECT namespace,creation_timestamp,uid,live_shard,resource_version FROM %s
+		WHERE namespace IS NOT NULL AND creation_timestamp IS NOT NULL AND uid IS NOT NULL AND live_shard IS NOT NULL
+		PRIMARY KEY ((namespace,live_shard),creation_timestamp,uid)
+		WITH CLUSTERING ORDER BY (creation_timestamp DESC,uid DESC)
+		AND synchronous_updates=true`, view, base))
+	require.EventuallyWithT(t, func(check *assert.CollectT) {
+		var got gocql.UUID
+		err := session.Query(fmt.Sprintf("SELECT uid FROM %s WHERE namespace=? AND live_shard=? LIMIT 1", view), "store-a", int8(0)).
+			WithContext(ctx).Scan(&got)
+		require.NoError(check, err)
+		require.Contains(check, []gocql.UUID{rows[0].uid, rows[1].uid}, got)
+	}, 30*time.Second, 100*time.Millisecond)
+	require.EventuallyWithT(t, func(check *assert.CollectT) {
+		statusRows, err := session.Query(
+			"SELECT host_id,status FROM system_distributed.view_build_status WHERE keyspace_name=? AND view_name=?",
+			scyllaKeyspace, view).WithContext(ctx).Consistency(gocql.One).Iter().SliceMap()
+		require.NoError(check, err)
+		require.NotEmpty(check, statusRows, "the rebuilt view needs positive build-completion evidence")
+		for _, row := range statusRows {
+			require.Equal(check, "SUCCESS", row["status"])
+		}
+	}, 10*time.Second, 100*time.Millisecond)
+
+	readShard := func(shard int8) []gocql.UUID {
+		t.Helper()
+		iter := session.Query(
+			fmt.Sprintf("SELECT uid FROM %s WHERE namespace=? AND live_shard=? ORDER BY creation_timestamp DESC,uid DESC", view),
+			"store-a", shard,
+		).WithContext(ctx).Iter()
+		var got []gocql.UUID
+		var uid gocql.UUID
+		for iter.Scan(&uid) {
+			got = append(got, uid)
+		}
+		require.NoError(t, iter.Close())
+		return got
+	}
+	require.Equal(t, []gocql.UUID{rows[1].uid, rows[0].uid}, readShard(0))
+	require.Equal(t, []gocql.UUID{rows[2].uid, rows[3].uid}, readShard(1))
+
+	readCursor := func(shard int8, relation, order string, createdAt time.Time, uid gocql.UUID) []gocql.UUID {
+		t.Helper()
+		statement := fmt.Sprintf(
+			"SELECT uid FROM %s WHERE namespace=? AND live_shard=? AND (creation_timestamp,uid) %s (?,?) ORDER BY creation_timestamp %s,uid %s",
+			view, relation, order, order)
+		iter := session.Query(statement, "store-a", shard, createdAt, uid).WithContext(ctx).Iter()
+		var got []gocql.UUID
+		var rowUID gocql.UUID
+		for iter.Scan(&rowUID) {
+			got = append(got, rowUID)
+		}
+		require.NoError(t, iter.Close())
+		return got
+	}
+	require.Equal(t, []gocql.UUID{rows[0].uid}, readCursor(0, "<", "DESC", created, rows[1].uid))
+	require.Equal(t, []gocql.UUID{rows[1].uid}, readCursor(0, ">", "ASC", created, rows[0].uid))
+	require.Equal(t, []gocql.UUID{rows[3].uid}, readCursor(1, "<", "DESC", created, rows[2].uid))
+	require.Equal(t, []gocql.UUID{rows[2].uid}, readCursor(1, ">", "ASC", rows[3].created, rows[3].uid))
+
+	shardIDs := []int8{0, 1}
+	iter := session.Query(fmt.Sprintf(
+		"SELECT live_shard,uid FROM %s WHERE namespace=? AND live_shard IN ? ORDER BY creation_timestamp DESC,uid DESC PER PARTITION LIMIT ?",
+		view), "store-a", shardIDs, 3).WithContext(ctx).PageSize(0).Iter()
+	byShard := make(map[int8][]gocql.UUID)
+	var shard int8
+	var uid gocql.UUID
+	for iter.Scan(&shard, &uid) {
+		byShard[shard] = append(byShard[shard], uid)
+	}
+	require.NoError(t, iter.Close())
+	require.Equal(t, []gocql.UUID{rows[1].uid, rows[0].uid}, byShard[0])
+	require.Equal(t, []gocql.UUID{rows[2].uid, rows[3].uid}, byShard[1])
+
+	key := []any{"store-a", created, rows[1].uid}
+	applied, err := session.Query(fmt.Sprintf(
+		"UPDATE %s SET live_shard=?,resource_version=? WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=?",
+		base), int8(1), "v2", key[0], key[1], key[2], "v1").
+		WithContext(ctx).SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
+	require.NoError(t, err)
+	require.True(t, applied)
+	require.EventuallyWithT(t, func(check *assert.CollectT) {
+		require.Equal(check, []gocql.UUID{rows[0].uid}, readShard(0))
+		require.Equal(check, []gocql.UUID{rows[1].uid, rows[2].uid, rows[3].uid}, readShard(1))
+	}, 10*time.Second, 100*time.Millisecond)
+
+	applied, err = session.Query(fmt.Sprintf(
+		"DELETE FROM %s WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=?",
+		base), key[0], key[1], key[2], "v2").
+		WithContext(ctx).SerialConsistency(gocql.Serial).MapScanCAS(make(map[string]any))
+	require.NoError(t, err)
+	require.True(t, applied)
+	require.EventuallyWithT(t, func(check *assert.CollectT) {
+		require.Equal(check, []gocql.UUID{rows[0].uid}, readShard(0))
+		require.Equal(check, []gocql.UUID{rows[2].uid, rows[3].uid}, readShard(1))
+	}, 10*time.Second, 100*time.Millisecond)
+}

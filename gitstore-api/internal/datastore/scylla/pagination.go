@@ -21,11 +21,6 @@ func encodeKeysetCursor(ts time.Time, id string) string {
 	return base64.StdEncoding.EncodeToString([]byte(payload))
 }
 
-func encodeProductKeysetCursor(namespaceUID string, ts time.Time, id string) string {
-	payload := fmt.Sprintf("keyset|%s|%s|%s", namespaceUID, ts.Format(time.RFC3339Nano), id)
-	return base64.StdEncoding.EncodeToString([]byte(payload))
-}
-
 // parsePageCursor decodes an opaque base64 keyset cursor into a PageCursor.
 func parsePageCursor(cursor string) (*datastore.PageCursor, error) {
 	decoded, err := base64.StdEncoding.DecodeString(cursor)

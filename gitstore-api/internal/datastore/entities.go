@@ -212,14 +212,15 @@ type Product struct {
 	Kind       string
 
 	// Versioning
-	Generation          int64
-	ResourceVersion     string
-	MutationOperationID string
-	CreationTimestamp   time.Time
-	CreationActor       string
-	UpdateTimestamp     time.Time
-	UpdateActor         string
-	Revision            string // e.g. "main@sha1:abc123"
+	Generation               int64
+	ResourceVersion          string
+	MutationOperationID      string
+	ProjectionSourceIdentity string `json:"-"`
+	CreationTimestamp        time.Time
+	CreationActor            string
+	UpdateTimestamp          time.Time
+	UpdateActor              string
+	Revision                 string // e.g. "main@sha1:abc123"
 
 	// Author-supplied classification
 	Labels      map[string]string

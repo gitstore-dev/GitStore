@@ -5,7 +5,9 @@ package scylla
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -15,6 +17,113 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
 )
+
+func TestProjectionRepairMutatorsRequirePersistedActivation(t *testing.T) {
+	readFailure := errors.New("activation read failed")
+	for _, tt := range []struct {
+		name   string
+		marker string
+		absent bool
+		err    error
+		want   string
+	}{
+		{name: "absent", absent: true, want: "marker is missing"},
+		{name: "null", marker: "null", want: "incompatible"},
+		{name: "corrupt", marker: "{", want: "corrupt"},
+		{name: "wrong keyspace", marker: `{"mode":"coordinated-fresh","active":"other","retained":"gitstore_v2"}`, want: "incompatible"},
+		{name: "wrong mode", marker: `{"mode":"legacy","active":"gitstore_v3","retained":"gitstore_v2"}`, want: "incompatible"},
+		{name: "invalid active", marker: `{"mode":"coordinated-fresh","active":"invalid-name","retained":"gitstore_v2"}`, want: "incompatible"},
+		{name: "legacy protocol", marker: `{"mode":"coordinated-fresh","active":"gitstore_v3","retained":"gitstore_v2"}`, want: "incompatible"},
+		{name: "duplicate field", marker: `{"mode":"coordinated-fresh","active":"wrong","active":"gitstore_v3","retained":"gitstore_v2","protocol":"category-product-fences-v2"}`, want: "corrupt"},
+		{name: "unknown field", marker: `{"mode":"coordinated-fresh","active":"gitstore_v3","retained":"gitstore_v2","protocol":"category-product-fences-v2","extra":true}`, want: "corrupt"},
+		{name: "read failure", err: readFailure, want: "read Product activation marker"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			snapshot := missingNamespaceBucketSnapshot()
+			plan, err := BuildRepairPlan(snapshot)
+			if err != nil || len(plan.Actions) == 0 {
+				t.Fatalf("expected executable fixture: %v", err)
+			}
+			for _, mutator := range []string{"Apply", "RepairTranslationAuditTurn", "RepairTranslationTargetAuditTurn"} {
+				t.Run(mutator, func(t *testing.T) {
+					store := newFakeRepairStore(snapshot)
+					store.activationMarker, store.activationExists, store.activationErr = []byte(tt.marker), !tt.absent, tt.err
+					if tt.name == "invalid active" {
+						store.activationKeyspace = "invalid-name"
+					}
+					service := &ProjectionRepairService{store: store}
+					switch mutator {
+					case "Apply":
+						_, err = service.Apply(t.Context(), plan)
+					case "RepairTranslationAuditTurn":
+						_, err = service.RepairTranslationAuditTurn(t.Context(), "00000000-0000-4000-8000-000000000001", 1)
+					case "RepairTranslationTargetAuditTurn":
+						_, err = service.RepairTranslationTargetAuditTurn(t.Context(), "00000000-0000-4000-8000-000000000001", 1)
+					}
+					if err == nil || !strings.Contains(err.Error(), tt.want) {
+						t.Fatalf("expected activation rejection %q, got %v", tt.want, err)
+					}
+					if tt.err != nil && !errors.Is(err, tt.err) {
+						t.Fatalf("read failure was lost: %v", err)
+					}
+					if store.activationReads != 1 || store.applyCalls != 0 || store.lookupCalls != 0 ||
+						len(store.completedRepairs) != 0 || !reflect.DeepEqual(store.snapshot, snapshot) {
+						t.Fatal("mutator continued before activation was verified")
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestProjectionRepairRechecksActivationAndAllowsValidMarker(t *testing.T) {
+	store := newFakeRepairStore(missingNamespaceBucketSnapshot())
+	service := &ProjectionRepairService{store: store}
+	plan, err := service.Audit(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Apply(t.Context(), plan); err != nil || store.applyCalls == 0 {
+		t.Fatalf("valid activation did not allow repair: %v", err)
+	}
+	for _, repair := range []func(context.Context, string, int) (datastore.TranslationAuditProgress, error){
+		service.RepairTranslationAuditTurn, service.RepairTranslationTargetAuditTurn,
+	} {
+		_, err := repair(t.Context(), "00000000-0000-4000-8000-000000000001", 1)
+		if err == nil || !strings.Contains(err.Error(), "cannot audit Translations") {
+			t.Fatalf("valid activation did not reach Translation store: %v", err)
+		}
+	}
+	store.activationExists = false
+	writes := store.applyCalls
+	if _, err := service.Apply(t.Context(), RepairPlan{}); err == nil || !strings.Contains(err.Error(), "marker is missing") {
+		t.Fatalf("activation was cached: %v", err)
+	}
+	if store.activationReads != 4 || store.applyCalls != writes {
+		t.Fatal("activation was not checked on every mutator call")
+	}
+}
+
+func TestProjectionRepairReadOnlyEntrypointsDoNotRequireActivation(t *testing.T) {
+	store := newFakeRepairStore(missingNamespaceBucketSnapshot())
+	store.activationExists = false
+	store.activationErr = errors.New("activation must not be read")
+	service := &ProjectionRepairService{store: store}
+	if _, err := service.Audit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, inspect := range []func(context.Context, string, int) (TranslationAuditInspection, error){
+		service.InspectTranslationAuditTurn, service.InspectTranslationTargetAuditTurn,
+	} {
+		_, err := inspect(t.Context(), "00000000-0000-4000-8000-000000000001", 1)
+		if err == nil || !strings.Contains(err.Error(), "cannot audit Translations") {
+			t.Fatalf("inspection did not reach its read-only store: %v", err)
+		}
+	}
+	if store.activationReads != 0 || store.applyCalls != 0 || len(store.completedRepairs) != 0 {
+		t.Fatal("read-only entrypoint required activation or wrote rows")
+	}
+}
 
 func TestCategoryTaxonomyLocatorRepairRequiresFencedMaintenance(t *testing.T) {
 	uid := "00000000-0000-4000-8000-000000000001"
@@ -247,60 +356,184 @@ func TestRepairRBACStepsFailureCancelsAndJoinsWorkers(t *testing.T) {
 	}
 }
 
-func TestRBACRepairCompletionRecognizesConcurrentCompletedRepair(t *testing.T) {
-	before := rbac.TierState{TierID: rbac.ClusterTierID, Revision: 7, ProjectionPending: true,
-		Projection: rbac.ProjectionIdentity{RepositoryID: "repository", GitRef: "refs/heads/main",
-			GitRevision: "main@sha1:" + strings.Repeat("a", 40), TreeDigest: strings.Repeat("b", 64)}}
+func TestRBACRepairCompletionRequiresOriginalRevision(t *testing.T) {
+	before := rbac.TierState{TierID: rbac.ClusterTierID, Revision: 7,
+		Projection: rbac.ProjectionIdentity{GitRevision: "R1"}}
 	for _, test := range []struct {
-		name   string
-		change func(*rbac.TierState)
-		wantOK bool
+		name        string
+		revision    uint64
+		projection  string
+		wantSuccess bool
 	}{
-		{"peer-completed-before-status-update", func(*rbac.TierState) {}, true},
-		{"unchanged-revision", func(state *rbac.TierState) { state.Revision = before.Revision }, false},
-		{"older-revision", func(state *rbac.TierState) { state.Revision = before.Revision - 1 }, false},
-		{"repair-still-pending", func(state *rbac.TierState) { state.ProjectionPending = true }, false},
-		{"new-canonical-origin", func(state *rbac.TierState) {
-			state.Projection.GitRevision = "main@sha1:" + strings.Repeat("c", 40)
-		}, false},
-		{"namespace-retired", func(state *rbac.TierState) { state.NamespaceRetired = true }, false},
-		{"different-tier", func(state *rbac.TierState) { state.TierID = "different" }, false},
+		{"unchanged-or-peer-completed", 7, "R1", true},
+		{"same-origin-status-advanced", 8, "R1", false},
+		{"different-origin", 8, "R2", false},
+		{"origin-aba", 9, "R1", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			current := before
-			current.Revision++
-			current.ProjectionPending = false
-			test.change(&current)
-			reads := 0
-			err := confirmRBACRepair(t.Context(), before, func(context.Context) (rbac.TierState, error) {
-				reads++
-				return current, nil
-			})
-			if test.wantOK {
-				if err != nil {
-					t.Fatalf("completed identical-origin repair was reported as failed: %v", err)
+			current := rbac.TierState{TierID: before.TierID, Revision: test.revision,
+				ProjectionPending: true, Projection: rbac.ProjectionIdentity{GitRevision: test.projection}}
+			err := finishRBACRepair(t.Context(), before.TierID, before.Revision, func(_ context.Context, tier string, revision uint64) (bool, error) {
+				if tier != current.TierID || revision != current.Revision {
+					return false, nil
 				}
-			} else if !errors.Is(err, rbac.ErrConflict) {
-				t.Fatalf("unconfirmed or superseded repair lost its conflict: %v", err)
-			}
-			if reads != 1 {
-				t.Fatalf("repair completion used %d live confirmation reads, want one", reads)
+				current.ProjectionPending = false
+				return true, nil
+			})
+			if test.wantSuccess {
+				if err != nil || current.ProjectionPending {
+					t.Fatalf("original revision could not finish: state=%+v err=%v", current, err)
+				}
+			} else if !errors.Is(err, rbac.ErrConflict) || !current.ProjectionPending {
+				t.Fatalf("superseded repair did not fail closed: state=%+v err=%v", current, err)
 			}
 		})
 	}
-	want := errors.New("repair confirmation unavailable")
-	err := confirmRBACRepair(t.Context(), before, func(context.Context) (rbac.TierState, error) {
-		return rbac.TierState{}, want
+	want := errors.New("repair completion outcome uncertain")
+	err := finishRBACRepair(t.Context(), before.TierID, before.Revision, func(context.Context, string, uint64) (bool, error) {
+		return false, want
 	})
 	if !errors.Is(err, want) {
-		t.Fatalf("repair confirmation suppressed its source failure: %v", err)
+		t.Fatalf("repair completion suppressed its source failure: %v", err)
+	}
+}
+
+func TestRBACTierPendingRequiresRepairSteps(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		repair  string
+		pending bool
+	}{
+		{"missing", "", false},
+		{"empty-list", "[]", false},
+		{"null", "null", false},
+		{"one-step", `[{"UID":"resource"}]`, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state, steps, err := decodeRBACTier(rbac.TierState{Revision: 7}, []byte(`{}`), []byte(test.repair))
+			if err != nil || state.ProjectionPending != test.pending || (len(steps) > 0) != test.pending {
+				t.Fatalf("unexpected decoded repair state: state=%+v steps=%+v err=%v", state, steps, err)
+			}
+		})
+	}
+	if _, _, err := decodeRBACTier(rbac.TierState{Revision: 7}, []byte(`{}`), []byte(`[`)); !errors.Is(err, rbac.ErrUnavailable) {
+		t.Fatalf("malformed repair must fail closed: %v", err)
+	}
+}
+
+func TestRBACWriteRepairStepsAndPendingMarker(t *testing.T) {
+	resource := func(uid string) *rbac.Resource {
+		return &rbac.Resource{Metadata: rbac.Metadata{UID: uid}}
+	}
+	for _, test := range []struct {
+		name        string
+		change      rbac.PlannedChange
+		step        rbacRepairStep
+		wantPending bool
+	}{
+		{"status-only", rbac.PlannedChange{Before: resource("a"), After: resource("a")}, rbacRepairStep{}, false},
+		{"create", rbac.PlannedChange{After: resource("a")}, rbacRepairStep{}, true},
+		{"remove", rbac.PlannedChange{Before: resource("a")}, rbacRepairStep{}, true},
+		{"replace-uid", rbac.PlannedChange{Before: resource("a"), After: resource("b")}, rbacRepairStep{}, true},
+		{"change-binding-role", rbac.PlannedChange{Before: resource("a"), After: resource("a")}, rbacRepairStep{BeforeRoleUID: "r1", AfterRoleUID: "r2"}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			steps := make([]rbacRepairStep, 0, 1)
+			if rbacChangeNeedsProjectionRepair(test.change, test.step) {
+				steps = append(steps, test.step)
+			}
+			repair, err := json.Marshal(steps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, decoded, err := decodeRBACTier(rbac.TierState{Revision: 7}, []byte(`{}`), repair)
+			if err != nil || state.ProjectionPending != test.wantPending || (len(decoded) > 0) != test.wantPending {
+				t.Fatalf("unexpected repair marker: repair=%s state=%+v steps=%+v err=%v", repair, state, decoded, err)
+			}
+		})
+	}
+}
+
+func TestRBACNonemptyStatusWritePlanNeedsNoRepairSteps(t *testing.T) {
+	before := &rbac.Resource{
+		APIVersion: rbac.APIVersion,
+		Kind:       rbac.ClusterRole,
+		Metadata: rbac.Metadata{
+			Name: "reader", UID: "11111111-1111-4111-8111-111111111111",
+			Generation: 1, ResourceVersion: "1",
+		},
+		Spec: json.RawMessage(`{"rules":[{"resources":["product"],"verbs":["read"]}]}`),
+	}
+	after := *before
+	after.Status = json.RawMessage(`{"observedGeneration":1}`)
+	key := rbac.ResourceKey{TierID: rbac.ClusterTierID, Kind: before.Kind, Name: before.Metadata.Name}
+	plan, err := rbac.PlanTierWrite(rbac.TierState{TierID: key.TierID, Revision: 7, RoleCount: 1, PayloadBytes: 4096},
+		map[rbac.ResourceKey]*rbac.Resource{key: before},
+		rbac.TierWrite{TierID: key.TierID, ExpectedRevision: 7, Changes: []rbac.Change{{
+			Resource: &after, ExpectedUID: before.Metadata.UID, ExpectedResourceVersion: "1",
+		}}}, time.Now())
+	if err != nil || len(plan.Changes) != 1 {
+		t.Fatalf("status update did not produce one planned change: plan=%+v err=%v", plan, err)
+	}
+	if rbacChangeNeedsProjectionRepair(plan.Changes[0], rbacRepairStep{}) {
+		t.Fatal("status-only write unexpectedly needs projection repair")
+	}
+}
+
+func TestRBACRepairAmbiguousCompletionRetriesFromDurableState(t *testing.T) {
+	for _, applied := range []bool{false, true} {
+		t.Run(strconv.FormatBool(applied), func(t *testing.T) {
+			const revision = uint64(7)
+			tier := rbac.ClusterTierID
+			repair := []byte(`[{"UID":"resource"}]`)
+			uncertain := errors.New("completion outcome uncertain")
+			events := []string{}
+			clears := 0
+			read := func(_ context.Context, gotTier string) (rbac.TierState, []rbacRepairStep, error) {
+				events = append(events, "read")
+				return decodeRBACTier(rbac.TierState{TierID: gotTier, Revision: revision}, []byte(`{}`), repair)
+			}
+			apply := func(context.Context, rbacRepairStep) error {
+				events = append(events, "apply")
+				return nil
+			}
+			clear := func(_ context.Context, gotTier string, gotRevision uint64) (bool, error) {
+				events = append(events, "clear")
+				clears++
+				if gotTier != tier || gotRevision != revision {
+					return false, nil
+				}
+				if clears == 1 {
+					if applied {
+						repair = []byte(`[]`)
+					}
+					return false, uncertain
+				}
+				repair = []byte(`[]`)
+				return true, nil
+			}
+			err := repairRBACProjection(t.Context(), tier, revision, read, apply, clear)
+			if !errors.Is(err, uncertain) {
+				t.Fatalf("ambiguous completion must be reported: %v", err)
+			}
+			if err = repairRBACProjection(t.Context(), tier, revision, read, apply, clear); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"read", "apply", "clear", "read"}
+			if !applied {
+				want = append(want, "apply", "clear")
+			}
+			if !reflect.DeepEqual(events, want) {
+				t.Fatalf("retry did not reread before mutation: got %v want %v", events, want)
+			}
+		})
 	}
 }
 
 func TestProductListingReservationIsNotDeletedBeforeAuthorityAppears(t *testing.T) {
 	projection := ProjectionRecord{
 		Table: productsByNamespaceShard, UID: "11111111-1111-1111-1111-111111111111",
-		Namespace: "shop", CreationTimestamp: time.Now().UTC(), Shard: 1,
+		Namespace: "shop", CreationTimestamp: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), Shard: 1,
 	}
 	plan, err := BuildRepairPlan(ProjectionSnapshot{Projections: []ProjectionRecord{projection}})
 	if err != nil {
@@ -308,6 +541,148 @@ func TestProductListingReservationIsNotDeletedBeforeAuthorityAppears(t *testing.
 	}
 	if len(plan.Actions) != 0 || len(plan.Findings) != 1 || plan.Findings[0].Repairable {
 		t.Fatalf("an in-flight pre-authoritative listing reservation must be retained: %+v", plan)
+	}
+}
+
+func TestApplyMixedProductListingAndNamespaceRepair(t *testing.T) {
+	now := time.Unix(100, 0).UTC()
+	namespace := AuthoritativeResource{Kind: "Namespace", UID: "11111111-1111-1111-1111-111111111111", Name: "shop", ResourceVersion: "1", CreationTimestamp: now}
+	product := AuthoritativeResource{Kind: "Product", UID: "22222222-2222-2222-2222-222222222222", Namespace: "shop", Name: "widget", ResourceVersion: "1", CreationTimestamp: now}
+	productRows := expectedProjections(product)
+	snapshot := ProjectionSnapshot{
+		Authoritative: []AuthoritativeResource{namespace, product},
+		Projections:   append([]ProjectionRecord{expectedProjections(namespace)[0]}, productRows[:2]...),
+	}
+	store := newFakeRepairStore(snapshot)
+	service := &ProjectionRepairService{store: store}
+	plan, err := service.Audit(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateRepairPlan(plan); err == nil {
+		t.Fatal("strict validation accepted the mixed plan")
+	}
+	result, err := service.Apply(t.Context(), plan)
+	if !errors.Is(err, ErrProjectionRepairBlocked) {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if result.AppliedActions != 1 || store.applyCalls != 1 || len(result.BlockedFindings) != 1 ||
+		result.BlockedFindings[0].Table != productsByNamespaceShard || result.OriginalPlan == nil ||
+		len(result.OriginalPlan.Findings) != len(plan.Findings) || len(result.Verification.Findings) != 1 {
+		t.Fatalf("mixed repair did not retain and report its blocker: %+v", result)
+	}
+	if store.snapshot.Projections[len(store.snapshot.Projections)-1].Table != "namespaces_by_bucket" {
+		t.Fatalf("Namespace repair not applied: %+v", store.snapshot.Projections)
+	}
+}
+
+func TestRetiredProductRepairReportsUnsupportedCleanupAndPreservesEvidence(t *testing.T) {
+	now := time.Unix(100, 0).UTC()
+	product := AuthoritativeResource{Kind: "Product", UID: "11111111-1111-1111-1111-111111111111", Namespace: "shop", Name: "widget", ResourceVersion: "1", CreationTimestamp: now}
+	namespace := AuthoritativeResource{Kind: "Namespace", UID: "22222222-2222-2222-2222-222222222222", Name: "other", ResourceVersion: "1", CreationTimestamp: now}
+	collection := AuthoritativeResource{Kind: "Collection", UID: "33333333-3333-3333-3333-333333333333", Namespace: "shop", Name: "group", ResourceVersion: "1", CreationTimestamp: now}
+	productProjection := expectedProjections(product)[1]
+	snapshot := ProjectionSnapshot{
+		Authoritative:     []AuthoritativeResource{namespace},
+		Projections:       []ProjectionRecord{expectedProjections(namespace)[0], productProjection},
+		retiredTargetRows: []AuthoritativeResource{product, collection},
+		retiredTargets:    map[string]bool{resourceKey(product.Kind, product.UID): true},
+	}
+	store := newFakeRepairStore(snapshot)
+	service := &ProjectionRepairService{store: store}
+	plan, err := service.Audit(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.RetiredTargetRows) != 2 {
+		t.Fatalf("audit lost retired target evidence: %+v", plan)
+	}
+	var blocked, collectionRepairable bool
+	for _, finding := range plan.Findings {
+		if finding.Table == "products_by_key" && finding.UID == product.UID {
+			blocked = !finding.Repairable
+		}
+		if finding.Table == "collections_by_namespace" && finding.UID == collection.UID {
+			collectionRepairable = finding.Repairable
+		}
+	}
+	if !blocked || !collectionRepairable {
+		t.Fatalf("audit misclassified retired target cleanup: %+v", plan.Findings)
+	}
+	result, err := service.Apply(t.Context(), plan)
+	if !errors.Is(err, ErrProjectionRepairBlocked) || result.AppliedActions != 1 || store.applyCalls != 1 ||
+		len(result.BlockedFindings) != 2 || len(result.BlockedActions) != 0 {
+		t.Fatalf("mixed repair did not isolate Product cleanup: result=%+v err=%v", result, err)
+	}
+	if len(store.snapshot.retiredTargetRows) != 2 || !reflect.DeepEqual(store.snapshot.Projections[1], productProjection) {
+		t.Fatalf("Product retirement evidence or projection was changed: %+v", store.snapshot)
+	}
+}
+
+func TestApplyBlocksConflictingIdentityAndRepairsUnrelatedResource(t *testing.T) {
+	now := time.Unix(100, 0).UTC()
+	conflicted := AuthoritativeResource{Kind: "Namespace", UID: "11111111-1111-1111-1111-111111111111", Name: "conflicted", ResourceVersion: "1", CreationTimestamp: now}
+	safe := AuthoritativeResource{Kind: "Namespace", UID: "22222222-2222-2222-2222-222222222222", Name: "safe", ResourceVersion: "1", CreationTimestamp: now}
+	competing := AuthoritativeResource{Kind: "Namespace", UID: "33333333-3333-3333-3333-333333333333", Name: "competing", ResourceVersion: "1", CreationTimestamp: now}
+	reservation := expectedProjections(conflicted)[0]
+	reservation.UID = competing.UID
+	store := newFakeRepairStore(ProjectionSnapshot{
+		Authoritative: []AuthoritativeResource{conflicted, safe, competing},
+		Projections:   []ProjectionRecord{reservation, expectedProjections(safe)[0], expectedProjections(competing)[0]},
+	})
+	service := &ProjectionRepairService{store: store}
+	plan, err := service.Audit(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.Apply(t.Context(), plan)
+	if !errors.Is(err, ErrProjectionRepairBlocked) || result.AppliedActions != 1 || len(result.BlockedActions) != 2 ||
+		len(result.BlockedFindings) != 1 || len(result.Verification.Findings) != 3 {
+		t.Fatalf("unsafe conflict handling: result=%+v err=%v", result, err)
+	}
+	for _, row := range store.snapshot.Projections {
+		if row.Table == "namespaces_by_bucket" && (row.UID == conflicted.UID || row.UID == competing.UID) {
+			t.Fatalf("conflicted identity was repaired: %+v", row)
+		}
+	}
+	if store.snapshot.Projections[len(store.snapshot.Projections)-1].UID != safe.UID {
+		t.Fatal("independent Namespace action was not applied")
+	}
+}
+
+func TestApplyMixedPlanRejectsTamperedUpdateIdentity(t *testing.T) {
+	now := time.Unix(100, 0).UTC()
+	namespace := AuthoritativeResource{Kind: "Namespace", UID: "11111111-1111-1111-1111-111111111111", Name: "shop", ResourceVersion: "1", CreationTimestamp: now}
+	product := AuthoritativeResource{Kind: "Product", UID: "22222222-2222-2222-2222-222222222222", Namespace: "shop", Name: "widget", ResourceVersion: "1", CreationTimestamp: now}
+	before := expectedProjections(namespace)[0]
+	after := before
+	after.UID = product.UID
+	store := newFakeRepairStore(ProjectionSnapshot{Authoritative: []AuthoritativeResource{namespace, product}})
+	service := &ProjectionRepairService{store: store}
+	plan, err := service.Audit(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Actions = append(plan.Actions, updateAction(namespace, before, after))
+	if _, err := service.Apply(t.Context(), plan); err == nil || store.applyCalls != 0 {
+		t.Fatalf("tampered update not rejected before mutation: %v", err)
+	}
+}
+
+func TestApplyMixedPlanRejectsInvalidBlockedAction(t *testing.T) {
+	now := time.Unix(100, 0).UTC()
+	product := AuthoritativeResource{Kind: "Product", UID: "22222222-2222-2222-2222-222222222222", Namespace: "shop", Name: "widget", ResourceVersion: "1", CreationTimestamp: now}
+	store := newFakeRepairStore(ProjectionSnapshot{Authoritative: []AuthoritativeResource{product}})
+	service := &ProjectionRepairService{store: store}
+	plan, err := service.Audit(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid := insertAction(product, expectedProjections(product)[1])
+	invalid.ExpectedResourceVersion = ""
+	plan.Actions = append(plan.Actions, invalid)
+	if _, err := service.Apply(t.Context(), plan); err == nil || store.applyCalls != 0 {
+		t.Fatalf("invalid blocked action not rejected before mutation: %v", err)
 	}
 }
 
@@ -368,8 +743,6 @@ func TestProjectionTableKinds(t *testing.T) {
 		"products_by_identity":               "Product",
 		"products_by_uid":                    "Product",
 		productsByNamespaceShard:             "Product",
-		"category_products_by_category":      "Product",
-		"category_products_by_product":       "Product",
 		"category_taxonomies_by_name":        "CategoryTaxonomy",
 		"category_taxonomies_by_uid":         "CategoryTaxonomy",
 		"category_ancestor_index":            "CategoryTaxonomy",
@@ -436,26 +809,18 @@ func TestServiceAccountRepairUsesGlobalAuthority(t *testing.T) {
 	}
 }
 
-func TestExpectedProductCategoryMembershipProjectionsAreSharded(t *testing.T) {
+func TestGenericRepairDoesNotConstructUnfencedCategoryMembership(t *testing.T) {
 	resource := AuthoritativeResource{
 		Kind: "Product", UID: "00000000-0000-0000-0000-000000000001", Namespace: "shop", Name: "widget",
 		CreationTimestamp: time.Unix(100, 0).UTC(), CategoryUIDs: []string{"cat-a", "cat-b"},
 	}
 	rows := expectedProjections(resource)
-	var forward, reverse int
 	for _, row := range rows {
 		switch row.Table {
-		case "category_products_by_category":
-			forward++
-			if row.Shard != categoryProductShard(resource.UID) {
-				t.Fatalf("forward shard = %d", row.Shard)
-			}
-		case "category_products_by_product":
-			reverse++
+		case "category_products_by_category", "category_products_by_product",
+			categoryProductsByCategoryTable, categoryProductsByProductTable, categoryProductTargetsTable:
+			t.Fatalf("generic repair constructed membership without its lifetime registration: %+v", row)
 		}
-	}
-	if forward != 2 || reverse != 2 {
-		t.Fatalf("membership projections = forward %d reverse %d, want 2 each", forward, reverse)
 	}
 }
 
@@ -544,6 +909,59 @@ func TestProjectionRepairServiceApplyAndVerify(t *testing.T) {
 	if len(result.Verification.Findings) != 0 {
 		t.Fatalf("verification findings = %#v, want none", result.Verification.Findings)
 	}
+}
+
+func TestProjectionRepairCanBeReauditedAfterUncertainWrite(t *testing.T) {
+	t.Parallel()
+	writeErr := errors.New("write outcome unknown")
+	store := &uncertainRepairStore{
+		fakeRepairStore: newFakeRepairStore(missingNamespaceBucketSnapshot()),
+		writeErr:        writeErr,
+	}
+	service := &ProjectionRepairService{store: store}
+
+	plan, err := service.Audit(context.Background())
+	if err != nil {
+		t.Fatalf("Audit() error = %v", err)
+	}
+	if len(plan.Actions) != 1 {
+		t.Fatalf("Audit() actions = %d, want one missing namespace row", len(plan.Actions))
+	}
+	if _, err := service.Apply(context.Background(), plan); !errors.Is(err, writeErr) {
+		t.Fatalf("Apply() error = %v, want uncertain write error", err)
+	}
+
+	retryPlan, err := service.Audit(context.Background())
+	if err != nil {
+		t.Fatalf("retry Audit() error = %v", err)
+	}
+	if len(retryPlan.Actions) != 0 {
+		t.Fatalf("retry Audit() actions = %d, want no remaining namespace repairs", len(retryPlan.Actions))
+	}
+	result, err := service.Apply(context.Background(), retryPlan)
+	if err != nil {
+		t.Fatalf("retry Apply() error = %v", err)
+	}
+	if len(result.Verification.Findings) != 0 {
+		t.Fatalf("retry verification findings = %#v, want none", result.Verification.Findings)
+	}
+}
+
+type uncertainRepairStore struct {
+	*fakeRepairStore
+	writeErr error
+}
+
+func (s *uncertainRepairStore) ApplyAction(ctx context.Context, action RepairAction) (bool, error) {
+	applied, err := s.fakeRepairStore.ApplyAction(ctx, action)
+	if err != nil {
+		return applied, err
+	}
+	if s.writeErr != nil {
+		err, s.writeErr = s.writeErr, nil
+		return false, err
+	}
+	return applied, nil
 }
 
 func TestProjectionRepairServiceClearsRetainedRepositoryFence(t *testing.T) {
@@ -738,6 +1156,94 @@ func TestProjectionRepairServiceRejectsDeleteAfterResourceVersionAdvance(t *test
 	}
 }
 
+func TestCategoryAncestorRepairInsertFailsClosedAfterConcurrentRemoval(t *testing.T) {
+	old := categoryAncestorResource("c", "11111111-1111-1111-1111-111111111111", "4", "p", "c")
+	row := ancestorRows(old)[0]
+	action := insertAction(old, row)
+	authority := newFakeRepairStore(ancestorSnapshot([]AuthoritativeResource{old}))
+	observed, err := authority.LookupResource(context.Background(), action)
+	if err != nil || observed == nil || observed.ResourceVersion != "4" {
+		t.Fatalf("guard lookup = %+v, %v", observed, err)
+	}
+	// The newer writer removes the relation after the guard but before insertion.
+	authority.snapshot.Authoritative[0].ResourceVersion = "5"
+	authority.snapshot.Authoritative[0].ResolvedPath = []string{"c"}
+	store := &scyllaProjectionRepairStore{}
+	applied, err := store.ApplyAction(context.Background(), action)
+	if applied || !errors.Is(err, datastore.ErrRepairRequired) {
+		t.Fatalf("ApplyAction() = %t, %v; want fail-closed", applied, err)
+	}
+	// The lower-level insert must also reject the row without touching a session.
+	applied, err = store.insertProjection(context.Background(), row)
+	if applied || !errors.Is(err, datastore.ErrRepairRequired) {
+		t.Fatalf("insertProjection() = %t, %v; want fail-closed", applied, err)
+	}
+	for _, projection := range authority.snapshot.Projections {
+		if projection.Table == categoryAncestorIndexTable {
+			t.Fatalf("obsolete row inserted: %+v", projection)
+		}
+	}
+	if err := ValidateRepairPlan(RepairPlan{Actions: []RepairAction{action}}); !errors.Is(err, datastore.ErrRepairRequired) {
+		t.Fatalf("ValidateRepairPlan() = %v, want repair required", err)
+	}
+}
+
+func TestMissingAncestorBlocksCategoryButAllowsIndependentNamespaceRepair(t *testing.T) {
+	category := categoryAncestorResource("c", "22222222-2222-2222-2222-222222222222", "4", "p", "c")
+	snapshot := missingNamespaceBucketSnapshot()
+	snapshot.Authoritative = append(snapshot.Authoritative, category)
+	snapshot.Projections = append(snapshot.Projections, ancestorSnapshot([]AuthoritativeResource{category}).Projections...)
+	store := newFakeRepairStore(snapshot)
+	service := &ProjectionRepairService{store: store}
+	plan, err := service.Audit(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Actions) != 1 || plan.Actions[0].Kind != "Namespace" ||
+		plan.Actions[0].Type != RepairInsert || actionTable(plan.Actions[0]) != "namespaces_by_bucket" {
+		t.Fatalf("actions = %+v, want only namespace repair", plan.Actions)
+	}
+	var categoryBlockers []ProjectionFinding
+	for _, finding := range plan.Findings {
+		if !finding.Repairable {
+			if finding.Kind != category.Kind || finding.UID != category.UID || finding.Table != categoryAncestorIndexTable {
+				t.Fatalf("unexpected blocker: %+v", finding)
+			}
+			categoryBlockers = append(categoryBlockers, finding)
+		}
+	}
+	if len(categoryBlockers) != len(ancestorRows(category)) {
+		t.Fatalf("category blockers = %+v, want missing ancestor findings", categoryBlockers)
+	}
+	expectedRows := append([]ProjectionRecord(nil), snapshot.Projections...)
+	expectedRows = append(expectedRows, *plan.Actions[0].After)
+	result, err := service.Apply(context.Background(), plan)
+	if !errors.Is(err, ErrProjectionRepairBlocked) || result.PlannedActions != 1 ||
+		result.AppliedActions != 1 || store.applyCalls != 1 {
+		t.Fatalf("Apply() = %+v, %v; want one independent namespace repair and a blocked result", result, err)
+	}
+	if !reflect.DeepEqual(result.OriginalPlan, &plan) || !reflect.DeepEqual(result.BlockedFindings, categoryBlockers) ||
+		len(result.BlockedActions) != 0 {
+		t.Fatalf("Apply() lost the category blockers: %+v", result)
+	}
+	if !reflect.DeepEqual(store.snapshot.Projections, expectedRows) {
+		t.Fatalf("projections = %+v, want only namespace bucket inserted", store.snapshot.Projections)
+	}
+	if len(result.Verification.Actions) != 0 || !reflect.DeepEqual(result.Verification.Findings, categoryBlockers) {
+		t.Fatalf("verification = %+v, want retained category blockers", result.Verification)
+	}
+}
+
+func TestValidateRepairPlanRejectsMismatchedCategoryAncestorInsertVersion(t *testing.T) {
+	resource := categoryAncestorResource("laptops", "11111111-1111-1111-1111-111111111111", "4", "laptops")
+	row := ancestorRows(resource)[0]
+	row.ResourceVersion = "3"
+	err := ValidateRepairPlan(RepairPlan{Actions: []RepairAction{insertAction(resource, row)}})
+	if err == nil || !strings.Contains(err.Error(), "category ancestor version does not match authority") {
+		t.Fatalf("ValidateRepairPlan() error = %v, want ancestor version rejection", err)
+	}
+}
+
 func TestBuildRepairPlanDoesNotOverwriteValidCompetingOwner(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, time.August, 19, 12, 0, 0, 0, time.UTC)
@@ -795,6 +1301,26 @@ func TestValidateRepairPlanRejectsReservationProjectionDelete(t *testing.T) {
 	}}})
 	if err == nil || !strings.Contains(err.Error(), "reservation projection") {
 		t.Fatalf("ValidateRepairPlan() error = %v, want reservation rejection", err)
+	}
+}
+
+func TestValidateRepairPlanRequiresFencedProductNameMaintenance(t *testing.T) {
+	t.Parallel()
+	row := &ProjectionRecord{
+		Table: "products_by_identity", UID: "11111111-1111-1111-1111-111111111111",
+		Namespace: "shop", Name: "name",
+	}
+	for _, action := range []RepairAction{
+		{Type: RepairInsert, Kind: "Product", UID: row.UID, ExpectedResourceVersion: "1", After: row},
+		{Type: RepairUpdate, Kind: "Product", UID: row.UID, ExpectedResourceVersion: "1", Before: row, After: row},
+		{Type: RepairDelete, Kind: "Product", UID: row.UID, RequireAbsentResource: true, RequireRetiredTargetUID: true, Before: row},
+	} {
+		t.Run(string(action.Type), func(t *testing.T) {
+			err := ValidateRepairPlan(RepairPlan{Actions: []RepairAction{action}})
+			if !errors.Is(err, datastore.ErrRepairRequired) || !strings.Contains(err.Error(), "fenced Product name maintenance") {
+				t.Fatalf("ValidateRepairPlan() error = %v, want fenced maintenance rejection", err)
+			}
+		})
 	}
 }
 
@@ -862,18 +1388,33 @@ func stringifyPlan(plan RepairPlan) string {
 }
 
 type fakeRepairStore struct {
-	snapshot          ProjectionSnapshot
-	applyCalls        int
-	completedRepairs  []NamespaceRepositoryFenceRepair
-	completeErr       error
-	expectedFence     *NamespaceRepositoryFenceRepair
-	concurrentVersion string
-	versionsByLookup  []string
-	lookupCalls       int
+	activationKeyspace string
+	activationMarker   []byte
+	activationExists   bool
+	activationErr      error
+	activationReads    int
+	snapshot           ProjectionSnapshot
+	applyCalls         int
+	completedRepairs   []NamespaceRepositoryFenceRepair
+	completeErr        error
+	expectedFence      *NamespaceRepositoryFenceRepair
+	concurrentVersion  string
+	versionsByLookup   []string
+	lookupCalls        int
 }
 
 func newFakeRepairStore(snapshot ProjectionSnapshot) *fakeRepairStore {
-	return &fakeRepairStore{snapshot: snapshot}
+	return &fakeRepairStore{
+		snapshot: snapshot, activationKeyspace: "gitstore_v3", activationExists: true,
+		activationMarker: []byte(`{"mode":"coordinated-fresh","active":"gitstore_v3","retained":"","protocol":"category-product-fences-v2"}`),
+	}
+}
+
+func (f *fakeRepairStore) RequireProductAlphaActivation(ctx context.Context) error {
+	return requireProjectionRepairActivation(ctx, f.activationKeyspace, func(context.Context) ([]byte, bool, error) {
+		f.activationReads++
+		return f.activationMarker, f.activationExists, f.activationErr
+	})
 }
 
 func (f *fakeRepairStore) Snapshot(context.Context) (ProjectionSnapshot, error) {
@@ -1035,16 +1576,16 @@ func TestBuildRepairPlanReportsMissingDanglingAndStaleAncestorRows(t *testing.T)
 		}
 	}
 	for _, finding := range plan.Findings {
-		if !finding.Repairable {
-			t.Fatalf("finding %s/%s is not repairable: %s", finding.Table, finding.Key, finding.Reason)
+		if finding.Table == categoryAncestorIndexTable && finding.Repairable {
+			t.Fatalf("unexpected repairability: %+v", finding)
 		}
 	}
-	if err := ValidateRepairPlan(plan); err != nil {
-		t.Fatalf("ValidateRepairPlan() error = %v", err)
+	if err := ValidateRepairPlan(plan); !errors.Is(err, datastore.ErrRepairRequired) {
+		t.Fatalf("ValidateRepairPlan() error = %v, want repair required", err)
 	}
 }
 
-func TestProjectionRepairServiceConvergesAncestorIndex(t *testing.T) {
+func TestProjectionRepairServiceRejectsUnsafeAncestorDeletes(t *testing.T) {
 	t.Parallel()
 	laptops := categoryAncestorResource("laptops", "11111111-1111-1111-1111-111111111111", "4", "electronics", "computers", "laptops")
 	rows := ancestorRows(laptops)
@@ -1059,27 +1600,51 @@ func TestProjectionRepairServiceConvergesAncestorIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Audit() error = %v", err)
 	}
-	if len(plan.Actions) != 4 {
-		t.Fatalf("actions = %s, want 4 (insert 2 missing, delete stale, delete dangling)", stringifyPlan(plan))
+	if len(plan.Actions) != 0 {
+		t.Fatalf("actions = %s, want no unsafe ancestor mutations", stringifyPlan(plan))
 	}
 	result, err := service.Apply(context.Background(), plan)
-	if err != nil {
-		t.Fatalf("Apply() error = %v", err)
-	}
-	if result.AppliedActions != 4 || len(result.Verification.Findings) != 0 {
-		t.Fatalf("result = %+v, want 4 applied actions and a clean audit", result)
-	}
-	again, err := service.Audit(context.Background())
-	if err != nil || len(again.Findings) != 0 || len(again.Actions) != 0 {
-		t.Fatalf("second audit = %+v, %v; want clean", again, err)
+	if !errors.Is(err, datastore.ErrRepairRequired) || result.AppliedActions != 0 || store.applyCalls != 0 {
+		t.Fatalf("Apply() = %+v, %v; want repair required without mutations", result, err)
 	}
 }
 
-// TestRollingUpgradeAncestorIndexGapIsBackfilledByRepair models categories
-// whose status was written by a replica that predates the ancestor index:
-// status.resolved is set but no index row exists. Repair must backfill every
-// row and leave a clean audit, so filtered lists are complete after rollout.
-func TestRollingUpgradeAncestorIndexGapIsBackfilledByRepair(t *testing.T) {
+func TestCategoryAncestorDeleteActionRejectedEvenWithRetirementClaim(t *testing.T) {
+	resource := categoryAncestorResource("c", "11111111-1111-1111-1111-111111111111", "4", "p", "c")
+	row := ancestorRows(resource)[0]
+	for _, retired := range []bool{false, true} {
+		action := deleteAction(resource, !retired, row)
+		action.RequireRetiredTargetUID = retired
+		err := ValidateRepairPlan(RepairPlan{Actions: []RepairAction{action}})
+		if !errors.Is(err, datastore.ErrRepairRequired) {
+			t.Fatalf("retired=%t: error = %v, want repair required", retired, err)
+		}
+		applied, err := (&scyllaProjectionRepairStore{}).ApplyAction(context.Background(), action)
+		if applied || !errors.Is(err, datastore.ErrRepairRequired) {
+			t.Fatalf("retired=%t: apply = %t, %v", retired, applied, err)
+		}
+	}
+}
+
+func TestCategoryAncestorRetiredOwnerStillRequiresRepair(t *testing.T) {
+	resource := categoryAncestorResource("c", "11111111-1111-1111-1111-111111111111", "4", "p", "c")
+	row := ancestorRows(resource)[0]
+	snapshot := ancestorSnapshot(nil, row)
+	snapshot.retiredTargets = map[string]bool{resourceKey(resource.Kind, resource.UID): true}
+	plan, err := BuildRepairPlan(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Actions) != 0 || len(plan.Findings) != 1 || plan.Findings[0].Repairable {
+		t.Fatalf("plan = %+v, want unrepairable retired ancestor row", plan)
+	}
+	if err := ValidateRepairPlan(plan); !errors.Is(err, datastore.ErrRepairRequired) {
+		t.Fatalf("ValidateRepairPlan() = %v, want repair required", err)
+	}
+}
+
+// A pre-index writer can leave gaps; audit must report rather than fill them.
+func TestRollingUpgradeAncestorIndexGapRequiresRepair(t *testing.T) {
 	t.Parallel()
 	resources := []AuthoritativeResource{
 		categoryAncestorResource("electronics", "21111111-1111-1111-1111-111111111111", "3", "electronics"),
@@ -1096,19 +1661,35 @@ func TestRollingUpgradeAncestorIndexGapIsBackfilledByRepair(t *testing.T) {
 		t.Fatalf("expected 6 derived rows, got %d", want)
 	}
 
-	service := &ProjectionRepairService{store: newFakeRepairStore(ancestorSnapshot(resources))}
+	store := newFakeRepairStore(ancestorSnapshot(resources))
+	service := &ProjectionRepairService{store: store}
 	plan, err := service.Audit(context.Background())
 	if err != nil {
 		t.Fatalf("Audit() error = %v", err)
 	}
-	if len(plan.Actions) != want {
-		t.Fatalf("actions = %s, want %d inserts", stringifyPlan(plan), want)
+	if len(plan.Actions) != 0 || len(plan.Findings) != want {
+		t.Fatalf("actions = %s, findings = %d, want no inserts and %d findings", stringifyPlan(plan), len(plan.Findings), want)
 	}
 	result, err := service.Apply(context.Background(), plan)
-	if err != nil {
-		t.Fatalf("Apply() error = %v", err)
+	if !errors.Is(err, datastore.ErrRepairRequired) || result.AppliedActions != 0 || store.applyCalls != 0 {
+		t.Fatalf("Apply() = %+v, %v; want repair required without mutation", result, err)
 	}
-	if len(result.Verification.Findings) != 0 {
-		t.Fatalf("verification findings = %+v, want none", result.Verification.Findings)
+}
+
+func TestPreviouslyUncertainCategoryInsertRemainsUnrepairableAfterRemoval(t *testing.T) {
+	old := categoryAncestorResource("c", "11111111-1111-1111-1111-111111111111", "4", "p", "c")
+	row := ancestorRows(old)[0]
+	current := categoryAncestorResource("c", old.UID, "5", "c")
+	store := newFakeRepairStore(ancestorSnapshot([]AuthoritativeResource{current}, row, ancestorRows(current)[0]))
+	service := &ProjectionRepairService{store: store}
+	plan, err := service.Audit(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Findings) != 1 || plan.Findings[0].Type != FindingStale || plan.Findings[0].Repairable || len(plan.Actions) != 0 {
+		t.Fatalf("plan = %+v, want unrepairable stale row", plan)
+	}
+	if _, err := service.Apply(context.Background(), plan); !errors.Is(err, datastore.ErrRepairRequired) || store.applyCalls != 0 {
+		t.Fatalf("Apply() = %v; calls = %d, want repair required without mutation", err, store.applyCalls)
 	}
 }

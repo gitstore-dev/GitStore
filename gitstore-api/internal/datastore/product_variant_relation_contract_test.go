@@ -510,9 +510,12 @@ func attachmentStoreFixtureWithOptions(t *testing.T, options json.RawMessage, cu
 		RepositoryID: variant.RepositoryID, ResourceVersion: "12", Generation: 2,
 		Spec: options,
 	}
-	require.NoError(t, store.CreateProduct(t.Context(), parent))
 	namespace, err := store.GetNamespaceByName(t.Context(), variant.Namespace)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("resolve parent namespace: %v", err)
+	}
+	parent.NamespaceUID = namespace.UID
+	require.NoError(t, store.CreateProduct(t.Context(), parent))
 	head, err := relations.GetProductVariantRelationHead(t.Context(), datastore.ProductVariantRelationKey{NamespaceUID: namespace.UID, ProductUID: parent.UID})
 	require.NoError(t, err)
 	mutation.Kind, mutation.ParentUID, mutation.ParentEpoch = datastore.ProductVariantMutationAttach, parent.UID, head.Epoch+1

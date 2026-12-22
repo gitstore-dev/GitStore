@@ -38,7 +38,8 @@ for a guided, hands-on evaluation.
 Start with the [documentation index](docs/README.md) for user, operator and
 contributor guides. For more detail, see the [user guide](docs/user-guide.md),
 [architecture overview](docs/architecture/README.md), and
-[API reference](docs/api-reference.md).
+[API reference](docs/api-reference.md). For cloud setup, see the
+[DigitalOcean provisioning guide](docs/digitalocean-provisioning.md).
 
 ## Contributing
 

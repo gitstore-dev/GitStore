@@ -31,4 +31,4 @@
 
 ## Notes
 
-- User decisions recorded: no prior-alpha compatibility or manual adjudication; start the active contract in a fresh store and preserve the prior store separately for offline export. Normal activation and recovery must not require operator-run repair procedures.
+- Decision update: no prior-alpha compatibility or manual adjudication; use the configured unversioned keyspace without operator-selected retained-keyspace settings. Preserve existing rows in place, and keep Product access fail-closed until identity, coverage, and freshness proofs succeed. Normal activation and recovery must not require routine operator repair procedures.

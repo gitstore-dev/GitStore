@@ -18,6 +18,9 @@ type TranslationTargetMetadata struct {
 	OwnerSub          string
 	SourceIdentity    TranslationTargetSourceIdentity
 	CreationTimestamp time.Time
+	// MaterialContentVerified means the backend recomputed the Product
+	// content digest from authoritative spec/body bytes for this read.
+	MaterialContentVerified bool
 	// Active requires a proved non-terminating, non-retired source.
 	Active bool
 }
@@ -35,8 +38,8 @@ type TranslationTargetNamespaceMetadataStore interface {
 	ReadTranslationTargetNamespaceMetadata(context.Context, string) (*TranslationTargetNamespaceMetadata, error)
 }
 
-// Absence requires current namespace coverage plus an unchanged missing/vacant
-// serialized head. Callers must authorize before using this observation.
+// Coverage and a vacant head cannot prove absence without fleet-wide writer
+// attestation: a legacy writer can bypass both the epoch and target fence.
 func ReadTranslationTargetAbsence(
 	ctx context.Context,
 	target TranslationTargetKey,
@@ -94,7 +97,7 @@ func ReadTranslationTargetAbsence(
 	if beforeEpoch != afterEpoch {
 		return ErrConflict
 	}
-	return nil
+	return ErrRepairRequired
 }
 
 // ReadTranslationTargetEvidence performs at most three serialized point reads.
@@ -139,11 +142,13 @@ func ReadTranslationTargetEvidence(
 		return nil, ErrRepairRequired
 	}
 	evidence := source.Evidence
-	expected := *before.Evidence
-	expected.ResourceVersion = evidence.ResourceVersion
-	if expected != evidence || (evidence.ResourceVersion != before.Evidence.ResourceVersion &&
-		!translationTargetVersionAfter(evidence.ResourceVersion, before.Evidence.ResourceVersion)) {
-		return nil, ErrRepairRequired
+	if *before.Evidence != evidence {
+		prior, current := *before.Evidence, evidence
+		prior.ResourceVersion, current.ResourceVersion = "", ""
+		if target.Kind != "Product" || !source.MaterialContentVerified || prior != current ||
+			!translationTargetVersionAfter(evidence.ResourceVersion, before.Evidence.ResourceVersion) {
+			return nil, ErrRepairRequired
+		}
 	}
 	if !source.Active {
 		return nil, ErrConflict

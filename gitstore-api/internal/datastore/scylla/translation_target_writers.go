@@ -46,6 +46,7 @@ type translationTargetMutation struct {
 	Creating                  bool
 	Retiring                  bool
 	Revoked                   bool
+	Backfilling               bool   `json:",omitempty"`
 	VariantAuthority          bool   `json:",omitempty"`
 	VariantInitialOperation   string `json:",omitempty"`
 	VariantNamespaceOperation string `json:",omitempty"`
@@ -79,6 +80,12 @@ func translationTargetRowMutation(row any, previous *string, creating bool, pend
 		Namespace: resource.Namespace, Kind: kind, Name: resource.Name, APIVersion: resource.APIVersion,
 		UID: resource.UID.String(), CreationTimestamp: resource.CreationTimestamp,
 		PreviousIdentity: previous, NextIdentity: *identity, Creating: creating,
+	}
+	if kind == "Product" {
+		var source translationTargetSourceRecord
+		if json.Unmarshal([]byte(*identity), &source) == nil {
+			mutation.NamespaceUID = source.NamespaceUID
+		}
 	}
 	if pending != nil {
 		mutation.CancellationToken = pending.Token
@@ -225,16 +232,37 @@ func decodeTranslationTargetMutation(namespace, raw string) (translationTargetMu
 		if err != nil || id == uuid.Nil || id.String() != operation ||
 			mutation.Kind != "Product" || mutation.Creating || (mutation.Retiring && mutation.ParentStatusOperation == "") || mutation.NamespaceUID == "" ||
 			mutation.Name == "" || len(mutation.Name) > 253 || mutation.NextIdentity == "" ||
-			mutation.PreviousIdentity == nil || mutation.CancellationToken != "" ||
-			(mutation.ParentStatusOperation != "" && (mutation.ParentUpdateOperation != "" || *mutation.PreviousIdentity != mutation.NextIdentity)) ||
+			mutation.PreviousIdentity == nil ||
+			(!mutation.Retiring && mutation.ParentStatusOperation != "" && mutation.CancellationToken != "") ||
+			(mutation.Retiring && mutation.CancellationToken != operation) ||
+			(mutation.ParentStatusOperation != "" && (mutation.ParentUpdateOperation != "" || (!mutation.Retiring && *mutation.PreviousIdentity != mutation.NextIdentity))) ||
 			(mutation.ParentUpdateOperation != "" && *mutation.PreviousIdentity == mutation.NextIdentity) {
 			return mutation, datastore.ErrRepairRequired
+		}
+		if mutation.Retiring {
+			var source translationTargetSourceRecord
+			if json.Unmarshal([]byte(mutation.NextIdentity), &source) != nil || source.MutationID != operation {
+				return mutation, datastore.ErrRepairRequired
+			}
+		}
+		if mutation.ParentUpdateOperation != "" {
+			var source translationTargetSourceRecord
+			if json.Unmarshal([]byte(mutation.NextIdentity), &source) != nil ||
+				source.MutationID != operation || source.WriteToken != mutation.CancellationToken {
+				return mutation, datastore.ErrRepairRequired
+			}
 		}
 	}
 	if len(mutation.CancellationToken) > 256 || (mutation.Creating && mutation.PreviousIdentity != nil) {
 		return mutation, datastore.ErrRepairRequired
 	}
-	if !mutation.Creating && (mutation.PreviousIdentity == nil || *mutation.PreviousIdentity == "") && mutation.NamespaceUID != "" {
+	if mutation.Backfilling && (mutation.Kind != "Product" || mutation.NamespaceUID == "" || mutation.Name == "" ||
+		mutation.Creating || mutation.Retiring || mutation.productVariantParentOperation() != "" ||
+		mutation.CancellationToken == "" || (mutation.PreviousIdentity != nil && *mutation.PreviousIdentity == "")) {
+		return mutation, datastore.ErrRepairRequired
+	}
+	if !mutation.Creating && !mutation.Backfilling &&
+		(mutation.PreviousIdentity == nil || *mutation.PreviousIdentity == "") && mutation.NamespaceUID != "" {
 		return mutation, datastore.ErrRepairRequired
 	}
 	if mutation.NamespaceUID != "" {
@@ -261,6 +289,17 @@ func decodeTranslationTargetMutation(namespace, raw string) (translationTargetMu
 func (s *scyllaDatastore) reserveTranslationTargetMutation(ctx context.Context, mutation translationTargetMutation) (translationTargetMutationClock, error) {
 	ctx, cancel := context.WithTimeout(ctx, namespaceCatalogReservationTimeout)
 	defer cancel()
+	if mutation.Kind == "Product" {
+		intent, ok := ctx.Value(productMutationFenceKey{}).(productMutationIntent)
+		if !ok {
+			return translationTargetMutationClock{}, datastore.ErrProjectionNotReady
+		}
+		payload, err := decodeProductIntentPayload(intent)
+		if err != nil {
+			return translationTargetMutationClock{}, err
+		}
+		return s.reserveFrozenProductParentClock(ctx, intent, payload.ParentClock, mutation)
+	}
 	raw, err := json.Marshal(mutation)
 	if err != nil {
 		return translationTargetMutationClock{}, err
@@ -359,7 +398,10 @@ func (s *scyllaDatastore) releaseTranslationTargetMutation(ctx context.Context, 
 
 func (s *scyllaDatastore) translationTargetMutationPreservesCoverage(ctx context.Context, mutation translationTargetMutation) (bool, error) {
 	// Native source-only grants do not qualify or advance the target material head.
-	if mutation.VariantAuthority || mutation.productVariantParentOperation() != "" {
+	if mutation.VariantAuthority || mutation.Backfilling || mutation.productVariantParentOperation() != "" {
+		return false, nil
+	}
+	if mutation.Kind == "Product" && productTranslationClockOperation(mutation) == "" {
 		return false, nil
 	}
 	if mutation.Retiring {
@@ -413,6 +455,11 @@ func (s *scyllaDatastore) executeTranslationTargetCAS(ctx context.Context, mutat
 		}
 	}
 	mutation.NamespaceUID = next.NamespaceUID
+	if mutation.Kind == "Product" {
+		if err := s.requireProductTranslationTargetNamespace(ctx, mutation.Namespace, next.NamespaceUID); err != nil {
+			return false, err
+		}
+	}
 	if err := s.guardProductVariantParentMutation(ctx, mutation); err != nil {
 		return false, err
 	}
@@ -423,8 +470,13 @@ func (s *scyllaDatastore) executeTranslationTargetCAS(ctx context.Context, mutat
 	if err := s.mutations.injector.Inject("commit-target-source", failureBefore); err != nil {
 		return false, err
 	}
+	if mutation.Kind == "Product" {
+		if err := s.requireProductTranslationTargetNamespace(ctx, mutation.Namespace, next.NamespaceUID); err != nil {
+			return false, errors.Join(err, s.releaseTranslationTargetMutation(ctx, mutation.Namespace, clock))
+		}
+	}
 	if err := s.guardProductVariantParentMutation(ctx, mutation); err != nil {
-		return false, err
+		return false, errors.Join(err, s.releaseTranslationTargetMutation(ctx, mutation.Namespace, clock))
 	}
 	applied, err := apply()
 	if err != nil {
@@ -485,7 +537,7 @@ func (s *scyllaDatastore) recoverTranslationTargetMutationKind(ctx context.Conte
 			if err != nil && !errors.Is(err, gocql.ErrNotFound) {
 				return err
 			}
-			if fence.OwnerOperation != nil {
+			if fence.OwnerOperation != nil && !validProductCatalogOwner(*fence.OwnerOperation) {
 				owner, err := decodeNamespaceCatalogOwner(*fence.OwnerOperation)
 				if err != nil {
 					return err
@@ -506,6 +558,9 @@ func (s *scyllaDatastore) recoverTranslationTargetMutationKind(ctx context.Conte
 			if err := guard(ctx); err != nil {
 				return err
 			}
+		}
+		if mutation.Kind == "Product" {
+			return s.recoverProductTranslationClock(ctx, mutation)
 		}
 		if !mutation.Revoked {
 			mutation.Revoked = true
@@ -538,6 +593,9 @@ func (s *scyllaDatastore) recoverTranslationTargetMutationKind(ctx context.Conte
 }
 
 func (s *scyllaDatastore) cancelTranslationTargetMutation(ctx context.Context, mutation translationTargetMutation) error {
+	if mutation.Kind == "Product" {
+		return s.recoverProductTranslationClock(ctx, mutation)
+	}
 	if mutation.VariantNamespaceOperation != "" {
 		return datastore.ErrProjectionNotReady
 	}
@@ -663,9 +721,24 @@ func (s *scyllaDatastore) cancelTranslationTargetMutation(ctx context.Context, m
 	return datastore.ErrConflict
 }
 
-// Recovery reads only frozen-key source metadata. A cancellation CAS
-// fences the source writer before restoring old material under the new token.
+// A cancellation CAS fences the source writer before restoring old material.
+// Positive recovery must also verify the material in the same source image as
+// its resource version; an older writer can leave the cached digest unchanged.
+func verifyTranslationTargetRecoveryMaterial(ctx context.Context, evidence *catalog.TranslationTargetEvidence, spec, body string) error {
+	digest, err := translation.TargetContentDigestStringSpec(ctx, evidence.APIVersion, evidence.Kind, spec, body)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil || digest != evidence.ContentDigest {
+		return datastore.ErrRepairRequired
+	}
+	return nil
+}
+
 func (s *scyllaDatastore) RecoverTranslationTargetWrite(ctx context.Context, target datastore.TranslationTargetKey) error {
+	if target.Kind == "Product" {
+		return s.recoverProductTranslationTargetWrite(ctx, target)
+	}
 	for range 4 {
 		fence, err := s.GetTranslationTargetFence(ctx, target)
 		if err != nil {
@@ -709,13 +782,14 @@ func (s *scyllaDatastore) RecoverTranslationTargetWrite(ctx context.Context, tar
 		current := &catalog.TranslationTargetEvidence{Namespace: proof.Namespace, UID: uid}
 		var identity *string
 		var retired *bool
+		var spec, body string
 		err = s.session.Session.Query(
-			"SELECT name,api_version,kind,generation,resource_version,revision,translation_source_identity,translation_retired FROM "+
+			"SELECT name,api_version,kind,generation,resource_version,revision,translation_source_identity,translation_retired,spec,body FROM "+
 				authoritativeTable(target.Kind)+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
 			proof.Namespace, intent.CreationTimestamp, mustParseUUID(uid),
 		).WithContext(ctx).Consistency(gocql.Serial).Scan(
 			&current.Name, &current.APIVersion, &current.Kind, &current.Generation, &current.ResourceVersion,
-			&current.Revision, &identity, &retired,
+			&current.Revision, &identity, &retired, &spec, &body,
 		)
 		if errors.Is(err, gocql.ErrNotFound) {
 			return datastore.ErrRepairRequired
@@ -746,6 +820,9 @@ func (s *scyllaDatastore) RecoverTranslationTargetWrite(ctx context.Context, tar
 		}
 		if source.WriteToken == fence.Token {
 			if source.Canceled {
+				if err := verifyTranslationTargetRecoveryMaterial(ctx, current, spec, body); err != nil {
+					return err
+				}
 				return s.abortTranslationTargetWrite(ctx, fence, current)
 			}
 			if intent.Deleting {
@@ -760,10 +837,16 @@ func (s *scyllaDatastore) RecoverTranslationTargetWrite(ctx context.Context, tar
 			if source.Invalidated {
 				return datastore.ErrRepairRequired
 			}
+			if err := verifyTranslationTargetRecoveryMaterial(ctx, current, spec, body); err != nil {
+				return err
+			}
 			return s.CompleteTranslationTargetWrite(ctx, target, fence.Token, current)
 		}
 		if *identity != *proof.PreviousIdentity {
 			return datastore.ErrRepairRequired
+		}
+		if err := verifyTranslationTargetRecoveryMaterial(ctx, current, spec, body); err != nil {
+			return err
 		}
 		if _, err := datastore.PlanTranslationTargetAbort(fence, fence.Token, current); err != nil {
 			return err
@@ -858,11 +941,27 @@ func (s *scyllaDatastore) prepareTranslationTargetSourceIdentity(ctx context.Con
 		if currentUID != identity.NamespaceUID {
 			return nil, datastore.ErrConflict
 		}
+		if kind == "Product" {
+			if err := s.requireProductTranslationTargetNamespace(ctx, resource.Namespace, identity.NamespaceUID); err != nil {
+				return nil, err
+			}
+		}
 	} else {
-		err := s.session.Session.Query(
-			"SELECT translation_source_identity FROM "+authoritativeTable(kind)+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
-			resource.Namespace, resource.CreationTimestamp, resource.UID,
-		).WithContext(ctx).Consistency(gocql.Serial).Scan(&previous)
+		statement := "SELECT translation_source_identity FROM " + authoritativeTable(kind) + " WHERE namespace=? AND creation_timestamp=? AND uid=?"
+		args := []any{resource.Namespace, resource.CreationTimestamp, resource.UID}
+		if kind == "Product" {
+			namespaceUID := resource.NamespaceUID
+			if namespaceUID == (gocql.UUID{}) {
+				var err error
+				namespaceUID, err = s.getNamespaceUIDByName(ctx, resource.Namespace)
+				if err != nil {
+					return nil, err
+				}
+			}
+			statement = "SELECT translation_source_identity FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?"
+			args = []any{namespaceUID, productNamespaceShard(resource.UID.String()), resource.CreationTimestamp, resource.UID}
+		}
+		err := s.session.Session.Query(statement, args...).WithContext(ctx).Consistency(gocql.Serial).Scan(&previous)
 		if errors.Is(err, gocql.ErrNotFound) {
 			return nil, datastore.ErrConflict
 		}
@@ -878,6 +977,11 @@ func (s *scyllaDatastore) prepareTranslationTargetSourceIdentity(ctx context.Con
 				if err != nil || uid.String() != identity.NamespaceUID {
 					return nil, datastore.ErrRepairRequired
 				}
+			}
+		}
+		if kind == "Product" {
+			if err := s.requireProductTranslationTargetNamespace(ctx, resource.Namespace, identity.NamespaceUID); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -913,6 +1017,11 @@ func (s *scyllaDatastore) beginTranslationTargetCreation(ctx context.Context, ro
 	var source datastore.TranslationTargetSourceIdentity
 	if json.Unmarshal([]byte(*destination), &source) != nil {
 		return nil, datastore.ErrRepairRequired
+	}
+	if kind == "Product" {
+		if err := s.requireProductTranslationTargetNamespace(ctx, resource.Namespace, source.NamespaceUID); err != nil {
+			return nil, err
+		}
 	}
 	target := datastore.TranslationTargetKey{
 		NamespaceUID: source.NamespaceUID, APIVersion: resource.APIVersion, Kind: kind, Name: resource.Name,
@@ -951,10 +1060,17 @@ func (s *scyllaDatastore) beginTranslationTargetCreation(ctx context.Context, ro
 		return nil, err
 	}
 	var existing gocql.UUID
-	err = s.session.Session.Query(
-		"SELECT uid FROM "+authoritativeTable(kind)+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
-		resource.Namespace, resource.CreationTimestamp, resource.UID,
-	).WithContext(ctx).Consistency(gocql.Serial).Scan(&existing)
+	statement := "SELECT uid FROM " + authoritativeTable(kind) + " WHERE namespace=? AND creation_timestamp=? AND uid=?"
+	args := []any{resource.Namespace, resource.CreationTimestamp, resource.UID}
+	if kind == "Product" {
+		namespaceUID, err := gocql.ParseUUID(source.NamespaceUID)
+		if err != nil || namespaceUID != resource.NamespaceUID {
+			return nil, datastore.ErrRepairRequired
+		}
+		statement = "SELECT uid FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?"
+		args = []any{namespaceUID, productNamespaceShard(resource.UID.String()), resource.CreationTimestamp, resource.UID}
+	}
+	err = s.session.Session.Query(statement, args...).WithContext(ctx).Consistency(gocql.Serial).Scan(&existing)
 	if err == nil {
 		return nil, nil
 	}
@@ -992,6 +1108,9 @@ func (s *scyllaDatastore) beginTranslationTargetCreation(ctx context.Context, ro
 }
 
 func (s *scyllaDatastore) recoverTranslationTargetCreation(ctx context.Context, fence *datastore.TranslationTargetFence) error {
+	if fence.Target.Kind == "Product" {
+		return datastore.ErrProjectionNotReady
+	}
 	intent, target := fence.Intent, fence.Target
 	var proof translationTargetSourceProof
 	if fence.Evidence != nil || intent.CreationTimestamp.IsZero() ||
@@ -1003,13 +1122,14 @@ func (s *scyllaDatastore) recoverTranslationTargetCreation(ctx context.Context, 
 		current := &catalog.TranslationTargetEvidence{Namespace: proof.Namespace, UID: intent.NextUID}
 		var identity *string
 		var retired *bool
+		var spec, body string
 		err := s.session.Session.Query(
-			"SELECT name,api_version,kind,generation,resource_version,revision,translation_source_identity,translation_retired FROM "+
+			"SELECT name,api_version,kind,generation,resource_version,revision,translation_source_identity,translation_retired,spec,body FROM "+
 				authoritativeTable(target.Kind)+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
 			proof.Namespace, intent.CreationTimestamp, mustParseUUID(intent.NextUID),
 		).WithContext(ctx).Consistency(gocql.Serial).Scan(
 			&current.Name, &current.APIVersion, &current.Kind, &current.Generation, &current.ResourceVersion,
-			&current.Revision, &identity, &retired)
+			&current.Revision, &identity, &retired, &spec, &body)
 		if errors.Is(err, gocql.ErrNotFound) {
 			if err := s.prepareTranslationTargetRetirement(ctx, target.Kind, proof.Namespace, intent.CreationTimestamp, intent.NextUID); err != nil {
 				return err
@@ -1061,6 +1181,9 @@ func (s *scyllaDatastore) recoverTranslationTargetCreation(ctx context.Context, 
 			return datastore.ErrRepairRequired
 		}
 		current.ContentDigest = source.ContentDigest
+		if err := verifyTranslationTargetRecoveryMaterial(ctx, current, spec, body); err != nil {
+			return err
+		}
 		return s.CompleteTranslationTargetWrite(ctx, target, fence.Token, current)
 	}
 	return datastore.ErrConflict
@@ -1089,6 +1212,11 @@ func (s *scyllaDatastore) planProvenTranslationTargetUpdate(ctx context.Context,
 		return nil, nil
 	}
 	kind, resource, destination := translationTargetSourceRow(row)
+	if kind == "Product" {
+		if err := s.requireProductTranslationTargetNamespace(ctx, resource.Namespace, before.NamespaceUID); err != nil {
+			return nil, err
+		}
+	}
 	version := "catalog.gitstore.dev/v1beta1"
 	if kind == "File" {
 		version = "storage.gitstore.dev/v1beta1"
@@ -1290,6 +1418,27 @@ func (s *scyllaDatastore) checkTranslationTargetPageUID(ctx context.Context, kin
 }
 
 func (s *scyllaDatastore) retireTranslationTargetUID(ctx context.Context, kind, uid string) error {
+	if kind == "Product" {
+		intent, ok := ctx.Value(productMutationFenceKey{}).(productMutationIntent)
+		if !ok || intent.ProductUID.String() != uid {
+			return datastore.ErrProjectionNotReady
+		}
+		_, row, err := productRetirementTokenForIntent(intent)
+		if err != nil {
+			return err
+		}
+		applied, err := s.productTranslationRetirementCAS(ctx,
+			"UPDATE translation_target_tombstones_by_uid SET retired=true WHERE kind=? AND uid=? "+
+				"IF namespace=? AND creation_timestamp=?",
+			kind, row.UID, row.Namespace, row.CreationTimestamp)
+		if err != nil {
+			return err
+		}
+		if !applied {
+			return datastore.ErrConflict
+		}
+		return nil
+	}
 	applied, err := s.translationIndexCAS(ctx,
 		"UPDATE translation_target_tombstones_by_uid SET retired=true WHERE kind=? AND uid=? IF EXISTS", kind, mustParseUUID(uid))
 	if err == nil && !applied {
@@ -1299,6 +1448,9 @@ func (s *scyllaDatastore) retireTranslationTargetUID(ctx context.Context, kind, 
 }
 
 func (s *scyllaDatastore) retireTranslationTargetAuthoritative(ctx context.Context, kind, namespace string, created time.Time, uid, expected string, sourceIdentity *string) error {
+	if kind == "Product" {
+		return s.retireProductTranslationForMutation(ctx, namespace, created, uid, expected, sourceIdentity)
+	}
 	table := authoritativeTable(kind)
 	if table == "" {
 		return datastore.ErrInvalidArgument
@@ -1409,6 +1561,18 @@ func (s *scyllaDatastore) beginProvenTranslationTargetDeletion(ctx context.Conte
 	if sourceIdentity != nil && (previous == nil || *previous != *sourceIdentity) {
 		return nil, nil, datastore.ErrConflict
 	}
+	if kind == "Product" {
+		if previous == nil || *previous == "" {
+			return nil, nil, datastore.ErrRepairRequired
+		}
+		var source translationTargetSourceRecord
+		if len(*previous) > 512 || json.Unmarshal([]byte(*previous), &source) != nil {
+			return nil, nil, datastore.ErrRepairRequired
+		}
+		if err := s.requireProductTranslationTargetNamespace(ctx, namespace, source.NamespaceUID); err != nil {
+			return nil, nil, err
+		}
+	}
 	if retired != nil {
 		if !*retired {
 			return nil, nil, datastore.ErrRepairRequired
@@ -1467,6 +1631,60 @@ func translationTargetPrimaryRetired(ctx context.Context, session *gocql.Session
 	if table == "" || err != nil || row.Namespace == "" || row.CreationTimestamp.IsZero() {
 		return false, datastore.ErrInvalidArgument
 	}
+	if row.Kind == "Product" {
+		var namespaceUID gocql.UUID
+		var created time.Time
+		var claimName, claimState string
+		var claimGeneration int64
+		err := session.Query(
+			"SELECT namespace_uid,creation_timestamp,name,generation,state FROM product_uid_claims_by_uid WHERE uid=?", uid,
+		).WithContext(ctx).Consistency(gocql.Serial).Scan(&namespaceUID, &created, &claimName, &claimGeneration, &claimState)
+		if err != nil {
+			if errors.Is(err, gocql.ErrNotFound) {
+				return false, datastore.ErrProjectionNotReady
+			}
+			return false, err
+		}
+		if namespaceUID == (gocql.UUID{}) || claimName == "" || claimGeneration < 1 ||
+			!scyllaTimestampEqual(created, row.CreationTimestamp) {
+			return false, datastore.ErrRepairRequired
+		}
+		if claimState != "LIVE" {
+			return false, datastore.ErrProjectionNotReady
+		}
+		var currentNamespaceUID gocql.UUID
+		err = session.Query("SELECT uid FROM namespaces_by_name WHERE name=?", row.Namespace).
+			WithContext(ctx).Consistency(gocql.Serial).Scan(&currentNamespaceUID)
+		if errors.Is(err, gocql.ErrNotFound) || (err == nil && currentNamespaceUID != namespaceUID) {
+			return false, datastore.ErrProjectionNotReady
+		}
+		if err != nil {
+			return false, err
+		}
+		var namespace, name, state string
+		var marker *string
+		var generation int64
+		var retired *bool
+		err = session.Query(
+			"SELECT namespace,name,namespace_state,fence_generation,mutation_operation_id,translation_retired "+
+				"FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+			namespaceUID, productNamespaceShard(uid.String()), row.CreationTimestamp, uid,
+		).WithContext(ctx).Consistency(gocql.Serial).Scan(&namespace, &name, &state, &generation, &marker, &retired)
+		if errors.Is(err, gocql.ErrNotFound) {
+			return false, datastore.ErrProjectionNotReady
+		}
+		if err != nil {
+			return false, err
+		}
+		if namespace != row.Namespace || name != claimName || state != "ACTIVE" || generation < 1 ||
+			(marker != nil && *marker != "") {
+			return false, datastore.ErrProjectionNotReady
+		}
+		if retired != nil && !*retired {
+			return false, datastore.ErrRepairRequired
+		}
+		return retired != nil, nil
+	}
 	var retired *bool
 	err = session.Query(
 		"SELECT translation_retired FROM "+table+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
@@ -1487,6 +1705,12 @@ func translationTargetPrimaryRetired(ctx context.Context, session *gocql.Session
 func (s *scyllaDatastore) checkTranslationTargetInsert(ctx context.Context, row any) error {
 	switch resource := row.(type) {
 	case *productRow:
+		if resource.NamespaceUID == (gocql.UUID{}) {
+			return datastore.ErrRepairRequired
+		}
+		if err := s.requireProductTranslationTargetNamespace(ctx, resource.Namespace, resource.NamespaceUID.String()); err != nil {
+			return err
+		}
 		return s.checkTranslationTargetUID(ctx, "Product", resource.UID)
 	case *productVariantRow:
 		return s.checkTranslationTargetUID(ctx, "ProductVariant", resource.UID)
@@ -1501,7 +1725,33 @@ func (s *scyllaDatastore) checkTranslationTargetInsert(ctx context.Context, row 
 	}
 }
 
+func (s *scyllaDatastore) requireProductTranslationTargetNamespace(ctx context.Context, namespace, namespaceUID string) error {
+	if namespace == "" || namespaceUID == "" {
+		return datastore.ErrRepairRequired
+	}
+	uid, err := gocql.ParseUUID(namespaceUID)
+	if err != nil || uid.String() != namespaceUID {
+		return datastore.ErrRepairRequired
+	}
+	currentUID, err := s.getNamespaceUIDByName(ctx, namespace)
+	if errors.Is(err, datastore.ErrNotFound) {
+		return datastore.ErrRepairRequired
+	}
+	if err != nil {
+		return err
+	}
+	if currentUID != uid {
+		return datastore.ErrRepairRequired
+	}
+	return s.requireActiveProductNamespaceShards(ctx, uid)
+}
+
 func (s *scyllaProjectionRepairStore) CleanupRetiredTargetRows(ctx context.Context, rows []AuthoritativeResource) error {
+	for _, row := range rows {
+		if row.Kind == "Product" {
+			return datastore.ErrProjectionNotReady
+		}
+	}
 	native := &scyllaDatastore{session: s.session, keyspace: s.keyspace, mutations: newMutationExecutor(nil)}
 	for _, row := range rows {
 		table := authoritativeTable(row.Kind)

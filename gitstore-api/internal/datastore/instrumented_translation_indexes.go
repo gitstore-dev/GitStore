@@ -8,6 +8,14 @@ import (
 	"time"
 )
 
+func (d *InstrumentedDatastore) TranslationTargetCoverageVerificationDigest() string {
+	next, ok := d.next.(TranslationTargetCoverageEpochStore)
+	if !ok {
+		return ""
+	}
+	return TranslationTargetCoverageVerificationDigest(next)
+}
+
 func (d *InstrumentedDatastore) VerifyTranslationTargetSourceCoverage(ctx context.Context, hint TranslationTargetSourceAuditHint) error {
 	start := time.Now()
 	next, ok := d.next.(TranslationTargetCoverageAuditStore)

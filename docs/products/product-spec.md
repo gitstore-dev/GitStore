@@ -42,10 +42,35 @@ the transition. Once termination starts, the API exposes
 `metadata.deletionTimestamp` and the foreground finalizer. Ownership remains
 retained, and a controller makes a fresh indexed blocker check before final
 removal.
+After final removal, delayed category-membership retries matching the retired
+Product identity are ignored without writing membership entries only when
+their bounded membership checks find no retained entries. Retained membership
+entries or missing authority for a live Product remain readiness failures, not
+proof of a completed deletion.
+Category-membership deletion still has an unresolved concurrent-write race that
+can leave forward-only entries. An empty reverse index alone does not prove
+complete removal.
 GraphQL deletion uses the opaque Product node ID: `DeleteProductInput { id }`.
 The same Product can be updated through GraphQL after Git push: its stored
 repository and original source path are retained as provenance and determine
 where the commit is written.
+
+### Listing Products
+
+The top-level `products` query and `Category.products` return bounded pages.
+Use each opaque cursor with the same listing, namespace and category that
+produced it. Continue a forward listing with `pageInfo.endCursor` as `after`
+until `hasNextPage` is false. For backward listing, use
+`pageInfo.startCursor` as `before` until `hasPreviousPage` is false.
+Product PageInfo cursors match the first and last edges; both are null on an
+empty page. If the listing cannot be verified, the query returns a retryable
+readiness error rather than an incomplete page.
+
+`Category.products` lists live memberships only. Its PageInfo cursors match
+the first and last edge cursors; an empty page has null cursors and both
+continuation flags false. Retired membership guards are not pagination
+records. If a live membership cannot be verified, the query returns a
+readiness error instead of a misleading page.
 
 ### Mutation admission
 

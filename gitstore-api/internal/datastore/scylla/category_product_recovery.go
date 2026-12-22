@@ -69,22 +69,32 @@ type categoryProductAuthorityCursor struct {
 }
 
 type categoryProductRecoveryForwardRow struct {
+	OperationRevision int64      `db:"operation_revision"`
+	RowKind           string     `db:"row_kind"`
+	Revision          string     `db:"revision"`
 	Namespace         string     `db:"namespace"`
+	NamespaceUID      gocql.UUID `db:"namespace_uid"`
 	CategoryUID       string     `db:"category_uid"`
 	Shard             int8       `db:"shard"`
 	CreationTimestamp time.Time  `db:"creation_timestamp"`
 	ProductUID        gocql.UUID `db:"product_uid"`
+	ScopeToken        string     `db:"scope_token"`
+	State             string     `db:"state"`
 	ResourceVersion   string     `db:"resource_version"`
 	RecoveryEpoch     *string    `db:"recovery_epoch"`
 }
 
 type categoryProductRecoveryReverseRow struct {
-	Namespace       string     `db:"namespace"`
-	ProductUID      gocql.UUID `db:"product_uid"`
-	CategoryUID     string     `db:"category_uid"`
-	Shard           int8       `db:"shard"`
-	ResourceVersion string     `db:"resource_version"`
-	RecoveryEpoch   *string    `db:"recovery_epoch"`
+	OperationRevision int64 `db:"operation_revision"`
+	NamespaceUID      gocql.UUID
+	ProductUID        gocql.UUID
+	ScopeToken        string
+	CategoryUID       string
+	CreationTimestamp time.Time
+	Shard             int8
+	ResourceVersion   string
+	RecoveryEpoch     *string
+	State             string
 }
 
 func (s *scyllaDatastore) CategoryProductProjectionMaintenanceStore() datastore.CategoryProductProjectionMaintenanceStore {
@@ -417,11 +427,9 @@ func (s *scyllaDatastore) maintainCategoryProductAuthorityPage(
 		return result, err
 	}
 	for cursor.Shard < productNamespaceShardCount {
-		// Product authority is keyed by its full resource identity; use the thin
-		// namespace listing to discover keys, then hydrate each from authority.
 		iter := s.session.Session.Query(
-			"SELECT creation_timestamp,uid FROM "+productsByNamespaceShard+" WHERE namespace=? AND shard=?",
-			state.Namespace, int8(cursor.Shard),
+			"SELECT creation_timestamp,uid FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=?",
+			state.NamespaceUID, int8(cursor.Shard),
 		).WithContext(ctx).Consistency(gocql.Quorum).PageSize(pageSize).PageState(cursor.Page).Prefetch(0).Iter()
 		rows := make([]categoryProductRow, 0, pageSize)
 		var row categoryProductRow
@@ -454,6 +462,9 @@ func (s *scyllaDatastore) maintainCategoryProductAuthorityPage(
 			}
 			if err != nil {
 				return result, err
+			}
+			if product.NamespaceUID != state.NamespaceUID.String() {
+				return result, datastore.ErrConflict
 			}
 			categoryUIDs, err := s.categoryProductUIDsForProduct(ctx, product)
 			if err != nil {
@@ -591,38 +602,58 @@ func (s *scyllaDatastore) verifyCategoryProductMembership(
 	epoch string,
 ) error {
 	uid := mustParseUUID(product.UID)
+	namespaceUID, err := gocql.ParseUUID(product.NamespaceUID)
+	if err != nil {
+		return datastore.ErrRepairRequired
+	}
+	head, err := s.readCategoryProductHead(ctx, namespaceUID, uid)
+	if err != nil {
+		return err
+	}
+	if head.State != "LIVE" || head.ScopeToken == "" || head.Name != product.Name ||
+		!scyllaTimestampEqual(head.CreationTimestamp, product.CreationTimestamp) ||
+		head.ResourceVersion != product.ResourceVersion || len(head.Categories) != len(categoryUIDs) || head.CursorCategory != "" {
+		return datastore.ErrProjectionNotReady
+	}
 	shard := categoryProductShard(product.UID)
 	for _, categoryUID := range categoryUIDs {
-		var reverse struct {
-			ResourceVersion string  `db:"resource_version"`
-			RecoveryEpoch   *string `db:"recovery_epoch"`
+		if !slices.Contains(head.Categories, categoryUID) {
+			return datastore.ErrProjectionNotReady
 		}
+		var targetScope, targetState string
+		var targetShard int8
+		var targetBirth time.Time
 		if err := s.session.Session.Query(
-			"SELECT resource_version,recovery_epoch FROM "+categoryProductsByProductTable+" WHERE namespace=? AND product_uid=? AND category_uid=?",
-			product.Namespace, uid, categoryUID,
-		).WithContext(ctx).Consistency(gocql.Quorum).Scan(&reverse.ResourceVersion, &reverse.RecoveryEpoch); err != nil {
+			"SELECT scope_token,state,shard,creation_timestamp FROM category_product_targets_by_product WHERE namespace_uid=? AND product_uid=? AND category_uid=? AND lifetime=?",
+			namespaceUID, uid, categoryUID, head.ScopeToken,
+		).WithContext(ctx).Consistency(gocql.Quorum).Scan(&targetScope, &targetState, &targetShard, &targetBirth); err != nil {
 			if errors.Is(err, gocql.ErrNotFound) {
 				return datastore.ErrRepairRequired
 			}
 			return err
 		}
-		if reverse.ResourceVersion != product.ResourceVersion || categoryProductEpochValue(reverse.RecoveryEpoch) != epoch {
+		if targetScope != head.ScopeToken || targetState != "REGISTERED" || targetShard != shard ||
+			!scyllaTimestampEqual(targetBirth, product.CreationTimestamp) {
 			return datastore.ErrRepairRequired
 		}
 		var forward struct {
+			NamespaceUID    gocql.UUID
+			ScopeToken      string
+			State           string
 			ResourceVersion string  `db:"resource_version"`
 			RecoveryEpoch   *string `db:"recovery_epoch"`
 		}
 		if err := s.session.Session.Query(
-			"SELECT resource_version,recovery_epoch FROM "+categoryProductsByCategoryTable+" WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=?",
-			product.Namespace, categoryUID, shard, product.CreationTimestamp, uid,
-		).WithContext(ctx).Consistency(gocql.Quorum).Scan(&forward.ResourceVersion, &forward.RecoveryEpoch); err != nil {
+			"SELECT namespace_uid,scope_token,state,resource_version,recovery_epoch FROM "+categoryProductsByCategoryTable+" WHERE namespace=? AND category_uid=? AND shard=? AND row_kind=? AND creation_timestamp=? AND product_uid=? AND scope_token=?",
+			product.Namespace, categoryUID, shard, categoryProductLiveRowKind, product.CreationTimestamp, uid, head.ScopeToken,
+		).WithContext(ctx).Consistency(gocql.Quorum).Scan(&forward.NamespaceUID, &forward.ScopeToken, &forward.State, &forward.ResourceVersion, &forward.RecoveryEpoch); err != nil {
 			if errors.Is(err, gocql.ErrNotFound) {
 				return datastore.ErrRepairRequired
 			}
 			return err
 		}
-		if forward.ResourceVersion != product.ResourceVersion || categoryProductEpochValue(forward.RecoveryEpoch) != epoch {
+		if forward.NamespaceUID != namespaceUID || forward.ScopeToken != head.ScopeToken || forward.State != "ACTIVE" ||
+			forward.ResourceVersion != product.ResourceVersion || categoryProductEpochValue(forward.RecoveryEpoch) != epoch {
 			return datastore.ErrRepairRequired
 		}
 	}
@@ -647,6 +678,19 @@ func productCategoryPath(status json.RawMessage) ([]string, error) {
 	return path, nil
 }
 
+func categoryProductReverseNonmembership(head categoryProductHead, product *datastore.Product, categoryUID string, categoryUIDs []string) (bool, error) {
+	if head.ResourceVersion == "" || head.ResourceVersion != product.ResourceVersion {
+		return false, datastore.ErrConflict
+	}
+	if slices.Contains(categoryUIDs, categoryUID) {
+		return false, nil
+	}
+	if slices.Contains(head.Categories, categoryUID) {
+		return false, datastore.ErrConflict
+	}
+	return true, nil
+}
+
 func (s *scyllaDatastore) maintainCategoryProductForwardPage(
 	ctx context.Context,
 	global categoryProductRecoveryState,
@@ -654,12 +698,12 @@ func (s *scyllaDatastore) maintainCategoryProductForwardPage(
 ) (datastore.CategoryProductProjectionMaintenanceResult, error) {
 	var result datastore.CategoryProductProjectionMaintenanceResult
 	iter := s.session.Session.Query(
-		"SELECT namespace,category_uid,shard,creation_timestamp,product_uid,resource_version,recovery_epoch FROM " + categoryProductsByCategoryTable,
+		"SELECT namespace,namespace_uid,category_uid,shard,row_kind,creation_timestamp,product_uid,scope_token,state,resource_version,recovery_epoch,revision,operation_revision FROM " + categoryProductsByCategoryTable,
 	).WithContext(ctx).Consistency(gocql.Quorum).PageSize(pageSize).PageState(global.Page).Prefetch(0).Iter()
 	rows := make([]categoryProductRecoveryForwardRow, 0, pageSize)
 	var row categoryProductRecoveryForwardRow
 	for range pageSize {
-		if !iter.Scan(&row.Namespace, &row.CategoryUID, &row.Shard, &row.CreationTimestamp, &row.ProductUID, &row.ResourceVersion, &row.RecoveryEpoch) {
+		if !iter.Scan(&row.Namespace, &row.NamespaceUID, &row.CategoryUID, &row.Shard, &row.RowKind, &row.CreationTimestamp, &row.ProductUID, &row.ScopeToken, &row.State, &row.ResourceVersion, &row.RecoveryEpoch, &row.Revision, &row.OperationRevision) {
 			break
 		}
 		rows = append(rows, row)
@@ -678,8 +722,30 @@ func (s *scyllaDatastore) maintainCategoryProductForwardPage(
 			return result, err
 		}
 		result.Scanned++
-		if row.Namespace == "" || row.CategoryUID == "" || row.ProductUID == (gocql.UUID{}) ||
-			row.CreationTimestamp.IsZero() || row.ResourceVersion == "" {
+		if row.RowKind == categoryProductLiveRowKind {
+			continue
+		}
+		if row.Namespace == "" || row.NamespaceUID == (gocql.UUID{}) || row.CategoryUID == "" ||
+			row.ProductUID == (gocql.UUID{}) || row.CreationTimestamp.IsZero() || row.ScopeToken == "" ||
+			row.RowKind != categoryProductGuardRowKind || row.Revision == "" ||
+			(row.State != "ACTIVE" && row.State != "ABSENT" && row.State != "RETIRED") {
+			return result, datastore.ErrRepairRequired
+		}
+		if row.State != "ACTIVE" {
+			product := &datastore.Product{Namespace: row.Namespace, CreationTimestamp: row.CreationTimestamp}
+			current := categoryProductMaterial{NamespaceUID: row.NamespaceUID, ScopeToken: row.ScopeToken,
+				State: row.State, ResourceVersion: row.ResourceVersion, RecoveryEpoch: row.RecoveryEpoch, Revision: row.Revision, OperationRevision: row.OperationRevision}
+			applied, err := s.writeCategoryProductForward(ctx, product, row.ProductUID, row.CategoryUID, row.Shard,
+				row.NamespaceUID, row.ScopeToken, row.State, row.ResourceVersion, categoryProductEpochValue(row.RecoveryEpoch), &current)
+			if err != nil {
+				return result, err
+			}
+			if !applied {
+				return result, datastore.ErrConflict
+			}
+			continue
+		}
+		if row.ResourceVersion == "" {
 			return result, datastore.ErrRepairRequired
 		}
 		if categoryProductEpochValue(row.RecoveryEpoch) == global.Epoch {
@@ -692,15 +758,67 @@ func (s *scyllaDatastore) maintainCategoryProductForwardPage(
 		if !ready {
 			return s.restartCategoryProductNamespaceScan(ctx, global)
 		}
-		applied, err := s.session.Session.Query(
-			"DELETE FROM "+categoryProductsByCategoryTable+" WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=? IF resource_version=?",
-			row.Namespace, row.CategoryUID, row.Shard, row.CreationTimestamp, row.ProductUID, row.ResourceVersion,
-		).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(map[string]any{})
+		currentUID, err := s.categoryAncestorNamespaceUID(ctx, row.Namespace)
+		if err != nil && !errors.Is(err, datastore.ErrNotFound) {
+			return result, err
+		}
+		operationCtx := ctx
+		if err == nil && currentUID == row.NamespaceUID {
+			head, err := s.readCategoryProductHead(ctx, row.NamespaceUID, row.ProductUID)
+			if err != nil {
+				return result, err
+			}
+			if head.State == "LIVE" && head.ScopeToken == row.ScopeToken {
+				operationCtx = context.WithValue(ctx, categoryProductOperationKey{}, categoryProductOperation{
+					NamespaceUID: row.NamespaceUID, ProductUID: row.ProductUID, Head: head,
+				})
+				product, err := s.getProductByKey(ctx, row.Namespace, row.CreationTimestamp, row.ProductUID)
+				if err != nil {
+					return result, err
+				}
+				if product.NamespaceUID != row.NamespaceUID.String() || product.Name != head.Name ||
+					!scyllaTimestampEqual(head.CreationTimestamp, row.CreationTimestamp) ||
+					!scyllaTimestampEqual(product.CreationTimestamp, row.CreationTimestamp) {
+					return result, datastore.ErrConflict
+				}
+				categoryUIDs, err := s.categoryProductUIDsForProduct(ctx, product)
+				if err != nil {
+					return result, err
+				}
+				if slices.Contains(categoryUIDs, row.CategoryUID) {
+					if err := s.replaceCategoryProductMembership(ctx, product, categoryUIDs, global.Epoch); err != nil {
+						return result, err
+					}
+					if err := s.verifyCategoryProductMembership(ctx, product, categoryUIDs, global.Epoch); err != nil {
+						return result, err
+					}
+					result.Repaired++
+					continue
+				}
+				absent, err := categoryProductReverseNonmembership(head, product, row.CategoryUID, categoryUIDs)
+				if err != nil {
+					return result, err
+				}
+				if !absent {
+					return result, datastore.ErrConflict
+				}
+				if err := s.categoryProductSnapshot(ctx, product, row.NamespaceUID, row.ProductUID); err != nil {
+					return result, err
+				}
+			}
+		}
+		current := categoryProductMaterial{NamespaceUID: row.NamespaceUID, ScopeToken: row.ScopeToken,
+			State: row.State, ResourceVersion: row.ResourceVersion, RecoveryEpoch: row.RecoveryEpoch, Revision: row.Revision, OperationRevision: row.OperationRevision}
+		product := &datastore.Product{Namespace: row.Namespace, CreationTimestamp: row.CreationTimestamp}
+		applied, err := s.writeCategoryProductForward(operationCtx, product, row.ProductUID, row.CategoryUID, row.Shard,
+			row.NamespaceUID, row.ScopeToken, "ABSENT", row.ResourceVersion, categoryProductEpochValue(row.RecoveryEpoch), &current)
 		if err != nil {
 			return result, err
 		}
 		if applied {
 			result.Repaired++
+		} else {
+			return result, datastore.ErrConflict
 		}
 	}
 	phase := categoryProductPhaseForward
@@ -725,20 +843,19 @@ func (s *scyllaDatastore) maintainCategoryProductReversePage(
 ) (datastore.CategoryProductProjectionMaintenanceResult, error) {
 	var result datastore.CategoryProductProjectionMaintenanceResult
 	iter := s.session.Session.Query(
-		"SELECT namespace,product_uid,category_uid,shard,resource_version,recovery_epoch FROM " + categoryProductsByProductTable,
+		"SELECT namespace_uid,product_uid,scope_token,category_uid,creation_timestamp,shard,resource_version,recovery_epoch,state,operation_revision FROM " + categoryProductsByProductTable,
 	).WithContext(ctx).Consistency(gocql.Quorum).PageSize(pageSize).PageState(global.Page).Prefetch(0).Iter()
 	rows := make([]categoryProductRecoveryReverseRow, 0, pageSize)
 	var row categoryProductRecoveryReverseRow
 	for range pageSize {
-		if !iter.Scan(&row.Namespace, &row.ProductUID, &row.CategoryUID, &row.Shard, &row.ResourceVersion, &row.RecoveryEpoch) {
+		if !iter.Scan(&row.NamespaceUID, &row.ProductUID, &row.ScopeToken, &row.CategoryUID, &row.CreationTimestamp, &row.Shard, &row.ResourceVersion, &row.RecoveryEpoch, &row.State, &row.OperationRevision) {
 			break
 		}
 		rows = append(rows, row)
 		row = categoryProductRecoveryReverseRow{}
 	}
 	next := append([]byte(nil), iter.PageState()...)
-	err := iter.Close()
-	if err != nil {
+	if err := iter.Close(); err != nil {
 		if categoryAncestorInvalidPagingState(err) {
 			return result, s.resetCategoryProductGlobalState(ctx, global)
 		}
@@ -749,29 +866,84 @@ func (s *scyllaDatastore) maintainCategoryProductReversePage(
 			return result, err
 		}
 		result.Scanned++
-		if row.Namespace == "" || row.ProductUID == (gocql.UUID{}) || row.CategoryUID == "" || row.ResourceVersion == "" {
+		if row.NamespaceUID == (gocql.UUID{}) || row.ProductUID == (gocql.UUID{}) ||
+			row.ScopeToken == "" || row.CategoryUID == "" || row.CreationTimestamp.IsZero() ||
+			(row.State != "ACTIVE" && row.State != "ABSENT" && row.State != "RETIRED") {
 			return result, datastore.ErrRepairRequired
 		}
-		if categoryProductEpochValue(row.RecoveryEpoch) == global.Epoch {
+		if row.State != "ACTIVE" {
 			continue
 		}
-		ready, err := s.categoryProductNamespaceCovered(ctx, row.Namespace, global.Epoch)
+		if row.ResourceVersion == "" {
+			return result, datastore.ErrRepairRequired
+		}
+		namespace, err := s.GetNamespace(ctx, row.NamespaceUID.String())
+		if errors.Is(err, datastore.ErrNotFound) {
+			continue
+		}
 		if err != nil {
 			return result, err
 		}
-		if !ready {
-			return s.restartCategoryProductNamespaceScan(ctx, global)
+		currentUID, err := s.categoryAncestorNamespaceUID(ctx, namespace.Name)
+		if errors.Is(err, datastore.ErrNotFound) {
+			continue
 		}
-		applied, err := s.session.Session.Query(
-			"DELETE FROM "+categoryProductsByProductTable+" WHERE namespace=? AND product_uid=? AND category_uid=? IF resource_version=?",
-			row.Namespace, row.ProductUID, row.CategoryUID, row.ResourceVersion,
-		).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).MapScanCAS(map[string]any{})
 		if err != nil {
 			return result, err
 		}
-		if applied {
-			result.Repaired++
+		if currentUID != row.NamespaceUID {
+			continue
 		}
+		head, err := s.readCategoryProductHead(ctx, row.NamespaceUID, row.ProductUID)
+		if errors.Is(err, gocql.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return result, err
+		}
+		if head.State != "LIVE" || head.ScopeToken != row.ScopeToken ||
+			!scyllaTimestampEqual(head.CreationTimestamp, row.CreationTimestamp) {
+			continue
+		}
+		operationCtx := context.WithValue(ctx, categoryProductOperationKey{}, categoryProductOperation{
+			NamespaceUID: row.NamespaceUID, ProductUID: row.ProductUID, Head: head,
+		})
+		product, err := s.getProductByKey(ctx, namespace.Name, row.CreationTimestamp, row.ProductUID)
+		if errors.Is(err, datastore.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return result, err
+		}
+		if product.NamespaceUID != row.NamespaceUID.String() || product.Name != head.Name ||
+			product.ResourceVersion != head.ResourceVersion || head.ResourceVersion == "" ||
+			!scyllaTimestampEqual(product.CreationTimestamp, row.CreationTimestamp) {
+			return result, datastore.ErrConflict
+		}
+		// Header membership is a bounded cache; absence requires current source proof.
+		categoryUIDs, err := s.categoryProductUIDsForProduct(ctx, product)
+		if err != nil {
+			return result, err
+		}
+		absent, err := categoryProductReverseNonmembership(head, product, row.CategoryUID, categoryUIDs)
+		if err != nil {
+			return result, err
+		}
+		if !absent {
+			continue
+		}
+		if err := s.categoryProductSnapshot(ctx, product, row.NamespaceUID, row.ProductUID); err != nil {
+			return result, err
+		}
+		if err := s.removeCategoryProductForward(operationCtx, product, row.ProductUID, row.CategoryUID, row.Shard,
+			row.NamespaceUID, row.ScopeToken, "ABSENT"); err != nil {
+			return result, err
+		}
+		if err := s.removeCategoryProductMaterial(operationCtx, product, row.ProductUID, row.CategoryUID,
+			row.NamespaceUID, row.ScopeToken, "ABSENT"); err != nil {
+			return result, err
+		}
+		result.Repaired++
 	}
 	phase := categoryProductPhaseReverse
 	if len(next) == 0 {

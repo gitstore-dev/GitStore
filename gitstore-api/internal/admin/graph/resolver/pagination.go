@@ -105,21 +105,44 @@ func BuildProductConnectionFromSlice(products []*datastore.Product, params datas
 	}
 }
 
-// BuildProductConnection converts a PageResult[Product] into a GraphQL ProductConnection.
-func BuildProductConnection(result *datastore.PageResult[datastore.Product]) *model.ProductConnection {
-	edges := make([]*model.ProductEdge, len(result.Items))
-	for i, p := range result.Items {
-		edges[i] = &model.ProductEdge{
-			Cursor: EncodeProductKeysetCursor(p.NamespaceUID, p.CreationTimestamp, p.UID),
-			Node:   DatastoreProductToGraphQL(p),
+// BuildProductConnection locks every edge to the requested signed listing scope.
+func BuildProductConnection(result *datastore.PageResult[datastore.Product], codec *datastore.ProductCursorCodec, scope datastore.ProductCursorScope) (*model.ProductConnection, error) {
+	if len(result.Items) > 0 {
+		for _, boundary := range []struct {
+			position *datastore.PageCursor
+			product  *datastore.Product
+		}{{result.StartCursor, result.Items[0]}, {result.EndCursor, result.Items[len(result.Items)-1]}} {
+			if boundary.position != nil && (boundary.position.Inclusive ||
+				boundary.position.ID != boundary.product.UID ||
+				!boundary.position.CreatedAt.Equal(boundary.product.CreationTimestamp)) {
+				return nil, datastore.ErrProjectionNotReady
+			}
 		}
 	}
-	return &model.ProductConnection{
-		Edges: edges,
-		PageInfo: buildPageInfo(result, func(p *datastore.Product) string {
-			return EncodeProductKeysetCursor(p.NamespaceUID, p.CreationTimestamp, p.UID)
-		}),
+	encodePosition := func(position *datastore.PageCursor) (string, error) {
+		// A global edge boundary applies to every shard, including empty shards.
+		positions := make([]datastore.ProductShardPosition, datastore.ProductCursorShardCount)
+		for shard := range positions {
+			positions[shard] = datastore.ProductShardPosition{
+				Shard: uint8(shard), CreationTimestamp: position.CreatedAt, UID: position.ID, Inclusive: position.Inclusive,
+			}
+		}
+		return codec.Encode(scope, positions)
 	}
+	edges := make([]*model.ProductEdge, len(result.Items))
+	for i, product := range result.Items {
+		cursor, err := encodePosition(&datastore.PageCursor{CreatedAt: product.CreationTimestamp, ID: product.UID})
+		if err != nil {
+			return nil, err
+		}
+		edges[i] = &model.ProductEdge{Cursor: cursor, Node: DatastoreProductToGraphQL(product)}
+	}
+	pageInfo := &model.PageInfo{HasNextPage: result.HasNext, HasPreviousPage: result.HasPrevious}
+	if len(edges) > 0 {
+		pageInfo.StartCursor = &edges[0].Cursor
+		pageInfo.EndCursor = &edges[len(edges)-1].Cursor
+	}
+	return &model.ProductConnection{Edges: edges, PageInfo: pageInfo}, nil
 }
 
 func BuildFileConnection(result *datastore.PageResult[datastore.File]) *model.FileConnection {

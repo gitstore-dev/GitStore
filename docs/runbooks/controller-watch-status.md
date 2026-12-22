@@ -282,7 +282,7 @@ lookups. A storage failure is not treated as a missing resource.
 Cross-kind readers yield during long generation operations rather than holding
 another controller's dispatch slot behind a multi-million-row merge.
 
-Each kind uses a locked `<Kind>.disk-v2` directory on the existing checkpoint
+Each kind uses a locked `<Kind>.disk` directory on the existing checkpoint
 volume. Separate replicas must retain separate directories; this is local
 recovery state, not a shared coordination database. Replacement of a replica
 must be non-overlapping on its volume: stop its old process before starting

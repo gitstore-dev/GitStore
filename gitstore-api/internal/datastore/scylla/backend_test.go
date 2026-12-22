@@ -34,16 +34,40 @@ import (
 var (
 	scyllaAddr          string
 	scyllaKeyspace      string
+	ownedKeyspaces      = make(map[string]bool)
+	keyspacesMu         sync.Mutex
 	sharedMigrationMu   sync.Mutex
 	sharedMigrationDone bool
 )
 
 func TestMain(m *testing.M) {
+	probeSelection := ""
+	for i, arg := range os.Args {
+		for _, name := range []string{"^TestProductStateProbe$", "^TestProductStateProbeUnit$"} {
+			if arg == "-test.run="+name || (arg == "-test.run" && i+1 < len(os.Args) && os.Args[i+1] == name) {
+				probeSelection = name
+			}
+		}
+	}
+	if os.Getenv("GITSTORE_PRODUCT_STATE_PROBE_RUN") == "1" && probeSelection != "^TestProductStateProbe$" {
+		fmt.Fprintln(os.Stderr, "Product state probe requires exact test selection")
+		os.Exit(2)
+	}
+	if probeSelection != "" {
+		os.Exit(m.Run())
+	}
+	if os.Getenv("GITSTORE_PRODUCT_PENDING_INTENT_GENERATOR_RUN") == "1" {
+		if err := configureOwnedProductPendingGenerator(); err != nil {
+			fmt.Fprintln(os.Stderr, "owned Product pending-intent generator refused:", err)
+			os.Exit(2)
+		}
+		os.Exit(m.Run())
+	}
 	scyllaAddr = os.Getenv("GITSTORE_TEST_SCYLLA_ADDR")
 	if scyllaAddr == "" {
 		scyllaAddr = "127.0.0.1:9042"
 	}
-	scyllaKeyspace = fmt.Sprintf("gitstore_scylla_test_%d", os.Getpid())
+	scyllaKeyspace = "gs_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:20]
 
 	provisionKeyspace(scyllaAddr, scyllaKeyspace)
 	session, err := openRootSession(scyllaAddr)
@@ -58,9 +82,11 @@ func TestMain(m *testing.M) {
 	fmt.Fprintf(os.Stderr, "Scylla integration server release_version=%s keyspace=%s\n", releaseVersion, scyllaKeyspace)
 	session.Close()
 
-	code := m.Run()
-	dropKeyspace(scyllaAddr, scyllaKeyspace)
-
+	code := runWithKeyspaceCleanup(m.Run, func() error {
+		return dropKeyspace(scyllaAddr, scyllaKeyspace)
+	}, func(err error) {
+		fmt.Fprintf(os.Stderr, "drop test keyspace %s: %v\n", scyllaKeyspace, err)
+	})
 	os.Exit(code)
 }
 
@@ -116,31 +142,66 @@ func provisionKeyspace(addr, keyspace string) {
 	defer session.Close()
 
 	stmt := fmt.Sprintf(
-		`CREATE KEYSPACE IF NOT EXISTS %s `+
+		`CREATE KEYSPACE %s `+
 			`WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': '1'} `+
 			`AND durable_writes = true`,
 		keyspace,
 	)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := session.Query(stmt).WithContext(ctx).SetRequestTimeout(30 * time.Second).Exec(); err != nil {
-		panic("provisionKeyspace: create keyspace: " + err.Error())
-	}
-	if err := session.AwaitSchemaAgreement(ctx); err != nil {
-		panic("provisionKeyspace: await schema agreement: " + err.Error())
+	err = createTestKeyspace(
+		func() error {
+			if err := session.Query(stmt).WithContext(ctx).SetRequestTimeout(30 * time.Second).
+				RetryPolicy(&gocql.SimpleRetryPolicy{NumRetries: 0}).Exec(); err != nil {
+				return err
+			}
+			keyspacesMu.Lock()
+			ownedKeyspaces[addr+"/"+keyspace] = true
+			keyspacesMu.Unlock()
+			return nil
+		},
+		func() error { return session.AwaitSchemaAgreement(ctx) },
+		func() error {
+			if err := dropKeyspace(addr, keyspace); err != nil {
+				return fmt.Errorf("%s: %w", keyspace, err)
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		panic("provisionKeyspace: " + err.Error())
 	}
 }
 
-func dropKeyspace(addr, keyspace string) {
+func dropKeyspace(addr, keyspace string) error {
+	keyspacesMu.Lock()
+	defer keyspacesMu.Unlock()
+	ownerKey := addr + "/" + keyspace
+	if !ownedKeyspaces[ownerKey] {
+		return nil
+	}
 	session, err := openRootSession(addr)
 	if err != nil {
-		return
+		return err
 	}
 	defer session.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_ = session.Query(fmt.Sprintf(`DROP KEYSPACE IF EXISTS %s`, keyspace)).
-		WithContext(ctx).SetRequestTimeout(30 * time.Second).Exec()
+	if err := session.Query(fmt.Sprintf(`DROP KEYSPACE IF EXISTS %s`, keyspace)).
+		WithContext(ctx).SetRequestTimeout(30 * time.Second).Exec(); err != nil {
+		return err
+	}
+	delete(ownedKeyspaces, ownerKey)
+	return nil
+}
+
+func registerKeyspaceCleanup(t *testing.T, addr, keyspace string) {
+	t.Helper()
+	t.Cleanup(func() {
+		reportKeyspaceCleanup(func() error { return dropKeyspace(addr, keyspace) }, func(err error) {
+			t.Errorf("drop test keyspace %s: %v", keyspace, err)
+		})
+	})
 }
 
 func openRootSession(addr string) (*gocql.Session, error) {
@@ -262,7 +323,7 @@ func newIsolatedTestStores(t *testing.T) (datastore.Datastore, datastore.Datasto
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_" + uuid.NewString()[:8]
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	registerKeyspaceCleanup(t, scyllaAddr, cfg.Keyspace)
 	require.NoError(t, scylla.Migrate(t.Context(), cfg, zap.NewNop()))
 	cfg.AutoMigrate = false
 	open := func() datastore.Datastore {
@@ -371,7 +432,7 @@ func TestRBACStatusUpdatesDoNotRepairUnchangedIdentityIndexes(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			keyspace := "gitstore_rbac_status_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 			provisionKeyspace(scyllaAddr, keyspace)
-			t.Cleanup(func() { dropKeyspace(scyllaAddr, keyspace) })
+			registerKeyspaceCleanup(t, scyllaAddr, keyspace)
 			cfg := testScyllaConfig(t)
 			cfg.Keyspace = keyspace
 			ds, err := scylla.New(cfg, zap.NewNop())
@@ -496,8 +557,7 @@ func TestRBACConcurrentStatusConflictsDoNotCommit(t *testing.T) {
 }
 
 func TestServiceAccountClusterConcurrentIdentityAndRepair(t *testing.T) {
-	first, second := newTestStores(t)
-	raw := newRawSession(t)
+	cfg, first, second, raw := newCoordinatedRepairStores(t)
 	ctx := t.Context()
 	for _, sameUID := range []bool{false, true} {
 		name, uid := "sa-"+newID(), newID()
@@ -535,7 +595,7 @@ func TestServiceAccountClusterConcurrentIdentityAndRepair(t *testing.T) {
 	require.NoError(t, raw.Query("INSERT INTO service_accounts_by_cluster_name (name,uid,creation_timestamp,resource_version,public_keys,enrollment_complete) VALUES (?,?,?,?,?,?)", name, uid, created, "1", "[]", false).Exec())
 	_, err := first.GetServiceAccountBySubject(ctx, name)
 	require.ErrorIs(t, err, datastore.ErrNotFound, "incomplete create must not authenticate")
-	repair, err := scylla.OpenProjectionRepairService(testScyllaConfigWithoutAutoMigrate(t))
+	repair, err := scylla.OpenProjectionRepairService(cfg)
 	require.NoError(t, err)
 	defer repair.Close()
 	plan, err := repair.Audit(ctx)
@@ -609,6 +669,7 @@ func newProduct(namespace, name string) *datastore.Product {
 		Name:              name,
 		APIVersion:        "catalog.gitstore.dev/v1beta1",
 		Kind:              "Product",
+		ResourceVersion:   "1",
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
 	}
 }
@@ -912,11 +973,19 @@ func TestScylla_FileOwnerReferenceProjectionUsesOwnerRepositoryScope(t *testing.
 
 // ── Product ───────────────────────────────────────────────────────────────────
 
+func createProductTestNamespace(t *testing.T, store datastore.Datastore, name string) {
+	t.Helper()
+	require.NoError(t, store.CreateNamespace(t.Context(), &datastore.Namespace{UID: newID(), Name: name}))
+}
+
 func TestScylla_CreateProduct_DuplicateUID(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
 
-	p := newProduct("test-ns", "dup-uid-"+newID()[:8])
+	ns := "product-test-" + newID()[:8]
+	createProductTestNamespace(t, store, ns)
+	p := newProduct(ns, "dup-uid-"+newID()[:8])
+	p.ResourceVersion, p.Generation = "1", 1
 	require.NoError(t, store.CreateProduct(ctx, p))
 	err := store.CreateProduct(ctx, p)
 	require.ErrorIs(t, err, datastore.ErrAlreadyExists)
@@ -927,9 +996,13 @@ func TestScylla_CreateProduct_DuplicateName(t *testing.T) {
 	ctx := context.Background()
 
 	name := "dup-name-" + newID()[:8]
-	p1 := newProduct("test-ns", name)
+	ns := "product-test-" + newID()[:8]
+	createProductTestNamespace(t, store, ns)
+	p1 := newProduct(ns, name)
+	p1.ResourceVersion, p1.Generation = "1", 1
 	require.NoError(t, store.CreateProduct(ctx, p1))
-	p2 := newProduct("test-ns", name)
+	p2 := newProduct(ns, name)
+	p2.ResourceVersion, p2.Generation = "1", 1
 	err := store.CreateProduct(ctx, p2)
 	require.ErrorIs(t, err, datastore.ErrAlreadyExists)
 }
@@ -939,10 +1012,13 @@ func TestScylla_GetProductByName(t *testing.T) {
 	ctx := context.Background()
 
 	name := "findable-" + newID()[:8]
-	p := newProduct("test-ns", name)
+	ns := "product-test-" + newID()[:8]
+	createProductTestNamespace(t, store, ns)
+	p := newProduct(ns, name)
+	p.ResourceVersion, p.Generation = "1", 1
 	require.NoError(t, store.CreateProduct(ctx, p))
 
-	got, err := store.GetProductByName(ctx, "test-ns", name)
+	got, err := store.GetProductByName(ctx, ns, name)
 	require.NoError(t, err)
 	assert.Equal(t, p.UID, got.UID)
 }
@@ -954,21 +1030,44 @@ func TestScylla_GetProductByName_NotFound(t *testing.T) {
 }
 
 func TestScylla_ListProducts(t *testing.T) {
-	store := newTestStore(t)
+	store, _, _ := newCoordinatedAlphaTestStores(t)
 	ctx := context.Background()
 
 	ns := "list-ns-" + newID()[:8]
+	namespaceUID := newID()
+	require.NoError(t, store.CreateNamespace(ctx, &datastore.Namespace{
+		UID: namespaceUID, Name: ns,
+		Tier: datastore.NamespaceTierUser, CreationTimestamp: time.Now().UTC(),
+	}))
 	p1 := newProduct(ns, "p1-"+newID()[:8])
 	p2 := newProduct(ns, "p2-"+newID()[:8])
 	p3 := newProduct(ns, "p3-"+newID()[:8])
+	p1.UID = "00000000-0000-4000-8000-000000000001"
+	p2.UID = "00000000-0000-4000-8000-000000000002"
+	p3.UID = "00000000-0000-4000-8000-000000000003"
+	p1.ResourceVersion, p2.ResourceVersion, p3.ResourceVersion = "1", "1", "1"
+	p1.NamespaceUID, p2.NamespaceUID, p3.NamespaceUID = namespaceUID, namespaceUID, namespaceUID
+	gotNamespace, namespaceErr := store.GetNamespace(ctx, namespaceUID)
+	require.NoErrorf(t, namespaceErr, "namespace read namespace=%s uid=%s", ns, namespaceUID)
+	require.Equal(t, ns, gotNamespace.Name)
 
-	require.NoError(t, store.CreateProduct(ctx, p1))
+	require.NoErrorf(t, store.CreateProduct(ctx, p1), "create p1 namespace=%s namespaceUID=%s uid=%s", ns, namespaceUID, p1.UID)
 	require.NoError(t, store.CreateProduct(ctx, p2))
 	require.NoError(t, store.CreateProduct(ctx, p3))
 
-	result, err := store.ListProducts(ctx, ns, datastore.PageParams{First: 100})
-	require.NoError(t, err)
-	assert.GreaterOrEqual(t, len(result.Items), 3)
+	_, err := store.ListProducts(ctx, ns, datastore.PageParams{First: 100, NamespaceUID: namespaceUID})
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	ensureCertifiedProductCoverage(t, store)
+	result, err := store.ListProducts(ctx, ns, datastore.PageParams{First: 100, NamespaceUID: namespaceUID})
+	require.NoErrorf(t, err, "namespace=%s namespaceUID=%s", ns, namespaceUID)
+	require.Len(t, result.Items, 3)
+	var actualUIDs []string
+	for _, product := range result.Items {
+		actualUIDs = append(actualUIDs, product.UID)
+		assert.Equal(t, namespaceUID, product.NamespaceUID)
+		assert.Equal(t, ns, product.Namespace)
+	}
+	assert.ElementsMatch(t, []string{p1.UID, p2.UID, p3.UID}, actualUIDs)
 }
 
 func TestScylla_UpdateProductVariant_AssignedSKUIsImmutable(t *testing.T) {
@@ -1061,7 +1160,10 @@ func TestScylla_UpdateProduct(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
 
-	p := newProduct("test-ns", "upd-"+newID()[:8])
+	ns := "product-test-" + newID()[:8]
+	createProductTestNamespace(t, store, ns)
+	p := newProduct(ns, "upd-"+newID()[:8])
+	p.ResourceVersion, p.Generation = "1", 1
 	require.NoError(t, store.CreateProduct(ctx, p))
 	p.GitRef = "main"
 	expected := p.ResourceVersion
@@ -1075,17 +1177,41 @@ func TestScylla_UpdateProduct(t *testing.T) {
 
 func TestScylla_UpdateProduct_NotFound(t *testing.T) {
 	store := newTestStore(t)
-	p := newProduct("test-ns", "ghost-"+newID()[:8])
+	ns := "product-test-" + newID()[:8]
+	createProductTestNamespace(t, store, ns)
+	p := newProduct(ns, "ghost-"+newID()[:8])
+	p.ResourceVersion, p.Generation = "2", 1
 	p.UID = newID() // does not exist
 	err := store.UpdateProduct(context.Background(), p, "1")
 	require.ErrorIs(t, err, datastore.ErrNotFound)
+}
+
+func TestScylla_UpdateProduct_MissingClaimedAuthorityFailsClosed(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	ns := "product-claimed-" + newID()[:8]
+	createProductTestNamespace(t, store, ns)
+	namespace, err := store.GetNamespaceByName(ctx, ns)
+	require.NoError(t, err)
+	p := newProduct(ns, "missing-"+newID()[:8])
+	p.ResourceVersion, p.Generation = "2", 1
+	raw := newRawSessionForKeyspace(t, testScyllaConfigWithoutAutoMigrate(t).Keyspace)
+	t.Cleanup(raw.Close)
+	require.NoError(t, raw.Query(
+		"INSERT INTO product_uid_claims_by_uid (uid,namespace_uid,name,creation_timestamp,generation,state) VALUES (?,?,?,?,1,'LIVE')",
+		mustProductUUID(t, p.UID), mustProductUUID(t, namespace.UID), p.Name, p.CreationTimestamp,
+	).Exec())
+	require.ErrorIs(t, store.UpdateProduct(ctx, p, "1"), datastore.ErrProjectionNotReady)
 }
 
 func TestScylla_DeleteProduct(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
 
-	p := newProduct("test-ns", "del-"+newID()[:8])
+	ns := "product-test-" + newID()[:8]
+	createProductTestNamespace(t, store, ns)
+	p := newProduct(ns, "del-"+newID()[:8])
+	p.ResourceVersion, p.Generation = "1", 1
 	require.NoError(t, store.CreateProduct(ctx, p))
 	require.NoError(t, store.DeleteProduct(ctx, p.UID))
 
@@ -1295,14 +1421,26 @@ func TestScylla_UpdateCollection_NotFound(t *testing.T) {
 
 // ── Product: three-table schema tests (016-product-spec-hydration) ────────────
 
-func productCursor(p *datastore.Product) string {
-	raw := fmt.Sprintf("keyset|%s|%s",
-		p.CreationTimestamp.UTC().Format(time.RFC3339Nano), p.UID)
-	if p.NamespaceUID != "" {
-		raw = fmt.Sprintf("keyset|%s|%s|%s",
-			p.NamespaceUID, p.CreationTimestamp.UTC().Format(time.RFC3339Nano), p.UID)
+func productCursor(t *testing.T, store datastore.Datastore, p *datastore.Product) string {
+	t.Helper()
+	provider, ok := store.(datastore.ProductCursorKeyProvider)
+	require.True(t, ok)
+	key, err := provider.ProductCursorKey(t.Context())
+	require.NoError(t, err)
+	codec, err := datastore.NewProductCursorCodec(key)
+	require.NoError(t, err)
+	positions := make([]datastore.ProductShardPosition, datastore.ProductCursorShardCount)
+	for shard := range positions {
+		positions[shard] = datastore.ProductShardPosition{
+			Shard: uint8(shard), CreationTimestamp: p.CreationTimestamp, UID: p.UID,
+		}
 	}
-	return base64Encode(raw)
+	cursor, err := codec.Encode(datastore.ProductCursorScope{
+		SchemaGeneration: datastore.ProductCursorSchemaGeneration,
+		NamespaceUID:     p.NamespaceUID,
+	}, positions)
+	require.NoError(t, err)
+	return cursor
 }
 
 func base64Encode(s string) string {
@@ -1342,7 +1480,9 @@ func TestScylla_GetProductByName_RoundTrip(t *testing.T) {
 	ctx := context.Background()
 
 	ns := "rt-ns-" + newID()[:8]
+	createProductTestNamespace(t, store, ns)
 	p := newProduct(ns, "findable-"+newID()[:8])
+	p.ResourceVersion, p.Generation = "1", 1
 	require.NoError(t, store.CreateProduct(ctx, p))
 
 	got, err := store.GetProductByName(ctx, ns, p.Name)
@@ -1357,7 +1497,15 @@ func TestScylla_GetProductByUID_RoundTrip(t *testing.T) {
 	ctx := context.Background()
 
 	ns := "uid-rt-ns-" + newID()[:8]
+	createProductTestNamespace(t, store, ns)
+	namespace, err := store.GetNamespaceByName(ctx, ns)
+	require.NoError(t, err)
+	raw := newRawSessionForKeyspace(t, testScyllaConfigWithoutAutoMigrate(t).Keyspace)
+	t.Cleanup(raw.Close)
+	activateProductNamespaceFences(t, raw, mustProductUUID(t, namespace.UID))
 	p := newProduct(ns, "uid-rt-"+newID()[:8])
+	p.NamespaceUID = namespace.UID
+	p.ResourceVersion = "1"
 	require.NoError(t, store.CreateProduct(ctx, p))
 
 	got, err := store.GetProduct(ctx, p.UID)
@@ -1368,11 +1516,16 @@ func TestScylla_GetProductByUID_RoundTrip(t *testing.T) {
 }
 
 func TestScylla_UpdateProduct_BatchFanOut(t *testing.T) {
-	store := newTestStore(t)
+	store, _, _ := newCoordinatedAlphaTestStores(t)
 	ctx := context.Background()
 
 	ns := "upd-fan-" + newID()[:8]
+	createProductTestNamespace(t, store, ns)
+	namespace, err := store.GetNamespaceByName(ctx, ns)
+	require.NoError(t, err)
 	p := newProduct(ns, "widget-"+newID()[:8])
+	p.NamespaceUID = namespace.UID
+	p.ResourceVersion = "1"
 	require.NoError(t, store.CreateProduct(ctx, p))
 
 	p.GitRef = "main"
@@ -1390,6 +1543,7 @@ func TestScylla_UpdateProduct_BatchFanOut(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "main", byName.GitRef)
 
+	ensureCertifiedProductCoverage(t, store)
 	page, err := store.ListProducts(ctx, ns, datastore.PageParams{First: 100})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
@@ -1397,11 +1551,13 @@ func TestScylla_UpdateProduct_BatchFanOut(t *testing.T) {
 }
 
 func TestScylla_DeleteProduct_BatchFanOut(t *testing.T) {
-	store := newTestStore(t)
+	store, _, _ := newCoordinatedAlphaTestStores(t)
 	ctx := context.Background()
 
 	ns := "del-fan-" + newID()[:8]
+	createProductTestNamespace(t, store, ns)
 	p := newProduct(ns, "del-widget-"+newID()[:8])
+	p.ResourceVersion, p.Generation = "1", 1
 	require.NoError(t, store.CreateProduct(ctx, p))
 	require.NoError(t, store.DeleteProduct(ctx, p.UID))
 
@@ -1411,6 +1567,7 @@ func TestScylla_DeleteProduct_BatchFanOut(t *testing.T) {
 	_, errName := store.GetProductByName(ctx, ns, p.Name)
 	assert.ErrorIs(t, errName, datastore.ErrNotFound)
 
+	ensureCertifiedProductCoverage(t, store)
 	page, err := store.ListProducts(ctx, ns, datastore.PageParams{First: 100})
 	require.NoError(t, err)
 	assert.Empty(t, page.Items)
@@ -1421,7 +1578,9 @@ func TestScylla_Product_SpecStatus_RoundTrip(t *testing.T) {
 	ctx := context.Background()
 
 	ns := "spec-rt-" + newID()[:8]
+	createProductTestNamespace(t, store, ns)
 	p := newProduct(ns, "spec-"+newID()[:8])
+	p.ResourceVersion, p.Generation = "1", 1
 	p.Spec = []byte(`{"title":"Widget Pro","tags":["sale"]}`)
 	p.Status = []byte(`{"observedGeneration":1,"conditions":[{"type":"READY","status":"TRUE","lastTransitionTime":"2026-01-01T00:00:00Z"}]}`)
 	require.NoError(t, store.CreateProduct(ctx, p))
@@ -1433,21 +1592,27 @@ func TestScylla_Product_SpecStatus_RoundTrip(t *testing.T) {
 }
 
 func TestScylla_ListProducts_ThreePageForwardCursor(t *testing.T) {
-	store := newTestStore(t)
+	store, _, _ := newCoordinatedAlphaTestStores(t)
 	ctx := context.Background()
 
 	ns := "paginate-" + newID()[:8]
+	createProductTestNamespace(t, store, ns)
+	namespace, err := store.GetNamespaceByName(ctx, ns)
+	require.NoError(t, err)
 	total := 25
 	for i := 0; i < total; i++ {
 		p := newProduct(ns, fmt.Sprintf("item-%03d-%s", i, newID()[:6]))
 		p.CreationTimestamp = time.Now().UTC().Add(time.Duration(i) * time.Millisecond).Truncate(time.Millisecond)
+		p.NamespaceUID = namespace.UID
+		p.ResourceVersion = "1"
 		require.NoError(t, store.CreateProduct(ctx, p))
 	}
 
 	const pageSize = 10
 	seen := make(map[string]bool)
 
-	r1, err := store.ListProducts(ctx, ns, datastore.PageParams{First: pageSize})
+	ensureCertifiedProductCoverage(t, store)
+	r1, err := store.ListProducts(ctx, ns, datastore.PageParams{First: pageSize, NamespaceUID: namespace.UID})
 	require.NoError(t, err)
 	require.Len(t, r1.Items, 10)
 	assert.True(t, r1.HasNext)
@@ -1456,8 +1621,8 @@ func TestScylla_ListProducts_ThreePageForwardCursor(t *testing.T) {
 		seen[p.UID] = true
 	}
 
-	cursor1 := productCursor(r1.Items[len(r1.Items)-1])
-	r2, err := store.ListProducts(ctx, ns, datastore.PageParams{First: pageSize, After: cursor1})
+	cursor1 := productCursor(t, store, r1.Items[len(r1.Items)-1])
+	r2, err := store.ListProducts(ctx, ns, datastore.PageParams{First: pageSize, After: cursor1, NamespaceUID: namespace.UID})
 	require.NoError(t, err)
 	require.Len(t, r2.Items, 10)
 	assert.True(t, r2.HasNext)
@@ -1466,8 +1631,8 @@ func TestScylla_ListProducts_ThreePageForwardCursor(t *testing.T) {
 		seen[p.UID] = true
 	}
 
-	cursor2 := productCursor(r2.Items[len(r2.Items)-1])
-	r3, err := store.ListProducts(ctx, ns, datastore.PageParams{First: pageSize, After: cursor2})
+	cursor2 := productCursor(t, store, r2.Items[len(r2.Items)-1])
+	r3, err := store.ListProducts(ctx, ns, datastore.PageParams{First: pageSize, After: cursor2, NamespaceUID: namespace.UID})
 	require.NoError(t, err)
 	require.Len(t, r3.Items, 5)
 	assert.False(t, r3.HasNext)
@@ -1480,17 +1645,23 @@ func TestScylla_ListProducts_ThreePageForwardCursor(t *testing.T) {
 }
 
 func TestScylla_ListProducts_BackwardCursor(t *testing.T) {
-	store := newTestStore(t)
+	store, _, _ := newCoordinatedAlphaTestStores(t)
 	ctx := context.Background()
 
 	ns := "back-page-" + newID()[:8]
+	createProductTestNamespace(t, store, ns)
+	namespace, err := store.GetNamespaceByName(ctx, ns)
+	require.NoError(t, err)
 	for i := 0; i < 15; i++ {
 		p := newProduct(ns, fmt.Sprintf("bitem-%03d-%s", i, newID()[:6]))
 		p.CreationTimestamp = time.Now().UTC().Add(time.Duration(i) * time.Millisecond).Truncate(time.Millisecond)
+		p.NamespaceUID = namespace.UID
+		p.ResourceVersion = "1"
 		require.NoError(t, store.CreateProduct(ctx, p))
 	}
 
-	r1, err := store.ListProducts(ctx, ns, datastore.PageParams{Last: 5})
+	ensureCertifiedProductCoverage(t, store)
+	r1, err := store.ListProducts(ctx, ns, datastore.PageParams{Last: 5, NamespaceUID: namespace.UID})
 	require.NoError(t, err)
 	require.Len(t, r1.Items, 5)
 	assert.True(t, r1.HasPrevious)
@@ -1500,8 +1671,8 @@ func TestScylla_ListProducts_BackwardCursor(t *testing.T) {
 		seen[p.UID] = true
 	}
 
-	cursorBefore := productCursor(r1.Items[0])
-	r2, err := store.ListProducts(ctx, ns, datastore.PageParams{Last: 5, Before: cursorBefore})
+	cursorBefore := productCursor(t, store, r1.Items[0])
+	r2, err := store.ListProducts(ctx, ns, datastore.PageParams{Last: 5, Before: cursorBefore, NamespaceUID: namespace.UID})
 	require.NoError(t, err)
 	require.Len(t, r2.Items, 5)
 	for _, p := range r2.Items {
@@ -1511,23 +1682,28 @@ func TestScylla_ListProducts_BackwardCursor(t *testing.T) {
 }
 
 func TestScylla_ListProducts_AfterLastCursor_ReturnsEmpty(t *testing.T) {
-	store := newTestStore(t)
+	store, _, _ := newCoordinatedAlphaTestStores(t)
 	ctx := context.Background()
 
 	ns := "empty-page-" + newID()[:8]
+	createProductTestNamespace(t, store, ns)
+	namespace, err := store.GetNamespaceByName(ctx, ns)
+	require.NoError(t, err)
 	for i := 0; i < 3; i++ {
 		p := newProduct(ns, fmt.Sprintf("ep-%03d-%s", i, newID()[:6]))
 		p.CreationTimestamp = time.Now().UTC().Add(time.Duration(i) * time.Millisecond).Truncate(time.Millisecond)
+		p.NamespaceUID, p.ResourceVersion = namespace.UID, "1"
 		require.NoError(t, store.CreateProduct(ctx, p))
 	}
 
-	r1, err := store.ListProducts(ctx, ns, datastore.PageParams{First: 10})
+	ensureCertifiedProductCoverage(t, store)
+	r1, err := store.ListProducts(ctx, ns, datastore.PageParams{First: 10, NamespaceUID: namespace.UID})
 	require.NoError(t, err)
 	require.Len(t, r1.Items, 3)
 	assert.False(t, r1.HasNext)
 
-	lastCursor := productCursor(r1.Items[len(r1.Items)-1])
-	r2, err := store.ListProducts(ctx, ns, datastore.PageParams{First: 10, After: lastCursor})
+	lastCursor := productCursor(t, store, r1.Items[len(r1.Items)-1])
+	r2, err := store.ListProducts(ctx, ns, datastore.PageParams{First: 10, After: lastCursor, NamespaceUID: namespace.UID})
 	require.NoError(t, err)
 	assert.Empty(t, r2.Items)
 	assert.False(t, r2.HasNext)
@@ -1585,8 +1761,9 @@ func TestScylla_RepositoryCatalogProjectionUpgradeRepair(t *testing.T) {
 	ctx := context.Background()
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_catalog_repair"
+	cfg = coordinatedRepairConfig(cfg)
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	registerKeyspaceCleanup(t, scyllaAddr, cfg.Keyspace)
 	store, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
@@ -1594,7 +1771,8 @@ func TestScylla_RepositoryCatalogProjectionUpgradeRepair(t *testing.T) {
 	require.NoError(t, store.CreateNamespace(ctx, ns))
 	repository := &datastore.Repository{UID: newID(), Namespace: ns.Name, Name: "catalog", CreationTimestamp: ns.CreationTimestamp}
 	require.NoError(t, store.CreateRepository(ctx, repository))
-	product := &datastore.Product{UID: newID(), Namespace: ns.Name, Name: "product", RepositoryID: repository.UID, ResourceVersion: "1"}
+	product := newProduct(ns.Name, "product")
+	product.RepositoryID, product.ResourceVersion = repository.UID, "1"
 	require.NoError(t, store.CreateProduct(ctx, product))
 	session, err := openRootSession(scyllaAddr)
 	require.NoError(t, err)
@@ -1661,54 +1839,85 @@ func TestScylla_RepositoryMembershipDoesNotEnumerateKinds(t *testing.T) {
 }
 
 func TestScylla_CatalogAdmissionsWaitForNamespaceFence(t *testing.T) {
-	storeA, storeB := newTestStores(t)
+	storeA, storeB, session := newCoordinatedAlphaTestStores(t)
 	ctx := context.Background()
 	ns := &datastore.Namespace{UID: newID(), Name: "catalog-wait-" + newID()[:8]}
 	require.NoError(t, storeA.CreateNamespace(ctx, ns))
 	repo := &datastore.Repository{UID: newID(), Namespace: ns.Name, Name: "catalog"}
 	require.NoError(t, storeA.CreateRepositoryInActiveNamespace(ctx, repo))
-	session, err := openRootSession(scyllaAddr)
-	require.NoError(t, err)
-	t.Cleanup(session.Close)
 	nsUID, err := gocql.ParseUUID(ns.UID)
 	require.NoError(t, err)
 	setPending := func(pending int64) {
 		t.Helper()
-		require.NoError(t, session.Query("UPDATE "+scyllaKeyspace+".namespaces_by_uid SET pending_repository_creations=? WHERE uid=?", pending, nsUID).Exec())
+		require.NoError(t, session.Query("UPDATE namespace_catalog_fences_by_uid SET pending=? WHERE uid=?", pending, nsUID).Exec())
 	}
 	setPending(1)
 	t.Cleanup(func() { setPending(0) })
 
+	newAdmission := func(name string) *datastore.Product {
+		product := newProduct(ns.Name, name)
+		product.NamespaceUID, product.RepositoryID = ns.UID, repo.UID
+		product.ResourceVersion, product.Generation = "1", 1
+		return product
+	}
+	retryAdmission := func(ctx context.Context, store datastore.Datastore, product *datastore.Product) error {
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			err := store.CreateProduct(ctx, product)
+			if !errors.Is(err, datastore.ErrConflict) {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	canceled := newAdmission("canceled")
+	require.ErrorIs(t, storeB.CreateProduct(ctx, canceled), datastore.ErrConflict)
 	canceledCtx, cancel := context.WithTimeout(ctx, 60*time.Millisecond)
 	defer cancel()
-	canceledErr := storeB.CreateProduct(canceledCtx, &datastore.Product{
-		UID: newID(), Namespace: ns.Name, Name: "canceled", RepositoryID: repo.UID,
-	})
+	canceledErr := retryAdmission(canceledCtx, storeB, canceled)
 	require.ErrorIs(t, canceledErr, context.DeadlineExceeded)
-	if errors.Is(canceledErr, datastore.ErrRepairRequired) {
-		// The deadline landed inside the fence reservation CAS, so the client cannot tell
-		// whether it applied. The store keeps the fence for operator repair by design (a
-		// release by epoch could free another writer's reservation). Repair it here, or the
-		// writers below would wait on the leaked reservation until their own timeout.
-		t.Log("repaired a fence reservation left ambiguous by the canceled admission")
-		require.NoError(t, session.Query("UPDATE "+scyllaKeyspace+".namespace_catalog_fences_by_uid SET pending=? WHERE uid=? IF pending=? AND owner_operation=?",
-			int64(0), nsUID, int64(1), nil).Exec())
-	}
 	_, err = storeA.GetProductByName(ctx, ns.Name, "canceled")
 	require.ErrorIs(t, err, datastore.ErrNotFound)
 
 	const writers = 8
-	results := make(chan error, writers)
+	type admissionResult struct {
+		index int
+		err   error
+	}
+	results := make(chan admissionResult, writers)
+	blocked := make(chan error, writers)
+	released := make(chan struct{})
 	products := make([]*datastore.Product, writers)
+	writerCtx, stopWriters := context.WithTimeout(ctx, 30*time.Second)
+	var workers sync.WaitGroup
+	defer func() {
+		stopWriters()
+		workers.Wait()
+	}()
 	for i := range writers {
-		products[i] = &datastore.Product{UID: newID(), Namespace: ns.Name, Name: fmt.Sprintf("product-%d", i), RepositoryID: repo.UID}
-		go func(i int) {
+		products[i] = newAdmission(fmt.Sprintf("product-%d", i))
+		workers.Go(func() {
 			writer := storeA
 			if i%2 == 0 {
 				writer = storeB
 			}
-			results <- writer.CreateProduct(ctx, products[i])
-		}(i)
+			blocked <- writer.CreateProduct(writerCtx, products[i])
+			select {
+			case <-writerCtx.Done():
+				results <- admissionResult{i, writerCtx.Err()}
+			case <-released:
+				results <- admissionResult{i, writer.CreateProduct(writerCtx, products[i])}
+			}
+		})
+	}
+	for range writers {
+		require.ErrorIs(t, <-blocked, datastore.ErrConflict)
 	}
 	select {
 	case err := <-results:
@@ -1716,14 +1925,62 @@ func TestScylla_CatalogAdmissionsWaitForNamespaceFence(t *testing.T) {
 	case <-time.After(120 * time.Millisecond):
 	}
 	setPending(0)
+	close(released)
+	admissions := make([]error, writers)
+	successes := 0
 	for range writers {
-		require.NoError(t, <-results)
+		result := <-results
+		admissions[result.index] = result.err
+		require.True(t, result.err == nil || errors.Is(result.err, datastore.ErrConflict), "%v", result.err)
+		if result.err == nil {
+			successes++
+			got, err := storeA.GetProduct(ctx, products[result.index].UID)
+			require.NoError(t, err, "an acknowledged admission must already be readable")
+			require.Equal(t, products[result.index].Name, got.Name)
+		}
 	}
-	for _, product := range products {
+	require.Positive(t, successes, "releasing the fence must admit a real concurrent writer")
+	authoritative := make([]bool, writers)
+	for index, product := range products {
+		var uid gocql.UUID
+		err := session.Query(
+			"SELECT uid FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+			nsUID, productNamespaceShardForTest(product.UID), product.CreationTimestamp, mustProductUUID(t, product.UID),
+		).Scan(&uid)
+		if errors.Is(err, gocql.ErrNotFound) {
+			continue
+		}
+		require.NoError(t, err)
+		authoritative[index] = true
+	}
+	// Contended admissions can leave an intent. Recovery must preserve
+	// acknowledged writes without inventing another create attempt.
+	recoverer := storeA.(productMutationIntentRecoverer)
+	for range 8 {
+		_, err := recoverer.RecoverProductMutationIntents(ctx, 64)
+		require.NoError(t, err)
+	}
+	var expectedUIDs []string
+	for index, product := range products {
 		got, err := storeA.GetProduct(ctx, product.UID)
+		if !authoritative[index] {
+			require.ErrorIs(t, err, datastore.ErrNotFound, "recovery must not invent uncommitted create authority")
+			require.ErrorIs(t, admissions[index], datastore.ErrConflict, "only a rejected admission may remain absent")
+			continue
+		}
 		require.NoError(t, err)
 		require.Equal(t, product.Name, got.Name)
+		expectedUIDs = append(expectedUIDs, product.UID)
 	}
+	ensureCertifiedProductCoverage(t, storeA, storeB)
+	page, err := storeB.ListProducts(ctx, ns.Name, datastore.PageParams{First: writers + 1, NamespaceUID: ns.UID})
+	require.NoError(t, err)
+	require.Len(t, page.Items, len(expectedUIDs))
+	var actualUIDs []string
+	for _, product := range page.Items {
+		actualUIDs = append(actualUIDs, product.UID)
+	}
+	require.ElementsMatch(t, expectedUIDs, actualUIDs)
 }
 
 func TestScylla_RepositoryCompletionRestoresAllLookups(t *testing.T) {
@@ -1865,7 +2122,12 @@ func TestScylla_DeletionIntentAndGuardedCompletionAcrossReplicas(t *testing.T) {
 	ns.DeletionTimestamp = &now
 	datastore.AdvanceNamespaceSystemVersion(ns)
 	require.NoError(t, storeA.MarkNamespaceDeletion(ctx, ns, previous))
+	staleNamespaceVersion := ns.ResourceVersion
 	require.ErrorIs(t, storeB.DeleteNamespaceWithResourceVersion(ctx, ns.UID, ns.ResourceVersion), datastore.ErrNamespaceNotEmpty)
+	ns, err = storeA.GetNamespace(ctx, ns.UID)
+	require.NoError(t, err)
+	require.NotEqual(t, staleNamespaceVersion, ns.ResourceVersion, "aborted retirement fences the attempted deletion version")
+	require.ErrorIs(t, storeB.DeleteNamespaceWithResourceVersion(ctx, ns.UID, staleNamespaceVersion), datastore.ErrConflict)
 	repo.DeletionTimestamp = &now
 	repo.Finalizers = []string{datastore.RepositoryForegroundDeletionFinalizer, "other/finalizer"}
 	previous = repo.ResourceVersion
@@ -2129,8 +2391,9 @@ func TestScylla_NamespaceRepositoryQueryShapeMetadata(t *testing.T) {
 }
 
 func TestScyllaProductPartitionedListingAndReplicaCAS(t *testing.T) {
-	first, second := newTestStores(t)
+	first, second, _ := newCoordinatedAlphaTestStores(t)
 	namespace := "product-partitions-" + newID()
+	createProductTestNamespace(t, first, namespace)
 	created := time.Now().UTC().Truncate(time.Millisecond)
 	want := make(map[string]bool)
 	var products []*datastore.Product
@@ -2143,6 +2406,7 @@ func TestScyllaProductPartitionedListingAndReplicaCAS(t *testing.T) {
 		want[product.UID] = true
 		products = append(products, product)
 	}
+	ensureCertifiedProductCoverage(t, first, second)
 	verify := func(store datastore.Datastore, backward bool) {
 		t.Helper()
 		seen := make(map[string]bool)
@@ -2171,7 +2435,7 @@ func TestScyllaProductPartitionedListingAndReplicaCAS(t *testing.T) {
 			if backward {
 				last = got.Items[0]
 			}
-			cursor = productCursor(last)
+			cursor = productCursor(t, store, last)
 		}
 		require.Equal(t, want, seen)
 	}
@@ -2207,6 +2471,7 @@ func TestScyllaProductPartitionedListingAndReplicaCAS(t *testing.T) {
 	for _, product := range products {
 		require.NoError(t, second.DeleteProduct(t.Context(), product.UID))
 	}
+	ensureCertifiedProductCoverage(t, first, second)
 	page, err := first.ListProducts(t.Context(), namespace, datastore.PageParams{First: 10})
 	require.NoError(t, err)
 	require.Empty(t, page.Items)
@@ -2216,12 +2481,18 @@ func TestScyllaProductPartitionRepairUsesAuthoritativeKey(t *testing.T) {
 	ctx := t.Context()
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_product_repair"
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	cfg = coordinatedRepairConfig(cfg)
+	registerKeyspaceCleanup(t, scyllaAddr, cfg.Keyspace)
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
 	store, err := scylla.New(cfg, zap.NewNop())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	product := newProduct("repair-"+newID(), "product")
+	namespace := &datastore.Namespace{
+		UID: newID(), Name: "repair-" + newID(), Tier: datastore.NamespaceTierOrganization,
+		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
+	}
+	require.NoError(t, store.CreateNamespace(ctx, namespace))
+	product := newProduct(namespace.Name, "product")
 	product.ResourceVersion = "1"
 	require.NoError(t, store.CreateProduct(ctx, product))
 	raw, err := openRootSession(scyllaAddr)
@@ -2235,6 +2506,8 @@ func TestScyllaProductPartitionRepairUsesAuthoritativeKey(t *testing.T) {
 		product.Namespace, shard, product.CreationTimestamp, uid).Exec())
 	require.NoError(t, raw.Query("INSERT INTO "+listing+" (namespace,shard,creation_timestamp,uid) VALUES (?,?,?,?)",
 		product.Namespace, shard, product.CreationTimestamp.Add(time.Hour), uid).Exec())
+	var originalUIDFence string
+	require.NoError(t, raw.Query("SELECT product_uid_fence FROM "+cfg.Keyspace+".products_by_uid WHERE uid=?", uid).Scan(&originalUIDFence))
 	require.NoError(t, raw.Query("DELETE FROM "+cfg.Keyspace+".products_by_uid WHERE uid=?", uid).Exec())
 	require.NoError(t, raw.Query("INSERT INTO "+cfg.Keyspace+".category_products_by_product (namespace,product_uid,category_uid,shard,resource_version) VALUES (?,?,?,?,?)",
 		product.Namespace, uid, newID(), shard, "1").Exec())
@@ -2243,16 +2516,50 @@ func TestScyllaProductPartitionRepairUsesAuthoritativeKey(t *testing.T) {
 	t.Cleanup(repair.Close)
 	plan, err := repair.Audit(ctx)
 	require.NoError(t, err)
-	require.Len(t, plan.Actions, 4)
+	require.Len(t, plan.Actions, 1)
+	for _, action := range plan.Actions {
+		require.Equal(t, product.CreationTimestamp, action.ResourceCreationTimestamp)
+		switch action.Type {
+		case scylla.RepairDelete:
+			require.Equal(t, "category_products_by_product", action.Before.Table)
+		default:
+			t.Fatalf("unexpected action: %+v", action)
+		}
+	}
+	require.Len(t, plan.Findings, 4)
+	result, err := repair.Apply(ctx, plan)
+	require.ErrorIs(t, err, scylla.ErrProjectionRepairBlocked)
+	require.Zero(t, result.AppliedActions)
+	require.Len(t, result.BlockedFindings, 3)
+	require.Len(t, result.BlockedActions, 1)
+	for _, finding := range result.BlockedFindings {
+		require.Contains(t, []string{"products_by_namespace_shard", "products_by_uid"}, finding.Table)
+		require.False(t, finding.Repairable)
+	}
+	var persistedUID uuid.UUID
+	err = raw.Query("SELECT uid FROM "+listing+" WHERE namespace=? AND shard=? AND creation_timestamp=? AND uid=?",
+		product.Namespace, shard, product.CreationTimestamp.Add(time.Hour), uid).Scan(&persistedUID)
+	require.NoError(t, err)
+	require.Equal(t, uid, persistedUID)
+	require.NoError(t, raw.Query("DELETE FROM "+listing+" WHERE namespace=? AND shard=? AND creation_timestamp=? AND uid=?",
+		product.Namespace, shard, product.CreationTimestamp.Add(time.Hour), uid).Exec())
+	require.NoError(t, raw.Query("INSERT INTO "+listing+" (namespace,shard,creation_timestamp,uid) VALUES (?,?,?,?)",
+		product.Namespace, shard, product.CreationTimestamp, uid).Exec())
+	require.NoError(t, raw.Query("INSERT INTO "+cfg.Keyspace+".products_by_uid (uid,namespace,creation_timestamp,product_uid_fence) VALUES (?,?,?,?)",
+		uid, product.Namespace, product.CreationTimestamp, originalUIDFence).Exec())
+	plan, err = repair.Audit(ctx)
+	require.NoError(t, err)
+	require.Len(t, plan.Actions, 1)
 	for _, action := range plan.Actions {
 		require.Equal(t, product.CreationTimestamp, action.ResourceCreationTimestamp)
 	}
-	result, err := repair.Apply(ctx, plan)
+	result, err = repair.Apply(ctx, plan)
 	require.NoError(t, err)
-	require.Equal(t, 4, result.AppliedActions)
+	require.Equal(t, 1, result.AppliedActions)
 	reopened, err := scylla.New(cfg, zap.NewNop())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	ensureCertifiedProductCoverage(t, reopened)
 	page, err := reopened.ListProducts(ctx, product.Namespace, datastore.PageParams{First: 10})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
@@ -2265,78 +2572,297 @@ func TestScyllaProductPartitionRepairUsesAuthoritativeKey(t *testing.T) {
 	require.Empty(t, plan.Findings)
 }
 
+type categoryProductTestGuard struct {
+	product      *datastore.Product
+	uid          gocql.UUID
+	namespaceUID gocql.UUID
+	categoryUID  string
+	lifetime     string
+	shard        int8
+}
+
+func categoryProductGuardForTest(t *testing.T, raw *gocql.Session, product *datastore.Product, categoryUID string) categoryProductTestGuard {
+	t.Helper()
+	guard := categoryProductTestGuard{
+		product: product, uid: mustProductUUID(t, product.UID),
+		namespaceUID: mustProductUUID(t, product.NamespaceUID), categoryUID: categoryUID,
+	}
+	require.NoError(t, raw.Query("SELECT scope_token FROM category_product_targets_by_product "+
+		"WHERE namespace_uid=? AND product_uid=? AND category_uid='' AND lifetime=''",
+		guard.namespaceUID, guard.uid).Scan(&guard.lifetime))
+	require.NotEmpty(t, guard.lifetime)
+	require.NoError(t, raw.Query("SELECT shard FROM category_product_material_by_product "+
+		"WHERE namespace_uid=? AND product_uid=? AND scope_token=? AND category_uid=?",
+		guard.namespaceUID, guard.uid, guard.lifetime, categoryUID).Scan(&guard.shard))
+	return guard
+}
+
+func (g categoryProductTestGuard) forward(raw *gocql.Session, statement string, args ...any) *gocql.Query {
+	args = append(args, g.product.Namespace, g.categoryUID, g.shard, g.product.CreationTimestamp, g.uid, g.lifetime)
+	return raw.Query(statement+" WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=? AND scope_token=?", args...)
+}
+
+func (g categoryProductTestGuard) reverse(raw *gocql.Session, statement string, args ...any) *gocql.Query {
+	args = append(args, g.namespaceUID, g.uid, g.lifetime, g.categoryUID)
+	return raw.Query(statement+" WHERE namespace_uid=? AND product_uid=? AND scope_token=? AND category_uid=?", args...)
+}
+
+func (g categoryProductTestGuard) assertRetired(t *testing.T, raw *gocql.Session) {
+	t.Helper()
+	var state, version string
+	require.NoError(t, g.forward(raw, "SELECT state,resource_version FROM category_product_fences_by_category").Scan(&state, &version))
+	require.Equal(t, "RETIRED", state)
+	require.Equal(t, g.product.ResourceVersion, version)
+	require.NoError(t, g.reverse(raw, "SELECT state,resource_version FROM category_product_material_by_product").Scan(&state, &version))
+	require.Equal(t, "RETIRED", state)
+	require.Equal(t, g.product.ResourceVersion, version)
+	var lifetime string
+	require.NoError(t, raw.Query("SELECT state,scope_token FROM category_product_targets_by_product "+
+		"WHERE namespace_uid=? AND product_uid=? AND category_uid='' AND lifetime=''",
+		g.namespaceUID, g.uid).Scan(&state, &lifetime))
+	require.Equal(t, "CLOSED", state)
+	require.Equal(t, g.lifetime, lifetime)
+	require.NoError(t, raw.Query("SELECT state FROM product_uid_claims_by_uid WHERE uid=?", g.uid).Scan(&state))
+	require.Equal(t, "RELEASED", state)
+}
+
 func TestCategoryProductMembershipRetryRepairsInterruptedForwardWrite(t *testing.T) {
-	first, second := newTestStores(t)
-	raw := newRawSession(t)
+	first, second, raw := newCoordinatedAlphaTestStores(t)
 	ctx := t.Context()
 	product := newProduct("membership-"+newID(), "product")
+	createProductTestNamespace(t, first, product.Namespace)
 	firstIndex := first.(datastore.CategoryProductIndex)
 	secondIndex := second.(datastore.CategoryProductIndex)
 	product.ResourceVersion = "1"
 	product.Status = json.RawMessage(`{}`)
 	require.NoError(t, first.CreateProduct(ctx, product))
+	product, err := first.GetProduct(ctx, product.UID)
+	require.NoError(t, err)
 	categoryUID := newID()
 	require.NoError(t, firstIndex.ReplaceCategoryProductMembership(ctx, product, []string{categoryUID}))
-
-	var shard int
-	require.NoError(t, raw.Query("SELECT shard FROM category_products_by_product WHERE namespace=? AND product_uid=? AND category_uid=?",
-		product.Namespace, uuid.MustParse(product.UID), categoryUID).Scan(&shard))
-	require.NoError(t, raw.Query("DELETE FROM category_products_by_category WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=?",
-		product.Namespace, categoryUID, shard, product.CreationTimestamp, uuid.MustParse(product.UID)).Exec())
+	guard := categoryProductGuardForTest(t, raw, product, categoryUID)
+	require.NoError(t, guard.forward(raw, "DELETE FROM category_product_fences_by_category").Exec())
+	var state, version string
+	require.ErrorIs(t, guard.forward(raw, "SELECT state FROM category_product_fences_by_category").Scan(&state), gocql.ErrNotFound)
 
 	// A second replica retries the same version after the reverse write survived.
 	require.NoError(t, secondIndex.ReplaceCategoryProductMembership(ctx, product, []string{categoryUID}))
-	var version string
-	err := raw.Query("SELECT resource_version FROM category_products_by_category WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=?",
-		product.Namespace, categoryUID, shard, product.CreationTimestamp, uuid.MustParse(product.UID)).Scan(&version)
-	require.NoError(t, err, "same-version retry must complete the interrupted forward write")
+	require.NoError(t, guard.forward(raw, "SELECT state,resource_version FROM category_product_fences_by_category").Scan(&state, &version),
+		"same-version retry must complete the interrupted forward write")
+	require.Equal(t, "ACTIVE", state)
 	require.Equal(t, product.ResourceVersion, version)
 
-	require.NoError(t, raw.Query("UPDATE category_products_by_product SET resource_version=? WHERE namespace=? AND product_uid=? AND category_uid=?",
-		"2", product.Namespace, uuid.MustParse(product.UID), categoryUID).Exec())
-	require.NoError(t, raw.Query("DELETE FROM category_products_by_category WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=?",
-		product.Namespace, categoryUID, shard, product.CreationTimestamp, uuid.MustParse(product.UID)).Exec())
+	require.NoError(t, guard.reverse(raw, "UPDATE category_product_material_by_product SET resource_version=?", "2").Exec())
+	require.NoError(t, guard.reverse(raw, "SELECT resource_version FROM category_product_material_by_product").Scan(&version))
+	require.Equal(t, "2", version)
+	require.NoError(t, guard.forward(raw, "DELETE FROM category_product_fences_by_category").Exec())
+	require.ErrorIs(t, guard.forward(raw, "SELECT state FROM category_product_fences_by_category").Scan(&state), gocql.ErrNotFound)
 	require.NoError(t, firstIndex.ReplaceCategoryProductMembership(ctx, product, []string{categoryUID}))
-	err = raw.Query("SELECT resource_version FROM category_products_by_category WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=?",
-		product.Namespace, categoryUID, shard, product.CreationTimestamp, uuid.MustParse(product.UID)).Scan(&version)
-	require.ErrorIs(t, err, gocql.ErrNotFound, "older retries must not restore superseded membership")
+	require.ErrorIs(t, guard.forward(raw, "SELECT resource_version FROM category_product_fences_by_category").Scan(&version),
+		gocql.ErrNotFound, "older retries must not restore superseded membership")
+	require.NoError(t, guard.reverse(raw, "SELECT state,resource_version FROM category_product_material_by_product").Scan(&state, &version))
+	require.Equal(t, "ACTIVE", state)
+	require.Equal(t, "2", version)
 }
 
 func TestCategoryProductDeletionCleansBothDirectionsAndFencesStaleRetry(t *testing.T) {
-	first, second := newTestStores(t)
-	raw := newRawSession(t)
+	first, second, raw := newCoordinatedAlphaTestStores(t)
 	ctx := t.Context()
 	product := newProduct("membership-deletion-"+newID(), "product")
+	createProductTestNamespace(t, first, product.Namespace)
 	product.ResourceVersion = "1"
 	product.Status = json.RawMessage(`{}`)
 	categoryUID := newID()
 	index := first.(datastore.CategoryProductIndex)
 	require.NoError(t, first.CreateProduct(ctx, product))
+	product, err := first.GetProduct(ctx, product.UID)
+	require.NoError(t, err)
 	require.NoError(t, index.ReplaceCategoryProductMembership(ctx, product, []string{categoryUID}))
-	var shard int
-	require.NoError(t, raw.Query("SELECT shard FROM category_products_by_product WHERE namespace=? AND product_uid=? AND category_uid=?",
-		product.Namespace, uuid.MustParse(product.UID), categoryUID).Scan(&shard))
+	guard := categoryProductGuardForTest(t, raw, product, categoryUID)
 	require.NoError(t, second.DeleteProductWithResourceVersion(ctx, product.UID, product.ResourceVersion))
-	assertAbsent := func() {
-		t.Helper()
-		var version string
-		err := raw.Query("SELECT resource_version FROM category_products_by_product WHERE namespace=? AND product_uid=? AND category_uid=?",
-			product.Namespace, uuid.MustParse(product.UID), categoryUID).Scan(&version)
-		require.ErrorIs(t, err, gocql.ErrNotFound, "deleted Product reverse membership must be removed")
-		err = raw.Query("SELECT resource_version FROM category_products_by_category WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=?",
-			product.Namespace, categoryUID, shard, product.CreationTimestamp, uuid.MustParse(product.UID)).Scan(&version)
-		require.ErrorIs(t, err, gocql.ErrNotFound, "deleted Product forward membership must be removed")
+	guard.assertRetired(t, raw)
+	var generation int64
+	var state string
+	require.NoError(t, raw.Query("SELECT generation,state FROM product_uid_claims_by_uid WHERE uid=?",
+		mustProductUUID(t, product.UID)).Scan(&generation, &state))
+	require.Positive(t, generation)
+	require.Equal(t, "RELEASED", state)
+	results := make(chan error, 8)
+	var retries sync.WaitGroup
+	for range 8 {
+		retries.Go(func() {
+			results <- index.ReplaceCategoryProductMembership(ctx, product, []string{categoryUID})
+		})
 	}
-	assertAbsent()
-	require.NoError(t, index.ReplaceCategoryProductMembership(ctx, product, []string{categoryUID}))
-	assertAbsent()
+	retries.Wait()
+	for range 8 {
+		require.NoError(t, <-results)
+	}
+	guard.assertRetired(t, raw)
+	var afterGeneration int64
+	require.NoError(t, raw.Query("SELECT generation,state FROM product_uid_claims_by_uid WHERE uid=?",
+		mustProductUUID(t, product.UID)).Scan(&afterGeneration, &state))
+	require.Equal(t, generation, afterGeneration)
+	require.Equal(t, "RELEASED", state)
+	wrongBirth := *product
+	wrongBirth.CreationTimestamp = product.CreationTimestamp.Add(time.Millisecond)
+	require.ErrorIs(t, index.ReplaceCategoryProductMembership(ctx, &wrongBirth, []string{categoryUID}), datastore.ErrConflict)
+	guard.assertRetired(t, raw)
+}
+
+func TestCategoryProductMembershipMissingLiveAuthorityFailsClosed(t *testing.T) {
+	first, _, raw := newCoordinatedAlphaTestStores(t)
+	product := newProduct("membership-missing-"+newID(), "product")
+	createProductTestNamespace(t, first, product.Namespace)
+	require.NoError(t, first.CreateProduct(t.Context(), product))
+	product, err := first.GetProduct(t.Context(), product.UID)
+	require.NoError(t, err)
+	namespaceUID := mustProductUUID(t, product.NamespaceUID)
+	uid := mustProductUUID(t, product.UID)
+	shard := productNamespaceShardForTest(product.UID)
+	require.NoError(t, raw.Query(
+		"DELETE FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+		namespaceUID, shard, product.CreationTimestamp, uid,
+	).Exec())
+	var found gocql.UUID
+	require.ErrorIs(t, raw.Query(
+		"SELECT uid FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+		namespaceUID, shard, product.CreationTimestamp, uid,
+	).Scan(&found), gocql.ErrNotFound)
+	require.ErrorIs(t, first.(datastore.CategoryProductIndex).ReplaceCategoryProductMembership(
+		t.Context(), product, []string{newID()},
+	), datastore.ErrProjectionNotReady)
+}
+
+func TestCategoryProductRetiredClaimIgnoresStaleLegacyMembership(t *testing.T) {
+	first, _, raw := newCoordinatedAlphaTestStores(t)
+	for _, material := range []string{"both", "reverse", "forward"} {
+		t.Run(material, func(t *testing.T) {
+			namespace := "membership-retired-" + material + "-" + newID()
+			createProductTestNamespace(t, first, namespace)
+			product := newProduct(namespace, material)
+			uid := mustProductUUID(t, product.UID)
+			categoryUID := newID()
+			index := first.(datastore.CategoryProductIndex)
+			require.NoError(t, first.CreateProduct(t.Context(), product))
+			product, err := first.GetProduct(t.Context(), product.UID)
+			require.NoError(t, err)
+			require.NoError(t, index.ReplaceCategoryProductMembership(t.Context(), product, []string{categoryUID}))
+			guard := categoryProductGuardForTest(t, raw, product, categoryUID)
+			require.NoError(t, first.DeleteProduct(t.Context(), product.UID))
+			guard.assertRetired(t, raw)
+			if material != "forward" {
+				require.NoError(t, raw.Query(
+					"INSERT INTO category_products_by_product (namespace,product_uid,category_uid,shard,resource_version) VALUES (?,?,?,?,?)",
+					namespace, uid, categoryUID, guard.shard, product.ResourceVersion,
+				).Exec())
+			}
+			if material != "reverse" {
+				require.NoError(t, raw.Query(
+					"INSERT INTO category_products_by_category (namespace,category_uid,shard,creation_timestamp,product_uid,resource_version) VALUES (?,?,?,?,?,?)",
+					namespace, categoryUID, guard.shard, product.CreationTimestamp, uid, product.ResourceVersion,
+				).Exec())
+			}
+			require.NoError(t, index.ReplaceCategoryProductMembership(t.Context(), product, []string{categoryUID}))
+			require.NoError(t, index.ReplaceCategoryProductMembership(t.Context(), product, nil))
+			guard.assertRetired(t, raw)
+			_, err = first.GetProduct(t.Context(), product.UID)
+			require.ErrorIs(t, err, datastore.ErrNotFound)
+			var version string
+			if material != "forward" {
+				require.NoError(t, raw.Query(
+					"SELECT resource_version FROM category_products_by_product WHERE namespace=? AND product_uid=? AND category_uid=?",
+					namespace, uid, categoryUID,
+				).Scan(&version))
+				require.Equal(t, product.ResourceVersion, version)
+			}
+			if material != "reverse" {
+				require.NoError(t, raw.Query(
+					"SELECT resource_version FROM category_products_by_category WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=?",
+					namespace, categoryUID, guard.shard, product.CreationTimestamp, uid,
+				).Scan(&version))
+				require.Equal(t, product.ResourceVersion, version)
+			}
+		})
+	}
+}
+
+func TestCategoryProductDeletionDoesNotReleaseClaimsBeforeMembershipCleanup(t *testing.T) {
+	first, _, raw := newCoordinatedAlphaTestStores(t)
+	product := newProduct("membership-ahead-"+newID(), "product")
+	createProductTestNamespace(t, first, product.Namespace)
+	uid := mustProductUUID(t, product.UID)
+	categoryUID := newID()
+	require.NoError(t, first.CreateProduct(t.Context(), product))
+	product, err := first.GetProduct(t.Context(), product.UID)
+	require.NoError(t, err)
+	require.NoError(t, first.(datastore.CategoryProductIndex).ReplaceCategoryProductMembership(t.Context(), product, []string{categoryUID}))
+	guard := categoryProductGuardForTest(t, raw, product, categoryUID)
+	require.NoError(t, guard.forward(raw, "UPDATE category_product_fences_by_category SET resource_version=?", "2").Exec())
+	var state, version string
+	require.NoError(t, guard.forward(raw, "SELECT state,resource_version FROM category_product_fences_by_category").Scan(&state, &version))
+	require.Equal(t, "ACTIVE", state)
+	require.Equal(t, "2", version)
+	require.ErrorIs(t, first.DeleteProduct(t.Context(), product.UID), datastore.ErrProjectionNotReady)
+	require.NoError(t, raw.Query("SELECT state FROM product_uid_claims_by_uid WHERE uid=?", uid).Scan(&state))
+	require.NotEqual(t, "RELEASED", state)
+	require.NoError(t, raw.Query("SELECT state FROM product_name_claims_by_key WHERE namespace_uid=? AND claim_shard=? AND normalized_name=?",
+		guard.namespaceUID, productNamespaceShardForTest(product.Name), product.Name).Scan(&state))
+	require.NotEqual(t, "RELEASED", state)
+	require.NoError(t, guard.reverse(raw, "SELECT state,resource_version FROM category_product_material_by_product").Scan(&state, &version))
+	require.Equal(t, "ACTIVE", state)
+	require.Equal(t, product.ResourceVersion, version)
+	require.NoError(t, guard.forward(raw, "SELECT state,resource_version FROM category_product_fences_by_category").Scan(&state, &version))
+	require.Equal(t, "ACTIVE", state)
+	require.Equal(t, "2", version)
+}
+
+func TestCategoryProductZeroMembershipDeletionSurvivesRestart(t *testing.T) {
+	first, raw, reopen := restartableCoordinatedAlphaTestStores(t)
+	namespace := &datastore.Namespace{UID: newID(), Name: "zero-membership-" + newID()}
+	require.NoError(t, first.CreateNamespace(t.Context(), namespace))
+	product := newProduct(namespace.Name, "product")
+	require.NoError(t, first.CreateProduct(t.Context(), product))
+	product, err := first.GetProduct(t.Context(), product.UID)
+	require.NoError(t, err)
+	require.NoError(t, first.DeleteProduct(t.Context(), product.UID))
+	uid := mustProductUUID(t, product.UID)
+	var authorityUID gocql.UUID
+	require.ErrorIs(t, raw.Query(
+		"SELECT uid FROM products_by_namespace_uid_shard WHERE namespace_uid=? AND shard=? AND creation_timestamp=? AND uid=?",
+		mustProductUUID(t, namespace.UID), productNamespaceShardForTest(product.UID), product.CreationTimestamp, uid,
+	).Scan(&authorityUID), gocql.ErrNotFound)
+	require.NoError(t, first.Close())
+	restarted := reopen()
+	_, err = restarted.(productMutationIntentRecoverer).RecoverProductMutationIntents(t.Context(), 64)
+	require.NoError(t, err)
+	var state, operation string
+	require.NoError(t, raw.Query("SELECT state FROM product_uid_claims_by_uid WHERE uid=?", uid).Scan(&state))
+	require.Equal(t, "RELEASED", state)
+	var lifetime string
+	require.NoError(t, raw.Query("SELECT state,scope_token FROM category_product_targets_by_product "+
+		"WHERE namespace_uid=? AND product_uid=? AND category_uid='' AND lifetime=''",
+		mustProductUUID(t, product.NamespaceUID), uid).Scan(&state, &lifetime))
+	require.Equal(t, "CLOSED", state)
+	require.NotEmpty(t, lifetime)
+	require.NoError(t, restarted.(datastore.CategoryProductIndex).ReplaceCategoryProductMembership(t.Context(), product, nil))
+	var afterState, afterLifetime string
+	require.NoError(t, raw.Query("SELECT state,scope_token FROM category_product_targets_by_product "+
+		"WHERE namespace_uid=? AND product_uid=? AND category_uid='' AND lifetime=''",
+		mustProductUUID(t, product.NamespaceUID), uid).Scan(&afterState, &afterLifetime))
+	require.Equal(t, "CLOSED", afterState)
+	require.Equal(t, lifetime, afterLifetime)
+	require.ErrorIs(t, raw.Query("SELECT operation_id FROM product_mutation_intents_by_shard WHERE queue_shard=? AND operation_id > ''",
+		productNamespaceShardForTest(product.UID)).Scan(&operation), gocql.ErrNotFound)
+	_, err = restarted.GetProduct(t.Context(), product.UID)
+	require.ErrorIs(t, err, datastore.ErrNotFound)
 }
 
 func TestScylla_CatalogMutationsDoNotWriteNamespaceCDC(t *testing.T) {
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_catalog_cdc"
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	registerKeyspaceCleanup(t, scyllaAddr, cfg.Keyspace)
 	first, err := scylla.New(cfg, zap.NewNop())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, first.Close()) })
@@ -2386,8 +2912,9 @@ func TestScylla_CatalogMutationsDoNotWriteNamespaceCDC(t *testing.T) {
 func TestScylla_CatalogFenceRepairSurvivesReopenAndRejectsStaleOwners(t *testing.T) {
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_catalog_repair"
+	cfg = coordinatedRepairConfig(cfg)
 	provisionKeyspace(scyllaAddr, cfg.Keyspace)
-	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
+	registerKeyspaceCleanup(t, scyllaAddr, cfg.Keyspace)
 	first, err := scylla.New(cfg, zap.NewNop())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, first.Close()) })

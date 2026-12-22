@@ -118,6 +118,20 @@ if grep -Eq '(api-a|controller-manager)' "${REPOSITORY_CAPACITY_DOCKER_LOG}"; th
 fi
 
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  for overlay in compose.scylla.yml compose.scylla.cluster.yml; do
+    env -u GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE docker compose --env-file /dev/null --profile local \
+      -f "${repo_root}/compose.yml" -f "${repo_root}/compose.local.yml" -f "${repo_root}/${overlay}" \
+      config --format json |
+      jq -e '.services.api.environment.GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE == "gitstore" and
+        (.services["scylla-init"].command | join(" ") |
+          contains("CREATE KEYSPACE IF NOT EXISTS gitstore") and
+          (test("(?i)\\b(drop|alter|truncate|delete|update|insert)\\b") | not))' >/dev/null
+    GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE=custom_keyspace docker compose --env-file /dev/null --profile local \
+      -f "${repo_root}/compose.yml" -f "${repo_root}/compose.local.yml" -f "${repo_root}/${overlay}" \
+      config --format json |
+      jq -e '.services.api.environment.GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE == "custom_keyspace" and
+        (.services["scylla-init"].command | join(" ") | contains("CREATE KEYSPACE IF NOT EXISTS custom_keyspace"))' >/dev/null
+  done
   default_observability_render="${test_dir}/compose-observability.json"
   env -u CAPACITY_PROMETHEUS_TARGETS_FILE docker compose --profile capacity \
     -f "${repo_root}/compose.yml" \
@@ -130,11 +144,12 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   ' "${default_observability_render}" >/dev/null
 
   rendered="${test_dir}/compose.json"
-  CAPACITY_GIT_REVISION=0123456789abcdef0123456789abcdef01234567 \
+  env -u GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE \
+    CAPACITY_GIT_REVISION=0123456789abcdef0123456789abcdef01234567 \
     CONFIG_FILE="${repo_root}/config/config.toml" \
     CAPACITY_PROMETHEUS_TARGETS_FILE="${test_dir}/prometheus-targets.json" \
     SCYLLA_CLUSTER_SMP=1 SCYLLA_CLUSTER_MEMORY_LIMIT=1536m \
-    docker compose -p capacity-render-test --profile capacity-stack --profile capacity-cluster \
+    docker compose --env-file /dev/null -p capacity-render-test --profile capacity-stack --profile capacity-cluster \
       -f "${repo_root}/compose.yml" \
       -f "${repo_root}/compose.scylla.cluster.yml" \
       -f "${repo_root}/compose.capacity.yml" config --format json >"${rendered}"
@@ -150,6 +165,11 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
     .services["api-b"].depends_on["api-a"].condition == "service_healthy" and
     .services["api-b"].depends_on["capacity-credential-bootstrap"].condition == "service_completed_successfully" and
     .services["api-b"].depends_on["scylla-init"].condition == "service_completed_successfully" and
+    .services["api-a"].environment.GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE == "gitstore" and
+    .services["api-b"].environment.GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE == "gitstore" and
+    (.services["scylla-init"].command | join(" ") |
+      contains("CREATE KEYSPACE IF NOT EXISTS gitstore") and
+      (test("(?i)\\b(drop|alter|truncate|delete|update|insert)\\b") | not)) and
     .services["api-b"].depends_on["capacity-git-service"].condition == "service_started" and
     .services["api-a"].command[0] == "/app/api" and
     .services["api-a"].healthcheck.test == ["CMD", "/app/api", "gitctl", "healthcheck"] and
@@ -160,6 +180,14 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
     ((.services["capacity-serviceaccount-enrollment"].ports // []) | length) == 0 and
     (.services["api-a"].depends_on["api-b"] == null)
   ' "${rendered}" >/dev/null
+
+  GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE=custom_keyspace \
+    docker compose --env-file /dev/null -p capacity-render-test --profile capacity-stack --profile capacity-cluster \
+      -f "${repo_root}/compose.yml" -f "${repo_root}/compose.scylla.cluster.yml" \
+      -f "${repo_root}/compose.capacity.yml" config --format json |
+    jq -e '.services["api-a"].environment.GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE == "custom_keyspace" and
+      .services["api-b"].environment.GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE == "custom_keyspace" and
+      (.services["scylla-init"].command | join(" ") | contains("CREATE KEYSPACE IF NOT EXISTS custom_keyspace"))' >/dev/null
 
   secret_rendered="${test_dir}/compose-secret.json"
   REPOSITORY_CAPACITY_SECRET_SCENARIO=1 \

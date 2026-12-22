@@ -199,6 +199,13 @@ func (s *scyllaDatastore) CompareAndSwapTranslationBinding(ctx context.Context, 
 }
 
 func (s *scyllaDatastore) beginTranslationSourceMutation(ctx context.Context, row *translationSourceRow, source *datastore.Translation, binding *datastore.TranslationBinding, mode string) error {
+	namespace, err := s.GetNamespaceByName(ctx, row.Namespace)
+	if err != nil {
+		return err
+	}
+	if namespace.UID != row.NamespaceUID.String() {
+		return datastore.ErrConflict
+	}
 	var previous []datastore.TranslationIndexReservation
 	if json.Unmarshal([]byte(row.MaintenanceIntent), &previous) != nil || len(previous) < 2 || len(previous) > 3 {
 		return datastore.ErrRepairRequired
@@ -217,6 +224,9 @@ func (s *scyllaDatastore) beginTranslationSourceMutation(ctx context.Context, ro
 	}
 	version, err := datastore.AdvanceTranslationIndexVersion(row.CoordinationVersion)
 	if err != nil {
+		return err
+	}
+	if err := s.mutations.injector.Inject("update-translation-source", failureBefore); err != nil {
 		return err
 	}
 	applied, err := s.translationIndexCAS(ctx,

@@ -24,7 +24,7 @@ services:
       GITSTORE_API__AUTH__SERVICEACCOUNT__MAX_TTL: ${CAPACITY_SERVICEACCOUNT_MAX_TTL:-1h}
       GITSTORE_API__DATASTORE__BACKEND: scylla
       GITSTORE_API__DATASTORE__SCYLLA__HOSTS: ${CAPACITY_SCYLLA_HOSTS:-scylla-1:9042}
-      GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE: gitstore
+      GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE: ${GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE:-gitstore}
       GITSTORE_API__GIT_SERVICE__URI: dns:///capacity-git-service:50051
       GITSTORE_API__WATCH__JOURNAL__RETENTION: 168h
       GITSTORE_API__WATCH__JOURNAL__CDC__CONFIDENCE_WINDOW: 500ms
@@ -255,7 +255,7 @@ services:
         required: false
     command: !override >
       cqlsh scylla-1 -e "
-        CREATE KEYSPACE IF NOT EXISTS gitstore
+        CREATE KEYSPACE IF NOT EXISTS ${GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE:-gitstore}
           WITH replication = {'class': 'NetworkTopologyStrategy', 'datacenter1': '${CAPACITY_SCYLLA_RF:-1}'}
           AND durable_writes = true
       "

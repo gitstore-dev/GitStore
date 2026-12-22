@@ -65,6 +65,56 @@ RBAC; its physical fault receipts are labeled `domain: "translation"` and
 `kind: "physical"`. This selector does not itself run a Translation workload or
 certify accepted-source replay.
 
+To generate the owned pending-intent fixture consumed by the offline oracle,
+use the existing `chaos` dispatch in generator mode. This mode does not run
+Pumba or claim a recovery result; it invokes the real Scylla Product mutation
+path with the `reserve-product-authority/before` interruption and writes
+`product-pending-intents.json` under the selected run directory. Keep Product
+recovery workers stopped while generating so the pending claims cannot be
+reconciled before the oracle starts.
+
+The input `CHAOS_PRODUCT_KEYSPACE_RECEIPT` must be a private (`0600`) JSON file
+using `t027.owned-keyspace/v1`, binding the explicit keyspace, owner,
+ownership label and live Scylla container ID/name. The namespace must already
+exist in that keyspace; generation does not migrate, seed, or clean up data.
+Pass an explicit Scylla address and Namespace UID—there is no default database
+endpoint:
+
+```bash
+make chaos CHAOS_PROFILE=journal-interruption \
+  CHAOS_TARGET=gitstore-owned-scylla \
+  CHAOS_PRODUCT=1 CHAOS_PRODUCT_PENDING_INTENT_GENERATOR=1 \
+  CHAOS_PRODUCT_KEYSPACE=gitstore_t027_owned \
+  CHAOS_PRODUCT_KEYSPACE_RECEIPT=/secure/owned-keyspace.json \
+  CHAOS_PRODUCT_NAMESPACE_UID=<namespace-uid> \
+  CHAOS_PRODUCT_SCYLLA_ADDR=<owned-scylla-address> \
+  CHAOS_OWNER=your-owned-compose-project CHAOS_CONFIRM=1
+```
+
+The generated `t027.pending-intents/v1` receipt contains exactly 1,000 verified
+UID/operationID pairs plus Namespace, keyspace, fault point, timestamps and the
+Scylla container receipt. Generation is bounded to four workers and five
+minutes, rechecks every durable intent and read fence before writing, and
+refuses an existing output path. Keep the receipt with the evidence bundle for
+the recovery oracle. This generator mode is distinct from physical
+`journal-interruption` below.
+
+`CHAOS_PRODUCT=1` selects only `api-restart` or `journal-interruption`, with
+the same ownership and bounded-window checks. API restart requires a distinct
+unchanged owned API peer. Before any Product fault, provide
+`CHAOS_PRODUCT_KEYSPACE`, `CHAOS_PRODUCT_NAMESPACE_UID` and
+`CHAOS_PRODUCT_KEYSPACE_RECEIPT`. The receipt must be a regular, bounded
+`t027.owned-keyspace/v1` file whose keyspace and owner match the selection and
+whose `containerReceipt` identifies the owned Scylla container. The runner
+inspects that container and verifies its owner label before injection; the
+fault receipt records the keyspace and receipt digests. The same receipt gates
+the pending-intent generator, which independently emits the exact 1,000
+UID/operation pairs.
+The shared journal-source interruption affects all consumers. These physical
+receipts do not prove recovery, CDC replay, Namespace fencing, or the
+five-minute objective. Product, Translation and RBAC selectors cannot be
+combined.
+
 `journal-interruption` pauses a journal-source container for six seconds by
 default. `CHAOS_DURATION=2500ms` selects a below-five-second interruption;
 durations cannot exceed 20 seconds or exhaust the declared restoration window.
@@ -83,3 +133,26 @@ capacity acceptance.
 Lifecycle faults are enabled first. Network and resource faults require a new
 reviewed profile, a proven rollback on Docker Desktop and Linux, and a verifier
 that distinguishes intended unavailability from data loss or split brain.
+
+## Product recovery fault attestations
+
+`verify_product_faults.py <attestation.json> [runner-evidence-directory]` checks
+one Product attestation offline. All output is explicitly `consistency-only`
+with `deployedProof: false`; input claiming deployed proof is rejected. Phase
+faults are caller declarations, not observed faults. For `physical-receipt`,
+provide the run directory created by `CHAOS_PRODUCT=1`, not an inline receipt.
+The runner writes `physical-action-receipt.json` for a confirmed action, binding
+its owner, keyspace, namespace, target IDs, times and SHA-256 digests of the
+captured metadata, container states, keyspace receipt and injector log. The
+validator checks those files and their consistency with the attestation, action
+window, process epochs and ownership labels.
+
+These hashes detect accidental changes and incomplete bundles; they are not
+signatures. Anyone able to fabricate a whole bundle can recompute them, so the
+offline verifier cannot authenticate runner execution, ownership or deployed
+behavior, even when the bundle is internally consistent. Preserve the runner
+output via an independently trusted custody process; never treat an offline pass
+as physical-fault, recovery or production qualification. The validator also
+checks 1,000 distinct nonempty intent IDs, bounded pages and retries, the
+five-minute objective, two replicas and case-specific declared safety facts.
+Run `python3 -m unittest test_verify_product_faults` from `tests/chaos/`.

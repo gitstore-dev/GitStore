@@ -548,7 +548,11 @@ func runProjectionRepair(args []string, stdout, stderr io.Writer) int {
 
 	result, err := client.Apply(context.Background(), plan)
 	if err != nil {
-		fmt.Fprintf(stderr, "Error applying Scylla projection repair: %v\n", err)
+		if errors.Is(err, scylla.ErrProjectionRepairBlocked) {
+			fmt.Fprintf(stderr, "Scylla projection repair incomplete: %d actions applied, %d findings blocked; review the JSON result\n", result.AppliedActions, len(result.BlockedFindings))
+		} else {
+			fmt.Fprintf(stderr, "Error applying Scylla projection repair: %v\n", err)
+		}
 		if writeErr := writeJSON(stdout, result); writeErr != nil {
 			fmt.Fprintf(stderr, "Error writing partial repair result: %v\n", writeErr)
 		}
@@ -662,7 +666,7 @@ func newScyllaFlagSet(name string, stderr io.Writer) (*flag.FlagSet, func() conf
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	hosts := flags.String("hosts", envOrDefault("GITSTORE_API__DATASTORE__SCYLLA__HOSTS", "localhost:9042"), "comma-separated Scylla host:port endpoints")
-	keyspace := flags.String("keyspace", envOrDefault("GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE", "gitstore"), "Scylla keyspace")
+	keyspace := flags.String("keyspace", envOrDefault("GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE", config.DefaultScyllaKeyspace), "Scylla keyspace")
 	username := flags.String("username", os.Getenv("GITSTORE_API__DATASTORE__SCYLLA__USERNAME"), "Scylla username")
 	tls := flags.Bool("tls", envBool("GITSTORE_API__DATASTORE__SCYLLA__TLS"), "enable TLS")
 	disableShardAware := flags.Bool(

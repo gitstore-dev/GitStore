@@ -5,6 +5,25 @@ stale, duplicate, or missing-projection signals. Run the commands from
 `gitstore-api/` with credentials supplied through environment variables. Command
 output is JSON and never includes the configured password.
 
+## Incident quick start
+
+From `gitstore-api/`, configure the Scylla connection as shown in
+[Audit](#2-audit), then capture a read-only audit:
+
+```bash
+go run ./cmd/server gitctl scylla-projection-audit > projection-audit.json
+jq '{findings: (.findings | length), actions: (.actions | length), retiredTargetRows: (.retiredTargetRows | length)}' projection-audit.json
+jq '.findings[] | select(.repairable == false)' projection-audit.json
+```
+
+| Symptom or check | Action and verification |
+| --- | --- |
+| `gitstore_datastore_compensation_failures_total` increases, or projection write failures or findings persist | Record the metric labels and inspect the audit. Review a [dry run](#3-dry-run) before any [confirmed repair](#4-apply); then [verify](#5-verify) with a fresh audit and affected reads. |
+| `RBAC projection maintenance unavailable` or ServiceAccount maintenance warnings persist in API logs | Preserve authority and conflicting rows; follow [RBAC](#rbac-lookup-maintenance) or [ServiceAccount](#serviceaccount-listing-maintenance) guidance and escalate persistent conflicts. A completed scan is not proof of consistency. |
+| `Translation projection maintenance unavailable`, or target proof is repair-required | Use the [bounded Translation audit](translations.md#incident-quick-start) for the current Namespace UID. Inspect the warning and audit; follow its recovery and verification steps without reconstructing authority. |
+| GraphQL returns `CATEGORY_DESCENDANTS_UNAVAILABLE` | On Scylla, descendant filters and `Category.children` are unavailable; use unfiltered Category reads. An audit cannot enable them. |
+| `Category.products` returns retryable `PROJECTION_NOT_READY` | Allow automatic recovery to run, inspect API logs and Scylla health, then retry the affected read; see [membership recovery](#category-products-membership). |
+
 ## Safety invariants
 
 - Keep `gc_grace_seconds` at the default 10 days.
@@ -17,6 +36,12 @@ output is JSON and never includes the configured password.
   mapping, or catalogue tables because they receive updates and explicit
   deletes.
 - Projection repair does not replace Scylla anti-entropy repair. Run both.
+- Confirmed projection and Translation repair requires the automatically
+  persisted Product activation marker to match the active keyspace and current
+  protocol. Missing, corrupt, incompatible or unreadable markers block repair
+  before any writes. Audit and dry-run inspection remain read-only and do not
+  require activation. Do not create or edit the marker manually; resolve
+  activation failures using the [upgrade procedure](upgrades.md).
 
 ## 1. Triage
 
@@ -41,7 +66,8 @@ output is JSON and never includes the configured password.
 
 ## 2. Audit
 
-Configure the target without putting the password on the command line:
+Configure the active deployment's target without putting the password on the
+command line; replace the example keyspace when the deployment uses another:
 
 ```bash
 export GITSTORE_API__DATASTORE__SCYLLA__HOSTS=scylla-1:9042,scylla-2:9042
@@ -71,9 +97,11 @@ catalogue query projections, including the CategoryTaxonomy
 - `duplicate`: the correct projection exists and an extra projection points to
   the same resource.
 
-`repairable:false` means either a valid competing authoritative resource claims
-the same unique key or the projection participates in an in-flight write
-reservation. Do not delete or overwrite it online. Resolve authoritative
+`repairable:false` means a valid competing authoritative resource claims the
+same unique key, the projection participates in an in-flight write
+reservation, a Product listing lacks the required mutation-fenced proof, or a
+Category ancestor row requires an unsafe insertion or deletion. Do not delete
+or overwrite it online. Resolve authoritative
 conflicts first; investigate reservation findings against mutation logs before
 performing any manual cleanup.
 
@@ -88,14 +116,21 @@ Interrupted deletion can also leave a private source retirement marker before
 permanent UID retirement is published. A prepared UID claim by itself does not
 prove deletion: a failed version check leaves the source live.
 
-Review `retiredTargetRows` in the audit and dry-run output. Confirmed repair
-rechecks permanent UID retirement or the exact source retirement marker with
-a SERIAL read. It publishes permanent UID retirement before conditionally
-deleting only the exact namespace/creation-timestamp/UID keys and cleaning lookup
-reservations. It never removes UID claims or deletes an active resource based
-on an ordinary missing lookup. Missing retirement authority or an I/O failure
-stops repair; do not bypass that check with manual cleanup. Re-audit after
-repair and retry the affected namespace page.
+Review `retiredTargetRows` in the audit and dry-run output. For non-Product
+targets, confirmed repair rechecks permanent UID retirement or the exact source
+retirement marker with a SERIAL read. It publishes permanent UID retirement
+before conditionally deleting only the exact namespace/creation-timestamp/UID
+keys and cleaning lookup reservations. It never removes UID claims or deletes
+an active resource based on an ordinary missing lookup.
+
+Product deletion retains a payload-free retirement marker to prevent delayed
+writes from recreating the deleted projection. Do not remove it. The repair
+command reports other retired Product rows as non-repairable and does not clean
+them; preserve the evidence and escalate persistent failures for expert
+recovery. Unrelated safe projection actions may still be applied, but repair
+reports a blocked result while these findings remain. Missing
+retirement authority or an I/O failure stops repair; do not bypass that check
+with manual cleanup. Re-audit after repair and retry the affected namespace page.
 
 ### ServiceAccount listing maintenance
 
@@ -145,29 +180,61 @@ not reset or manually edit discovery state or make destructive changes based
 only on this category. The category alone does not confirm that the issue is
 resolved.
 
+### RBAC lookup maintenance
+
+The API repeatedly scans RBAC tier authority and both lookup tables in bounded,
+persisted pages. It resumes pending repairs and restores missing lookups. Stale,
+dangling, malformed or conflicting rows are preserved and reported in the
+`RBAC projection maintenance unavailable` warning; other rows on the page are
+still attempted. Investigate persistent warnings without deleting or overwriting
+lookup owners or retirement markers, and seek expert recovery. Automatic
+retirement is not safe with the current permanent tombstones and UID reuse
+rules. Repair also refuses to reactivate role-index tombstones: a delayed
+conditional update can revive an index after the binding was removed, even
+when earlier authority and tier checks passed. Do not manually reactivate these
+rows. A completed traversal means only that the tables were scanned, not that
+the data is consistent or ready. Coordinate upgrades by stopping old API writers
+before starting the new version, retain data, and recover by fixing forward
+rather than running mixed writer versions.
+
+### Product listing maintenance
+
+Product listing reads authoritative shards, not a repairable list projection.
+Scylla-backed Product listings and watches remain unavailable until complete
+mutation recovery coverage can be proven; a short or empty scan is not proof.
+Check `/ready/product-listing` for Product readiness. Other admin operations
+remain available. Detected unproven identity drift withdraws shared readiness
+until a fresh verification succeeds. Do not repair Product listings or infer
+ownership from legacy rows. Preserve conflicting records and seek expert recovery.
+
+Current API code still requires Product activation settings, and automatic
+recovery is incomplete. Preserve existing data; do not delete it.
+
 ### Bounded Translation maintenance
 
-Use `--kind Translation --namespace-uid <uid>` for a namespace lifetime rather
-than the unbounded general projection comparison. The default
-`--audit-scope indexes` traverses Translation sources, reservations and cells;
-its terminal Scanned phase is traversal history, not a consistency certificate.
-`--audit-scope targets` repairs and verifies material proof for all five target
-kinds. Both scopes accept `--page-size 1..256` and a positive `--timeout`.
-Set `NAMESPACE_UID` to the current Namespace UID, not its name.
+The API automatically and repeatedly repairs Translation source indexes,
+discovering namespace lifetimes from source rows, reservations and cells as
+well as current Namespaces. Conflicting or missing authority is reported, not
+reconstructed from a projection. Completed index traversal is not a
+consistency certificate. A separate automatic target-maintenance worker does
+not run target-source coverage verification. Target
+coverage audit/repair is available through the bounded Translation commands in
+the [Translation runbook](translations.md#bounded-maintenance), but is not a
+rollout gate.
 
-```bash
-go run ./cmd/server gitctl scylla-projection-audit \
-  --kind Translation --audit-scope targets --namespace-uid "$NAMESPACE_UID" \
-  --page-size 256 --timeout 1m
-go run ./cmd/server gitctl scylla-projection-repair --confirm \
-  --kind Translation --audit-scope targets --namespace-uid "$NAMESPACE_UID" \
-  --page-size 256 --timeout 1m
-```
+The Translation worker also scans native ProductVariant authority in independent
+one-row, persisted recovery lanes. It repairs missing or stale listing-bucket
+columns only for settled live rows with matching stable target heads, verified
+material, UID receipts and claims. Failed candidates remain pending for retry;
+other shards and Translation index maintenance continue. A blocked candidate is
+reported in the maintenance-unavailable warning with its lane, namespace, UID
+and creation time; missing authority remains an unhealthy state, not vacancy.
+The retained candidate blocks further discovery within that shard until it can
+be positively verified. This does not create
+missing heads, repair vacancies or certify historical target coverage. Missing
+authority, unknown retirement state and missing heads remain repair-required.
+Keep the manual diagnostic paths until broader automatic coverage is verified.
 
-Audit and `--dry-run` only preview the next bounded page; they do not initialize
-progress or repair records. Confirmed repair performs one server-resumed turn.
-Repeat confirmed turns as needed. A conflict or uncertain response requires
-reloading persisted progress, not supplying a cursor or replaying an old plan.
 Backfill preserves public source metadata, body and status; missing original
 namespace birth authority fails closed and must not be inferred from its name.
 Permanently retired UIDs are excluded, including retained cancellation markers
@@ -175,25 +242,37 @@ and delayed physical replays. An unfinished retirement without permanent proof
 blocks the page instead of being treated as absence.
 
 The target scope reaches Verified only after a complete verification pass under
-one coverage epoch. Proved material updates, fenced births and retirement
-preserve coverage; unproved or invalidating writes restart repair. Pending proved
+one coverage epoch. Proved material updates, fenced births and retirement made
+through participating writers preserve coverage; unproved or invalidating
+writes through that protocol restart repair. Legacy writers can bypass the
+mutation clock, leaving saved Verified progress apparently current. A matching
+epoch is not fresh fleet evidence and does not replace individual positive
+proof checks or attest older API replicas. Positive material reads normally
+require the source resource version to match the stable fence. A Product
+status-only advance can instead pass the
+[material reproof](translations.md#product-status-only-version-mismatch);
+other unproved version advances fail closed. This check does not
+attest the writer fleet. The API does not automatically run this
+target-source audit. Even after a manual pass, missing-target absence checks
+fail closed with repair-required after stable coverage and vacancy
+observations; a target created in the same push is not exempt. Pending proved
 heads remain unavailable for positive material reads even when covered. An
-unproved source grant blocks verification; a confirmed turn fences that exact
-grant and returns a conflict so the next turn reloads it. Proved grants are not
-canceled. A malformed grant fails closed and needs investigation.
-A saved result is not current coverage and is not proof that all deployed writers
-participate. Never use these maintenance results
-to enable Translation admission, which remains disabled, or to bypass replica
-capability and rollout checks.
+unproved source grant blocks verification; recovery fences that exact grant
+and returns a conflict so the next turn reloads it. Proved grants are not
+canceled. A malformed grant fails
+closed and needs investigation. Translation admission remains enabled; it is
+not a fleet-wide writer gate. Follow the [Translation rollout procedure](translations.md#coordinated-target-recovery-rollout)
+for non-overlapping fleet replacement, retained data and migration precautions.
+Do not treat maintenance results or successful admission as a substitute for
+writer exclusion and rollout checks.
 
 ### Category ancestor index
 
-`categories(filter: {descendantOf: ...})` reads the `category_ancestor_index`
-projection, which is maintained from each category's `status.resolved.path`
-whenever a status write or final removal happens. It has one row per
-ancestor/descendant pair. Rows are written with the category's resource
-version, so concurrent replicas converge to the higher version and an older
-write is skipped.
+The `category_ancestor_index` projection is maintained from each category's
+`status.resolved.path` whenever a status write or final removal happens. It has
+one row per ancestor/descendant pair. Rows are written with the category's
+resource version, so concurrent replicas converge to the higher version and an
+older write is skipped.
 
 The API performs automatic, bounded recovery of this index from authoritative
 category status and separately sweeps index rows for stale entries. Progress is
@@ -206,13 +285,17 @@ to eight rows, with paging progress saved durably. A completed index sweep is
 followed by a one-minute pause before the next cycle. These background scans are
 separate from filtered requests, which remain scoped to one ancestor partition.
 
+On Scylla, Category descendant filters and `Category.children` remain
+unavailable because the provider cannot yet establish mutation-fenced snapshot
+readiness. They return `CATEGORY_DESCENDANTS_UNAVAILABLE`; unfiltered Category
+reads are unaffected. Do not use a successful audit or repair result to enable
+these reads.
+
 ### Category products membership
 
-Recovery of the Scylla Product listing projection is not implemented. Missing
-listing rows can prevent Product enumeration and Category.products membership
-recovery from seeing affected Products. Do not treat a completed membership
-sweep as proof that the Product listing is complete; escalate suspected missing
-listing rows.
+Do not treat a completed Category membership sweep as proof that Product
+mutation recovery is complete. Keep traffic disabled while Product readiness is
+unavailable and investigate persistent readiness failures.
 
 The API automatically recovers Category.products membership from authoritative
 Product status, with Category status paths checked for freshness. Recovery
@@ -242,13 +325,9 @@ Suggested dashboard panels and alerts:
 | `increase(gitstore_category_ancestor_index_repair_required_total[10m]) > 0` | Alert (warning): a mutation's index update failed; automatic recovery retries reconciliation. If filtered reads remain unavailable, inspect API logs and Scylla health |
 | `increase(gitstore_admission_rejections_total{kind="CategoryTaxonomy",phase="POST_RECEIVE"}[15m]) > 0` | Alert (warning): a commit passed the Git check but was rejected on admission; the last accepted generation is kept and `AdmissionAccepted=False` |
 
-Filtered reads are served only after recovery establishes coverage for the
-namespace. If coverage is unavailable or changes during a read, subtree
-filtering fails closed instead of returning a partial result. The resolver also
-checks each indexed candidate against the category's current resolved path and
-relative depth, so stale rows are not returned. Unfiltered category listings
-remain available. Categories with `status.resolved = null` have no rows by
-design and are not findings.
+Scylla descendant filtering remains unavailable even after a completed recovery
+or audit. Unfiltered category listings remain available. Categories with
+`status.resolved = null` have no ancestor rows by design and are not findings.
 
 ## 3. Dry run
 
@@ -272,6 +351,7 @@ post-repair audit is clean. Then run:
 ```bash
 go run ./cmd/server gitctl scylla-projection-repair --confirm > projection-repair-result.json
 jq '{plannedActions,appliedActions,remaining: (.verification.findings | length)}' projection-repair-result.json
+jq '{blockedFindings,blockedActions,originalPlan}' projection-repair-result.json
 ```
 
 Apply is confirmation-gated. It checks the authoritative resource version (or
@@ -282,6 +362,13 @@ writer is an error; it is never silently skipped. Re-audit and generate a fresh
 plan rather than replaying a stale plan. Repository writes that
 return `ErrRepairRequired` intentionally retain their Namespace fence
 reservation until this verified repair completion step.
+
+When findings cannot be repaired, the command applies only independently safe
+actions, exits nonzero and reports the original plan, blocked findings and
+blocked actions alongside the post-repair audit. Related identity conflicts
+block dependent actions; retained fence completion, enrollment and retired-row
+cleanup wait for a clean plan. Investigate the blockers and re-audit; a partial
+apply does not establish readiness or a successful full repair.
 
 ## 5. Verify
 

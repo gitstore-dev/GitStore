@@ -109,7 +109,7 @@ func TestTargetAbsenceRequiresCurrentCoverageAndUnchangedVacancy(t *testing.T) {
 					return head, nil
 				})
 			if mode == "missing" || mode == "vacant" {
-				require.NoError(t, err)
+				require.ErrorIs(t, err, datastore.ErrRepairRequired)
 				require.Equal(t, 2, reads)
 			} else {
 				require.ErrorIs(t, err, want)
@@ -142,7 +142,7 @@ func targetReadFixture() (*datastore.TranslationTargetFence, *datastore.Translat
 	}
 }
 
-func TestTargetEvidenceReadUsesCurrentStatusVersionWithoutChangingMaterial(t *testing.T) {
+func TestTargetEvidenceReadRequiresFencedResourceVersion(t *testing.T) {
 	for _, version := range []string{"1", "3", "100000000000000000000000000000000000000"} {
 		t.Run(version, func(t *testing.T) {
 			fence, metadata := targetReadFixture()
@@ -159,6 +159,12 @@ func TestTargetEvidenceReadUsesCurrentStatusVersionWithoutChangingMaterial(t *te
 					calls = append(calls, "metadata")
 					return metadata, nil
 				})
+			if version != fence.Evidence.ResourceVersion {
+				require.ErrorIs(t, err, datastore.ErrRepairRequired)
+				require.Nil(t, evidence)
+				require.Equal(t, []string{"fence", "metadata"}, calls)
+				return
+			}
 			require.NoError(t, err)
 			require.Equal(t, []string{"fence", "metadata", "fence"}, calls)
 			require.Equal(t, &metadata.Evidence, evidence)
@@ -167,6 +173,23 @@ func TestTargetEvidenceReadUsesCurrentStatusVersionWithoutChangingMaterial(t *te
 			require.Equal(t, "1", fence.Evidence.ResourceVersion)
 		})
 	}
+}
+
+func TestTargetEvidenceReadReprovesProductStatusVersionAdvance(t *testing.T) {
+	fence, metadata := targetReadFixture()
+	metadata.Evidence.ResourceVersion = "2"
+	metadata.MaterialContentVerified = true
+	evidence, err := datastore.ReadTranslationTargetEvidence(t.Context(), fence.Target,
+		func(context.Context, datastore.TranslationTargetKey) (*datastore.TranslationTargetFence, error) {
+			return fence, nil
+		},
+		func(context.Context, *datastore.TranslationTargetFence) (*datastore.TranslationTargetMetadata, error) {
+			return metadata, nil
+		})
+	require.NoError(t, err)
+	require.Equal(t, "2", evidence.ResourceVersion)
+	require.Equal(t, "material", evidence.ContentDigest)
+	require.Equal(t, "1", fence.Evidence.ResourceVersion, "the stored fence remains the prior positive proof")
 }
 
 func TestTargetEvidenceReadRejectsUnprovedAndContradictoryMetadata(t *testing.T) {

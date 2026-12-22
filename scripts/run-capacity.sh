@@ -137,6 +137,25 @@ elif [[ "${mode}" != "diagnostic" ]]; then
   echo "gate profile requires an executable environment preflight: ${preflight}" >&2
   exit 2
 fi
+if [[ "${profile}" == product-listing ]]; then
+  PRODUCT_CAPACITY_PAGE_INDEX="${evidence_dir}/product-listing-page-index-before.json"
+  [[ -r "${PRODUCT_CAPACITY_PAGE_INDEX}" && ! -L "${PRODUCT_CAPACITY_PAGE_INDEX}" ]] || {
+    echo "Product listing k6 requires the acknowledged verifier's bounded page index" >&2
+    exit 2
+  }
+  PRODUCT_CAPACITY_PAGE_INDEX_SHA256="$(jq -er '.pageIdentityIndexSHA256' \
+    "${evidence_dir}/product-listing-dataset-before.json")"
+  [[ "${PRODUCT_CAPACITY_PAGE_INDEX_SHA256}" =~ ^[a-f0-9]{64}$ ]] || {
+    echo "Product listing k6 requires the page index digest from the dataset proof" >&2
+    exit 2
+  }
+  export PRODUCT_CAPACITY_PROCESS_INSTANCE_ID_A="$(jq -er '.[0].processInstanceID' \
+    "${evidence_dir}/api-process-identities.json")"
+  export PRODUCT_CAPACITY_PROCESS_INSTANCE_ID_B="$(jq -er '.[1].processInstanceID' \
+    "${evidence_dir}/api-process-identities.json")"
+  export PRODUCT_CAPACITY_PAGE_INDEX
+  export PRODUCT_CAPACITY_PAGE_INDEX_SHA256
+fi
 
 capture_identity_metrics() {
   local phase="$1" index=0 endpoint
@@ -281,9 +300,25 @@ else
   fi
   while IFS='=' read -r name _; do
     case "${name}" in
+      CAPACITY_DIAGNOSTIC_TOKEN_FILE) ;;
+      PRODUCT_CAPACITY_PAGE_INDEX)
+        [[ "${profile}" == product-listing ]] || docker_args+=(-e "${name}")
+        ;;
       CAPACITY_*|PRODUCT_CAPACITY_*|K6_*) docker_args+=(-e "${name}") ;;
     esac
   done < <(env)
+  if [[ "${profile}" == product-listing ]]; then
+    docker_args+=(-e PRODUCT_CAPACITY_PAGE_INDEX=/evidence/product-listing-page-index-before.json)
+    [[ "${CAPACITY_DIAGNOSTIC_TOKEN_FILE:-}" == /* &&
+       -r "${CAPACITY_DIAGNOSTIC_TOKEN_FILE}" &&
+       -f "${CAPACITY_DIAGNOSTIC_TOKEN_FILE}" &&
+       ! -L "${CAPACITY_DIAGNOSTIC_TOKEN_FILE}" ]] || {
+      echo "Product listing k6 requires the private profiling diagnostic token file" >&2
+      exit 2
+    }
+    docker_args+=(-v "${CAPACITY_DIAGNOSTIC_TOKEN_FILE}:/profiling-diagnostic-token:ro"
+      -e CAPACITY_DIAGNOSTIC_TOKEN_FILE=/profiling-diagnostic-token)
+  fi
   if [[ "${profile}" == api-readiness && "${CAPACITY_IDENTITY_READINESS:-0}" == 1 ]]; then
     docker_args+=(-e CAPACITY_IDENTITY_FIXTURE_FILE=/identity-fixture.json)
   fi

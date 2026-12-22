@@ -130,6 +130,10 @@ func RunMigrationsWithFS(
 		return errors.New("migration files are required")
 	}
 
+	if err := preflightMigrationHistory(ctx, rawSession, keyspace, migrationFiles); err != nil {
+		return fmt.Errorf("scylla: migration preflight failed before schema writes: %w", err)
+	}
+
 	if err := execSchemaStatement(ctx, rawSession, log,
 		`CREATE TABLE IF NOT EXISTS schema_migrations_lock (
 			lock_key    text PRIMARY KEY,
@@ -172,7 +176,95 @@ func RunMigrationsWithFS(
 	return nil
 }
 
-var migrationAddColumn = regexp.MustCompile(`(?i)^ALTER\s+TABLE\s+([a-z][a-z0-9_]*)\s+ADD\s+([a-z][a-z0-9_]*)\s+([a-z][a-z0-9_]*)$`)
+// preflightMigrationHistory is read-only: an incompatible or untracked
+// keyspace must be rejected before creating or acquiring the migration lock.
+// Coordinated activation must exclude incompatible concurrent schema writers:
+// their writes cannot be fenced by a read-only check.
+func preflightMigrationHistory(ctx context.Context, session *gocql.Session, keyspace string, bundle fs.FS) error {
+	if err := session.AwaitSchemaAgreement(ctx); err != nil {
+		return err
+	}
+	files, err := fs.Glob(bundle, "*.cql")
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return errors.New("no migration files found")
+	}
+	readHistory := func() (bool, error) {
+		var table string
+		err := session.Query("SELECT table_name FROM system_schema.tables WHERE keyspace_name=? AND table_name=?",
+			keyspace, "gocqlx_migrate").WithContext(ctx).Scan(&table)
+		if errors.Is(err, gocql.ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		var history []migrate.Info
+		query := fmt.Sprintf("SELECT name, checksum, done, end_time FROM gocqlx_migrate LIMIT %d", len(files)+1)
+		if err := gocqlx.NewSession(session).ContextQuery(ctx, query, nil).SelectRelease(&history); err != nil {
+			return false, err
+		}
+		if _, err := migrationHistoryRemaining(history, bundle); err != nil {
+			return false, fmt.Errorf("%w; this keyspace was not modified, select a fresh compatible keyspace and reseed it instead of rewriting its ledger", err)
+		}
+		return len(history) > 0, nil
+	}
+	if exists, err := readHistory(); err != nil || exists {
+		return err
+	}
+
+	iter := session.Query("SELECT table_name FROM system_schema.tables WHERE keyspace_name=? LIMIT 3",
+		keyspace).WithContext(ctx).Iter()
+	var table string
+	untracked := false
+	for iter.Scan(&table) {
+		if table != "gocqlx_migrate" && table != lockTable {
+			untracked = true
+		}
+	}
+	if err := iter.Close(); err != nil {
+		return err
+	}
+	if untracked {
+		// A compatible migrator may have recorded its first statement and
+		// created schema between the history read and this metadata read.
+		if exists, err := readHistory(); err != nil || exists {
+			return err
+		}
+		return errors.New("keyspace contains tables without recorded migration history; this keyspace was not modified, select a fresh compatible keyspace and reseed it")
+	}
+	for _, kind := range []struct{ table, name string }{
+		{"views", "view_name"},
+		{"types", "type_name"},
+		{"functions", "function_name"},
+		{"aggregates", "aggregate_name"},
+	} {
+		query := fmt.Sprintf("SELECT %s FROM system_schema.%s WHERE keyspace_name=? LIMIT 1", kind.name, kind.table)
+		err := session.Query(query, keyspace).WithContext(ctx).Scan(&table)
+		if err == nil {
+			if exists, err := readHistory(); err != nil || exists {
+				return err
+			}
+			return fmt.Errorf("keyspace contains %s without recorded migration history; this keyspace was not modified, select a fresh compatible keyspace and reseed it", kind.table)
+		}
+		if !errors.Is(err, gocql.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
+var migrationAddColumn = regexp.MustCompile(`(?i)^ALTER\s+TABLE\s+([a-z][a-z0-9_]*)\s+ADD\s+([a-z][a-z0-9_]*)\s+([a-z][a-z0-9_]*)(?:\s+(STATIC))?$`)
+
+func migrationAddColumnMatchesSchema(match []string, columnType, kind string) bool {
+	expectedKind := "regular"
+	if match[4] != "" {
+		expectedKind = "static"
+	}
+	return columnType == strings.ToLower(match[3]) && kind == expectedKind
+}
 
 // ADD is not idempotent when DDL commits before its ledger update. Only an
 // unfinished, unchanged migration and an exact existing column prove recovery.
@@ -198,38 +290,9 @@ func recoverUnrecordedAddColumns(ctx context.Context, session *gocql.Session, ke
 	if err := gocqlx.NewSession(session).ContextQuery(ctx, query, nil).SelectRelease(&history); err != nil {
 		return err
 	}
-	if len(history) > len(files) {
-		return errors.New("database is ahead")
-	}
-	sort.Slice(history, func(i, j int) bool { return history[i].Name < history[j].Name })
-	remaining := make(map[string][]string)
-	for index, entry := range history {
-		if entry.Name != files[index] {
-			return fmt.Errorf("inconsistent migrations: expected %s, found %s", files[index], entry.Name)
-		}
-		content, err := fs.ReadFile(bundle, entry.Name)
-		if err != nil {
-			return fmt.Errorf("database is ahead or migration %s is unavailable: %w", entry.Name, err)
-		}
-		if entry.Checksum != fmt.Sprintf("%x", md5.Sum(content)) {
-			return fmt.Errorf("migration %s checksum changed", entry.Name)
-		}
-		statements := strings.Split(string(content), ";")
-		if strings.TrimSpace(statements[len(statements)-1]) == "" {
-			statements = statements[:len(statements)-1]
-		}
-		if entry.Done < 0 || entry.Done > len(statements) {
-			return fmt.Errorf("migration %s has invalid progress", entry.Name)
-		}
-		if !entry.EndTime.IsZero() && entry.Done != len(statements) {
-			return fmt.Errorf("migration %s has inconsistent completed history", entry.Name)
-		}
-		if index < len(history)-1 && (entry.EndTime.IsZero() || entry.Done != len(statements)) {
-			return fmt.Errorf("migration %s is incomplete before a later migration", entry.Name)
-		}
-		if entry.EndTime.IsZero() {
-			remaining[entry.Name] = statements
-		}
+	remaining, err := migrationHistoryRemaining(history, bundle)
+	if err != nil {
+		return err
 	}
 	for _, entry := range history {
 		statements := remaining[entry.Name]
@@ -248,12 +311,18 @@ func recoverUnrecordedAddColumns(ctx context.Context, session *gocql.Session, ke
 			if err != nil {
 				return err
 			}
-			if columnType != strings.ToLower(match[3]) || kind != "regular" {
+			if !migrationAddColumnMatchesSchema(match, columnType, kind) {
 				return fmt.Errorf("migration %s has incompatible existing column %s.%s", entry.Name, match[1], match[2])
 			}
-			applied, err := session.Query(`UPDATE gocqlx_migrate SET done=? WHERE name=?
-				IF checksum=? AND done=? AND end_time=null`,
-				entry.Done+1, entry.Name, entry.Checksum, entry.Done).WithContext(ctx).MapScanCAS(make(map[string]interface{}))
+			query := `UPDATE gocqlx_migrate SET done=? WHERE name=?
+				IF checksum=? AND done=? AND end_time=null`
+			args := []interface{}{entry.Done + 1, entry.Name, entry.Checksum, entry.Done}
+			if !entry.EndTime.IsZero() {
+				query = `UPDATE gocqlx_migrate SET done=? WHERE name=?
+					IF checksum=? AND done=? AND end_time=?`
+				args = append(args, entry.EndTime)
+			}
+			applied, err := session.Query(query, args...).WithContext(ctx).MapScanCAS(make(map[string]interface{}))
 			if err != nil {
 				return err
 			}
@@ -262,7 +331,7 @@ func recoverUnrecordedAddColumns(ctx context.Context, session *gocql.Session, ke
 			}
 			entry.Done++
 		}
-		if statements != nil && entry.Done == len(statements) {
+		if statements != nil && entry.Done == len(statements) && entry.EndTime.IsZero() {
 			// The library skips a fully recorded file without completing its ledger.
 			applied, err := session.Query(`UPDATE gocqlx_migrate SET end_time=? WHERE name=?
 				IF checksum=? AND done=? AND end_time=null`,
@@ -276,6 +345,48 @@ func recoverUnrecordedAddColumns(ctx context.Context, session *gocql.Session, ke
 		}
 	}
 	return nil
+}
+
+func migrationHistoryRemaining(history []migrate.Info, bundle fs.FS) (map[string][]string, error) {
+	files, err := fs.Glob(bundle, "*.cql")
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, errors.New("no migration files found")
+	}
+	if len(history) > len(files) {
+		return nil, errors.New("database is ahead")
+	}
+	sort.Slice(history, func(i, j int) bool { return history[i].Name < history[j].Name })
+	remaining := make(map[string][]string)
+	for index, entry := range history {
+		if entry.Name != files[index] {
+			return nil, fmt.Errorf("inconsistent migrations: expected %s, found %s", files[index], entry.Name)
+		}
+		content, err := fs.ReadFile(bundle, entry.Name)
+		if err != nil {
+			return nil, fmt.Errorf("database is ahead or migration %s is unavailable: %w", entry.Name, err)
+		}
+		if entry.Checksum != fmt.Sprintf("%x", md5.Sum(content)) {
+			return nil, fmt.Errorf("migration %s checksum changed", entry.Name)
+		}
+		statements := strings.Split(string(content), ";")
+		if strings.TrimSpace(statements[len(statements)-1]) == "" {
+			statements = statements[:len(statements)-1]
+		}
+		if entry.Done < 0 || entry.Done > len(statements) {
+			return nil, fmt.Errorf("migration %s has invalid progress", entry.Name)
+		}
+		if index < len(history)-1 && (entry.EndTime.IsZero() || entry.Done != len(statements)) {
+			return nil, fmt.Errorf("migration %s is incomplete before a later migration", entry.Name)
+		}
+		// gocqlx writes end_time after each statement, including partial files.
+		if entry.EndTime.IsZero() || entry.Done < len(statements) {
+			remaining[entry.Name] = statements
+		}
+	}
+	return remaining, nil
 }
 
 func applyGocqlxMigrations(ctx context.Context, session gocqlx.Session, migrationFiles fs.FS) error {

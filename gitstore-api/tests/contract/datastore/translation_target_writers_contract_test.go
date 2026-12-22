@@ -108,7 +108,37 @@ func runTranslationTargetSourceAuditContract(t *testing.T, backend datastore.Dat
 		advanceTranslationTargetStatus(t, backend, expected[uid], namespace.Name, hint.Target.Name, uid)
 		require.ErrorIs(t, auditor.RecoverTranslationTargetSourceAudit(t.Context(), hint), datastore.ErrConflict)
 		hint.ResourceVersion = "2"
-		require.NoError(t, auditor.RecoverTranslationTargetSourceAudit(t.Context(), hint))
+		fences := translationTargetWriteFences(t, backend)
+		head, err := fences.GetTranslationTargetFence(t.Context(), hint.Target)
+		require.NoError(t, err)
+		require.NotNil(t, head.Evidence)
+		require.Equal(t, uid, head.Evidence.UID)
+		evidence, err := backend.(datastore.TranslationTargetFenceStore).ReadTargetEvidence(t.Context(), hint.Target)
+		switch head.Evidence.ResourceVersion {
+		case "1":
+			if expected[uid] == "Product" {
+				require.NoError(t, err)
+				current := *head.Evidence
+				current.ResourceVersion = "2"
+				require.Equal(t, &current, evidence, "Product material is reverified from authoritative bytes")
+				require.NoError(t, auditor.RecoverTranslationTargetSourceAudit(t.Context(), hint))
+			} else {
+				require.ErrorIs(t, err, datastore.ErrRepairRequired)
+				require.Nil(t, evidence)
+				require.ErrorIs(t, auditor.RecoverTranslationTargetSourceAudit(t.Context(), hint), datastore.ErrRepairRequired,
+					"%s: an unfenced status advance without material verification cannot prove current material", expected[uid])
+			}
+		case "2":
+			require.NoError(t, err)
+			require.Equal(t, head.Evidence, evidence)
+			require.NoError(t, auditor.RecoverTranslationTargetSourceAudit(t.Context(), hint),
+				"%s: a matching current fence remains auditable", expected[uid])
+		default:
+			t.Fatalf("%s: unexpected fence resource version %q", expected[uid], head.Evidence.ResourceVersion)
+		}
+		afterRecovery, err := fences.GetTranslationTargetFence(t.Context(), hint.Target)
+		require.NoError(t, err)
+		require.Equal(t, head, afterRecovery, "audit must not rewrite a proved fence")
 		beforeDelete, err := clock.ReadTranslationTargetMutationEpoch(t.Context(), namespace.UID)
 		require.NoError(t, err)
 		require.NoError(t, deleteTranslationMaterialTarget(t.Context(), backend, expected[uid], uid))
@@ -126,11 +156,18 @@ func runTranslationTargetSourceAuditContract(t *testing.T, backend datastore.Dat
 	beforeLegacy, err := clock.ReadTranslationTargetMutationEpoch(t.Context(), namespace.UID)
 	require.NoError(t, err)
 	legacy := newProduct()
-	legacy.Namespace, legacy.Kind = namespace.Name, ""
+	legacy.Namespace, legacy.NamespaceUID, legacy.Kind = namespace.Name, namespace.UID, ""
+	legacy.ResourceVersion, legacy.Generation = "1", 1
+	legacy.CreationTimestamp = legacy.CreationTimestamp.Truncate(time.Millisecond).Add(time.Microsecond)
+	legacy.UpdateTimestamp = legacy.CreationTimestamp
 	require.NoError(t, backend.CreateProduct(t.Context(), legacy))
 	afterLegacy, err := clock.ReadTranslationTargetMutationEpoch(t.Context(), namespace.UID)
 	require.NoError(t, err)
 	require.NotEqual(t, beforeLegacy, afterLegacy, "an unproved birth still invalidates namespace audit observations")
+	require.NoError(t, backend.DeleteProduct(t.Context(), legacy.UID))
+	afterLegacyDelete, err := clock.ReadTranslationTargetMutationEpoch(t.Context(), namespace.UID)
+	require.NoError(t, err)
+	require.NotEqual(t, afterLegacy, afterLegacyDelete, "retiring an unproved source invalidates namespace audit observations")
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	page, err := auditor.ListTranslationTargetSourceAudit(canceled, namespace.UID, "", 1)
@@ -200,14 +237,20 @@ func runTranslationTargetEvidenceProtocolContract(t *testing.T, backend datastor
 			require.Equal(t, head.Token, point.SourceIdentity.WriteToken)
 			require.True(t, createdAt.Equal(point.CreationTimestamp))
 			require.Equal(t, "target-owner", point.OwnerSub, "target authorization uses the same thin source observation")
+			require.Equal(t, kind == "Product", point.MaterialContentVerified)
 			advanceTranslationTargetStatus(t, backend, kind, namespace.Name, key.Name, first)
-			evidence, err = read()
-			require.NoError(t, err)
-			expected := *head.Evidence
-			expected.ResourceVersion = "2"
-			require.Equal(t, &expected, evidence, "pins use the actual version without invalidating unchanged material")
 			afterStatus, err := fences.GetTranslationTargetFence(t.Context(), key)
 			require.NoError(t, err)
+			evidence, err = read()
+			if kind == "Product" || afterStatus.Evidence.ResourceVersion == "2" {
+				require.NoError(t, err)
+				current := *head.Evidence
+				current.ResourceVersion = "2"
+				require.Equal(t, &current, evidence, "current evidence requires an exact fence or reverified Product material")
+			} else {
+				require.ErrorIs(t, err, datastore.ErrRepairRequired)
+				require.Nil(t, evidence, "an unfenced version advance cannot prove unchanged material")
+			}
 			if kind == "Product" || kind == "CategoryTaxonomy" || kind == "File" {
 				require.Equal(t, head, afterStatus, "dedicated status patches retain the material fence")
 			}
@@ -262,7 +305,7 @@ func runTranslationTargetSourceBackfillContract(t *testing.T, backend datastore.
 				NamespaceUID: namespace.UID, APIVersion: version, Kind: kind, Name: "first-" + kind,
 			}
 			fences := backend.(datastore.TranslationTargetWriteFenceStore)
-			require.NoError(t, datastore.ReadTranslationTargetAbsence(t.Context(), key, store, fences.GetTranslationTargetFence))
+			require.ErrorIs(t, datastore.ReadTranslationTargetAbsence(t.Context(), key, store, fences.GetTranslationTargetFence), datastore.ErrRepairRequired)
 			uid := newID()
 			require.NoError(t, createTranslationMaterialTarget(t.Context(), backend, kind, namespace.Name,
 				uid, key.Name, time.Now().UTC().Truncate(time.Millisecond)))
@@ -272,7 +315,7 @@ func runTranslationTargetSourceBackfillContract(t *testing.T, backend datastore.
 			require.ErrorIs(t, datastore.ReadTranslationTargetAbsence(t.Context(), key, store, fences.GetTranslationTargetFence),
 				datastore.ErrConflict, "coverage-preserving births must not become false absence")
 			require.NoError(t, deleteTranslationMaterialTarget(t.Context(), backend, kind, uid))
-			require.NoError(t, datastore.ReadTranslationTargetAbsence(t.Context(), key, store, fences.GetTranslationTargetFence))
+			require.ErrorIs(t, datastore.ReadTranslationTargetAbsence(t.Context(), key, store, fences.GetTranslationTargetFence), datastore.ErrRepairRequired)
 		}
 		reader, ok := backend.(interface {
 			ReadTranslationTargetNamespaceMetadata(context.Context, string) (*datastore.TranslationTargetNamespaceMetadata, error)

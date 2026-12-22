@@ -3076,21 +3076,22 @@ const secretCapacityMaxManifestBytes = 8 * 1024 * 1024 * 1024
 type secretCapacityProductAcknowledgment struct {
 	Namespace    string `json:"namespace"`
 	Name         string `json:"name"`
+	UID          string `json:"uid"`
 	Title        string `json:"title"`
 	Revision     string `json:"revision"`
 	Acknowledged bool   `json:"acknowledged"`
 }
 
-// A count plus a 256-bit modular sum of domain-separated row hashes allows
-// comparison of differently ordered API pages without retaining millions of
-// names. The acknowledgment stream separately rejects duplicate names.
+// A count plus a 256-bit modular sum of domain-separated identity hashes allows
+// comparison of differently ordered API pages. UID uniqueness is checked
+// separately so a digest cannot hide duplicate resource identities.
 type secretCapacityProductSet [4]uint64
 
 func (set *secretCapacityProductSet) add(row secretCapacityProductAcknowledgment) {
 	hash := sha256.New()
-	_, _ = io.WriteString(hash, "gitstore-capacity-product/v1")
+	_, _ = io.WriteString(hash, "gitstore-capacity-product/v2")
 	var length [8]byte
-	for _, value := range []string{row.Namespace, row.Name, row.Title, row.Revision} {
+	for _, value := range []string{row.Namespace, row.Name, row.UID, row.Title, row.Revision} {
 		binary.BigEndian.PutUint64(length[:], uint64(len(value)))
 		_, _ = hash.Write(length[:])
 		_, _ = io.WriteString(hash, value)
@@ -3121,13 +3122,16 @@ var secretCapacityCommitRevision = regexp.MustCompile(`^([^[:space:]@\x00]+@sha1
 
 func validSecretCapacityProduct(row secretCapacityProductAcknowledgment, namespace string) bool {
 	return row.Namespace == namespace && row.Name != "" && len(row.Name) <= 253 &&
-		!strings.ContainsAny(row.Name, "/\x00\r\n\t") && strings.TrimSpace(row.Title) != "" &&
+		!strings.ContainsAny(row.Name, "/\x00\r\n\t") && row.UID != "" && len(row.UID) <= 253 &&
+		strings.TrimSpace(row.UID) == row.UID && !strings.ContainsAny(row.UID, "\x00\r\n\t") &&
+		strings.TrimSpace(row.Title) != "" &&
 		secretCapacityCommitRevision.MatchString(row.Revision)
 }
 
 func readSecretCapacityAcknowledgments(ctx context.Context, path, namespace string) (secretCapacityAcknowledgmentProof, error) {
 	var proof secretCapacityAcknowledgmentProof
 	invalid := errors.New("secret capacity: invalid, unordered or unacknowledged Product fixture manifest")
+	legacy := errors.New("secret capacity: preserved Product manifest lacks immutable UID; refusing to reseed retained dataset")
 	if !filepath.IsAbs(path) || secretmaterial.ValidateSecretRef(secretmaterial.SecretRef{Kind: "SecretRef", Name: namespace}, "") != nil {
 		return proof, invalid
 	}
@@ -3149,16 +3153,31 @@ func readSecretCapacityAcknowledgments(ctx context.Context, path, namespace stri
 	scanner := bufio.NewScanner(io.TeeReader(io.LimitReader(file, secretCapacityMaxManifestBytes+1), hash))
 	scanner.Buffer(make([]byte, 4096), 4097)
 	lastName := ""
+	seenUIDs := make(map[string]struct{})
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			return secretCapacityAcknowledgmentProof{}, err
 		}
 		line := scanner.Bytes()
 		var row secretCapacityProductAcknowledgment
-		if len(line) > 4096 || !utf8.Valid(line) || decodeSecretCapacityJSON(line, &row) != nil ||
-			!validSecretCapacityProduct(row, namespace) || !row.Acknowledged || row.Name <= lastName {
+		if len(line) > 4096 || !utf8.Valid(line) {
 			return secretCapacityAcknowledgmentProof{}, invalid
 		}
+		if decodeSecretCapacityJSON(line, &row) != nil {
+			var preserved secretCapacityProductAcknowledgmentV1
+			if decodeSecretCapacityJSON(line, &preserved) == nil &&
+				validSecretCapacityProductV1(preserved, namespace) && preserved.Acknowledged {
+				return secretCapacityAcknowledgmentProof{}, legacy
+			}
+			return secretCapacityAcknowledgmentProof{}, invalid
+		}
+		if !validSecretCapacityProduct(row, namespace) || !row.Acknowledged || row.Name <= lastName {
+			return secretCapacityAcknowledgmentProof{}, invalid
+		}
+		if _, exists := seenUIDs[row.UID]; exists {
+			return secretCapacityAcknowledgmentProof{}, errors.New("secret capacity: duplicate immutable UID in Product fixture manifest")
+		}
+		seenUIDs[row.UID] = struct{}{}
 		proof.rows++
 		if proof.rows > secretCapacityMaxDatasetRows {
 			return secretCapacityAcknowledgmentProof{}, invalid
@@ -3175,6 +3194,20 @@ func readSecretCapacityAcknowledgments(ctx context.Context, path, namespace stri
 	return proof, nil
 }
 
+type secretCapacityProductAcknowledgmentV1 struct {
+	Namespace    string `json:"namespace"`
+	Name         string `json:"name"`
+	Title        string `json:"title"`
+	Revision     string `json:"revision"`
+	Acknowledged bool   `json:"acknowledged"`
+}
+
+func validSecretCapacityProductV1(row secretCapacityProductAcknowledgmentV1, namespace string) bool {
+	return row.Namespace == namespace && row.Name != "" && len(row.Name) <= 253 &&
+		!strings.ContainsAny(row.Name, "/\x00\r\n\t") && strings.TrimSpace(row.Title) != "" &&
+		secretCapacityCommitRevision.MatchString(row.Revision)
+}
+
 type secretCapacityDatasetReplica struct {
 	Role        string `json:"role"`
 	Rows        int64  `json:"rows"`
@@ -3184,20 +3217,47 @@ type secretCapacityDatasetReplica struct {
 }
 
 type secretCapacityDatasetObservations struct {
-	SchemaVersion  int                            `json:"schemaVersion"`
-	Component      string                         `json:"component"`
-	RunID          string                         `json:"runID"`
-	Mode           capacityMode                   `json:"mode"`
-	Proof          secretCapacityDatasetProof     `json:"proof"`
-	ManifestSHA256 string                         `json:"manifestSHA256"`
-	ManifestBytes  int64                          `json:"manifestBytes"`
-	SetDigest      string                         `json:"setDigest"`
-	Replicas       []secretCapacityDatasetReplica `json:"replicas"`
-	VerifiedAt     time.Time                      `json:"verifiedAt"`
-	Elapsed        time.Duration                  `json:"elapsed"`
+	SchemaVersion           int                            `json:"schemaVersion"`
+	Component               string                         `json:"component"`
+	RunID                   string                         `json:"runID"`
+	Mode                    capacityMode                   `json:"mode"`
+	Proof                   secretCapacityDatasetProof     `json:"proof"`
+	ManifestSHA256          string                         `json:"manifestSHA256"`
+	ManifestBytes           int64                          `json:"manifestBytes"`
+	SetDigest               string                         `json:"setDigest"`
+	PageIdentityIndexSHA256 string                         `json:"pageIdentityIndexSHA256,omitempty"`
+	PageIdentityIndex       []secretCapacityExpectedPage   `json:"-"`
+	Replicas                []secretCapacityDatasetReplica `json:"replicas"`
+	VerifiedAt              time.Time                      `json:"verifiedAt"`
+	Elapsed                 time.Duration                  `json:"elapsed"`
 }
 
 const secretCapacityDatasetMaxPageSize = 250
+const (
+	secretCapacityExpectedPageLimit    = 100_000
+	secretCapacityExpectedIndexMaxSize = 16 * 1024 * 1024
+	// The codec permits a 16 KiB payload, raw-URL-base64 encoded and signed.
+	secretCapacityProductCursorMaxSize = (16*1024*8+5)/6 + 1 + (32*8+5)/6
+)
+
+type secretCapacityExpectedPage struct {
+	Namespace            string `json:"namespace"`
+	LookupKey            string `json:"lookupKey"`
+	IdentityCursorDigest string `json:"identityCursorDigest"`
+	Count                int    `json:"count"`
+	HasNextPage          bool   `json:"hasNextPage"`
+	EndCursorSHA256      string `json:"endCursorSHA256"`
+}
+
+func secretCapacityCursorHash(cursor string) string {
+	sum := sha256.Sum256([]byte(cursor))
+	return hex.EncodeToString(sum[:])
+}
+
+func secretCapacityPageLookupKey(namespace, after string) string {
+	sum := sha256.Sum256([]byte(namespace + "\x00" + after))
+	return hex.EncodeToString(sum[:])
+}
 
 func verifySecretCapacityDataset(ctx context.Context, client *http.Client, endpoints []string, token, namespace, manifest string,
 	pageSize int, mode capacityMode,
@@ -3228,14 +3288,31 @@ func verifySecretCapacityDataset(ctx context.Context, client *http.Client, endpo
 		SchemaVersion: 1, Component: "secret-dataset/v1", Mode: mode,
 		ManifestSHA256: acknowledged.fileSHA256, ManifestBytes: acknowledged.bytes, SetDigest: acknowledged.set.String(),
 	}
+	var expectedPageIndex []secretCapacityExpectedPage
 	for replica, endpoint := range endpoints {
 		proof := secretCapacityDatasetReplica{Role: []string{"api_a", "api_b"}[replica]}
 		var set secretCapacityProductSet
+		seenUIDs := make(map[string]struct{})
+		seenIncomingCursors := make(map[string]struct{})
+		pageIndex := make([]secretCapacityExpectedPage, 0)
+		pageIndexEncodedBytes := 2
 		var after *string
 		for {
 			if err := ctx.Err(); err != nil {
 				return secretCapacityDatasetObservations{}, err
 			}
+			incomingCursor := ""
+			if after != nil {
+				incomingCursor = *after
+			}
+			if len(pageIndex) > 0 && (!pageIndex[len(pageIndex)-1].HasNextPage ||
+				pageIndex[len(pageIndex)-1].EndCursorSHA256 != secretCapacityCursorHash(incomingCursor)) {
+				return secretCapacityDatasetObservations{}, fmt.Errorf("%w: %s page cursor chain is incomplete", invalid, proof.Role)
+			}
+			if _, duplicate := seenIncomingCursors[incomingCursor]; duplicate {
+				return secretCapacityDatasetObservations{}, fmt.Errorf("%w: %s API scan repeated a nonadjacent incoming cursor", invalid, proof.Role)
+			}
+			seenIncomingCursors[incomingCursor] = struct{}{}
 			var data struct {
 				Products struct {
 					Edges []struct {
@@ -3244,6 +3321,7 @@ func verifySecretCapacityDataset(ctx context.Context, client *http.Client, endpo
 							Metadata struct {
 								Namespace string  `json:"namespace"`
 								Name      string  `json:"name"`
+								UID       string  `json:"uid"`
 								Revision  *string `json:"revision"`
 							} `json:"metadata"`
 							Spec struct {
@@ -3261,7 +3339,7 @@ func verifySecretCapacityDataset(ctx context.Context, client *http.Client, endpo
 			for attempt := 0; attempt < 8; attempt++ {
 				err = secretCapacityGraphQLBounded(ctx, client, endpoint, token, `query($namespace:String!,$first:Int!,$after:String) {
 				products(namespace:$namespace,first:$first,after:$after) {
-					edges { cursor node { metadata { namespace name revision } spec { title } } }
+					edges { cursor node { metadata { namespace name uid revision } spec { title } } }
 					pageInfo { hasNextPage endCursor }
 				}
 			}`, map[string]any{"namespace": namespace, "first": pageSize, "after": after}, &data, 8*1024*1024)
@@ -3294,21 +3372,61 @@ func verifySecretCapacityDataset(ctx context.Context, client *http.Client, endpo
 			cursors := make(map[string]bool, len(page.Edges))
 			for _, edge := range page.Edges {
 				if edge.Node == nil || edge.Node.Spec.Title == nil || edge.Node.Metadata.Revision == nil ||
-					edge.Cursor == "" || len(edge.Cursor) > 4096 || cursors[edge.Cursor] {
+					edge.Cursor == "" || len(edge.Cursor) > secretCapacityProductCursorMaxSize || cursors[edge.Cursor] {
 					return secretCapacityDatasetObservations{}, invalid
 				}
 				cursors[edge.Cursor] = true
 				row := secretCapacityProductAcknowledgment{Namespace: edge.Node.Metadata.Namespace, Name: edge.Node.Metadata.Name,
+					UID:   edge.Node.Metadata.UID,
 					Title: *edge.Node.Spec.Title, Revision: *edge.Node.Metadata.Revision}
 				if !validSecretCapacityProduct(row, namespace) {
 					return secretCapacityDatasetObservations{}, invalid
 				}
+				if _, exists := seenUIDs[row.UID]; exists {
+					return secretCapacityDatasetObservations{}, fmt.Errorf("%w: %s API scan contains a duplicate immutable Product UID", invalid, proof.Role)
+				}
+				seenUIDs[row.UID] = struct{}{}
 				set.add(row)
 				proof.Rows++
 			}
 			if proof.Rows > acknowledged.rows || *page.PageInfo.EndCursor != page.Edges[len(page.Edges)-1].Cursor ||
 				(after != nil && *page.PageInfo.EndCursor == *after) {
 				return secretCapacityDatasetObservations{}, invalid
+			}
+			identitiesAndCursors := make([][3]string, 0, len(page.Edges))
+			for _, edge := range page.Edges {
+				identitiesAndCursors = append(identitiesAndCursors, [3]string{
+					edge.Node.Metadata.UID, edge.Node.Metadata.Name, edge.Cursor,
+				})
+			}
+			var pageIdentityPayload strings.Builder
+			for _, tuple := range identitiesAndCursors {
+				for _, value := range tuple {
+					_, _ = fmt.Fprintf(&pageIdentityPayload, "%d:%s;", len(value), hex.EncodeToString([]byte(value)))
+				}
+			}
+			pageDigest := sha256.Sum256([]byte(pageIdentityPayload.String()))
+			expectedPage := secretCapacityExpectedPage{
+				Namespace:            namespace,
+				LookupKey:            secretCapacityPageLookupKey(namespace, incomingCursor),
+				IdentityCursorDigest: hex.EncodeToString(pageDigest[:]),
+				Count:                len(page.Edges), HasNextPage: *page.PageInfo.HasNextPage,
+				EndCursorSHA256: secretCapacityCursorHash(*page.PageInfo.EndCursor),
+			}
+			encodedPage, err := json.Marshal(expectedPage)
+			if err != nil {
+				return secretCapacityDatasetObservations{}, invalid
+			}
+			if len(pageIndex) != 0 {
+				pageIndexEncodedBytes++
+			}
+			pageIndexEncodedBytes += len(encodedPage)
+			if pageIndexEncodedBytes > secretCapacityExpectedIndexMaxSize {
+				return secretCapacityDatasetObservations{}, fmt.Errorf("%w: %s expected page index exceeded its byte bound", invalid, proof.Role)
+			}
+			pageIndex = append(pageIndex, expectedPage)
+			if len(pageIndex) > secretCapacityExpectedPageLimit {
+				return secretCapacityDatasetObservations{}, fmt.Errorf("%w: %s expected page index exceeded its page bound", invalid, proof.Role)
 			}
 			if !*page.PageInfo.HasNextPage {
 				break
@@ -3318,12 +3436,45 @@ func verifySecretCapacityDataset(ctx context.Context, client *http.Client, endpo
 			}
 			after = page.PageInfo.EndCursor
 		}
-		if proof.Rows != acknowledged.rows || set != acknowledged.set {
+		if proof.Rows != acknowledged.rows {
 			return secretCapacityDatasetObservations{}, invalid
+		}
+		if set != acknowledged.set {
+			return secretCapacityDatasetObservations{}, fmt.Errorf("%w: %s API Product identity digest differs from the acknowledged manifest", invalid, proof.Role)
+		}
+		if len(pageIndex) == 0 || pageIndex[len(pageIndex)-1].HasNextPage {
+			return secretCapacityDatasetObservations{}, invalid
+		}
+		sort.Slice(pageIndex, func(i, j int) bool {
+			return pageIndex[i].LookupKey < pageIndex[j].LookupKey
+		})
+		for i := 1; i < len(pageIndex); i++ {
+			if pageIndex[i-1].LookupKey == pageIndex[i].LookupKey {
+				return secretCapacityDatasetObservations{}, fmt.Errorf("%w: %s expected page index contains a duplicate cursor key", invalid, proof.Role)
+			}
+		}
+		if replica == 0 {
+			expectedPageIndex = pageIndex
+		} else {
+			if len(pageIndex) != len(expectedPageIndex) {
+				return secretCapacityDatasetObservations{}, fmt.Errorf("%w: API replicas have different page identity indexes", invalid)
+			}
+			for i := range pageIndex {
+				if pageIndex[i] != expectedPageIndex[i] {
+					return secretCapacityDatasetObservations{}, fmt.Errorf("%w: API replicas have different page identity indexes", invalid)
+				}
+			}
 		}
 		proof.SetDigest = set.String()
 		observation.Replicas = append(observation.Replicas, proof)
 	}
+	pageIndexBytes, err := json.Marshal(expectedPageIndex)
+	if err != nil || len(pageIndexBytes) == 0 || len(pageIndexBytes) > secretCapacityExpectedIndexMaxSize {
+		return secretCapacityDatasetObservations{}, fmt.Errorf("%w: expected page identity index exceeded its byte bound", invalid)
+	}
+	observation.PageIdentityIndex = expectedPageIndex
+	pageIndexDigest := sha256.Sum256(pageIndexBytes)
+	observation.PageIdentityIndexSHA256 = hex.EncodeToString(pageIndexDigest[:])
 	primary := observation.Replicas[0]
 	observation.Proof = secretCapacityDatasetProof{
 		Method: "offline-paginated", Rows: primary.Rows, Titled: primary.Rows, Acknowledged: acknowledged.rows,

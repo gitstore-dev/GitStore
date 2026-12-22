@@ -91,14 +91,23 @@ func (s *scyllaDatastore) upsertCategoryAncestorRow(ctx context.Context, namespa
 				namespace, ancestor, ancestorDepth(depth), descendant, uid, resourceVersion,
 			).ExecCASRelease()
 		} else {
-			if current.DescendantUID == uid && compareResourceVersions(current.ResourceVersion, resourceVersion) >= 0 {
+			if current.DescendantUID != uid {
+				retired, err := translationTargetUIDRetired(ctx, s.session.Session, "CategoryTaxonomy", current.DescendantUID)
+				if err != nil {
+					return fmt.Errorf("scylla: check category ancestor owner retirement: %w", err)
+				}
+				if !retired {
+					return fmt.Errorf("%w: category ancestor index %s/%s/%d/%s has a different owner",
+						datastore.ErrRepairRequired, namespace, ancestor, depth, descendant)
+				}
+			} else if compareResourceVersions(current.ResourceVersion, resourceVersion) >= 0 {
 				datastore.CategoryAncestorIndexWritesTotal.Add(context.Background(), 1, metric.WithAttributes(attribute.String("result", "skipped_newer")))
 				return nil
 			}
 			const update = `UPDATE category_ancestor_index SET descendant_uid=?, resource_version=?
-				WHERE namespace=? AND ancestor=? AND depth=? AND descendant=? IF resource_version=?`
+				WHERE namespace=? AND ancestor=? AND depth=? AND descendant=? IF descendant_uid=? AND resource_version=?`
 			applied, err = s.session.Query(update, nil).WithContext(ctx).Bind(
-				uid, resourceVersion, namespace, ancestor, ancestorDepth(depth), descendant, current.ResourceVersion,
+				uid, resourceVersion, namespace, ancestor, ancestorDepth(depth), descendant, current.DescendantUID, current.ResourceVersion,
 			).ExecCASRelease()
 		}
 		if err != nil {
@@ -125,9 +134,9 @@ func (s *scyllaDatastore) deleteObsoleteCategoryAncestorRow(ctx context.Context,
 			return nil
 		}
 		const stmt = `DELETE FROM category_ancestor_index
-			WHERE namespace=? AND ancestor=? AND depth=? AND descendant=? IF resource_version=?`
+			WHERE namespace=? AND ancestor=? AND depth=? AND descendant=? IF descendant_uid=? AND resource_version=?`
 		applied, err := s.session.Query(stmt, nil).WithContext(ctx).Bind(
-			namespace, ancestor, ancestorDepth(depth), descendant, current.ResourceVersion,
+			namespace, ancestor, ancestorDepth(depth), descendant, current.DescendantUID, current.ResourceVersion,
 		).ExecCASRelease()
 		if err != nil {
 			return fmt.Errorf("scylla: delete category ancestor index: %w", err)
@@ -165,12 +174,21 @@ func (s *scyllaDatastore) syncCategoryAncestorRows(ctx context.Context, c *datas
 // writer re-reads the authoritative record; if a newer status write has
 // committed, it removes every row it wrote that the newer path does not own.
 // Those deletes carry the newer resource version, so they only remove rows
-// older than it. Whichever writer finishes last therefore converges the index
-// to the authoritative path.
+// older than it.
 func (s *scyllaDatastore) fenceCategoryAncestorRows(ctx context.Context, c *datastore.CategoryTaxonomy, written []datastore.CategoryAncestorRow) error {
-	latest, err := s.GetCategoryTaxonomy(ctx, c.UID)
+	uid := mustParseUUID(c.UID)
+	latest, err := s.getCategoryTaxonomyByKey(ctx, c.Namespace, c.CreationTimestamp, uid)
 	if errors.Is(err, datastore.ErrNotFound) {
-		return nil // final removal deletes the rows
+		const stmt = `DELETE FROM category_ancestor_index
+			WHERE namespace=? AND ancestor=? AND depth=? AND descendant=? IF descendant_uid=? AND resource_version=?`
+		for _, row := range written {
+			if _, err := s.session.Query(stmt, nil).WithContext(ctx).Bind(
+				c.Namespace, row.Ancestor, ancestorDepth(row.Depth), c.Name, uid, c.ResourceVersion,
+			).ExecCASRelease(); err != nil {
+				return fmt.Errorf("scylla: remove retired category ancestor write: %w", err)
+			}
+		}
+		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("scylla: re-read category for ancestor index fence: %w", err)
@@ -182,7 +200,6 @@ func (s *scyllaDatastore) fenceCategoryAncestorRows(ctx context.Context, c *data
 	if err != nil {
 		return err
 	}
-	uid := mustParseUUID(c.UID)
 	for _, row := range datastore.ObsoleteCategoryAncestorRows(written, latestRows) {
 		if err := s.deleteObsoleteCategoryAncestorRow(ctx, c.Namespace, row.Ancestor, row.Depth, c.Name, uid, latest.ResourceVersion); err != nil {
 			datastore.CategoryAncestorIndexWritesTotal.Add(context.Background(), 1, metric.WithAttributes(attribute.String("result", "failed")))

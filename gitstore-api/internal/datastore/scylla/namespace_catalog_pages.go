@@ -125,7 +125,7 @@ func (s *scyllaDatastore) GetProductVariantNamespaceOperation(ctx context.Contex
 func (s *scyllaDatastore) RecoverProductVariantNamespaceFences(ctx context.Context, shard, limit int, cursor string) (*datastore.ProductVariantNamespaceFenceRecoveryPage, error) {
 	ctx, cancel := context.WithTimeout(ctx, namespaceCatalogReservationTimeout)
 	defer cancel()
-	return datastore.RecoverProductVariantNamespaceFencePage(ctx, shard, limit, cursor, s, s)
+	return s.recoverNamespaceCatalogPage(ctx, shard, limit, cursor)
 }
 
 type namespaceCatalogMaintenanceCursor struct {

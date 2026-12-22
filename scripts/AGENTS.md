@@ -13,7 +13,7 @@ container wiring and configuration.
   binary's optional `serve --roles` / `serve --all` flags. The default omits
   Storefront; endpoint-boundary fixtures must explicitly select `storefront`.
   GraphQL layout and deployment advertisements are independent settings;
-  see `../docs/runbooks/api-runtime-roles.md`. Do not infer public URLs from
+  see `../docs/api-runtime-roles.md`. Do not infer public URLs from
   local ports or add role-specific binaries/Makefile targets.
 
 - Use the root Makefile as the public interface and `make help` for current
@@ -44,6 +44,9 @@ container wiring and configuration.
   `SCYLLA_TEST_TIER=full` runs everything and is the nightly CI tier.
 - Go formatting checks use each module's selected `go env GOROOT` formatter,
   not an unrelated `gofmt` on `PATH`; formatter errors must fail lint.
+- `make lint` and `make pr-ready` reuse an installed `staticcheck` from `PATH`
+  or Go's binary directory; install it explicitly if the check reports it
+  missing. Lint does not install or update tools.
 - `make git`, `make api` and `make controller` run native services in the
   foreground. `make dev` uses the existing native startup helper and shutdown
   trapping. Follow its current credential prerequisites rather than
@@ -136,6 +139,9 @@ container wiring and configuration.
   never certify domain recovery. See [../tests/chaos/README.md](../tests/chaos/README.md).
   The selectors cannot be combined. Translation API restart additionally
   requires an unchanged owned API peer.
+- `CHAOS_PRODUCT=1` selects the same owned bounded physical-fault runner for
+  API restart or shared journal-source interruption. API restart requires an
+  unchanged owned peer; receipts do not certify Product recovery.
 
 ## Infrastructure command instructions
 
@@ -150,7 +156,7 @@ container wiring and configuration.
   opt-in because it needs OpenTofu and the pinned provider download; `TOFU_BIN`
   overrides the executable.
 - Provisioning prepares hosts and storage, not running application containers.
-  Follow `../docs/runbooks/digitalocean-provisioning.md` for runtime handoff,
+  Follow `../docs/digitalocean-provisioning.md` for runtime handoff,
   state protection, singleton Git fencing and retained-volume recovery.
 
 ## Signing and enrollment commands
