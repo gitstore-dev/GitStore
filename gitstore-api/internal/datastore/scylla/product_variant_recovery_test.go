@@ -962,9 +962,13 @@ func TestProductVariantProjectionBuildRequiresEveryParticipant(t *testing.T) {
 }
 
 func TestProductVariantProjectionViewShapeRequiresExactMetadata(t *testing.T) {
-	definitions, err := productVariantProjectionViewDefinitions()
-	require.NoError(t, err)
-	expected := definitions["product_variant_relation_heads_by_pending"]
+	var expected productVariantProjectionViewDefinition
+	for _, view := range productVariantProjectionViews {
+		if view.view == "product_variant_relation_heads_by_pending" {
+			expected = view.definition()
+		}
+	}
+	require.NotEmpty(t, expected.Columns)
 	condition := `"product_uid" is not NULL AND (pending_bucket IS NOT null) AND namespace_uid IS NOT NULL`
 	require.True(t, expected.matches(condition, maps.Clone(expected.Columns)),
 		"equivalent predicate order, quoting, grouping and keyword case are not schema drift")
@@ -1015,6 +1019,11 @@ func TestProductVariantProjectionViewShapeRequiresExactMetadata(t *testing.T) {
 	} {
 		require.False(t, expected.matches(condition, maps.Clone(expected.Columns)), "%q", condition)
 	}
+}
+
+func TestProductVariantProjectionViewStatementRejectsUnknownViews(t *testing.T) {
+	_, err := productVariantProjectionViewStatement("unknown_view")
+	require.ErrorIs(t, err, datastore.ErrRepairRequired)
 }
 
 func TestProductVariantSynchronousViewRequiresPositiveMetadata(t *testing.T) {

@@ -43,6 +43,9 @@ keyspace and its data. There is no automatic data transfer across the baseline.
 
 New schema changes follow the baseline as incremental migrations. The runner
 also rejects a nonempty keyspace with no recorded migration history.
+ProductVariant managed-view recovery uses a separate current-schema contract,
+not migration files. Update the contract with schema changes and verify both
+migrated and recreated views against Scylla.
 
 ## Conventions
 
