@@ -129,7 +129,7 @@ pending work and coverage/catch-up evidence; the independently leased
 `repair-cdc:ProductVariant` record holds private reader generations and cursors.
 Generation pruning affects only that private record. Lease fences reject
 replaced checkpoint owners, and checkpoint-version checks reject concurrent
-updates; these checks do not prove uninterrupted feed liveness. Resource
+updates; feed liveness comes from the durable frontier described below. Resource
 mutations must independently check current UID, version, reservation and
 lifecycle fences.
 
@@ -158,19 +158,35 @@ Checkpoint leases do not fence independent data partitions, and empty-family
 verification does not certify populated catalogues or a deployed multi-replica
 service.
 
-Scylla ProductVariant readiness is intentionally fail-closed because strict
-private-feed lease liveness is unproven. A delayed renewal can extend an already
-expired lease without changing its fence, even after its owner has failed.
-A matching fence and future expiry therefore cannot prove continuous ownership.
-Complete, fresh coverage and caught-up sources do not open the gate:
-coverage-dependent ProductVariant reads return `ErrProjectionNotReady`, and
-API roles depending on this family return HTTP 503 from `/ready`.
-Bounded repair and private CDC workers continue; there is no enablement switch.
-Memdb providers and unrelated repair families are unaffected.
-Empty-family startup, recurring verification and graceful shutdown checks do
-not establish crash-safe feed liveness or qualify populated recovery,
-production Git-service/AuthN/AuthZ integration, sustained load or a deployed
-multi-replica service.
+### Private feed liveness
+
+Replicas trust ProductVariant coverage only while the private feed is provably
+consuming authoritative changes. Liveness comes from the durable CDC frontier,
+never from lease state: every stream in the current generation must have a
+saved cursor no older than 2 minutes, the private reader must be on that
+generation, and no private change may be pending. Otherwise readiness and
+coverage-dependent reads fail closed with `ErrProjectionNotReady`, and API roles
+that depend on this family return HTTP 503 from `/ready`.
+
+A cursor records the CDC time its query window covered, not when its write
+committed. A delayed lease renewal can revive an expired lease at the same
+fence, but it cannot make the frontier fresher. A crashed holder or stalled
+consumer cannot advance it either. The lease only prevents duplicate work, and
+fences still reject a replaced owner's writes.
+
+Readiness is bounded-staleness: changes older than the 2-minute bound have been
+seen, newer ones may not have been. The bound covers the lease TTL, the CDC
+confidence window and clock skew, and it assumes NTP-synchronized clocks. After
+a holder crash, every replica reports not ready once the frontier ages past the
+bound. A successor takes a higher fence and resumes from the saved cursors
+within CDC retention, so no change is skipped. See
+[Private Repair Feed Liveness](../implementation/043-private-repair-feed-liveness.md)
+for the design rationale.
+
+Bounded repair and private CDC workers always run, with no enablement switch.
+Memdb providers and unrelated repair families are unaffected. Feed liveness
+does not qualify populated recovery, production Git-service/AuthN/AuthZ
+integration, sustained load or a deployed multi-replica service.
 
 ### Current ProductVariant recovery limits
 

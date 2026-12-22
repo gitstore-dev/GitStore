@@ -30,13 +30,14 @@
   `product_variants_by_key`; generic/private progress is fenced in non-expiring
   `repair_checkpoints_by_family`. Start without an enablement flag; gaps and
   async failures require fresh all-stream completion and verified scans.
-  Scylla ProductVariant readiness and coverage-dependent reads must remain
-  unconditionally fail-closed while private-feed lease non-resurrection is
-  unproven. Delayed renewal can extend an expired lease at the same fence;
-  holder/fence/future-expiry checks and fresh coverage are insufficient.
-  Bounded repair/CDC continue; memdb and unrelated repair families are
-  unaffected. Never infer crash-safe feed liveness from empty-family startup
-  or graceful shutdown checks. Retain conflicts and require resource-level
+  Scylla ProductVariant feed liveness comes only from the durable private CDC
+  frontier (`checkRepairFeedLiveness`): every current-generation stream cursor
+  within `repairFeedMaxLag`, matching generation, no pending changes. Never use
+  lease holder/fence/future expiry as liveness evidence; a delayed renewal can
+  revive an expired lease at the same fence. Bounded repair/CDC continue;
+  memdb and unrelated repair families are unaffected. Prove liveness changes
+  with real crash/takeover tests, never empty-family startup or graceful
+  shutdown alone. Retain conflicts and require resource-level
   UID/version/claim fences.
   Missing-view recreation does not qualify existing dangling-view reconstruction,
   and populated UID-birth/claim proof remains incomplete; never force readiness

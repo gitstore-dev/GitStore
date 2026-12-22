@@ -248,7 +248,9 @@ func newTestStores(t *testing.T) (datastore.Datastore, datastore.Datastore) {
 	return newTestStore(t), newTestStore(t)
 }
 
-func newIsolatedTestStores(t *testing.T) (datastore.Datastore, datastore.Datastore, *gocql.Session) {
+// newIsolatedTestKeyspace migrates a private keyspace dropped at cleanup and
+// returns a configuration that opens it without migrating.
+func newIsolatedTestKeyspace(t *testing.T) config.ScyllaConfig {
 	t.Helper()
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_" + uuid.NewString()[:8]
@@ -256,6 +258,12 @@ func newIsolatedTestStores(t *testing.T) (datastore.Datastore, datastore.Datasto
 	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
 	require.NoError(t, scylla.Migrate(t.Context(), cfg, zap.NewNop()))
 	cfg.AutoMigrate = false
+	return cfg
+}
+
+func newIsolatedTestStores(t *testing.T) (datastore.Datastore, datastore.Datastore, *gocql.Session) {
+	t.Helper()
+	cfg := newIsolatedTestKeyspace(t)
 	open := func() datastore.Datastore {
 		store, err := scylla.New(cfg, zap.NewNop(), 0)
 		require.NoError(t, err)

@@ -164,3 +164,6 @@ func TestMutationExecutorReturnsRepairRequiredOnCompensationFailure(t *testing.T
 	require.ErrorAs(t, err, &repair)
 	assert.Equal(t, "first", repair.Step.Action)
 }
+
+// RepairFeedMaxLagForTest exposes the private feed frontier bound to native tests.
+const RepairFeedMaxLagForTest = repairFeedMaxLag

@@ -275,14 +275,11 @@ func TestRepairCDCNativeProviderRetentionGapAndCatchUp(t *testing.T) {
 					}
 				}
 				if complete {
+					// The running feed's fresh durable frontier proves liveness.
+					require.NoError(t, provider.RepairCheckpointStore().CheckFeedLiveness(ctx, feeds[0].Name()))
 					status, statusErr := engine.Status(ctx, feeds[0].Name())
 					require.NoError(t, statusErr)
-					require.False(t, status.Ready)
-					require.Contains(t, status.Reason, repair.ErrFeedLivenessUnproven.Error())
-					require.ErrorIs(t, engine.CheckReady(ctx), repair.ErrFeedLivenessUnproven)
-					_, err := engine.CaptureCoverage(ctx, feeds[0].Name())
-					require.ErrorIs(t, err, repair.ErrFeedLivenessUnproven)
-					require.ErrorIs(t, engine.CheckCoverage(ctx, feeds[0].Name(), repair.CoverageToken{}), repair.ErrFeedLivenessUnproven)
+					require.NotContains(t, status.Reason, repair.ErrFeedLivenessUnproven.Error())
 					return current
 				}
 			}

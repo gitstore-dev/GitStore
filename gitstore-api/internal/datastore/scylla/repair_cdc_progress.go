@@ -66,8 +66,16 @@ func NewRepairCDCProgressManager(family, tableID, schemaVersion string, ttl time
 	return &RepairCDCProgress{family: family, tableID: tableID, schema: schemaVersion, ttl: ttl, sink: sink, store: store, now: now}, nil
 }
 
-func (p *RepairCDCProgress) key() string {
-	return "repair-cdc/" + hex.EncodeToString([]byte(p.family))
+func (p *RepairCDCProgress) key() string { return repairCDCStateKey(p.family) }
+
+// repairCDCStateKey and repairCDCCursorKey name entries in the leased private
+// record. Feed liveness checks read the same keys without the reader.
+func repairCDCStateKey(family string) string {
+	return "repair-cdc/" + hex.EncodeToString([]byte(family))
+}
+
+func repairCDCCursorKey(family string, epoch uint64, gen time.Time, table, stream string) string {
+	return fmt.Sprintf("%s/%d/%d/%s/%s", repairCDCStateKey(family), epoch, gen.UnixNano(), hex.EncodeToString([]byte(table)), stream)
 }
 
 func (p *RepairCDCProgress) load(ctx context.Context, key string, value any) (bool, error) {
@@ -252,7 +260,7 @@ func (p *RepairCDCProgress) SaveApplicationReadStartTime(ctx context.Context, st
 }
 
 func (p *RepairCDCProgress) cursorKey(state *repairCDCState, gen time.Time, table string, stream scyllacdc.StreamID) string {
-	return fmt.Sprintf("%s/%d/%d/%s/%s", p.key(), state.Epoch, gen.UnixNano(), hex.EncodeToString([]byte(table)), hex.EncodeToString(stream))
+	return repairCDCCursorKey(p.family, state.Epoch, gen, table, stream.String())
 }
 
 func (p *RepairCDCProgress) GetProgress(ctx context.Context, gen time.Time, table string, stream scyllacdc.StreamID) (scyllacdc.Progress, error) {

@@ -28,16 +28,16 @@ ProductVariant CDC consumer without an enablement setting or manual command.
 The authority is `product_variants_by_key`; discovery views and existing
 reservations are not substitutes for its resource envelope.
 
-Scylla ProductVariant readiness and coverage-dependent reads are currently
-unavailable because strict private-feed lease liveness is unproven. A delayed
-renewal can extend an expired lease without changing its fence after the owner
-has failed. A live-looking lease, caught-up sources and fresh completed coverage
-do not establish safe serving. Affected API roles return HTTP 503 from `/ready`;
-coverage-dependent ProductVariant reads return `ErrProjectionNotReady`.
-Repair and CDC workers continue, but restarts, additional replicas or manual
-repair commands cannot enable this path. Memdb providers and unrelated repair
-families are unaffected. Preserve existing data and do not
-reset checkpoints or storage to bypass the gate.
+Scylla ProductVariant readiness and coverage-dependent reads require fresh
+verified coverage and a live private feed. The feed is live only while every CDC
+stream's saved cursor is less than 2 minutes old; a held lease is not evidence.
+Otherwise affected API roles return HTTP 503 from `/ready`, and
+coverage-dependent ProductVariant reads return `ErrProjectionNotReady`. After the
+feed owner crashes, another API replica takes over within about 30 seconds and
+resumes from the saved cursors, so readiness returns automatically. Keep NTP
+synchronized on API and Scylla hosts; clock skew counts against the 2-minute
+bound. Memdb providers and unrelated repair families are unaffected. Preserve
+existing data and do not reset checkpoints or storage to force readiness.
 
 Recovery retains bounded pending work and resumable progress in
 `repair_checkpoints_by_family`, independently of GraphQL watch-journal retention
@@ -57,7 +57,7 @@ by registered `family`:
 
 | Signal | Interpretation |
 | --- | --- |
-| `gitstore_repair_coverage_ready` | `0` includes the current unproven private-feed liveness gate; a successful view build or empty backlog is insufficient |
+| `gitstore_repair_coverage_ready` | `0` includes a stale private-feed frontier (no stream cursor within 2 minutes); a successful view build or empty backlog is insufficient |
 | `gitstore_repair_backlog_items` | Durable pending repair and feed work; sustained growth requires diagnosis |
 | `gitstore_repair_progress_age_seconds` | Age of the latest checkpoint update, not proof that a full scan completed |
 | `gitstore_repair_coverage_age_seconds` | Age of verified coverage; stale evidence cannot establish readiness |
@@ -68,9 +68,10 @@ Investigate `automatic repair turn failed` and
 permissions, CDC metadata and view-build status. Async feed failures latch local
 not-ready even when durable invalidation fails. Successful invalidation resets
 scan and source catch-up evidence; traffic requiring verified discovery must
-require fresh proof and all-stream completion, but those conditions do not
-bypass the current private-feed liveness gate. Normal lease contention with
-another API replica is distinct from proof of uninterrupted ownership.
+require fresh proof, all-stream completion and a fresh private-feed frontier.
+A `private feed liveness cannot be proven` reason names the stale stream lag or
+missing generation; check that some API replica holds the feed and that its CDC
+queries succeed. Normal lease contention with another API replica is expected.
 
 ### ProductVariant alpha limitations
 
@@ -95,8 +96,7 @@ findings rather than repeatedly applying an audit plan or resetting storage.
 The general confirmed-repair command below does not bypass these ProductVariant
 limits.
 
-Empty-family startup, recurring verification and graceful shutdown checks do
-not prove crash-safe private-feed liveness. Populated recovery, production
+Populated recovery, production
 Git-service/AuthN/AuthZ integration, independently deployed replicas and
 sustained load also remain unqualified.
 The 64 discovery shards bound fan-out, not partition size.
@@ -395,8 +395,8 @@ inverse plan. If apply stops:
 The API runs bounded, durable ProductVariant maintenance turns alongside the
 Translation target maintenance worker, resumes them after a restart and repeats
 them periodically. These workers do not enable coverage-dependent reads or
-readiness while the [private-feed liveness gate](#automatic-productvariant-recovery)
-remains closed:
+readiness without fresh coverage and a live
+[private feed](#automatic-productvariant-recovery):
 
 - **Claims.** SKU and combination claims reserved for a variant are verified
   against the authoritative variant row. A claim for an incarnation that was

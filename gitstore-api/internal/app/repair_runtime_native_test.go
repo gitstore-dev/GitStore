@@ -40,7 +40,7 @@ func (*repairNativeGit) CreateRepository(_ context.Context, req *gitv1.CreateRep
 	return &gitv1.CreateRepositoryResponse{StoragePath: "/repos/" + req.RepositoryId}, nil
 }
 
-func TestRepairNativeScyllaTwoAppInstancesStayUnreadyWithoutFeedLivenessProof(t *testing.T) {
+func TestRepairNativeScyllaTwoAppInstancesGateReadinessOnFeedFrontier(t *testing.T) {
 	addr := os.Getenv("GITSTORE_TEST_SCYLLA_ADDR")
 	if addr == "" {
 		t.Skip("GITSTORE_TEST_SCYLLA_ADDR must point to a test-owned Scylla fixture")
@@ -209,7 +209,6 @@ func TestRepairNativeScyllaTwoAppInstancesStayUnreadyWithoutFeedLivenessProof(t 
 		status, err := servers[i].repairEngine.Status(ctx, "ProductVariant")
 		require.NoError(t, err)
 		require.False(t, status.Ready)
-		require.Contains(t, status.Reason, repair.ErrFeedLivenessUnproven.Error())
 		require.ErrorIs(t, servers[i].repairEngine.CheckReady(ctx), repair.ErrNotReady)
 		require.Equal(t, http.StatusServiceUnavailable, checkHTTP(i, "/ready/admin"))
 		require.Equal(t, http.StatusServiceUnavailable, checkHTTP(i, "/ready"))
@@ -217,8 +216,25 @@ func TestRepairNativeScyllaTwoAppInstancesStayUnreadyWithoutFeedLivenessProof(t 
 		require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
 		require.Nil(t, page)
 	}
+	// A live private feed with a fresh durable frontier and verified coverage
+	// opens readiness and coverage-dependent reads on every replica.
+	assertReady := func(i int) {
+		t.Helper()
+		if !assert.Eventually(t, func() bool {
+			status, err := servers[i].repairEngine.Status(ctx, "ProductVariant")
+			if err != nil || !status.Ready || servers[i].repairEngine.CheckReady(ctx) != nil ||
+				checkHTTP(i, "/ready/admin") != http.StatusOK || checkHTTP(i, "/ready") != http.StatusOK {
+				return false
+			}
+			_, err = pages[i].ListProductVariantMetadata(ctx, "default", datastore.PageParams{First: 1})
+			return err == nil
+		}, 120*time.Second, 250*time.Millisecond, "replica %d did not become ready with a live feed", i) {
+			dumpStatus()
+			t.FailNow()
+		}
+	}
 	for i, server := range servers {
-		assertBlocked(i)
+		assertReady(i)
 		select {
 		case <-server.repairDone:
 			t.Fatal("automatic scheduler exited")
@@ -244,7 +260,7 @@ func TestRepairNativeScyllaTwoAppInstancesStayUnreadyWithoutFeedLivenessProof(t 
 			repeated, err := server.repairEngine.Status(ctx, "ProductVariant")
 			require.NoError(t, err)
 			require.NotEqual(t, before.Checkpoint.CycleID, repeated.Checkpoint.CycleID)
-			assertBlocked(i)
+			assertReady(i)
 		}
 	}
 	closeReplica := func(i int) {
@@ -270,6 +286,7 @@ func TestRepairNativeScyllaTwoAppInstancesStayUnreadyWithoutFeedLivenessProof(t 
 	}
 	closeReplica(0)
 	require.Equal(t, http.StatusOK, checkHTTP(1, "/health"))
-	assertBlocked(1)
+	// The survivor takes over the released feed and keeps serving.
+	assertReady(1)
 	closeReplica(1)
 }

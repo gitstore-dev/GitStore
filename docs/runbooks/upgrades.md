@@ -113,15 +113,15 @@ or view build is not sufficient evidence to route traffic: normal API startup
 automatically runs bounded repair and an independent private CDC consumer, with
 no repair-enable configuration.
 
-Scylla ProductVariant readiness and coverage-dependent reads remain
-intentionally unavailable because private-feed lease liveness is unproven:
-a delayed renewal can extend an expired lease without changing its fence.
-Fresh verification, all-stream catch-up and a live-looking lease cannot open
-this gate. Affected API roles return HTTP 503 from `/ready`, and
-coverage-dependent reads return `ErrProjectionNotReady`. Bounded repair and
-CDC continue, but no restart, configuration or manual repair command enables
-this path. Memdb providers and unrelated repair families are unaffected.
-Empty-family startup checks do not prove crash-safe feed liveness.
+Scylla ProductVariant readiness and coverage-dependent reads require fresh
+verified coverage and a live private feed: every CDC stream's saved cursor must
+be less than 2 minutes old. A live-looking lease does not count. Until both
+hold, affected API roles return HTTP 503 from `/ready`, and coverage-dependent
+reads return `ErrProjectionNotReady`. After an API replica crashes, expect up to
+a few minutes of not-ready while another replica takes over the feed and
+catches up. This recovers automatically; no restart, configuration or manual
+repair command is needed. Keep NTP synchronized on API and Scylla hosts.
+Memdb providers and unrelated repair families are unaffected.
 Ordinary Scylla ProductVariant create, update, status and delete remain
 unavailable with `ErrProjectionNotReady` while the owned writer protocol is
 incomplete. No configuration or manual repair command enables those writes.

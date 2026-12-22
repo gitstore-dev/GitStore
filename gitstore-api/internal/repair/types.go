@@ -144,7 +144,9 @@ type CheckpointStore interface {
 	CompareAndSwap(context.Context, string, int64, Checkpoint) (Checkpoint, error)
 	Release(context.Context, Lease) error
 	// CheckFeedLiveness must fail closed whenever an authoritative feed's
-	// ownership and continuity cannot be proven for this family.
+	// continuity and bounded progress cannot be proven for this family. It must
+	// use durable, content-timestamped progress; a lease holder, fence or future
+	// expiry never proves liveness.
 	CheckFeedLiveness(context.Context, string) error
 }
 
