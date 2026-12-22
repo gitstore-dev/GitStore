@@ -13,7 +13,7 @@
 - Use `internal/graphqlclient.Client` for `POST /admin/graphql` and
   `graphql-transport-ws` subscriptions against the API's gqlgen
   `transport.Websocket`.
-- State belongs in `<Kind>.disk-v2` on the existing per-replica checkpoint
+- State belongs in `<Kind>.disk` on the existing per-replica checkpoint
   volume. Retain legacy JSON checkpoints but do not load them; first upgrade
   streams a cold list. Never overlap processes on one checkpoint directory.
 - Pending work, retry deadlines, quarantine, relation counts and bounded

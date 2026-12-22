@@ -2138,7 +2138,7 @@ Runtime pieces:
 - Paged GraphQL lists and `graphql-transport-ws` watches per registered kind
   (`internal/checkpoint`, `internal/listwatch`). Production runners persist
   projections, replay cursors, work, retry deadlines and quarantine in
-  `<Kind>.disk-v2` stores. They resume after replacement or relist after cursor
+  `<Kind>.disk` stores. They resume after replacement or relist after cursor
   expiry; legacy JSON snapshots are not loaded. Keep a separate checkpoint
   root for each concurrent process.
 
@@ -3247,7 +3247,7 @@ normalization. Raw target JSON value/depth limits and duplicate-member checks
 run before full decoding; cancellation stops further validation work and is not
 reported as invalid content. Ordinary Translation reads and their guard do not fetch target
 content. Missing target proof remains unavailable, not an asserted absence.
-Component contracts exercise independent disk-v2 replicas through the real
+Component contracts exercise independent disk-backed replicas through the real
 GraphQL client and manager: conflicts and retry deadlines survive replacement,
 watch refresh settles retained work even with masked public status, and
 persisted fan-out work resumes. Controller imports and container wiring include
@@ -3259,7 +3259,7 @@ bodies, invalid UTF-8 and deferred targets, without adding a Rust semantic
 parser. Rejection formatting shares the API's golden fixtures; transport tests
 do not establish connected or deployed ingestion support.
 
-Internal Translation invalidation handoff reuses disk-v2's durable range
+Internal Translation invalidation handoff reuses the disk store's durable range
 requests and 256-item fan-out pages. Namespace/GVK-scoped name and UID indexes
 separate material changes from version-pin-only notifications; unknown material
 identity invalidates conservatively. The disk runner can stop a target event

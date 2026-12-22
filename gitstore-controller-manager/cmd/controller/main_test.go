@@ -60,12 +60,12 @@ func TestRBACNativeProcess(t *testing.T) {
 	if receipt := os.Getenv("GITSTORE_RBAC_NATIVE_TEST_CHECKPOINT_RECEIPT"); receipt != "" {
 		dir := os.Getenv("GITSTORE_CONTROLLER__CHECKPOINT__DIR")
 		require.True(t, filepath.IsAbs(dir))
-		db, err := leveldb.OpenFile(filepath.Join(dir, "Namespace.disk-v2"), &opt.Options{ReadOnly: true})
+		db, err := leveldb.OpenFile(filepath.Join(dir, "Namespace.disk"), &opt.Options{ReadOnly: true})
 		require.NoError(t, err, "inspect only after the process has closed its checkpoint writer")
 		defer func() { require.NoError(t, db.Close()) }()
 		schema, err := db.Get([]byte("schema"), nil)
 		require.NoError(t, err)
-		require.Equal(t, "2", string(schema))
+		require.Equal(t, "gitstore-checkpoint", string(schema))
 		state := make(map[string]any)
 		for _, key := range []string{"active", "generation", "staging"} {
 			value, err := db.Get([]byte(key), nil)
