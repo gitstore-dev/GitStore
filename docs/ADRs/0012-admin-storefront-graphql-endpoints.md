@@ -9,7 +9,7 @@ independently selected Smart HTTP, catalog, Admin and Storefront roles.
 `api.graphql_layout` selects dedicated (default) or shared GraphQL listeners,
 without changing schema paths, provider boundaries or execution budgets.
 The pre-GA removal of `/graphql` is unchanged; no legacy alias is introduced.
-See the [runtime operations contract](../runbooks/api-runtime-roles.md).
+See [API runtime roles and deployment endpoints](../api-runtime-roles.md).
 
 **Revision (2026-11-04)**: Use one pre-GA endpoint cutover with matching clients.
 Use separate named Admin/Storefront listeners with invariant prefixed paths, explicit

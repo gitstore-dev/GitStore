@@ -21,6 +21,8 @@ proposed designs and historical plans are not supported-feature references.
 - [Product](products/product-spec.md) and [ProductVariant](products/product-variant-spec.md)
 - [CategoryTaxonomy](categories/category-taxonomy-spec.md)
 - [Collection](collections/collection-spec.md)
+- [Catalog lifecycle](catalog-lifecycle.md): Product, ProductVariant and
+  CategoryTaxonomy reconciliation and deletion behavior
 - [Translation](storage-groups/translations.md): disabled-by-default
   validation/resolution, not localized application
 - [Push validation](products/push-validation.md)
@@ -30,7 +32,12 @@ proposed designs and historical plans are not supported-feature references.
 ## Operators
 
 - [Configuration reference](configuration.md)
-- [API runtime roles and deployment endpoints](runbooks/api-runtime-roles.md)
+- [API runtime roles and deployment endpoints](api-runtime-roles.md)
+- [DigitalOcean infrastructure reference](digitalocean-provisioning.md)
+- [API runtime role operations](runbooks/api-runtime-roles.md)
+- [DigitalOcean provisioning runbook](runbooks/digitalocean-provisioning.md)
+- [Controller authentication](controller-authentication.md): credential flow,
+  signing records and readiness
 - [Current architecture](architecture/README.md)
 - [Datastore resource storage](architecture/datastore-resource-storage.md)
 - [Operations and Recovery](runbooks/README.md): deployment, upgrade, rotation

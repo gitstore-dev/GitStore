@@ -2,7 +2,8 @@
 
 Use this runbook when a controller cannot obtain or renew its ServiceAccount
 credential, after an identity or key change, or when revoking a controller
-credential.
+credential. For the credential flow and signing-record model, see the
+[controller authentication guide](../controller-authentication.md).
 
 ## Safety and first check
 
@@ -37,37 +38,30 @@ instead. A healthy credential does not prove authorization is healthy.
    ServiceAccount name and UID, signing-record `keyID` (the enrolled `kid`),
    and audiences with the enabled account and enrolled public key. ServiceAccounts
    are cluster-scoped; do not configure a namespace.
-3. **Check the signing-record reference and access.** The controller requires a
-   whole-record `SecretRef` (`kind = "SecretRef"` and a logical `name`; do not
-   set `key`). With the file provider, derive the active record path from the
-   effective controller configuration as `<base_path>/<key_ref.name>.json`.
-   Do not assume a fixed filename. For the shipped local Compose configuration,
-   `base_path = "/run/secrets"` and
-   `key_ref.name = "gitstore-controller-manager-signing-key"`, so the path is
-   `/run/secrets/gitstore-controller-manager-signing-key.json`. Check that
-   configured path as the controller service identity; for this Compose example:
+3. **Check signing-record resolution and access.** Determine the active source
+   from the effective controller configuration, including environment
+   overrides. For a file provider, derive the path from its configured
+   `base_path` and logical `key_ref.name`; do not assume a fixed filename.
+   Check the resolved path as the controller service identity. For the shipped
+   local Compose configuration:
 
    ```sh
    test -r /run/secrets/gitstore-controller-manager-signing-key.json
    ```
 
-   Exit status 0 confirms only that the file is readable. Verify the record
-   privately, without displaying it: it must be a complete atomic JSON
-   `serviceaccount-signing-key/v1` record containing base64-encoded `privateKey`
-   and `keyID`, with one supported PKCS#8 Ed25519 or ECDSA P-256 PEM key and
-   the matching enrolled ID. Raw PEM by itself is not accepted. For the `env`
-   provider, verify that the explicitly configured variable contains the
-   complete record in the controller process environment; do not print it.
-   See [signing-record format](secret-material-rotation.md#verify-the-credential-source).
+   Exit status 0 confirms only that the file is readable. Privately verify
+   that it contains the complete record in the supported format and matches
+   the enrolled key ID; do not display its contents. For an `env` provider,
+   verify that the configured process environment contains the complete
+   record without printing it. See the guide's
+   [signing record description](../controller-authentication.md#signing-record)
+   and [credential-source checks](secret-material-rotation.md#verify-the-credential-source).
 4. **If credentials are ready but watches fail,** diagnose watch and replay
    progress using [controller watch status](controller-watch-status.md) and
    [expired-cursor recovery](controller-recovery.md#expired-replay-cursor).
    Credential renewal and cursor recovery are separate failure modes.
 
-The controller signs a fresh 45-second proof-of-possession assertion and
-exchanges it for a short-lived access token. It refreshes before expiry and
-backs off after failed exchanges, up to 30 seconds. Do not copy tokens or
-manually retry exchanges as a recovery method.
+Do not copy tokens or manually retry exchanges as a recovery method.
 
 ## Bootstrap and enroll an identity
 
@@ -132,8 +126,10 @@ read-only into the controller only. Then repeat the `/health` check above; requi
 `"credentialReady":true`. Keep administrator credentials out of the
 controller's steady-state environment.
 
-Enrollment does not grant authorization. Bind the ServiceAccount subject
-`system:serviceaccount:<name>` to the controller role, and grant the separate
+Enrollment does not grant authorization. The controller's ServiceAccount
+subject is `system:serviceaccount:<name>`; see the guide's
+[authorization model](../controller-authentication.md#authorization-and-readiness).
+Bind that subject to the controller role, and grant the separate
 `serviceAccount/token` issue role restricted by `resourceNames: [<name>]`.
 For policy changes, validate before installing:
 

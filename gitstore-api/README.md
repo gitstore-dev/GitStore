@@ -84,7 +84,7 @@ same binary/image; `--all` selects the currently available roles. Explicit
 `--roles=storefront` runs only the unavailable Storefront boundary, without Git
 or datastore initialization. `api.graphql_layout="shared"` can share the Admin
 listener when both GraphQL roles are selected. No `/graphql` alias is restored.
-See [runtime roles and advertised endpoints](../docs/runbooks/api-runtime-roles.md)
+See [runtime roles and advertised endpoints](../docs/api-runtime-roles.md)
 for budgets, bootstrap, role readiness, private Admin and proxy configuration.
 `api.admin_port` defaults to 4000; `api.storefront_port` defaults to 4001.
 The generic `api.port` and old `/graphql`/`/playground` routes are removed.

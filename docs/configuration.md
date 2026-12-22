@@ -110,7 +110,7 @@ An empty string (`KEY=`) for a **Required** key is treated identically to an abs
 Runtime roles (`api.roles`, `GITSTORE_API__ROLES`, or `api serve --roles=...`)
 are independent of GraphQL listener layout and advertised client URLs.
 The default/`--all` omits Storefront while publication is unavailable.
-See [API runtime roles](runbooks/api-runtime-roles.md) for shared/dedicated
+See [API runtime roles](api-runtime-roles.md) for shared/dedicated
 listener settings, bind hosts, independent Smart HTTP/catalog budgets,
 role-specific readiness and `api.advertised.{admin,storefront,git_http}`
 URL/disclosure settings. Advertisements must match across deployment replicas;
