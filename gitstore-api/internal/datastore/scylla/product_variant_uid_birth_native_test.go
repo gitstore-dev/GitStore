@@ -17,42 +17,55 @@ import (
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/gocql/gocql"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
 
-func TestProductVariantNativeOrdinaryCreateFailsBeforeReservation(t *testing.T) {
+func TestProductVariantNativeOrdinaryCreateClosesOwnedOperation(t *testing.T) {
 	first, _, session := newIsolatedTestStores(t)
 	namespace := &datastore.Namespace{
-		UID: newID(), Name: "blocked-create-" + newID(), Tier: datastore.NamespaceTierOrganization,
+		UID: newID(), Name: "owned-create-" + newID(), Tier: datastore.NamespaceTierOrganization,
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond), ResourceVersion: "1",
 	}
 	require.NoError(t, first.CreateNamespace(t.Context(), namespace))
-	variant := newProductVariant(namespace.Name, "blocked", "sku-blocked", "parent")
+	variant := newProductVariant(namespace.Name, "owned", "sku-owned", "parent")
 	variant.Generation, variant.ResourceVersion = 1, "1"
-	err := first.CreateProductVariant(t.Context(), variant)
-	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	require.NoError(t, first.CreateProductVariant(t.Context(), variant))
+	require.Empty(t, variant.MutationIntent)
 
-	var uid gocql.UUID
-	err = session.Query(`SELECT uid FROM product_variants_by_uid WHERE uid=?`,
-		mustTranslationUUID(t, variant.UID)).Consistency(gocql.Serial).Scan(&uid)
-	require.ErrorIs(t, err, gocql.ErrNotFound)
-	err = session.Query(`SELECT uid FROM product_variant_names_by_key WHERE namespace=? AND name=?`,
-		namespace.UID, variant.Name).Consistency(gocql.Serial).Scan(&uid)
-	require.ErrorIs(t, err, gocql.ErrNotFound)
-	err = session.Query(`SELECT uid FROM product_variant_skus_by_key WHERE namespace=? AND sku=?`,
-		namespace.UID, variant.SKU).Consistency(gocql.Serial).Scan(&uid)
-	require.ErrorIs(t, err, gocql.ErrNotFound)
-	err = session.Query(`SELECT uid FROM product_variants_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?`,
-		variant.Namespace, variant.CreationTimestamp, mustTranslationUUID(t, variant.UID)).
-		Consistency(gocql.Serial).Scan(&uid)
-	require.ErrorIs(t, err, gocql.ErrNotFound)
+	uid := mustTranslationUUID(t, variant.UID)
+	var got gocql.UUID
+	require.NoError(t, session.Query(`SELECT uid FROM product_variants_by_uid WHERE uid=?`, uid).
+		Consistency(gocql.Serial).Scan(&got))
+	require.NoError(t, session.Query(`SELECT uid FROM product_variants_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?`,
+		variant.Namespace, variant.CreationTimestamp, uid).Consistency(gocql.Serial).Scan(&got))
+	for _, claim := range []struct{ table, column, value string }{
+		{"product_variant_names_by_key", "name", variant.Name},
+		{"product_variant_skus_by_key", "sku", variant.SKU},
+	} {
+		require.NoError(t, session.Query("SELECT uid FROM "+claim.table+" WHERE namespace=? AND "+claim.column+"=?",
+			namespace.UID, claim.value).Consistency(gocql.Serial).Scan(&got), claim.table)
+		require.Equal(t, uid, got, claim.table)
+	}
+	requireProductVariantNamespaceReleased(t, first, session, namespace.UID)
+}
+
+// requireProductVariantNamespaceReleased asserts no owned or ownerless
+// Namespace catalog operation remains.
+func requireProductVariantNamespaceReleased(t *testing.T, store datastore.Datastore, session *gocql.Session, namespaceUID string) {
+	t.Helper()
+	owner, err := store.(datastore.ProductVariantNamespaceDiscoveryStore).GetProductVariantNamespaceOperation(t.Context(), namespaceUID)
+	require.NoError(t, err)
+	if owner != nil {
+		require.Equal(t, datastore.ProductVariantNamespaceClosed, owner.Phase)
+	}
 	var pending int64
 	err = session.Query(`SELECT pending FROM namespace_catalog_fences_by_uid WHERE uid=?`,
-		mustTranslationUUID(t, namespace.UID)).Consistency(gocql.Serial).Scan(&pending)
-	require.True(t, errors.Is(err, gocql.ErrNotFound) || err == nil && pending == 0)
+		mustTranslationUUID(t, namespaceUID)).Consistency(gocql.Serial).Scan(&pending)
+	require.True(t, errors.Is(err, gocql.ErrNotFound) || err == nil && pending == 0, "pending=%d err=%v", pending, err)
 }
 
 func TestProductVariantNativeUIDBirthReceipt(t *testing.T) {
@@ -64,9 +77,6 @@ func TestProductVariantNativeUIDBirthReceipt(t *testing.T) {
 	}
 
 	require.NoError(t, first.CreateNamespace(t.Context(), namespace))
-	recovery := second.(interface {
-		RecoverTranslationTargetMutation(context.Context, string) error
-	})
 	readReceipt := func(v *datastore.ProductVariant) (*bool, string, time.Time, error) {
 		var retired *bool
 		var name string
@@ -118,23 +128,19 @@ func TestProductVariantNativeUIDBirthReceipt(t *testing.T) {
 	t.Run("recover committed source", func(t *testing.T) {
 		v := newProductVariant(namespace.Name, "interrupted", "", "")
 		v.Generation, v.ResourceVersion = 1, "1"
-		restore := scylla.FailMutationBeforeForTest(first, "publish-variant-uid-birth")
+		// The source CAS commits and the writer then fails: its own owned
+		// recovery proves the commit, so the create reports success.
+		restore := scylla.FailMutationAfterForTest(first, "publish-owned-variant-initial-source")
 		err := first.CreateProductVariant(t.Context(), v)
 		restore()
-		require.Error(t, err)
-		_, _, _, err = readReceipt(v)
-		require.True(t, errors.Is(err, gocql.ErrNotFound), "receipt must not be synthesized after failed publication")
-		require.ErrorIs(t, scylla.CheckProductVariantBirthForTest(t.Context(), second, v), datastore.ErrProjectionNotReady)
-		require.NoError(t, recovery.RecoverTranslationTargetMutation(t.Context(), namespace.UID))
-		require.NoError(t, recovery.RecoverTranslationTargetMutation(t.Context(), namespace.UID))
+		require.NoError(t, err)
+		require.Empty(t, v.MutationIntent)
 		checkReceipt(v, false)
 		require.NoError(t, scylla.CheckProductVariantBirthForTest(t.Context(), second, v))
 		got, err := second.GetProductVariant(t.Context(), v.UID)
 		require.NoError(t, err)
 		require.Equal(t, v.Name, got.Name)
-		// Deletion first settles the interrupted target-head publication.
-		require.ErrorIs(t, second.DeleteProductVariant(t.Context(), v.UID), datastore.ErrConflict)
-		checkReceipt(v, false)
+		requireProductVariantNamespaceReleased(t, second, session, namespace.UID)
 		require.NoError(t, second.DeleteProductVariant(t.Context(), v.UID))
 		checkReceipt(v, true)
 	})
@@ -142,35 +148,52 @@ func TestProductVariantNativeUIDBirthReceipt(t *testing.T) {
 	t.Run("compensation retires accepted UID", func(t *testing.T) {
 		v := newProductVariant(namespace.Name, "rollback", "", "")
 		v.Generation, v.ResourceVersion = 1, "1"
-		restore := scylla.FailMutationBeforeForTest(first, "write-owner-references")
+		// Failing before the source CAS aborts the operation.
+		restore := scylla.FailMutationBeforeForTest(first, "publish-owned-variant-initial-source")
 		err := first.CreateProductVariant(t.Context(), v)
 		restore()
 		require.Error(t, err)
-		checkReceipt(v, true)
+		require.NotErrorIs(t, err, datastore.ErrRepairRequired)
 		_, err = second.GetProductVariant(t.Context(), v.UID)
 		require.ErrorIs(t, err, datastore.ErrNotFound)
+		_, err = second.GetProductVariantByName(t.Context(), namespace.Name, v.Name)
+		require.ErrorIs(t, err, datastore.ErrNotFound)
+		requireProductVariantNamespaceReleased(t, second, session, namespace.UID)
+		if retired, _, _, err := readReceipt(v); err == nil {
+			require.NotNil(t, retired)
+			require.True(t, *retired, "an aborted create never leaves a live UID receipt")
+		} else {
+			require.ErrorIs(t, err, gocql.ErrNotFound)
+		}
 		replacement := *v
 		replacement.UID = newID()
 		require.NoError(t, second.CreateProductVariant(t.Context(), &replacement))
 		checkReceipt(&replacement, false)
 	})
 
-	t.Run("revoked publisher can resume idempotently", func(t *testing.T) {
+	t.Run("concurrent recovery before publication", func(t *testing.T) {
 		v := newProductVariant(namespace.Name, "delayed", "", "")
 		v.Generation, v.ResourceVersion = 1, "1"
-		replacement := *v
-		replacement.UID = newID()
-		replacement.CreationTimestamp = time.Now().UTC().Truncate(time.Millisecond)
-		restore := scylla.RunMutationBeforeForTest(first, "publish-variant-uid-birth", func() {
-			require.NoError(t, recovery.RecoverTranslationTargetMutation(t.Context(), namespace.UID))
+		ops := second.(datastore.ProductVariantNamespaceStore)
+		discovery := second.(datastore.ProductVariantNamespaceDiscoveryStore)
+		// Another replica recovers the in-flight operation before the writer
+		// publishes; the writer's source CAS then loses and nothing commits.
+		restore := scylla.RunMutationBeforeForTest(first, "publish-owned-variant-initial-source", func() {
+			owner, err := discovery.GetProductVariantNamespaceOperation(t.Context(), namespace.UID)
+			require.NoError(t, err)
+			require.NotNil(t, owner)
+			require.NoError(t, ops.RecoverProductVariantNamespaceOperation(t.Context(), namespace.UID, owner.Epoch, owner.OperationID))
 		})
 		err := first.CreateProductVariant(t.Context(), v)
 		restore()
-		require.NoError(t, err)
-		checkReceipt(v, false)
-		require.NoError(t, second.DeleteProductVariant(t.Context(), v.UID))
-		checkReceipt(v, true)
-		require.ErrorIs(t, scylla.PublishProductVariantBirthForTest(t.Context(), first, v), datastore.ErrConflict)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, datastore.ErrRepairRequired)
+		_, err = second.GetProductVariant(t.Context(), v.UID)
+		require.ErrorIs(t, err, datastore.ErrNotFound)
+		requireProductVariantNamespaceReleased(t, second, session, namespace.UID)
+		replacement := *v
+		replacement.UID = newID()
+		replacement.CreationTimestamp = time.Now().UTC().Truncate(time.Millisecond)
 		require.NoError(t, second.CreateProductVariant(t.Context(), &replacement))
 		checkReceipt(&replacement, false)
 		got, err := second.GetProductVariantByName(t.Context(), namespace.Name, v.Name)
@@ -179,58 +202,103 @@ func TestProductVariantNativeUIDBirthReceipt(t *testing.T) {
 	})
 }
 
-func TestProductVariantNativeBirthRecoveryRetainsOwnerlessFence(t *testing.T) {
-	if os.Getenv("GITSTORE_TEST_VARIANT_BIRTH_CHILD") == "1" {
+// TestProductVariantNativeCrashRecoveryClosesOwnedOperation kills a writer
+// process right after each owned commit point and proves that owned recovery
+// from another process completes the operation and releases the Namespace.
+func TestProductVariantNativeCrashRecoveryClosesOwnedOperation(t *testing.T) {
+	if os.Getenv("GITSTORE_TEST_VARIANT_CRASH_CHILD") == "1" {
 		var v datastore.ProductVariant
-		require.NoError(t, json.Unmarshal([]byte(os.Getenv("GITSTORE_TEST_VARIANT_BIRTH_VALUE")), &v))
-		cfg := testScyllaConfigForKeyspace(os.Getenv("GITSTORE_TEST_VARIANT_BIRTH_KEYSPACE"))
+		require.NoError(t, json.Unmarshal([]byte(os.Getenv("GITSTORE_TEST_VARIANT_CRASH_VALUE")), &v))
+		cfg := testScyllaConfigForKeyspace(os.Getenv("GITSTORE_TEST_VARIANT_CRASH_KEYSPACE"))
 		cfg.AutoMigrate = false
-		first, err := scylla.New(cfg, zap.NewNop(), 0)
+		store, err := scylla.New(cfg, zap.NewNop(), 0)
 		require.NoError(t, err)
-		_ = scylla.RunMutationBeforeForTest(first, "publish-variant-uid-birth", func() { os.Exit(73) })
-		err = first.CreateProductVariant(t.Context(), &v)
-		t.Fatalf("create returned before crash hook: %v", err)
+		op := os.Getenv("GITSTORE_TEST_VARIANT_CRASH_OP")
+		_ = scylla.RunMutationAfterForTest(store, productVariantCrashPoints[op], func() { os.Exit(73) })
+		switch op {
+		case "create":
+			err = store.CreateProductVariant(t.Context(), &v)
+		case "update":
+			err = store.UpdateProductVariant(t.Context(), &v, "1")
+		case "remove":
+			err = store.DeleteProductVariant(t.Context(), v.UID)
+		}
+		t.Fatalf("%s returned before crash hook: %v", op, err)
 	}
-	first := newTestStore(t)
-	session := newRawSession(t)
-	namespace := &datastore.Namespace{
-		UID: newID(), Name: "variant-crash-" + newID(), Tier: datastore.NamespaceTierOrganization,
-		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
+	for _, op := range []string{"create", "update", "remove"} {
+		t.Run(op, func(t *testing.T) {
+			first := newTestStore(t)
+			session := newRawSession(t)
+			namespace := &datastore.Namespace{
+				UID: newID(), Name: "variant-crash-" + newID(), Tier: datastore.NamespaceTierOrganization,
+				CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
+			}
+			require.NoError(t, first.CreateNamespace(t.Context(), namespace))
+			v := newProductVariant(namespace.Name, "crash", "", "")
+			v.Generation, v.ResourceVersion = 1, "1"
+			child := v
+			if op != "create" {
+				require.NoError(t, first.CreateProductVariant(t.Context(), v))
+			}
+			if op == "update" {
+				candidate := *v
+				candidate.SKU, candidate.ResourceVersion, candidate.Generation = "sku-crash", "2", v.Generation+1
+				candidate.Spec = nil
+				child = testutil.ProductVariantSource(&candidate)
+			}
+			raw, err := json.Marshal(child)
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestProductVariantNativeCrashRecoveryClosesOwnedOperation$")
+			cmd.Env = append(os.Environ(),
+				"GITSTORE_TEST_VARIANT_CRASH_CHILD=1",
+				"GITSTORE_TEST_VARIANT_CRASH_OP="+op,
+				"GITSTORE_TEST_VARIANT_CRASH_KEYSPACE="+scyllaKeyspace,
+				"GITSTORE_TEST_VARIANT_CRASH_VALUE="+string(raw))
+			output, err := cmd.CombinedOutput()
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, err, &exitErr, "child output: %s", output)
+			require.Equal(t, 73, exitErr.ExitCode(), "child output: %s", output)
+
+			second := newTestStore(t)
+			owner, err := second.(datastore.ProductVariantNamespaceDiscoveryStore).GetProductVariantNamespaceOperation(t.Context(), namespace.UID)
+			require.NoError(t, err)
+			require.NotNil(t, owner, "the crashed writer leaves its owned operation")
+			require.NoError(t, second.(datastore.ProductVariantNamespaceStore).RecoverProductVariantNamespaceOperation(
+				t.Context(), namespace.UID, owner.Epoch, owner.OperationID))
+			requireProductVariantNamespaceReleased(t, second, session, namespace.UID)
+
+			switch op {
+			case "create":
+				require.NoError(t, scylla.CheckProductVariantBirthForTest(t.Context(), second, v))
+				got, err := second.GetProductVariant(t.Context(), v.UID)
+				require.NoError(t, err)
+				require.Empty(t, got.MutationIntent)
+				require.NoError(t, second.DeleteProductVariant(t.Context(), v.UID))
+			case "update":
+				got, err := second.GetProductVariantBySKU(t.Context(), namespace.Name, "sku-crash")
+				require.NoError(t, err)
+				require.Equal(t, v.UID, got.UID)
+				require.Equal(t, "2", got.ResourceVersion)
+				require.Empty(t, got.MutationIntent)
+				require.NoError(t, second.DeleteProductVariant(t.Context(), v.UID))
+			case "remove":
+				_, err := second.GetProductVariant(t.Context(), v.UID)
+				require.ErrorIs(t, err, datastore.ErrNotFound)
+				successor := newProductVariant(namespace.Name, v.Name, "", "")
+				require.NoError(t, second.CreateProductVariant(t.Context(), successor), "the released name is re-takeable")
+			}
+			requireProductVariantNamespaceReleased(t, second, session, namespace.UID)
+		})
 	}
-	require.NoError(t, first.CreateNamespace(t.Context(), namespace))
-	v := newProductVariant(namespace.Name, "crash", "", "")
-	v.Generation, v.ResourceVersion = 1, "1"
-	raw, err := json.Marshal(v)
-	require.NoError(t, err)
-	childCtx, childCancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer childCancel()
-	child := exec.CommandContext(childCtx, os.Args[0], "-test.run=^TestProductVariantNativeBirthRecoveryRetainsOwnerlessFence$")
-	child.Env = append(os.Environ(),
-		"GITSTORE_TEST_VARIANT_BIRTH_CHILD=1",
-		"GITSTORE_TEST_VARIANT_BIRTH_KEYSPACE="+scyllaKeyspace,
-		"GITSTORE_TEST_VARIANT_BIRTH_VALUE="+string(raw))
-	output, err := child.CombinedOutput()
-	var exitErr *exec.ExitError
-	require.ErrorAs(t, err, &exitErr, "child output: %s", output)
-	require.Equal(t, 73, exitErr.ExitCode(), "child output: %s", output)
-	second := newTestStore(t)
-	recovery := second.(interface {
-		RecoverTranslationTargetMutation(context.Context, string) error
-	})
-	require.NoError(t, recovery.RecoverTranslationTargetMutation(t.Context(), namespace.UID))
-	require.NoError(t, scylla.CheckProductVariantBirthForTest(t.Context(), second, v))
-	// Receipt recovery cannot revoke the unrelated, ownerless Namespace grant.
-	var pending int64
-	var owner *string
-	require.NoError(t, session.Query(`SELECT pending,owner_operation FROM namespace_catalog_fences_by_uid WHERE uid=?`,
-		mustTranslationUUID(t, namespace.UID)).Consistency(gocql.Serial).Scan(&pending, &owner))
-	require.Equal(t, int64(1), pending)
-	require.Nil(t, owner)
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	err = second.DeleteProductVariant(ctx, v.UID)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	t.Logf("receipt recovered, but namespace pending=%d owner=NULL and subsequent DeleteProductVariant: %v", pending, err)
+}
+
+// productVariantCrashPoints is the owned commit point of each one-shot write.
+var productVariantCrashPoints = map[string]string{
+	"create": "publish-owned-variant-initial-source",
+	"update": "publish-owned-variant-source",
+	"remove": "publish-owned-variant-retirement",
 }
 
 func TestProductVariantNativeUnstartedClaimClosures(t *testing.T) {

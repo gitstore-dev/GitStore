@@ -373,6 +373,7 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 		return fmt.Errorf("owned ProductVariant create reserve-operation: %w", err)
 	}
 	reserved := *owner
+	var frozen *datastore.ProductVariantNamespaceOperation
 	defer func() {
 		if result == nil {
 			return
@@ -384,12 +385,22 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 				Operation: "create", ResourceKind: "ProductVariant", ResourceUID: reserved.Source.Identity.UID,
 				Projection: namespaceCatalogFencesTable, Action: "recover_owned_creation",
 			}, result, err)
+			return
+		}
+		// Recovery closed the operation; when it proved the frozen candidate
+		// committed, the interrupted call succeeded and must not report failure.
+		if frozen == nil {
+			return
+		}
+		if verified, err := verify(recoveryCtx, *frozen); err == nil && verified != nil {
+			*variant, result = *verified, nil
 		}
 	}()
 	owner, err = s.FreezeProductVariantNamespaceInitialClaims(ctx, *owner, variant)
 	if err != nil {
 		return fmt.Errorf("owned ProductVariant create freeze-initial-claims: %w", err)
 	}
+	frozen = owner
 	bound, err := datastore.ProductVariantBoundProductUID(owner.InitialCreate.Candidate.OwnerReferences)
 	if err != nil {
 		return fmt.Errorf("owned ProductVariant create bound-product: %w", err)

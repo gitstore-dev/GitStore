@@ -63,6 +63,7 @@ func (s *scyllaDatastore) runProductVariantOwnedMutation(ctx context.Context, cu
 		return step("reserve-operation", err)
 	}
 	reserved := *owner
+	var frozen *datastore.ProductVariantNamespaceOperation
 	defer func() {
 		if result == nil {
 			return
@@ -74,6 +75,14 @@ func (s *scyllaDatastore) runProductVariantOwnedMutation(ctx context.Context, cu
 				Operation: string(kind), ResourceKind: "ProductVariant", ResourceUID: identity.UID,
 				Projection: namespaceCatalogFencesTable, Action: "recover_owned_mutation",
 			}, result, err)
+			return
+		}
+		// A frozen candidate that recovery proved committed is a success.
+		if frozen == nil {
+			return
+		}
+		if verified, err := s.verifyProductVariantMutation(recoveryCtx, *frozen); err == nil {
+			*candidate, result = *verified, nil
 		}
 	}()
 
@@ -159,6 +168,7 @@ func (s *scyllaDatastore) runProductVariantOwnedMutation(ctx context.Context, cu
 	if owner, err = s.FreezeProductVariantNamespaceMutation(ctx, *owner, intent); err != nil {
 		return step("freeze-mutation", err)
 	}
+	frozen = owner
 	if owner, err = s.FreezeProductVariantNamespaceSourceClock(ctx, *owner); err != nil {
 		return step("freeze-source-clock", err)
 	}
@@ -464,6 +474,7 @@ func (s *scyllaDatastore) runProductVariantRemoval(ctx context.Context, current 
 		return step("reserve-operation", err)
 	}
 	reserved := *owner
+	retiring := false
 	defer func() {
 		if result == nil {
 			return
@@ -475,6 +486,15 @@ func (s *scyllaDatastore) runProductVariantRemoval(ctx context.Context, current 
 				Operation: string(kind), ResourceKind: "ProductVariant", ResourceUID: identity.UID,
 				Projection: namespaceCatalogFencesTable, Action: "recover_owned_removal",
 			}, result, err)
+			return
+		}
+		// Once the retirement was frozen, a source recovery proved retired is
+		// a completed removal.
+		if !retiring {
+			return
+		}
+		if _, err := s.getProductVariantByKey(recoveryCtx, identity.Namespace, current.CreationTimestamp, mustParseUUID(identity.UID)); errors.Is(err, datastore.ErrNotFound) {
+			result = nil
 		}
 	}()
 	bound, err := datastore.ProductVariantBoundProductUID(current.OwnerReferences)
@@ -495,6 +515,7 @@ func (s *scyllaDatastore) runProductVariantRemoval(ctx context.Context, current 
 	if owner, err = s.FreezeProductVariantNamespaceRetirement(ctx, *owner); err != nil {
 		return step("freeze-retirement", err)
 	}
+	retiring = true
 	intent := datastore.ProductVariantMutationIntent{
 		OperationID: owner.OperationID, Kind: kind, Identity: identity,
 		ExpectedResourceVersion: current.ResourceVersion,
