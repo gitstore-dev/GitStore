@@ -161,6 +161,9 @@ func RunMigrationsWithFS(
 	session := gocqlx.NewSession(rawSession)
 
 	log.Info("running CQL migrations")
+	if err := rejectUntrackedSchema(ctx, rawSession, keyspace); err != nil {
+		return fmt.Errorf("check existing schema: %w", err)
+	}
 	if err := recoverUnrecordedAddColumns(ctx, rawSession, keyspace, migrationFiles); err != nil {
 		return fmt.Errorf("recover migration progress: %w", err)
 	}
@@ -170,6 +173,43 @@ func RunMigrationsWithFS(
 
 	log.Info("migrations complete")
 	return nil
+}
+
+func rejectUntrackedSchema(ctx context.Context, session *gocql.Session, keyspace string) error {
+	if err := session.AwaitSchemaAgreement(ctx); err != nil {
+		return err
+	}
+	iter := session.Query("SELECT table_name FROM system_schema.tables WHERE keyspace_name=? LIMIT 4", keyspace).
+		WithContext(ctx).Iter()
+	var name string
+	var untrackedTable string
+	for iter.Scan(&name) {
+		switch name {
+		case "gocqlx_migrate", lockTable, lockTable + "$paxos":
+		default:
+			untrackedTable = name
+		}
+	}
+	if err := iter.Close(); err != nil {
+		return err
+	}
+	if untrackedTable == "" {
+		return nil
+	}
+	err := session.Query("SELECT table_name FROM system_schema.tables WHERE keyspace_name=? AND table_name=?",
+		keyspace, "gocqlx_migrate").WithContext(ctx).Scan(&name)
+	if err == nil {
+		err := session.Query("SELECT name FROM gocqlx_migrate LIMIT 1").WithContext(ctx).Scan(&name)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, gocql.ErrNotFound) {
+			return err
+		}
+	} else if !errors.Is(err, gocql.ErrNotFound) {
+		return err
+	}
+	return fmt.Errorf("keyspace contains table %q without recorded migration history; preserve its data and use a compatible keyspace", untrackedTable)
 }
 
 var migrationAddColumn = regexp.MustCompile(`(?i)^ALTER\s+TABLE\s+([a-z][a-z0-9_]*)\s+ADD\s+([a-z][a-z0-9_]*)\s+([a-z][a-z0-9_]*)$`)
@@ -221,13 +261,10 @@ func recoverUnrecordedAddColumns(ctx context.Context, session *gocql.Session, ke
 		if entry.Done < 0 || entry.Done > len(statements) {
 			return fmt.Errorf("migration %s has invalid progress", entry.Name)
 		}
-		if !entry.EndTime.IsZero() && entry.Done != len(statements) {
-			return fmt.Errorf("migration %s has inconsistent completed history", entry.Name)
-		}
 		if index < len(history)-1 && (entry.EndTime.IsZero() || entry.Done != len(statements)) {
 			return fmt.Errorf("migration %s is incomplete before a later migration", entry.Name)
 		}
-		if entry.EndTime.IsZero() {
+		if entry.EndTime.IsZero() || entry.Done < len(statements) {
 			remaining[entry.Name] = statements
 		}
 	}
@@ -251,9 +288,15 @@ func recoverUnrecordedAddColumns(ctx context.Context, session *gocql.Session, ke
 			if columnType != strings.ToLower(match[3]) || kind != "regular" {
 				return fmt.Errorf("migration %s has incompatible existing column %s.%s", entry.Name, match[1], match[2])
 			}
-			applied, err := session.Query(`UPDATE gocqlx_migrate SET done=? WHERE name=?
-				IF checksum=? AND done=? AND end_time=null`,
-				entry.Done+1, entry.Name, entry.Checksum, entry.Done).WithContext(ctx).MapScanCAS(make(map[string]interface{}))
+			query := `UPDATE gocqlx_migrate SET done=? WHERE name=?
+				IF checksum=? AND done=? AND end_time=null`
+			args := []any{entry.Done + 1, entry.Name, entry.Checksum, entry.Done}
+			if !entry.EndTime.IsZero() {
+				query = `UPDATE gocqlx_migrate SET done=? WHERE name=?
+					IF checksum=? AND done=? AND end_time=?`
+				args = append(args, entry.EndTime)
+			}
+			applied, err := session.Query(query, args...).WithContext(ctx).MapScanCAS(make(map[string]interface{}))
 			if err != nil {
 				return err
 			}
@@ -262,7 +305,7 @@ func recoverUnrecordedAddColumns(ctx context.Context, session *gocql.Session, ke
 			}
 			entry.Done++
 		}
-		if statements != nil && entry.Done == len(statements) {
+		if statements != nil && entry.Done == len(statements) && entry.EndTime.IsZero() {
 			// The library skips a fully recorded file without completing its ledger.
 			applied, err := session.Query(`UPDATE gocqlx_migrate SET end_time=? WHERE name=?
 				IF checksum=? AND done=? AND end_time=null`,

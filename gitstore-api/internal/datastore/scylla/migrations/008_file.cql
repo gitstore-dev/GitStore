@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS files_by_namespace (
     spec text,
     body text,
     status text,
+    translation_retired boolean,
+    translation_source_identity text,
     PRIMARY KEY ((namespace), creation_timestamp, uid)
 ) WITH cdc = {'enabled': 'true', 'preimage': 'full', 'postimage': 'true', 'ttl': '1209600'};
 CREATE TABLE IF NOT EXISTS files_by_name (

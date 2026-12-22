@@ -50,3 +50,22 @@ CREATE TABLE IF NOT EXISTS repositories_by_bucket (
     PRIMARY KEY ((bucket), creation_timestamp, uid)
 ) WITH CLUSTERING ORDER BY (creation_timestamp DESC, uid DESC)
   AND gc_grace_seconds = 864000;
+
+CREATE TABLE IF NOT EXISTS resources_by_repository (
+    repository_id uuid,
+    shard tinyint,
+    kind text,
+    uid uuid,
+    namespace text,
+    name text,
+    creation_timestamp timestamp,
+    translation_coordination_version text,
+    translation_projection_retired boolean,
+    PRIMARY KEY ((repository_id, shard), kind, uid)
+) WITH gc_grace_seconds = 864000;
+
+CREATE TABLE IF NOT EXISTS repository_catalog_projection_state (
+    repository_id uuid PRIMARY KEY,
+    membership_ready boolean,
+    deleted boolean
+) WITH gc_grace_seconds = 864000;

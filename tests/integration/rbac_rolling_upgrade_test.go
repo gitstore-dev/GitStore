@@ -218,7 +218,7 @@ func TestRBACRollingCanonicalSourceRequiresAuthoritativeIdentityAndSeededContent
 		"binding author kinds remain canonical, not GraphQL enum spellings")
 }
 
-func TestRBACOwnedFeatureDisabledRollingUpgrade(t *testing.T) {
+func TestRBACOwnedPreviousBaselineIsRejectedWithoutDataLoss(t *testing.T) {
 	if os.Getenv("RBAC_TEST_ROLLING_RUN") != "1" || os.Getenv("USER_DIRECTORY_TEST_OWNED_DEPLOYMENT") != "1" {
 		t.Skip("explicit owned physical RBAC rolling matrix not selected")
 	}
@@ -263,8 +263,6 @@ func TestRBACOwnedFeatureDisabledRollingUpgrade(t *testing.T) {
 	run(source, "tar", "-xf", archive)
 	oldBinary := filepath.Join(scratch, "baseline-api")
 	run(filepath.Join(source, "gitstore-api"), "go", "build", "-o", oldBinary, "./cmd/server")
-	migrator := filepath.Join(scratch, "gitctl")
-	run(filepath.Join(root, "gitstore-api"), "go", "build", "-o", migrator, "./cmd/gitctl")
 
 	r := startDirectoryTestRuntime(t)
 	r.initialAPIBinary = oldBinary
@@ -400,17 +398,6 @@ func TestRBACOwnedFeatureDisabledRollingUpgrade(t *testing.T) {
 		r.command(t, nil, "restart", "--time", "5", apis[i].name)
 		require.NotEqual(t, epoch, started(apis[i].name), "a replacement must change its physical process epoch")
 	}
-	waitReady := func(i int) {
-		t.Helper()
-		require.Eventually(t, func() bool {
-			response, err := r.client.Get(apis[i].base + "/ready")
-			if err != nil {
-				return false
-			}
-			_ = response.Body.Close()
-			return response.StatusCode == http.StatusOK
-		}, 90*time.Second, 200*time.Millisecond)
-	}
 	waitRefused := func(i int, reason string) {
 		t.Helper()
 		require.Eventually(t, func() bool {
@@ -442,47 +429,18 @@ func TestRBACOwnedFeatureDisabledRollingUpgrade(t *testing.T) {
 	require.Equal(t, initialHistory, history(), "read-only failed startup must not change the migration ledger")
 	assertSeed(apis[1])
 	require.Equal(t, oldPeerEpoch, started(apis[1].name))
-	owned(r.receiver)
-	r.command(t, nil, "cp", migrator, r.receiver+":/rbac-gitctl")
-	r.command(t, nil, "exec", r.receiver, "/rbac-gitctl", "migrate",
-		"--hosts", "scylla:9042", "--keyspace", "gitstore", "--timeout", "2m")
-	migratedHistory := history()
-	require.Contains(t, migratedHistory, "014_rbac.cql")
-	replace(0)
-	waitReady(0)
-	assertSeed(apis[0])
-	assertSeed(apis[1])
-	require.Equal(t, oldPeerEpoch, started(apis[1].name),
-		"the old production peer must serve through migration and the mixed-version window")
-	require.Equal(t, migratedHistory, history(), "feature-disabled new startup must validate read-only")
-	replace(1)
-	waitReady(1)
-	assertSeed(apis[0])
-	assertSeed(apis[1])
-	require.Equal(t, migratedHistory, history())
-	require.Equal(t, seedRefs, refs(), "migration and read-only replacements must preserve seeded Git history")
-	require.Equal(t, gitEpoch, started(gitName), "exactly one unchanged native Git process serves this fixture")
-
-	// Do not bypass the production gate to manufacture provider-switch proof.
-	// Production refusal is separate from the diagnostic cutover matrix below.
 	config, err := os.ReadFile(apis[0].configFile)
 	require.NoError(t, err)
-	staticConfig := append([]byte(nil), config...)
-	opaConfig := strings.Replace(string(config), `provider = "rbac-local"`, `provider = "opa"`, 1)
-	require.NoError(t, os.WriteFile(apis[0].configFile, []byte(opaConfig), 0600))
+	config = []byte(strings.Replace(string(config), "auto_migrate = false", "auto_migrate = true", 1))
+	require.NoError(t, os.WriteFile(apis[0].configFile, config, 0600))
 	replace(0)
-	waitRefused(0, "production acceptance is pending")
+	waitRefused(0, "database is ahead")
 	assertSeed(apis[1])
-	require.NoError(t, os.WriteFile(apis[0].configFile, staticConfig, 0600))
-	replace(0)
-	waitReady(0)
-	assertSeed(apis[0])
-	require.Equal(t, migratedHistory, history())
+	require.Equal(t, initialHistory, history(), "automatic migration must not rewrite the old ledger")
 	require.Equal(t, seedRefs, refs())
 	require.Equal(t, gitEpoch, started(gitName))
-	t.Logf("seed_commit=%s singleton_git_started=%s migration_ledger_sha256=%x",
-		seedCommit, gitEpoch, sha256.Sum256([]byte(migratedHistory)))
-	t.Logf("feature-disabled production baseline %s compatibility only; production OPA cutover remains refused", rbacRollingBaseline)
+	require.Equal(t, oldPeerEpoch, started(apis[1].name))
+	t.Logf("previous production baseline %s was refused without changing its retained state", rbacRollingBaseline)
 }
 
 // Dynamic phases use the existing opt-in native application harness. They do

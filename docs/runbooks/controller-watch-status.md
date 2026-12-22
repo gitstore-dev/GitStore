@@ -393,11 +393,13 @@ watched kind's authoritative table, plus the shared `resource_watch_events`
 and `resource_watch_clock` tables. All of it is created by the baseline schema
 migrations; there is no per-kind migration to apply.
 
-**Upgrading from a release before the per-resource schema baseline requires a
-fresh Scylla keyspace.** The migration history was consolidated and tables were
-renamed, so an existing keyspace is refused at startup. Rolling back across that
-release is not supported. Controllers re-list from a fresh bootstrap bookmark;
-checkpoint cursors from the older release are rejected with `WATCH_EXPIRED`.
+**The consolidated Scylla baseline rejects the previous migration history.**
+Rolling across the rebaseline is unsupported. Preserve the old keyspace and
+its data; there is no automatic transfer to a new keyspace. See
+[Scylla schemas and projections](upgrades.md#scylla-schemas-and-projections)
+before deploying against an existing store. Controllers re-list from a fresh
+bootstrap bookmark when their checkpoint cursors are rejected with
+`WATCH_EXPIRED`.
 
 Roll out in this order:
 
