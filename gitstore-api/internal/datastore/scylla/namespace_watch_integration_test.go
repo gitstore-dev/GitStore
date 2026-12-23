@@ -1087,7 +1087,7 @@ func TestTranslationAdditionalTargetCDCUsesSharedJournal(t *testing.T) {
 					require.NoError(t, json.Unmarshal(bound.Position, &evidence))
 					require.Equal(t, float64(1), evidence["Version"])
 					require.Equal(t, bounds.Epoch, evidence["Epoch"])
-					require.Equal(t, "product_variants_by_namespace", evidence["Table"])
+					require.Equal(t, "product_variants_by_key", evidence["Table"])
 					var id, version gocql.UUID
 					require.NoError(t, session.Query(`SELECT id FROM system_schema.tables
 						WHERE keyspace_name=? AND table_name=?`, evidence["Keyspace"], evidence["Table"]).Scan(&id))
@@ -1172,7 +1172,7 @@ func TestTranslationAdditionalTargetCDCUsesSharedJournal(t *testing.T) {
 				key := kind + ":__variant_table_read_frontier__"
 				before, err := peerJournal.LoadProgress(t.Context(), key)
 				require.NoError(t, err)
-				require.NoError(t, session.Query(`ALTER TABLE product_variants_by_namespace ADD retained_frontier_probe text`).Exec())
+				require.NoError(t, session.Query(`ALTER TABLE product_variants_by_key ADD retained_frontier_probe text`).Exec())
 				select {
 				case err := <-done:
 					require.ErrorIs(t, err, datastore.ErrNamespaceWatchDiscontinuity, "captured CDC evidence cannot adopt a changed schema")

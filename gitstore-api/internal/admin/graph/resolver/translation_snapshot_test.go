@@ -203,7 +203,7 @@ func TestTranslationValidationSnapshotPreservesRawFieldsAndFences(t *testing.T) 
 						Name: "laptop", APIVersion: version, Kind: kind, CreationTimestamp: created,
 						ResourceVersion: "1", Generation: 1, Spec: spec, Body: "exact\r\n"})
 				case "ProductVariant":
-					err = root.store.CreateProductVariant(ctx, &datastore.ProductVariant{UID: uid, Namespace: source.Namespace, ProductRefName: "laptop", SKU: "laptop",
+					err = root.store.CreateProductVariant(ctx, &datastore.ProductVariant{UID: uid, Namespace: source.Namespace, ProductRefName: "laptop",
 						Name: "laptop", APIVersion: version, Kind: kind, CreationTimestamp: created,
 						ResourceVersion: "1", Generation: 1, Spec: spec, Body: "exact\r\n"})
 				case "CategoryTaxonomy":

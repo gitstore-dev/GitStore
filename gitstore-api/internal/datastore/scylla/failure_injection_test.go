@@ -90,6 +90,35 @@ func RunMutationBeforeForTest(store datastore.Datastore, action string, run func
 	return func() { native.mutations.injector = previous }
 }
 
+func AdvanceProductVariantProjectionGenerationForTest(ctx context.Context, store datastore.Datastore) (bool, error) {
+	native := store.(*scyllaDatastore)
+	if _, err := native.readProductVariantNamespaceDomainGeneration(ctx); err == nil {
+		return true, nil
+	} else if !errors.Is(err, datastore.ErrProjectionNotReady) {
+		return false, err
+	}
+	if err := native.recoverProductVariantProjectionMaintenanceTurn(ctx); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+func PrepareProductVariantNamespaceSourceClockForTest(ctx context.Context, store datastore.Datastore, owner datastore.ProductVariantNamespaceOperation) (func() error, error) {
+	return store.(*scyllaDatastore).prepareProductVariantNamespaceSourceClock(ctx, owner)
+}
+
+func PrepareProductVariantNamespaceTargetForTest(ctx context.Context, store datastore.Datastore, owner datastore.ProductVariantNamespaceOperation) (func() (*datastore.TranslationTargetFence, error), error) {
+	return store.(*scyllaDatastore).prepareProductVariantNamespaceTarget(ctx, owner)
+}
+
+func PrepareProductVariantNamespaceRelationForTest(ctx context.Context, store datastore.Datastore, owner datastore.ProductVariantNamespaceOperation, intent datastore.ProductVariantRelationIntent) (func() (*datastore.ProductVariantRelationHead, error), error) {
+	return store.(*scyllaDatastore).prepareProductVariantNamespaceRelationReservation(ctx, owner, intent)
+}
+
+func PrepareProductVariantNamespaceCombinationForTest(ctx context.Context, store datastore.Datastore, owner datastore.ProductVariantNamespaceOperation) (func() error, error) {
+	return store.(*scyllaDatastore).prepareProductVariantNamespaceCombinationClaim(ctx, owner)
+}
+
 func TestMutationExecutorCompensatesInReverseOrder(t *testing.T) {
 	injector := newTestFailureInjector()
 	injector.fail("second", failureAfter)
@@ -135,3 +164,6 @@ func TestMutationExecutorReturnsRepairRequiredOnCompensationFailure(t *testing.T
 	require.ErrorAs(t, err, &repair)
 	assert.Equal(t, "first", repair.Step.Action)
 }
+
+// RepairFeedMaxLagForTest exposes the private feed frontier bound to native tests.
+const RepairFeedMaxLagForTest = repairFeedMaxLag

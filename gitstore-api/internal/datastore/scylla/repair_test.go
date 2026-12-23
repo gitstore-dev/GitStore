@@ -319,8 +319,11 @@ func TestRepositoryCatalogProjectionIsIncludedInRepair(t *testing.T) {
 				ResourceVersion: "1", CreationTimestamp: time.Now().UTC()}
 			projections := expectedProjections(resource)
 			expected := 3
-			if kind == "Product" {
+			switch kind {
+			case "Product":
 				expected++
+			case "ProductVariant":
+				expected-- // the name locator is an owned claim
 			}
 			if len(projections) != expected {
 				t.Fatalf("got %d projections, want %d", len(projections), expected)
@@ -375,10 +378,7 @@ func TestProjectionTableKinds(t *testing.T) {
 		"category_ancestor_index":            "CategoryTaxonomy",
 		"collections_by_name":                "Collection",
 		"collections_by_uid":                 "Collection",
-		"product_variants_by_name":           "ProductVariant",
 		"product_variants_by_uid":            "ProductVariant",
-		"product_variants_by_sku":            "ProductVariant",
-		"product_variants_by_product_ref":    "ProductVariant",
 	}
 	if len(tests) != len(projectionTableKinds) {
 		t.Fatalf("projection table test coverage = %d tables, registry = %d", len(tests), len(projectionTableKinds))

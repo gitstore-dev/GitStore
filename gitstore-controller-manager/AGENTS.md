@@ -1,5 +1,7 @@
 # Controller manager instructions
 
+Eventual consistency is a primary tenet (see the root `AGENTS.md`): reconcilers resolve out-of-order and co-published dependencies asynchronously within milliseconds, event-driven rather than by slow polling.
+
 - Reuse the established generic interfaces:
   `internal/types.Reconciler`/`ReconcileResult`,
   `internal/status.StatusClient`/`StatusPatch`,

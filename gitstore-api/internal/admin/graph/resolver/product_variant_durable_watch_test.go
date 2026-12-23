@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	gsutil "github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -151,7 +152,7 @@ func (h *variantWatchHarness) create(t *testing.T, name string) *datastore.Produ
 		ProductRefName: "parent", CreationTimestamp: time.Now().UTC(),
 		Spec: json.RawMessage(`{"productRef":{"name":"parent"}}`),
 	}
-	require.NoError(t, h.store.CreateProductVariant(t.Context(), variant))
+	require.NoError(t, h.store.CreateProductVariant(t.Context(), gsutil.ProductVariantSource(variant)))
 	return variant
 }
 

@@ -1,5 +1,7 @@
 # API instructions
 
+Eventual consistency is a primary tenet (see the root `AGENTS.md`): writers and admission must not reject or block on unconverged dependencies, projections or coverage; retry contention with short bounded backoff and keep Scylla deadlines short.
+
 - Use the versions pinned in `go.mod`, the workspace and container builders.
   Existing libraries include gqlgen, validator, Zap, Prometheus, CEL, JWT,
   bcrypt and Viper; reuse these rather than introducing replacements.
@@ -25,6 +27,30 @@
   watched tables use full-preimage/postimage CDC with 14-day TTL and the shared
   `resource_watch_clock`/`resource_watch_events` journal; memdb implements the
   same journal contract in-process.
+- Scylla automatic repair uses `internal/repair` providers and independent
+  authoritative CDC, not the GraphQL journal/checkpoints. ProductVariant uses
+  `product_variants_by_key`; generic/private progress is fenced in non-expiring
+  `repair_checkpoints_by_family`. Start without an enablement flag; gaps and
+  async failures require fresh all-stream completion and verified scans.
+  Scylla ProductVariant feed liveness comes only from the durable private CDC
+  frontier (`checkRepairFeedLiveness`): every current-generation stream cursor
+  within `repairFeedMaxLag`, matching generation, no pending changes. Never use
+  lease holder/fence/future expiry as liveness evidence; a delayed renewal can
+  revive an expired lease at the same fence. Bounded repair/CDC continue;
+  memdb and unrelated repair families are unaffected. Prove liveness changes
+  with real crash/takeover tests, never empty-family startup or graceful
+  shutdown alone. Retain conflicts and require resource-level
+  UID/version/claim fences.
+  Missing-view recreation does not qualify existing dangling-view reconstruction,
+  and populated UID-birth/claim proof remains incomplete; never force readiness
+  with synthetic receipts, destructive resets or weakened verification.
+  Scylla ProductVariant create, update, status and delete each run as one
+  owned Namespace catalog operation on `product_variants_by_key`, ending with
+  owned recovery and a post-close verifier; never write a PV source, claim or
+  locator outside that protocol. Name and SKU uniqueness live only in the
+  `product_variant_*_by_key` claim tables. Scylla does not implement the
+  two-phase `ProductVariantMutationStore` (Begin/Commit/Abort, #696); memdb does.
+  Prove recovery changes with crash-after-commit child-process tests.
 - Read `../.claude/rules/scylla-migrations.md` before changing either datastore
   backend. Tables follow `<plural>_by_<key>`; never rewrite applied migration
   history outside an explicitly reviewed alpha re-baseline. Query-first permits

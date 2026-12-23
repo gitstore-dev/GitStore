@@ -6,12 +6,14 @@ package datastore_contract_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -253,7 +255,9 @@ func runTranslationTargetSourceBackfillContract(t *testing.T, backend datastore.
 			}
 		}
 		require.Equal(t, "Verified", verified.Phase)
-		for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
+		// ProductVariant runs last: an owned Scylla variant operation may
+		// invalidate completed coverage, which the audit later re-verifies.
+		for _, kind := range []string{"Product", "CategoryTaxonomy", "Collection", "File", "ProductVariant"} {
 			version := "catalog.gitstore.dev/v1beta1"
 			if kind == "File" {
 				version = "storage.gitstore.dev/v1beta1"
@@ -267,6 +271,12 @@ func runTranslationTargetSourceBackfillContract(t *testing.T, backend datastore.
 			require.NoError(t, createTranslationMaterialTarget(t.Context(), backend, kind, namespace.Name,
 				uid, key.Name, time.Now().UTC().Truncate(time.Millisecond)))
 			epoch, err := datastore.ReadTranslationTargetAuditCoverage(t.Context(), store, namespace.UID)
+			if kind == "ProductVariant" && errors.Is(err, datastore.ErrConflict) {
+				require.Error(t, datastore.ReadTranslationTargetAbsence(t.Context(), key, store, fences.GetTranslationTargetFence),
+					"invalidated coverage must not become false absence")
+				require.NoError(t, deleteTranslationMaterialTarget(t.Context(), backend, kind, uid))
+				continue
+			}
 			require.NoError(t, err)
 			require.Equal(t, verified.TargetMutationEpoch, epoch)
 			require.ErrorIs(t, datastore.ReadTranslationTargetAbsence(t.Context(), key, store, fences.GetTranslationTargetFence),
@@ -294,7 +304,9 @@ func runTranslationTargetSourceBackfillContract(t *testing.T, backend datastore.
 		_, err = datastore.ReadTranslationTargetAuditCoverage(t.Context(), store, namespace.UID)
 		require.ErrorIs(t, err, datastore.ErrNotFound, "an old lifetime's coverage cannot adopt its replacement")
 	})
-	for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
+	// ProductVariant is absent: its owned create publishes target evidence at
+	// birth, so an unversioned, evidence-less source cannot exist to backfill.
+	for _, kind := range []string{"Product", "CategoryTaxonomy", "Collection", "File"} {
 		t.Run(kind, func(t *testing.T) {
 			namespace := newNamespace(datastore.NamespaceTierOrganization)
 			require.NoError(t, backend.CreateNamespace(t.Context(), namespace))
@@ -633,12 +645,12 @@ func createTranslationMaterialTargetWithVersion(ctx context.Context, backend dat
 	case "Product":
 		return backend.CreateProduct(ctx, &base)
 	case "ProductVariant":
-		return backend.CreateProductVariant(ctx, &datastore.ProductVariant{
+		return backend.CreateProductVariant(ctx, testutil.ProductVariantSource(&datastore.ProductVariant{
 			UID: uid, Namespace: namespace, Name: name, Kind: kind, APIVersion: base.APIVersion,
 			CreationTimestamp: createdAt, Generation: generation, ResourceVersion: version,
 			CreationActor: "target-owner",
 			Spec:          base.Spec, Body: base.Body, SKU: "sku-" + uid, ProductRefName: "parent",
-		})
+		}))
 	case "CategoryTaxonomy":
 		return backend.CreateCategoryTaxonomy(ctx, &datastore.CategoryTaxonomy{
 			UID: uid, Namespace: namespace, Name: name, Kind: kind, APIVersion: base.APIVersion,

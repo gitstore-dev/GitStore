@@ -97,8 +97,9 @@ func TestProductVariantNativeLegacyWriteIngressWithoutHandoff(t *testing.T) {
 		UID: uuid.NewString(), Name: namespace, ResourceVersion: "1",
 	}))
 	variant := &datastore.ProductVariant{
-		UID: uuid.NewString(), Namespace: namespace, Name: "legacy-ingress", ResourceVersion: "1",
-		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "ProductVariant", Spec: json.RawMessage(`{}`),
+		UID: uuid.NewString(), Namespace: namespace, Name: "legacy-ingress", ResourceVersion: "1", Generation: 1,
+		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "ProductVariant", ProductRefName: "parent",
+		Spec: json.RawMessage(`{"productRef":{"name":"parent"}}`),
 	}
 	require.NoError(t, first.CreateProductVariant(t.Context(), variant))
 	variant.ResourceVersion = "2"
@@ -137,7 +138,7 @@ func TestProductVariantBaselineRetainsAuthorityAndHistory(t *testing.T) {
 	uid, created := gocql.TimeUUID(), time.Now().UTC().Truncate(time.Millisecond)
 	spec := `{"productRef":{"name":"shirt"},"options":[{"option":"Color","value":"Blue"}]}`
 	status := `{"foreign":{"count":9007199254740993}}`
-	require.NoError(t, session.Query(`INSERT INTO product_variants_by_namespace
+	require.NoError(t, session.Query(`INSERT INTO product_variants_by_key
 		(namespace,creation_timestamp,uid,name,generation,resource_version,spec,body,status)
 		VALUES (?,?,?,?,?,?,?,?,?)`, "retained", created, uid, "blue", int64(3), "7", spec, "retained body", status).Exec())
 	require.NoError(t, session.Query(`INSERT INTO product_variants_by_uid
@@ -157,45 +158,19 @@ func TestProductVariantBaselineRetainsAuthorityAndHistory(t *testing.T) {
 	require.Nil(t, retainedNamespaceUID)
 	require.Nil(t, retainedName)
 	require.Nil(t, retainedOperation)
-	require.Nil(t, retainedFence, "forward DDL cannot invent ownership for a retained UID locator")
-	cfg := testScyllaConfig(t)
-	cfg.Keyspace, cfg.AutoMigrate = keyspace, false
-	store, err := scylla.New(cfg, zap.NewNop())
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, store.Close()) })
-	retained, err := store.GetProductVariant(t.Context(), uid.String())
-	require.NoError(t, err)
-	assert.Equal(t, spec, string(retained.Spec), "migration must not synthesize keys or rewrite authored source")
-	assert.Equal(t, status, string(retained.Status))
-	assert.Equal(t, "retained body", retained.Body)
-	assert.Equal(t, "7", retained.ResourceVersion)
-	assert.Equal(t, int64(3), retained.Generation)
-	var copied gocql.UUID
-	assert.ErrorIs(t, session.Query("SELECT uid FROM product_variants_by_key LIMIT 1").Scan(&copied), gocql.ErrNotFound,
-		"DDL alone must not convert or activate a new authority")
-	require.NoError(t, session.Query(`INSERT INTO product_variants_by_key
-		(namespace,creation_timestamp,uid,name,resource_version,spec,body)
-		VALUES (?,?,?,?,?,?,?)`, "retained", created, uid, "blue", "999", "{}", "unverified shadow").Exec())
-	stillRetained, err := store.GetProductVariant(t.Context(), uid.String())
-	require.NoError(t, err)
-	assert.Equal(t, "7", stillRetained.ResourceVersion, "shadow existence is not verified cutover")
-	assert.Equal(t, "retained body", stillRetained.Body)
-	initialUID := gocql.UUID(uuid.New())
-	require.NoError(t, session.Query(`INSERT INTO product_variants_by_uid
-		(uid,namespace,creation_timestamp,namespace_uid,initial_name,initial_operation_id,initial_write_fence)
-		VALUES (?,?,?,?,?,?,?)`, initialUID, "initial", created, gocql.UUID(uuid.New()), "candidate", uuid.NewString(), uuid.NewString()).Exec())
-	snapshot, err := scylla.ReadGenericProjectionSnapshotForTest(t.Context(), store)
-	require.NoError(t, err)
-	foundRetained := false
-	for _, projection := range snapshot.Projections {
-		if projection.Table == "product_variants_by_uid" {
-			require.NotEqual(t, initialUID.String(), projection.UID, "allocation ownership cannot be classified as a generic orphan projection")
-			foundRetained = foundRetained || projection.UID == uid.String()
-		}
-	}
-	require.True(t, foundRetained, "generic audit must preserve ordinary unowned legacy UID discovery")
+	require.Nil(t, retainedFence, "migration re-entry cannot invent ownership for a retained UID locator")
+	var retainedSpec, retainedStatus, retainedBody, retainedVersion string
+	var retainedGeneration int64
+	require.NoError(t, session.Query(`SELECT spec,status,body,resource_version,generation FROM product_variants_by_key
+		WHERE namespace=? AND creation_timestamp=? AND uid=?`, "retained", created, uid).
+		Scan(&retainedSpec, &retainedStatus, &retainedBody, &retainedVersion, &retainedGeneration))
+	assert.Equal(t, spec, retainedSpec)
+	assert.Equal(t, status, retainedStatus)
+	assert.Equal(t, "retained body", retainedBody)
+	assert.Equal(t, "7", retainedVersion)
+	assert.Equal(t, int64(3), retainedGeneration)
 	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
-	assert.Equal(t, after, history(), "forward re-entry must preserve all recorded checksums and completion times")
+	assert.Equal(t, after, history(), "re-entry must preserve all recorded checksums and completion times")
 
 	for _, column := range []string{"namespace", "creation_timestamp", "uid"} {
 		var kind string

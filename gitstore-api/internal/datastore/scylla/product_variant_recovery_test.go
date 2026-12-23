@@ -12,9 +12,56 @@ import (
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gocql/gocql"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
+
+func TestProductVariantLiveClaimRequiresOwnedUnclosedState(t *testing.T) {
+	uid := uuid.New()
+	birth := time.Now().UTC().Truncate(time.Millisecond)
+	bucket := productVariantClaimBucket(uid)
+	row := &productVariantSourceRow{}
+	row.UID, row.CreationTimestamp = gocql.UUID(uid), birth
+	claim := &productVariantClaimOwner{
+		VariantUID: uid.String(), CreationTimestamp: birth, DiscoveryBucket: &bucket, Owned: true,
+	}
+	require.True(t, productVariantProjectionLiveClaimMatches(row, claim))
+	claim.Closed = true
+	require.False(t, productVariantProjectionLiveClaimMatches(row, claim), "closed owned claims cannot qualify live rows")
+	require.True(t, productVariantProjectionClosedClaimMatches(row, claim))
+	claim.Closed, claim.Owned = false, false
+	require.False(t, productVariantProjectionLiveClaimMatches(row, claim), "uncommitted grants cannot qualify live rows")
+	require.False(t, productVariantProjectionClosedClaimMatches(row, claim))
+	claim.Closed = true
+	require.False(t, productVariantProjectionClosedClaimMatches(row, claim), "an unowned closure is not valid proof")
+}
+
+func TestProductVariantCanceledNameClaimRequiresExactClosedAllocation(t *testing.T) {
+	uid := uuid.New()
+	birth := time.Now().UTC().Truncate(time.Millisecond)
+	bucket := productVariantClaimBucket(uid)
+	operation, fence := uuid.NewString(), uuid.NewString()
+	row := &productVariantSourceRow{}
+	row.UID, row.CreationTimestamp = gocql.UUID(uid), birth
+	claim := productVariantClaimOwner{
+		VariantUID: uid.String(), CreationTimestamp: birth, OperationID: operation, WriteFence: fence,
+		DiscoveryBucket: &bucket, Owned: true, Closed: true,
+	}
+	require.True(t, productVariantProjectionCanceledNameClaimMatches(row, &claim, operation, fence))
+	for _, mutate := range []func(*productVariantClaimOwner){
+		func(c *productVariantClaimOwner) { c.Owned = false },
+		func(c *productVariantClaimOwner) { c.Closed = false },
+		func(c *productVariantClaimOwner) { c.OperationID = uuid.NewString() },
+		func(c *productVariantClaimOwner) { c.WriteFence = uuid.NewString() },
+		func(c *productVariantClaimOwner) { c.CreationTimestamp = birth.Add(time.Millisecond) },
+		func(c *productVariantClaimOwner) { c.DiscoveryBucket = nil },
+	} {
+		changed := claim
+		mutate(&changed)
+		require.False(t, productVariantProjectionCanceledNameClaimMatches(row, &changed, operation, fence))
+	}
+}
 
 func TestProductVariantProjectionForwardCheckpointScope(t *testing.T) {
 	valid := func() productVariantProjectionForwardCheckpoint {
@@ -277,54 +324,46 @@ func TestProductVariantUIDProjectionRecordsPreserveTheirScope(t *testing.T) {
 	}
 }
 
-func TestProductVariantRetainedProjectionRecordsPreserveTheirScope(t *testing.T) {
-	valid := func() productVariantClaimProjectionObservation {
-		source := productVariantProjectionCandidate{
-			Namespace: "retained", UID: uuid.NewString(), CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
-		}
-		return productVariantClaimProjectionObservation{
-			Work: productVariantClaimProjectionCheckpoint{
-				productVariantProjectionForwardCheckpoint: productVariantProjectionForwardCheckpoint{
-					Version: 1, Keyspace: "owned", Generation: uuid.NewString(), Coverage: uuid.NewString(), Shard: 5,
-				},
-				Family: 16, Claim: &productVariantClaimProjectionKey{
-					Namespace: source.Namespace, CreationTimestamp: source.CreationTimestamp, UID: source.UID,
-				},
+func TestProductVariantMissingKeyAuthorityDoesNotConsumeUIDClaimCandidate(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	observation := productVariantClaimProjectionObservation{
+		Work: productVariantClaimProjectionCheckpoint{
+			productVariantProjectionForwardCheckpoint: productVariantProjectionForwardCheckpoint{
+				Version: 1, Keyspace: "owned", Generation: uuid.NewString(), Coverage: uuid.NewString(), Shard: 5,
 			},
-			Outcome: "UID_MATCH", OwnerDigest: strings.Repeat("a", 64), CheckedAt: source.CreationTimestamp,
-			UID: &productVariantProjectionUID{
-				Source: source, State: "MATCH", ResourceVersion: "7", WriteFence: uuid.NewString(),
-			},
-		}
+			Family: 13, Claim: &productVariantClaimProjectionKey{UID: uuid.NewString()},
+		},
+		Outcome: "SOURCE_MISSING", Attempts: 1, CheckedAt: now, NextAttempt: now.Add(time.Second),
 	}
-	observation := valid()
 	raw, err := json.Marshal(observation)
 	require.NoError(t, err)
-	_, err = decodeProductVariantClaimProjectionObservation(string(raw), "owned", 16, 5)
+	decoded, err := decodeProductVariantClaimProjectionObservation(string(raw), "owned", 13, 5)
 	require.NoError(t, err)
-	for _, test := range []struct {
-		name   string
-		mutate func(*productVariantClaimProjectionObservation)
-	}{
-		{"UID locator lane", func(o *productVariantClaimProjectionObservation) { o.Work.Family = 13 }},
-		{"missing original namespace", func(o *productVariantClaimProjectionObservation) { o.Work.Claim.Namespace = "" }},
-		{"missing original birth", func(o *productVariantClaimProjectionObservation) { o.Work.Claim.CreationTimestamp = time.Time{} }},
-		{"name reservation key", func(o *productVariantClaimProjectionObservation) { o.Work.Claim.Value = "variant" }},
-		{"foreign namespace proof", func(o *productVariantClaimProjectionObservation) { o.UID.Source.Namespace = "other" }},
-		{"foreign birth proof", func(o *productVariantClaimProjectionObservation) {
-			o.UID.Source.CreationTimestamp = o.UID.Source.CreationTimestamp.Add(time.Millisecond)
-		}},
-		{"physical-only proof", func(o *productVariantClaimProjectionObservation) { o.Outcome, o.UID = "ENTRY_MATCH", nil }},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			observation := valid()
-			test.mutate(&observation)
-			raw, err := json.Marshal(observation)
-			require.NoError(t, err)
-			_, err = decodeProductVariantClaimProjectionObservation(string(raw), "owned", observation.Work.Family, 5)
-			require.ErrorIs(t, err, datastore.ErrRepairRequired)
-		})
+	require.False(t, decoded.finished(), "a missing authoritative key row is unresolved, not proof that a UID claim can be discarded")
+	require.Nil(t, decoded.UID)
+	require.Empty(t, decoded.OwnerDigest)
+}
+
+func TestProductVariantRetiredClaimLaneKeepsRootCheckpointButRejectsOldWork(t *testing.T) {
+	root := productVariantClaimProjectionCheckpoint{
+		productVariantProjectionForwardCheckpoint: productVariantProjectionForwardCheckpoint{
+			Version: 1, Keyspace: "owned", Generation: uuid.NewString(), Coverage: uuid.NewString(), Shard: 5,
+		},
+		Family: 16,
 	}
+	raw, err := json.Marshal(root)
+	require.NoError(t, err)
+	decoded, err := decodeProductVariantClaimProjectionCheckpoint(string(raw), "owned", true)
+	require.NoError(t, err)
+	require.Equal(t, root, *decoded)
+
+	root.Claim = &productVariantClaimProjectionKey{
+		Namespace: "legacy", CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond), UID: uuid.NewString(),
+	}
+	raw, err = json.Marshal(root)
+	require.NoError(t, err)
+	_, err = decodeProductVariantClaimProjectionCheckpoint(string(raw), "owned", false)
+	require.ErrorIs(t, err, datastore.ErrRepairRequired, "retired retained-source work cannot be treated as authority")
 }
 
 func TestProductVariantClaimProjectionRecordsPreserveTheirScope(t *testing.T) {
@@ -384,6 +423,9 @@ func TestProductVariantClaimProjectionRecordsPreserveTheirScope(t *testing.T) {
 		})
 	}
 	for family, layout := range productVariantClaimProjectionFamilies {
+		if layout.table == "" {
+			continue
+		}
 		observation := valid()
 		observation.Work.Family = family
 		if layout.combination {
@@ -395,17 +437,13 @@ func TestProductVariantClaimProjectionRecordsPreserveTheirScope(t *testing.T) {
 			if layout.receipt() {
 				observation.Work.Claim.Kind = "ProductVariant"
 			}
-		} else if layout.retainedSource() {
-			observation.Work.Claim = &productVariantClaimProjectionKey{
-				UID: uuid.NewString(), Namespace: "source", CreationTimestamp: observation.CheckedAt,
-			}
 		}
 		outcomes := []string{"ENTRY_MATCH", "ENTRY_GONE", "OWNER_INVALID"}
 		if layout.parent {
 			outcomes = append(outcomes, "PARENT_MISSING", "PARENT_UNVERIFIED")
 		} else if layout.children {
 			outcomes = append(outcomes, "CHILDREN_UNVERIFIED", "COUNTING")
-		} else if layout.contributor || layout.uidAuthority() || layout.retainedSource() {
+		} else if layout.contributor || layout.uidAuthority() {
 			outcomes = append(outcomes, "SOURCE_MISSING", "SOURCE_MISMATCH", "SOURCE_UNVERIFIED")
 			if layout.column == "name" {
 				outcomes = append(outcomes, "CHILD_UNVERIFIED")
@@ -442,7 +480,7 @@ func TestProductVariantClaimProjectionRecordsPreserveTheirScope(t *testing.T) {
 				if layout.children {
 					observation.Outcome = "CHILDREN_MATCH"
 				}
-				if layout.uidAuthority() || layout.retainedSource() {
+				if layout.uidAuthority() {
 					observation.Outcome = "UID_MATCH"
 					observation.UID = &productVariantProjectionUID{
 						Source: productVariantProjectionCandidate{
@@ -937,6 +975,16 @@ func TestProductVariantProjectionVerificationRetainsScopedRetry(t *testing.T) {
 		_, err = decodeProductVariantProjectionVerification(string(raw[:len(raw)-1])+`,"Unknown":true}`, "owned", 5)
 		require.ErrorIs(t, err, datastore.ErrRepairRequired)
 	}
+	result.Outcome, result.WriteFence = "MATCH", "null"
+	raw, err := json.Marshal(result)
+	require.NoError(t, err)
+	_, err = decodeProductVariantProjectionVerification(string(raw), "owned", 5)
+	require.NoError(t, err, "fresh authoritative rows may have a null fence")
+	result.Outcome = "CANCELED_MATCH"
+	raw, err = json.Marshal(result)
+	require.NoError(t, err)
+	_, err = decodeProductVariantProjectionVerification(string(raw), "owned", 5)
+	require.ErrorIs(t, err, datastore.ErrRepairRequired, "cancellation requires its write fence")
 }
 
 func TestProductVariantProjectionBuildRequiresEveryParticipant(t *testing.T) {

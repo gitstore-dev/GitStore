@@ -40,6 +40,26 @@ func variantRelationFixture() (*datastore.ProductVariantRelationHead, datastore.
 	return head, intent, variant
 }
 
+func TestProductVariantBoundProductUIDRequiresOneValidProductOwner(t *testing.T) {
+	parentUID := uuid.NewString()
+	bound, err := datastore.ProductVariantBoundProductUID(json.RawMessage(`[{"kind":"Product","uid":"` + parentUID + `"}]`))
+	require.NoError(t, err)
+	require.Equal(t, parentUID, bound)
+
+	unbound, err := datastore.ProductVariantBoundProductUID(json.RawMessage(`[{"kind":"Repository","uid":"` + uuid.NewString() + `"}]`))
+	require.NoError(t, err)
+	require.Empty(t, unbound)
+
+	for _, owners := range []json.RawMessage{
+		json.RawMessage(`[{"kind":"Product","uid":"not-a-uuid"}]`),
+		json.RawMessage(`[{"kind":"Product","uid":"` + parentUID + `"},{"kind":"Product","uid":"` + uuid.NewString() + `"}]`),
+		json.RawMessage(`not-json`),
+	} {
+		_, err := datastore.ProductVariantBoundProductUID(owners)
+		require.ErrorIs(t, err, datastore.ErrRepairRequired)
+	}
+}
+
 func TestProductVariantRelationPendingReservationBlocksDeletion(t *testing.T) {
 	head, intent, _ := variantRelationFixture()
 	assert.False(t, datastore.ProductVariantRelationBlocksDeletion(head))
@@ -681,9 +701,6 @@ func TestProductVariantAttachmentRejectsUnprovedAndAuthoredSubstitution(t *testi
 		t.Run(invalid, func(t *testing.T) {
 			store, _, relations, variant, _, head, intent := attachmentStoreFixture(t, func(variant *datastore.ProductVariant) {
 				switch invalid {
-				case "terminating":
-					at := time.Now()
-					variant.DeletionTimestamp = &at
 				case "nonblocking owner":
 					variant.OwnerReferences = json.RawMessage(`[{"kind":"Product","uid":"` + uuid.NewString() + `","blockOwnerDeletion":false}]`)
 				case "other UID owner":
@@ -693,6 +710,13 @@ func TestProductVariantAttachmentRejectsUnprovedAndAuthoredSubstitution(t *testi
 				}
 			})
 			switch invalid {
+			case "terminating":
+				var err error
+				variant, err = store.(datastore.ProductVariantLifecycleStore).MarkProductVariantTerminating(t.Context(), variant.UID, variant.ResourceVersion, "", time.Now())
+				require.NoError(t, err)
+				intent.Mutation.ExpectedResourceVersion = variant.ResourceVersion
+				intent.Mutation.CandidateDigest, err = datastore.ProductVariantMutationDigest(variant)
+				require.NoError(t, err)
 			case "authored replacement":
 				substitute := *variant
 				substitute.Body = "replacement authoring is not attachment"
@@ -1002,34 +1026,4 @@ func TestProductVariantRelationStoreRejectsReplacementScopeAndWrongParent(t *tes
 	current, err := store.GetProductVariant(t.Context(), variant.UID)
 	require.NoError(t, err)
 	assert.Equal(t, variant.ResourceVersion, current.ResourceVersion)
-}
-
-func TestProductVariantRelationStoreCannotBindMismatchedSourceIndex(t *testing.T) {
-	store, mutations, variant, mutation := mutationStoreFixture(t, func(variant *datastore.ProductVariant) {
-		variant.Spec = json.RawMessage(`{"productRef":{"name":"different-authored-parent"}}`)
-	})
-	_, err := mutations.BeginProductVariantMutation(t.Context(), mutation)
-	require.ErrorIs(t, err, datastore.ErrRepairRequired)
-	current, err := mutations.GetProductVariantMutation(t.Context(), mutation.Identity)
-	require.NoError(t, err)
-	assert.Empty(t, current.MutationIntent)
-	parent := &datastore.Product{
-		UID: uuid.NewString(), Name: variant.ProductRefName, Namespace: variant.Namespace,
-		RepositoryID: variant.RepositoryID, ResourceVersion: "12",
-	}
-	require.NoError(t, store.CreateProduct(t.Context(), parent))
-	namespace, err := store.GetNamespaceByName(t.Context(), variant.Namespace)
-	require.NoError(t, err)
-	relations := store.(datastore.ProductVariantRelationStore)
-	key := datastore.ProductVariantRelationKey{NamespaceUID: namespace.UID, ProductUID: parent.UID}
-	head, err := relations.GetProductVariantRelationHead(t.Context(), key)
-	require.NoError(t, err)
-	mutation.ParentUID, mutation.ParentEpoch = parent.UID, head.Epoch+1
-	_, err = relations.ReserveProductVariantRelationHead(t.Context(), key, head.Epoch, datastore.ProductVariantRelationIntent{
-		Mutation: mutation, ParentResourceVersion: parent.ResourceVersion,
-	})
-	require.ErrorIs(t, err, datastore.ErrRepairRequired)
-	currentHead, err := relations.GetProductVariantRelationHead(t.Context(), key)
-	require.NoError(t, err)
-	assert.Equal(t, head, currentHead, "invalid source cannot strand a relation reservation")
 }

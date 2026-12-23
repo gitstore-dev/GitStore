@@ -800,8 +800,10 @@ func (s *scyllaDatastore) compareProductVariantRelationHead(ctx context.Context,
 		return err
 	}
 	if previous == nil {
+		// A head is born uncovered, or covered when its creator excludes every bind.
+		covered := next.CoveragePhase == datastore.ProductVariantRelationServing && uuid.Validate(next.CoverageEpoch) == nil
 		if next.Epoch != 1 || next.Phase != datastore.ProductVariantRelationStable || next.BlockingCount != 0 ||
-			next.CoverageEpoch != "" || next.CoveragePhase != "" {
+			(!covered && (next.CoverageEpoch != "" || next.CoveragePhase != "")) {
 			return datastore.ErrInvalidArgument
 		}
 	} else {

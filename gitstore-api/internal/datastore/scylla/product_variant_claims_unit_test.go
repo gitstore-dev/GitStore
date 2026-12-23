@@ -17,6 +17,49 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestFreezeProductVariantInitialClaimsRejectsPrivateCandidateState(t *testing.T) {
+	created := time.Now().UTC().Truncate(time.Millisecond)
+	owner := datastore.ProductVariantNamespaceOperation{
+		Epoch: 1, OperationID: uuid.NewString(), Kind: datastore.ProductVariantMutationCreate,
+		Phase: datastore.ProductVariantNamespacePreparing, ReservationWriteFence: uuid.NewString(),
+		Source: datastore.ProductVariantUnstartedMutationClosure{
+			Identity:     datastore.ProductVariantIdentity{Namespace: "shop", Name: "variant", UID: uuid.NewString()},
+			NamespaceUID: uuid.NewString(), CreationTimestamp: created, ResourceVersion: "1", RevocationFence: uuid.NewString(),
+		},
+	}
+	candidate := datastore.ProductVariant{
+		Namespace: owner.Source.Identity.Namespace, Name: owner.Source.Identity.Name, UID: owner.Source.Identity.UID,
+		CreationTimestamp: created, ResourceVersion: "1",
+	}
+	valid := owner
+	valid.InitialCreate = &datastore.ProductVariantInitialCreatePermission{Candidate: &candidate}
+	_, err := encodeNamespaceCatalogOwner(valid)
+	require.NoError(t, err)
+	for _, test := range []struct {
+		name   string
+		change func(*datastore.ProductVariant)
+	}{
+		{"write fence", func(v *datastore.ProductVariant) { v.WriteFence = uuid.NewString() }},
+		{"mutation intent", func(v *datastore.ProductVariant) { v.MutationIntent = json.RawMessage(`{"pending":true}`) }},
+		{"translation namespace", func(v *datastore.ProductVariant) {
+			v.TranslationTargetSource.NamespaceUID = uuid.NewString()
+		}},
+		{"translation token", func(v *datastore.ProductVariant) { v.TranslationTargetSource.WriteToken = uuid.NewString() }},
+		{"translation digest", func(v *datastore.ProductVariant) { v.TranslationTargetSource.ContentDigest = "digest" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			v := candidate
+			test.change(&v)
+			_, err := (&scyllaDatastore{}).FreezeProductVariantNamespaceInitialClaims(context.Background(), owner, &v)
+			require.ErrorIs(t, err, datastore.ErrInvalidArgument)
+			invalid := owner
+			invalid.InitialCreate = &datastore.ProductVariantInitialCreatePermission{Candidate: &v}
+			_, err = encodeNamespaceCatalogOwner(invalid)
+			require.ErrorIs(t, err, datastore.ErrInvalidArgument)
+		})
+	}
+}
+
 func TestProductVariantNamespaceInitialSourceCodec(t *testing.T) {
 	owner := datastore.ProductVariantNamespaceOperation{
 		Epoch: 1, OperationID: uuid.NewString(), Kind: datastore.ProductVariantMutationCreate,
@@ -32,7 +75,7 @@ func TestProductVariantNamespaceInitialSourceCodec(t *testing.T) {
 	actual, err := decodeNamespaceCatalogOwner(raw)
 	require.NoError(t, err)
 	require.Equal(t, owner, actual)
-	for _, invalid := range []string{"downgrade", "wrong kind", "before fence", "noninitial version", "coordinating", "mutation"} {
+	for _, invalid := range []string{"downgrade", "wrong kind", "before fence", "missing version", "coordinating", "mutation"} {
 		t.Run(invalid, func(t *testing.T) {
 			var record namespaceCatalogOwnerRecord
 			require.NoError(t, json.Unmarshal([]byte(raw), &record))
@@ -43,8 +86,8 @@ func TestProductVariantNamespaceInitialSourceCodec(t *testing.T) {
 				record.Operation.Kind = datastore.ProductVariantMutationUpdate
 			case "before fence":
 				record.Operation.Source.BeforeWriteFence = uuid.NewString()
-			case "noninitial version":
-				record.Operation.Source.ResourceVersion = "2"
+			case "missing version":
+				record.Operation.Source.ResourceVersion = ""
 			case "coordinating":
 				record.Operation.Phase = datastore.ProductVariantNamespaceCoordinating
 			case "mutation":
@@ -273,6 +316,56 @@ func TestProductVariantNamespaceInitialSourceCodec(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestProductVariantNamespaceInitialFrozenCandidateCodec(t *testing.T) {
+	uid, ns := uuid.NewString(), uuid.NewString()
+	created := time.Now().UTC().Truncate(time.Millisecond)
+	candidate := &datastore.ProductVariant{UID: uid, Namespace: "shop", Name: "variant", SKU: "sku", Generation: 7,
+		ResourceVersion: "42", CreationTimestamp: created, Labels: map[string]string{"color": "blue"},
+		Body: "full authored body", Status: json.RawMessage(`{"ready":false}`),
+		OwnerReferences: json.RawMessage(`[{"uid":"other"}]`)}
+	owner := datastore.ProductVariantNamespaceOperation{
+		Epoch: 1, OperationID: uuid.NewString(), Kind: datastore.ProductVariantMutationCreate,
+		Phase: datastore.ProductVariantNamespacePreparing, ReservationWriteFence: uuid.NewString(),
+		Source: datastore.ProductVariantUnstartedMutationClosure{
+			Identity:     datastore.ProductVariantIdentity{Namespace: candidate.Namespace, Name: candidate.Name, UID: uid},
+			NamespaceUID: ns, CreationTimestamp: created, ResourceVersion: "42", RevocationFence: uuid.NewString(),
+		},
+		InitialCreate: &datastore.ProductVariantInitialCreatePermission{Candidate: candidate},
+	}
+	digest, err := datastore.ProductVariantMutationDigest(candidate)
+	require.NoError(t, err)
+	owner.MutationPermission = &datastore.ProductVariantMutationIntent{OperationID: owner.OperationID, Identity: owner.Source.Identity,
+		Kind: owner.Kind, NextResourceVersion: "42", CandidateDigest: digest}
+	raw, err := encodeNamespaceCatalogOwner(owner)
+	require.NoError(t, err)
+	decoded, err := decodeNamespaceCatalogOwner(raw)
+	require.NoError(t, err)
+	encodedCandidate, err := json.Marshal(candidate)
+	require.NoError(t, err)
+	decodedCandidate, err := json.Marshal(decoded.InitialCreate.Candidate)
+	require.NoError(t, err)
+	require.JSONEq(t, string(encodedCandidate), string(decodedCandidate))
+	decoded.InitialCreate.Candidate.SKU = "changed"
+	_, err = encodeNamespaceCatalogOwner(decoded)
+	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
+	var record namespaceCatalogOwnerRecord
+	require.NoError(t, json.Unmarshal([]byte(raw), &record))
+	record.Version -= 7
+	downgraded, err := json.Marshal(record)
+	require.NoError(t, err)
+	_, err = decodeNamespaceCatalogOwner(string(downgraded))
+	require.ErrorIs(t, err, datastore.ErrRepairRequired)
+	persisted := *candidate
+	persisted.WriteFence = uuid.NewString()
+	persisted.TranslationTargetSource.NamespaceUID = ns
+	require.True(t, productVariantInitialEnvelopeMatches(candidate, &persisted))
+	persisted.Status = json.RawMessage(`{"ready":true}`)
+	require.False(t, productVariantInitialEnvelopeMatches(candidate, &persisted), "protected status must match the frozen envelope")
+	persisted = *candidate
+	persisted.OwnerReferences = json.RawMessage(`[]`)
+	require.False(t, productVariantInitialEnvelopeMatches(candidate, &persisted), "owner references must match the frozen envelope")
 }
 
 func TestProductVariantNamespaceRetainedSKUClaimCodec(t *testing.T) {

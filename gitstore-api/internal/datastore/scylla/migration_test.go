@@ -97,6 +97,7 @@ func TestRunMigrations_AppliesSchema(t *testing.T) {
 		"category_taxonomy_uid_claims_by_uid",
 		"category_taxonomy_locator_recovery_by_id",
 		"translations_by_key",
+		"repair_checkpoints_by_family",
 		"translations_by_name",
 		"translations_by_uid",
 		"translations_by_namespace",
@@ -122,6 +123,40 @@ func TestRunMigrations_AppliesSchema(t *testing.T) {
 	for _, expectedTable := range expectedTables {
 		assert.Contains(t, foundTables, expectedTable, "expected table %s to exist", expectedTable)
 	}
+}
+
+func TestRunMigrations_RepairCheckpointContract(t *testing.T) {
+	session := newRawSession(t)
+	require.NoError(t, scylla.RunMigrations(context.Background(), session, scyllaKeyspace, uuid.New().String(), zap.NewNop()))
+
+	for _, tc := range []struct {
+		column, columnType, kind string
+	}{
+		{"family", "text", "partition_key"},
+		{"version", "bigint", "regular"},
+		{"fence", "bigint", "regular"},
+		{"lease_holder", "text", "regular"},
+		{"lease_expires", "timestamp", "regular"},
+		{"checkpoint", "blob", "regular"},
+		{"updated_at", "timestamp", "regular"},
+	} {
+		t.Run(tc.column, func(t *testing.T) {
+			var columnType, kind string
+			require.NoError(t, session.Query(
+				`SELECT type, kind FROM system_schema.columns WHERE keyspace_name = ? AND table_name = ? AND column_name = ?`,
+				scyllaKeyspace, "repair_checkpoints_by_family", tc.column,
+			).Scan(&columnType, &kind))
+			assert.Equal(t, tc.columnType, columnType)
+			assert.Equal(t, tc.kind, kind)
+		})
+	}
+
+	var defaultTTL int
+	require.NoError(t, session.Query(
+		`SELECT default_time_to_live FROM system_schema.tables WHERE keyspace_name = ? AND table_name = ?`,
+		scyllaKeyspace, "repair_checkpoints_by_family",
+	).Scan(&defaultTTL))
+	assert.Zero(t, defaultTTL, "authoritative progress and leases must not expire")
 }
 
 func TestRunMigrations_TranslationStorageContract(t *testing.T) {
@@ -246,7 +281,7 @@ func TestRunMigrations_CanonicalEnvelopeColumnsMatch(t *testing.T) {
 	tables := []string{
 		"products_by_key",
 		"translations_by_key",
-		"product_variants_by_namespace",
+		"product_variants_by_key",
 		"collections_by_namespace",
 		"category_taxonomies_by_namespace",
 		"repositories_by_uid",

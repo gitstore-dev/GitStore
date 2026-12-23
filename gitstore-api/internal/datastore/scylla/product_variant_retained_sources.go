@@ -9,20 +9,6 @@ import (
 	"github.com/gocql/gocql"
 )
 
-func (s *scyllaDatastore) legacyProductVariantWrite(ctx context.Context, write func(context.Context) error) error {
-	ctx, release, err := s.beginProductVariantClaim(ctx)
-	if err != nil {
-		return err
-	}
-	defer release()
-	return write(ctx)
-}
-
-var productVariantRetainedCopyNativeColumns = [...]string{
-	"namespace_uid", "write_fence", "mutation_intent", "combination_hash", "namespace_bucket",
-	"global_bucket", "parent_name_bucket", "parent_uid_bucket", "pending_bucket",
-}
-
 func (s *scyllaDatastore) readProductVariantRetainedTableIdentity(ctx context.Context, table string) (gocql.UUID, gocql.UUID, error) {
 	var id, version gocql.UUID
 	if err := s.session.Session.Query(`SELECT id FROM system_schema.tables WHERE keyspace_name=? AND table_name=?`,

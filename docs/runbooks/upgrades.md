@@ -84,37 +84,65 @@ Schema migrations apply on API startup unless
 disabled, run `/app/api gitctl migrate` in the matching API image first.
 In-memory deployments need no migration step. Validate compatibility with the
 deployed schema before mixing versions;
-the [Product and Namespace schema baseline](../architecture/datastore-resource-storage.md#schema-compatibility)
+the [resource schema baseline](../architecture/datastore-resource-storage.md#schema-compatibility)
 does not support writers built for the earlier layout.
 
 The consolidated Scylla migration baseline is incompatible with the previous
 baseline and its incremental history. Both automatic migration and read-only
 schema validation reject that history; rolling across the rebaseline is not
 supported. Preserve the old keyspace, its data and the compatible API image.
-There is no automatic data transfer to the new baseline. Use a separate
-keyspace for new deployments, or only after establishing a data-preserving
-restore approach for an existing deployment. Do not edit the migration ledger
-or reset the old keyspace to force startup.
+There is no automatic data transfer to the new baseline. A separate keyspace
+is an option for a new deployment, not a repair activation requirement. For an
+existing incompatible deployment, preserve its keyspace and compatible image
+until a data-preserving upgrade approach is available. Do not edit the migration
+ledger or reset the old keyspace to force startup. A nonempty keyspace without
+recorded migration history is also rejected.
+
+### ProductVariant resource-keyed baseline
+
+The ProductVariant envelope, CRUD/status/deletion and watch CDC source now use
+`product_variants_by_key`, with a complete namespace/creation-timestamp/UID
+partition key. Namespace, global and parent discovery use database-managed
+views; claims and lifecycle/relation coordination are retained separately.
+The baseline also creates non-expiring generic repair checkpoints.
+
+Previous alpha histories containing the earlier `006_product_variant.cql` or
+`001_infra.cql` are incompatible and are rejected without modifying their data.
+Do not mix earlier writers with the resource-keyed version. A completed migration
+or view build is not sufficient evidence to route traffic: normal API startup
+automatically runs bounded repair and an independent private CDC consumer, with
+no repair-enable configuration.
+
+Scylla ProductVariant readiness and coverage-dependent reads require fresh
+verified coverage and a live private feed: every CDC stream's saved cursor must
+be less than 2 minutes old. A live-looking lease does not count. Until both
+hold, affected API roles return HTTP 503 from `/ready`, and coverage-dependent
+reads return `ErrProjectionNotReady`. After an API replica crashes, expect up to
+a few minutes of not-ready while another replica takes over the feed and
+catches up. This recovers automatically; no restart, configuration or manual
+repair command is needed. Keep NTP synchronized on API and Scylla hosts.
+Memdb providers and unrelated repair families are unaffected.
+Scylla ProductVariant create, update, status and delete run as owned
+Namespace catalog operations and recover automatically after a crash.
+Migration `006_product_variant.cql` no longer creates the legacy
+`product_variants_by_name`, `_by_sku` or `_by_product_ref` tables; name and SKU
+uniqueness come from the owned claim tables. Retained pre-protocol data can
+still report `UID_UNVERIFIED`, and ownerless namespace catalog reservations
+from earlier builds are not recovered automatically; do not bypass them with
+synthetic claims, checkpoint edits or storage resets. See
+[automatic ProductVariant recovery](scylla-projection-repair.md#automatic-productvariant-recovery)
+for diagnosis and limits. Retain a compatible image and storage; there is no
+supported mixed-version rolling upgrade across this baseline.
+
+### Category subtree recovery
 
 When upgrading from writers without the category subtree index, wait until all
-API replicas use the supporting version, then audit projections. From
-`gitstore-api/`:
-
-```bash
-go run ./cmd/server gitctl scylla-projection-audit > projection-audit.json
-go run ./cmd/server gitctl scylla-projection-repair --dry-run > projection-repair-plan.json
-```
-
-Repair only reviewed findings, following the
-[projection repair safeguards](scylla-projection-repair.md#category-ancestor-index):
-
-```bash
-go run ./cmd/server gitctl scylla-projection-repair --confirm
-go run ./cmd/server gitctl scylla-projection-audit   # expect zero findings
-```
-
-An audit without findings does not require repair. Schema validation and
-projection repair do not authorize resetting or reseeding persistent data.
+API replicas use the supporting version and automatic recovery establishes
+coverage before routing filtered traffic. Routine manual audits or repair
+commands are not required. If recovery remains not ready, use the
+[projection recovery safeguards](scylla-projection-repair.md#category-ancestor-index)
+for diagnosis. Schema validation, audits and repair do not authorize resetting
+or reseeding persistent data.
 
 ### CategoryTaxonomy locator claims
 

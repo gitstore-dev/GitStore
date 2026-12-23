@@ -5,7 +5,6 @@ package scylla
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -140,13 +139,6 @@ func (s *scyllaDatastore) checkProductVariantProjectionUIDAuthority(ctx context.
 		layout.receipt() && (*snapshot.Retired != (state == "RETIRED_MATCH") || state == "CANCELED_MATCH") {
 		return nil, "", "SOURCE_MISMATCH", nil
 	}
-	retained, matches, err := s.readProductVariantRetainedSourceCorrespondence(ctx, candidate)
-	if err != nil {
-		return nil, "", "READ_FAILED", err
-	}
-	if !matches {
-		return nil, "", "SOURCE_MISMATCH", nil
-	}
 	if err := s.mutations.injector.Inject("verify-variant-uid-projection-owner", failureBefore); err != nil {
 		return nil, "", "READ_FAILED", err
 	}
@@ -166,13 +158,6 @@ func (s *scyllaDatastore) checkProductVariantProjectionUIDAuthority(ctx context.
 	if state != latestState || !reflect.DeepEqual(row, latest) {
 		return nil, "", "SOURCE_UNVERIFIED", nil
 	}
-	latestRetained, matches, err := s.readProductVariantRetainedSourceCorrespondence(ctx, candidate)
-	if err != nil {
-		return nil, "", "READ_FAILED", err
-	}
-	if !matches || !reflect.DeepEqual(retained, latestRetained) {
-		return nil, "", "SOURCE_UNVERIFIED", nil
-	}
 	current, err = s.readProductVariantProjectionUIDAuthority(ctx, family, key)
 	if errors.Is(err, datastore.ErrNotFound) || errors.Is(err, datastore.ErrRepairRequired) ||
 		err == nil && !reflect.DeepEqual(snapshot, current) {
@@ -186,117 +171,6 @@ func (s *scyllaDatastore) checkProductVariantProjectionUIDAuthority(ctx context.
 		return nil, "", "READ_FAILED", err
 	}
 	return &productVariantProjectionUID{
-		Source: candidate, State: state, ResourceVersion: row.ResourceVersion, WriteFence: *row.WriteFence,
+		Source: candidate, State: state, ResourceVersion: row.ResourceVersion, WriteFence: productVariantProjectionFence(row.WriteFence),
 	}, digest, "UID_MATCH", nil
-}
-
-func (s *scyllaDatastore) readProductVariantRetainedSourceCorrespondence(ctx context.Context,
-	candidate productVariantProjectionCandidate) (map[string]any, bool, error) {
-	ctx, release, err := s.beginProductVariantClaim(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	defer release()
-	columns := ProductVariantByNamespace.Metadata().Columns
-	read := func(table string) (map[string]any, error) {
-		var raw string
-		err := s.session.Session.Query(`SELECT JSON * FROM `+table+
-			` WHERE namespace=? AND creation_timestamp=? AND uid=?`,
-			candidate.Namespace, candidate.CreationTimestamp, mustParseUUID(candidate.UID)).
-			WithContext(ctx).Consistency(gocql.Serial).Scan(&raw)
-		if err != nil {
-			return nil, err
-		}
-		return decodeProductVariantStoredEnvelope(raw)
-	}
-	retained, err := read("product_variants_by_namespace")
-	if errors.Is(err, gocql.ErrNotFound) {
-		return nil, true, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	if len(retained) != len(columns) {
-		return retained, false, nil
-	}
-	for _, column := range columns {
-		if _, ok := retained[column]; !ok {
-			return retained, false, nil
-		}
-	}
-	shadow, err := read("product_variants_by_key")
-	if errors.Is(err, gocql.ErrNotFound) {
-		return retained, false, nil
-	}
-	if err != nil {
-		return retained, false, err
-	}
-	if len(shadow) != len(columns)+len(productVariantRetainedCopyNativeColumns) {
-		return retained, false, nil
-	}
-	for _, column := range productVariantRetainedCopyNativeColumns {
-		if _, ok := shadow[column]; !ok {
-			return retained, false, nil
-		}
-		delete(shadow, column)
-	}
-	return retained, reflect.DeepEqual(retained, shadow), nil
-}
-
-func decodeProductVariantStoredEnvelope(raw string) (map[string]any, error) {
-	// Typed legacy rows collapse nullable text, while float64 collapses large generations.
-	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.UseNumber()
-	var envelope map[string]any
-	err := decoder.Decode(&envelope)
-	return envelope, err
-}
-
-func (s *scyllaDatastore) checkProductVariantRetainedSource(ctx context.Context,
-	generation *productVariantProjectionControl, key productVariantClaimProjectionKey) (*productVariantProjectionUID, string, string, error) {
-	ctx, release, err := s.beginProductVariantClaim(ctx)
-	if err != nil {
-		return nil, "", "READ_FAILED", err
-	}
-	defer release()
-	candidate := productVariantProjectionCandidate{
-		Namespace: key.Namespace, CreationTimestamp: key.CreationTimestamp, UID: key.UID,
-	}
-	before, _, err := s.readProductVariantRetainedSourceCorrespondence(ctx, candidate)
-	if err != nil {
-		return nil, "", "READ_FAILED", err
-	}
-	if before == nil {
-		return nil, "", "ENTRY_GONE", nil
-	}
-	proof, uidDigest, outcome, err := s.checkProductVariantProjectionUIDAuthority(ctx, generation, 13,
-		productVariantClaimProjectionKey{UID: key.UID})
-	if err != nil {
-		return nil, "", "READ_FAILED", err
-	}
-	after, matches, err := s.readProductVariantRetainedSourceCorrespondence(ctx, candidate)
-	if err != nil {
-		return nil, "", "READ_FAILED", err
-	}
-	if !reflect.DeepEqual(before, after) {
-		return nil, "", "SOURCE_UNVERIFIED", nil
-	}
-	if outcome == "ENTRY_GONE" {
-		return nil, "", "SOURCE_UNVERIFIED", nil
-	}
-	if outcome != "UID_MATCH" {
-		return nil, "", outcome, nil
-	}
-	if !matches || proof.Source.Namespace != candidate.Namespace ||
-		!proof.Source.CreationTimestamp.Equal(candidate.CreationTimestamp) {
-		return nil, "", "SOURCE_MISMATCH", nil
-	}
-	digest, err := productVariantProjectionOwnerDigest(struct {
-		Original map[string]any
-		UID      string
-	}{before, uidDigest})
-	if err != nil {
-		return nil, "", "READ_FAILED", err
-	}
-	return proof, digest, "UID_MATCH", nil
 }

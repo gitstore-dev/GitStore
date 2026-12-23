@@ -23,6 +23,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gocql/gocql"
 	"github.com/google/uuid"
 	"github.com/scylladb/gocqlx/v3/table"
@@ -42,6 +43,9 @@ func TestMain(m *testing.M) {
 	scyllaAddr = os.Getenv("GITSTORE_TEST_SCYLLA_ADDR")
 	if scyllaAddr == "" {
 		scyllaAddr = "127.0.0.1:9042"
+	}
+	if os.Getenv("GITSTORE_TEST_VARIANT_BIRTH_CHILD") == "1" {
+		os.Exit(m.Run())
 	}
 	scyllaKeyspace = fmt.Sprintf("gitstore_scylla_test_%d", os.Getpid())
 
@@ -157,11 +161,28 @@ func newTestStore(t *testing.T) datastore.Datastore {
 
 func newTestStoreWithWatchBucket(t *testing.T, watchBucketSize int) datastore.Datastore {
 	t.Helper()
-	store, err := scylla.New(testScyllaConfigWithoutAutoMigrate(t), zap.NewNop(), watchBucketSize)
+	cfg := testScyllaConfigWithoutAutoMigrate(t)
+	store, err := scylla.New(cfg, zap.NewNop(), watchBucketSize)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, store)
+	ensureProductVariantProjectionTestReadiness(t, store)
+	startTestRepairRuntime(t, cfg).Guard(store)
 	return store
+}
+
+// ensureProductVariantProjectionTestReadiness drives the production projection
+// maintenance turn until owned ProductVariant writes can qualify their domain.
+func ensureProductVariantProjectionTestReadiness(t *testing.T, store datastore.Datastore) {
+	t.Helper()
+	for range 1000 {
+		ready, err := scylla.AdvanceProductVariantProjectionGenerationForTest(t.Context(), store)
+		require.NoError(t, err)
+		if ready {
+			return
+		}
+	}
+	t.Fatal("ProductVariant projection generation did not reach VERIFYING")
 }
 
 func ensureCategoryTaxonomyLocatorTestReadiness(t *testing.T, store datastore.Datastore) {
@@ -245,7 +266,9 @@ func newTestStores(t *testing.T) (datastore.Datastore, datastore.Datastore) {
 	return newTestStore(t), newTestStore(t)
 }
 
-func newIsolatedTestStores(t *testing.T) (datastore.Datastore, datastore.Datastore, *gocql.Session) {
+// newIsolatedTestKeyspace migrates a private keyspace dropped at cleanup and
+// returns a configuration that opens it without migrating.
+func newIsolatedTestKeyspace(t *testing.T) config.ScyllaConfig {
 	t.Helper()
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_" + uuid.NewString()[:8]
@@ -253,11 +276,18 @@ func newIsolatedTestStores(t *testing.T) (datastore.Datastore, datastore.Datasto
 	t.Cleanup(func() { dropKeyspace(scyllaAddr, cfg.Keyspace) })
 	require.NoError(t, scylla.Migrate(t.Context(), cfg, zap.NewNop()))
 	cfg.AutoMigrate = false
+	return cfg
+}
+
+func newIsolatedTestStores(t *testing.T) (datastore.Datastore, datastore.Datastore, *gocql.Session) {
+	t.Helper()
+	cfg := newIsolatedTestKeyspace(t)
 	open := func() datastore.Datastore {
 		store, err := scylla.New(cfg, zap.NewNop(), 0)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, store.Close()) })
 		ensureCategoryTaxonomyLocatorTestReadiness(t, store)
+		ensureProductVariantProjectionTestReadiness(t, store)
 		return store
 	}
 	return open(), open(), newRawSessionForKeyspace(t, cfg.Keyspace)
@@ -613,16 +643,14 @@ func newCollection(namespace, name string) *datastore.Collection {
 }
 
 func newProductVariant(namespace, name, sku, productRefName string) *datastore.ProductVariant {
-	return &datastore.ProductVariant{
+	return testutil.ProductVariantSource(&datastore.ProductVariant{
 		UID:               newID(),
 		Namespace:         namespace,
 		Name:              name,
-		APIVersion:        "catalog.gitstore.dev/v1beta1",
-		Kind:              "ProductVariant",
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
 		SKU:               sku,
 		ProductRefName:    productRefName,
-	}
+	})
 }
 
 func newRepository() *datastore.Repository {
@@ -968,6 +996,7 @@ func TestScylla_UpdateProductVariant_AssignedSKUIsImmutable(t *testing.T) {
 	oldSKU := "sku-old-" + newID()[:8]
 	newSKU := "sku-new-" + newID()[:8]
 
+	require.NoError(t, store.CreateNamespace(ctx, &datastore.Namespace{UID: newID(), Name: ns, ResourceVersion: "1"}))
 	v := newProductVariant(ns, name, oldSKU, "product-a")
 	v.ResourceVersion = "1"
 	require.NoError(t, store.CreateProductVariant(ctx, v))
@@ -975,7 +1004,8 @@ func TestScylla_UpdateProductVariant_AssignedSKUIsImmutable(t *testing.T) {
 	v.SKU = newSKU
 	v.Generation = 2
 	v.ResourceVersion = "2"
-	require.ErrorIs(t, store.UpdateProductVariant(ctx, v, "1"), datastore.ErrConflict)
+	v.Spec = nil // admission re-derives spec.sku from the authored source
+	require.ErrorIs(t, store.UpdateProductVariant(ctx, testutil.ProductVariantSource(v), "1"), datastore.ErrConflict)
 
 	got, err := store.GetProductVariantBySKU(ctx, ns, oldSKU)
 	require.NoError(t, err)
@@ -984,8 +1014,164 @@ func TestScylla_UpdateProductVariant_AssignedSKUIsImmutable(t *testing.T) {
 
 	_, err = store.GetProductVariantBySKU(ctx, ns, newSKU)
 	require.ErrorIs(t, err, datastore.ErrNotFound)
-	v.SKU = ""
-	require.ErrorIs(t, store.UpdateProductVariant(ctx, v, "1"), datastore.ErrConflict)
+	v.SKU, v.Spec = "", nil // #500: clearing an assigned SKU is not allowed
+	require.ErrorIs(t, store.UpdateProductVariant(ctx, testutil.ProductVariantSource(v), "1"), datastore.ErrConflict)
+}
+
+func TestScylla_ProductVariantCRUDUsesKeyAuthority(t *testing.T) {
+	store, _, session := newIsolatedTestStores(t)
+	ctx := t.Context()
+	namespace := "variant-authority-" + newID()[:8]
+	namespaceUID := newID()
+	orphan := newProductVariant(namespace, "orphan", "orphan-"+newID(), "parent")
+	orphan.ResourceVersion = "1"
+	require.ErrorIs(t, store.CreateProductVariant(ctx, orphan), datastore.ErrNotFound) // owned create needs the Namespace fence
+	_, err := store.GetProductVariant(ctx, orphan.UID)
+	require.ErrorIs(t, err, datastore.ErrNotFound)
+	_, err = store.GetProductVariantByName(ctx, namespace, orphan.Name)
+	require.ErrorIs(t, err, datastore.ErrNotFound)
+	_, err = store.GetProductVariantBySKU(ctx, namespace, orphan.SKU)
+	require.ErrorIs(t, err, datastore.ErrNotFound)
+	require.NoError(t, store.CreateNamespace(ctx, &datastore.Namespace{
+		UID: namespaceUID, Name: namespace, ResourceVersion: "1",
+	}))
+	variant := newProductVariant(namespace, "shirt", "sku-"+newID(), "parent")
+	variant.ResourceVersion, variant.Generation = "1", 1
+	variant.Spec = json.RawMessage(`{"displayName":"shirt","sku":"` + variant.SKU + `","productRef":{"name":"parent"}}`)
+	variant.Body = "body"
+	variant.Labels = map[string]string{"label": "value"}
+	variant.Annotations = map[string]string{"annotation": "value"}
+	variant.Revision, variant.CreationActor, variant.UpdateActor = "main@sha1:123", "creator", "editor"
+	variant.UpdateTimestamp = variant.CreationTimestamp
+	variant.SourcePath, variant.GitCommitSHA, variant.GitRef = "catalog/shirt.yaml", "commit", "refs/heads/main"
+	variant.OwnerReferences = json.RawMessage(`[]`)
+	require.NoError(t, store.CreateProductVariant(ctx, variant))
+	target := datastore.TranslationTargetKey{
+		NamespaceUID: namespaceUID, APIVersion: variant.APIVersion, Kind: variant.Kind, Name: variant.Name,
+	}
+	fences := store.(datastore.TranslationTargetWriteFenceStore)
+	fence, err := fences.GetTranslationTargetFence(ctx, target)
+	require.NoError(t, err)
+	require.Equal(t, datastore.TranslationTargetStable, fence.Phase)
+	require.NotNil(t, fence.Evidence)
+	require.Equal(t, variant.UID, fence.Evidence.UID)
+	duplicateName := newProductVariant(namespace, variant.Name, "other-"+newID(), "parent")
+	duplicateName.ResourceVersion = "1"
+	require.ErrorIs(t, store.CreateProductVariant(ctx, duplicateName), datastore.ErrAlreadyExists)
+	duplicateSKU := newProductVariant(namespace, "other-"+newID(), variant.SKU, "parent")
+	duplicateSKU.ResourceVersion = "1"
+	require.ErrorIs(t, store.CreateProductVariant(ctx, duplicateSKU), datastore.ErrAlreadyExists)
+	_, err = store.ListProductVariantsByProductRef(ctx, namespace, variant.ProductRefName)
+	require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+	listed, err := scylla.ReadProductVariantPageForTest(ctx, store, datastore.ProductVariantCursorScope{
+		Namespace: namespace, NamespaceUID: namespaceUID, Kind: "parent-name", Parent: variant.ProductRefName,
+	}, datastore.PageParams{First: 1})
+	require.NoError(t, err)
+	require.Len(t, listed.Items, 1)
+	require.Equal(t, variant.UID, listed.Items[0].UID)
+
+	var name, version, body string
+	var storedNamespace gocql.UUID
+	var labels map[string]string
+	read := func() {
+		require.NoError(t, session.Query(`SELECT namespace_uid,name,resource_version,body,labels FROM product_variants_by_key
+			WHERE namespace=? AND creation_timestamp=? AND uid=?`, namespace, variant.CreationTimestamp,
+			gocql.UUID(uuid.MustParse(variant.UID))).Consistency(gocql.Serial).Scan(&storedNamespace, &name, &version, &body, &labels))
+	}
+	read()
+	require.Equal(t, namespaceUID, storedNamespace.String())
+	require.Equal(t, variant.Name, name)
+	require.Equal(t, "1", version)
+	require.Equal(t, "body", body)
+	require.Equal(t, variant.Labels, labels)
+
+	variant.ResourceVersion, variant.Body = "2", "updated"
+	require.NoError(t, store.UpdateProductVariant(ctx, variant, "1"))
+	read()
+	require.Equal(t, "2", version)
+	require.Equal(t, "updated", body)
+	variant.ResourceVersion, variant.Body = "3", "stale"
+	require.ErrorIs(t, store.UpdateProductVariant(ctx, variant, "1"), datastore.ErrConflict)
+	read()
+	require.Equal(t, "2", version)
+	require.Equal(t, "updated", body)
+	got, err := store.GetProductVariant(ctx, variant.UID)
+	require.NoError(t, err)
+	require.Equal(t, "updated", got.Body)
+	require.Equal(t, variant.Finalizers, got.Finalizers)
+	require.Equal(t, variant.Revision, got.Revision)
+	require.Equal(t, variant.CreationActor, got.CreationActor)
+	require.Equal(t, variant.UpdateActor, got.UpdateActor)
+	require.True(t, variant.UpdateTimestamp.Equal(got.UpdateTimestamp))
+	require.Equal(t, variant.Annotations, got.Annotations)
+	require.JSONEq(t, string(variant.OwnerReferences), string(got.OwnerReferences))
+	require.JSONEq(t, string(variant.Spec), string(got.Spec))
+	require.Equal(t, variant.SourcePath, got.SourcePath)
+	require.Equal(t, variant.GitCommitSHA, got.GitCommitSHA)
+	require.Equal(t, variant.GitRef, got.GitRef)
+	byName, err := store.GetProductVariantByName(ctx, namespace, variant.Name)
+	require.NoError(t, err)
+	require.Equal(t, got, byName)
+	bySKU, err := store.GetProductVariantBySKU(ctx, namespace, variant.SKU)
+	require.NoError(t, err)
+	require.Equal(t, got, bySKU)
+
+	observed := int64(1)
+	lifecycle := store.(datastore.ProductVariantLifecycleStore)
+	status, err := lifecycle.UpdateProductVariantStatus(ctx, namespace, variant.Name, variant.UID, datastore.ProductVariantStatusPatch{
+		ResourceVersion: "2", ObservedGeneration: &observed,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "3", status.ResourceVersion)
+	read()
+	require.Equal(t, "3", version)
+	var storedStatus string
+	require.NoError(t, session.Query(`SELECT status FROM product_variants_by_key
+		WHERE namespace=? AND creation_timestamp=? AND uid=?`, namespace, variant.CreationTimestamp,
+		gocql.UUID(uuid.MustParse(variant.UID))).Consistency(gocql.Serial).Scan(&storedStatus))
+	require.JSONEq(t, string(status.Status), storedStatus)
+	_, err = lifecycle.UpdateProductVariantStatus(ctx, namespace, variant.Name, variant.UID, datastore.ProductVariantStatusPatch{
+		ResourceVersion: "2", ObservedGeneration: &observed,
+	})
+	require.ErrorIs(t, err, datastore.ErrConflict)
+
+	require.ErrorIs(t, store.(interface {
+		DeleteProductVariantWithResourceVersion(context.Context, string, string) error
+	}).DeleteProductVariantWithResourceVersion(ctx, variant.UID, "2"), datastore.ErrConflict)
+	// A non-foreground finalizer blocks the one-shot delete without terminating.
+	finalized := newProductVariant(namespace, "finalized-"+newID(), "", variant.ProductRefName)
+	finalized.Finalizers = []string{"example.test/finalizer"}
+	require.NoError(t, store.CreateProductVariant(ctx, finalized))
+	require.ErrorIs(t, store.DeleteProductVariant(ctx, finalized.UID), datastore.ErrConflict)
+	finalized, err = store.GetProductVariant(ctx, finalized.UID)
+	require.NoError(t, err)
+	require.Nil(t, finalized.DeletionTimestamp)
+	require.Equal(t, []string{"example.test/finalizer"}, finalized.Finalizers)
+	require.NoError(t, store.DeleteProductVariant(ctx, variant.UID))
+	fence, err = fences.GetTranslationTargetFence(ctx, target)
+	require.NoError(t, err)
+	require.Equal(t, datastore.TranslationTargetStable, fence.Phase)
+	require.Nil(t, fence.Evidence)
+	_, err = store.GetProductVariant(ctx, variant.UID)
+	require.ErrorIs(t, err, datastore.ErrNotFound)
+	_, err = store.GetProductVariantByName(ctx, namespace, variant.Name)
+	require.ErrorIs(t, err, datastore.ErrNotFound)
+	_, err = store.GetProductVariantBySKU(ctx, namespace, variant.SKU)
+	require.ErrorIs(t, err, datastore.ErrNotFound)
+	recreated := newProductVariant(namespace, variant.Name, variant.SKU, variant.ProductRefName)
+	recreated.ResourceVersion, recreated.Generation = "1", 1
+	recreated.Spec, recreated.Body = variant.Spec, "recreated"
+	require.NoError(t, store.CreateProductVariant(ctx, recreated))
+	fence, err = fences.GetTranslationTargetFence(ctx, target)
+	require.NoError(t, err)
+	require.Equal(t, datastore.TranslationTargetStable, fence.Phase)
+	require.NotNil(t, fence.Evidence)
+	require.Equal(t, recreated.UID, fence.Evidence.UID)
+	_, err = store.GetProductVariant(ctx, variant.UID)
+	require.ErrorIs(t, err, datastore.ErrNotFound)
+	bySKU, err = store.GetProductVariantBySKU(ctx, namespace, variant.SKU)
+	require.NoError(t, err)
+	require.Equal(t, recreated.UID, bySKU.UID)
 }
 
 func TestScylla_OrdinaryVariantUpdateRejectsRetainedTermination(t *testing.T) {
@@ -993,21 +1179,23 @@ func TestScylla_OrdinaryVariantUpdateRejectsRetainedTermination(t *testing.T) {
 	for _, change := range []string{"edit content", "clear termination"} {
 		t.Run(change, func(t *testing.T) {
 			variant := newProductVariant("retained-"+newID()[:8], "retained", "sku-"+newID(), "product-a")
-			when := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
-			variant.DeletionTimestamp = &when
-			variant.Finalizers = []string{datastore.ProductVariantForegroundDeletionFinalizer}
+			require.NoError(t, store.CreateNamespace(t.Context(), &datastore.Namespace{UID: newID(), Name: variant.Namespace, ResourceVersion: "1"}))
 			variant.ResourceVersion = "1"
 			require.NoError(t, store.CreateProductVariant(t.Context(), variant))
+			when := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
+			_, err := store.(datastore.ProductVariantLifecycleStore).MarkProductVariantTerminating(t.Context(), variant.UID, "1",
+				datastore.ProductVariantForegroundDeletionFinalizer, when)
+			require.NoError(t, err)
 			before, err := store.GetProductVariant(t.Context(), variant.UID)
 			require.NoError(t, err)
 			candidate := *before
-			candidate.ResourceVersion = "2"
+			candidate.ResourceVersion = "3"
 			if change == "edit content" {
 				candidate.Body = "late author"
 			} else {
 				candidate.DeletionTimestamp, candidate.Finalizers = nil, nil
 			}
-			require.ErrorIs(t, store.UpdateProductVariant(t.Context(), &candidate, "1"), datastore.ErrConflict)
+			require.ErrorIs(t, store.UpdateProductVariant(t.Context(), &candidate, "2"), datastore.ErrConflict)
 			retained, err := store.GetProductVariant(t.Context(), variant.UID)
 			require.NoError(t, err)
 			require.Equal(t, before, retained)
@@ -1022,6 +1210,7 @@ func TestScylla_UnassignedVariantsDoNotCreateEmptySKUClaims(t *testing.T) {
 	store := newTestStore(t)
 	ctx := t.Context()
 	ns := "variant-ns-" + newID()[:8]
+	require.NoError(t, store.CreateNamespace(ctx, &datastore.Namespace{UID: newID(), Name: ns, ResourceVersion: "1"}))
 	first := newProductVariant(ns, "unassigned-a", "", "product-a")
 	second := newProductVariant(ns, "unassigned-b", "", "product-a")
 	first.ResourceVersion, second.ResourceVersion = "1", "1"
@@ -1030,7 +1219,7 @@ func TestScylla_UnassignedVariantsDoNotCreateEmptySKUClaims(t *testing.T) {
 	_, err := store.GetProductVariantBySKU(ctx, ns, "")
 	require.ErrorIs(t, err, datastore.ErrInvalidArgument)
 	first.SKU, first.ResourceVersion, first.Generation = "first-"+newID(), "2", 2
-	require.NoError(t, store.UpdateProductVariant(ctx, first, "1"),
+	require.NoError(t, store.UpdateProductVariant(ctx, testutil.ProductVariantSource(first), "1"),
 		"first assignment reserves the namespace SKU before publishing")
 	got, err := store.GetProductVariant(ctx, first.UID)
 	require.NoError(t, err)
@@ -2419,10 +2608,10 @@ func TestScylla_CatalogFenceRepairSurvivesReopenAndRejectsStaleOwners(t *testing
 		require.EqualValues(t, 1, pending)
 		return nil
 	}))
-	require.NoError(t, reopened.DeleteNamespace(ctx, ns.UID))
 	raw, err := openRootSession(scyllaAddr)
 	require.NoError(t, err)
 	defer raw.Close()
+	require.NoError(t, reopened.DeleteNamespace(ctx, ns.UID))
 	require.NoError(t, raw.Query("UPDATE "+cfg.Keyspace+".namespace_catalog_fences_by_uid SET pending=? WHERE uid=?", int64(1), ns.UID).Exec())
 	plan, err = repair.Audit(ctx)
 	require.NoError(t, err, "a held fence must remain auditable when the Namespace is absent")

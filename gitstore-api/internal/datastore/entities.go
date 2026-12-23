@@ -396,7 +396,7 @@ type ProductVariant struct {
 	Annotations map[string]string
 
 	// Ownership and lifecycle
-	OwnerReferences   json.RawMessage
+	OwnerReferences   json.RawMessage `json:",omitempty"` // nil round-trips as nil, never JSON null
 	Finalizers        []string
 	DeletionTimestamp *time.Time
 
@@ -411,11 +411,11 @@ type ProductVariant struct {
 	GitRef       string
 
 	// Spec and body
-	Spec json.RawMessage // JSON-encoded ProductVariantSpec
+	Spec json.RawMessage `json:",omitempty"` // JSON-encoded ProductVariantSpec
 	Body string          // Markdown description
 
 	// Status — system-only JSON blob
-	Status                  json.RawMessage
+	Status                  json.RawMessage                 `json:",omitempty"`
 	TranslationTargetSource TranslationTargetSourceIdentity `json:"-" yaml:"-"`
 	WriteFence              string                          `json:"-" yaml:"-"`
 	MutationIntent          json.RawMessage                 `json:"-" yaml:"-"`

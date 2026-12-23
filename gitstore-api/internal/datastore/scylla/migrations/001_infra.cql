@@ -58,3 +58,14 @@ CREATE TABLE IF NOT EXISTS auth_session_revocations (
   jti text PRIMARY KEY,
   expires_at timestamp
 ) WITH gc_grace_seconds = 864000;
+
+CREATE TABLE IF NOT EXISTS repair_checkpoints_by_family (
+  family text,
+  version bigint,
+  fence bigint,
+  lease_holder text,
+  lease_expires timestamp,
+  checkpoint blob,
+  updated_at timestamp,
+  PRIMARY KEY (family)
+);

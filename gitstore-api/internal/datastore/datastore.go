@@ -667,6 +667,21 @@ type ProductVariantNamespaceMutationStore interface {
 	FreezeProductVariantNamespaceMutation(ctx context.Context, operation ProductVariantNamespaceOperation, intent ProductVariantMutationIntent) (*ProductVariantNamespaceOperation, error)
 }
 
+type ProductVariantNamespaceInitialClaimsStore interface {
+	FreezeProductVariantNamespaceInitialClaims(ctx context.Context, operation ProductVariantNamespaceOperation, candidate *ProductVariant) (*ProductVariantNamespaceOperation, error)
+	ReserveProductVariantNamespaceInitialClaims(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
+type ProductVariantNamespaceInitialSourceStore interface {
+	PublishProductVariantNamespaceInitialSource(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
+type ProductVariantNamespaceRetirementStore interface {
+	FreezeProductVariantNamespaceRetirement(ctx context.Context, operation ProductVariantNamespaceOperation) (*ProductVariantNamespaceOperation, error)
+	BindProductVariantNamespaceRetirementRelation(ctx context.Context, operation ProductVariantNamespaceOperation) error
+	PublishProductVariantNamespaceRetirement(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
 type ProductVariantNamespaceSourceClockStore interface {
 	FreezeProductVariantNamespaceSourceClock(ctx context.Context, operation ProductVariantNamespaceOperation) (*ProductVariantNamespaceOperation, error)
 	ReserveProductVariantNamespaceSourceClock(ctx context.Context, operation ProductVariantNamespaceOperation) error

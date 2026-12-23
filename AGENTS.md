@@ -61,6 +61,19 @@ applicable instruction file rather than growing this root file.
   local providers into distributed services. Document only actually supported
   version windows. Pluggable AuthN/AuthZ and bounded work remain PR requirements;
   sustained load and full deployed qualification are separate production gates.
+- **Eventual consistency is a primary tenet.** Resources may be published in
+  any order or together (a Product with its Categories, or a Product before its
+  Category) and must converge without operator action. Dependencies are
+  reconciled asynchronously: admission and writers must not reject, block or
+  wait on a not-yet-existing or not-yet-converged dependency, projection or
+  coverage proof. Record the unresolved state in `status` and let a reconciler
+  resolve it. Convergence targets milliseconds, not minutes: contention and
+  fences are retried with short bounded backoff, reconciler wakeups are
+  event-driven rather than slow polling, and Scylla deadlines/timeouts are
+  short. Never solve an ordering or readiness problem with a long deadline, a
+  fail-closed write path that outlives its cause, or a manual repair step.
+  Safety invariants (UID/version/claim/fence checks, no silent data loss) are
+  unchanged: converge quickly and correctly, never by weakening them.
 - Never calculate related-resource aggregates with live datastore queries in
   GraphQL resolvers. Materialize them asynchronously into `status.resolved`.
 

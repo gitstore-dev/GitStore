@@ -23,6 +23,9 @@ func nativeGlobalVariantPageFixture(t *testing.T) (datastore.Datastore, []string
 	scope := datastore.ProductVariantCursorScope{Kind: "metadata"}
 	created := time.Now().UTC().Truncate(time.Millisecond)
 	oracle := "oracle-" + uuid.NewString()
+	require.NoError(t, session.Query(`CREATE TABLE IF NOT EXISTS product_variant_page_test_order
+		(scope text, creation_timestamp timestamp, uid uuid, PRIMARY KEY ((scope),creation_timestamp,uid))
+		WITH CLUSTERING ORDER BY (creation_timestamp DESC,uid DESC)`).Exec())
 	var rows []*datastore.ProductVariantMetadata
 	for namespaceIndex := range 3 {
 		namespaceUID, namespace := uuid.NewString(), "global-"+uuid.NewString()
@@ -40,13 +43,13 @@ func nativeGlobalVariantPageFixture(t *testing.T) (datastore.Datastore, []string
 				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, namespace, gocql.UUID(uuid.MustParse(namespaceUID)), stamp,
 				gocql.UUID(uid), "blue", "7", int64(namespaceIndex+1), "not-created-yet", proof, bucket,
 				`{"productRef":{"name":"not-created-yet"}}`, "body", "ProductVariant", "catalog.gitstore.dev/v1beta1", false).Exec())
-			require.NoError(t, session.Query(`INSERT INTO product_variants_by_namespace
-				(namespace,creation_timestamp,uid,name) VALUES (?,?,?,?)`, oracle, stamp, gocql.UUID(uid), uid.String()).Exec())
+			require.NoError(t, session.Query(`INSERT INTO product_variant_page_test_order
+				(scope,creation_timestamp,uid) VALUES (?,?,?)`, oracle, stamp, gocql.UUID(uid)).Exec())
 			rows = append(rows, &datastore.ProductVariantMetadata{UID: uid.String(), Namespace: namespace, CreationTimestamp: stamp})
 		}
 	}
 	var expected []string
-	iter := session.Query(`SELECT uid FROM product_variants_by_namespace WHERE namespace=?`, oracle).Iter()
+	iter := session.Query(`SELECT uid FROM product_variant_page_test_order WHERE scope=?`, oracle).Iter()
 	var uid gocql.UUID
 	for iter.Scan(&uid) {
 		expected = append(expected, uid.String())

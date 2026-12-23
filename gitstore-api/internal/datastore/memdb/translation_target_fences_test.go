@@ -136,6 +136,7 @@ func TestNeverAttachedVariantRetirementHonorsTranslationWriteFence(t *testing.T)
 			require.NotEqual(t, fence.Token, retired.Token)
 			_, err = store.GetProductVariant(t.Context(), variant.UID)
 			require.ErrorIs(t, err, datastore.ErrNotFound)
+			variant.DeletionTimestamp = nil
 			require.ErrorIs(t, store.CreateProductVariant(t.Context(), variant), datastore.ErrAlreadyExists)
 		})
 	}
@@ -236,8 +237,9 @@ func TestAllTargetKindsCommitMaterialUpdatesAndRetirementFences(t *testing.T) {
 	variant := datastore.ProductVariant{
 		UID: variantBase.UID, Namespace: source.Namespace, Name: variantBase.Name,
 		APIVersion: variantBase.APIVersion, Kind: variantBase.Kind, Generation: 1, ResourceVersion: "1",
-		CreationTimestamp: variantBase.CreationTimestamp, Spec: variantBase.Spec, Body: variantBase.Body,
+		CreationTimestamp: variantBase.CreationTimestamp, Body: variantBase.Body,
 		SKU: variantBase.UID, ProductRefName: "parent",
+		Spec: json.RawMessage(`{"title":"variant","sku":"` + variantBase.UID + `","productRef":{"name":"parent"}}`),
 	}
 	for _, test := range []struct {
 		table    string

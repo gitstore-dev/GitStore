@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 GitStore contributors
 
-# Summarize the slowest tests of a `go test -v` log as Markdown, with the
-# package time against its timeout budget.
+# Summarize the slowest tests and subtests of a `go test -v` log as Markdown,
+# with the slowest package time against its timeout budget.
 # Usage: test-duration-summary.sh <log> [timeout-seconds] [top-n]
 set -euo pipefail
 
@@ -17,6 +17,7 @@ awk -v budget="${budget}" -v top="${top}" '
     time = $4
     gsub(/[()s]/, "", time)
     if (index(name, "/") == 0) { count++; total += time; seconds[count] = time; names[count] = name }
+    else { subcount++; subseconds[subcount] = time; subnames[subcount] = name }
   }
   # With several packages the one closest to the timeout is what matters, so
   # keep the slowest package rather than the last one printed.
@@ -37,6 +38,17 @@ awk -v budget="${budget}" -v top="${top}" '
       if (best == 0) break
       used[best] = 1
       printf "| %.2f | `%s` |\n", seconds[best], names[best]
+    }
+    # A suite run as one top-level test hides where its time goes.
+    if (subcount > 0) {
+      print "\n#### Slowest subtests\n\n| Seconds | Subtest |\n| ---: | --- |"
+      for (n = 0; n < top && n < subcount; n++) {
+        best = 0
+        for (i = 1; i <= subcount; i++) if (!(i in subused) && (best == 0 || subseconds[i] + 0 > subseconds[best] + 0)) best = i
+        if (best == 0) break
+        subused[best] = 1
+        printf "| %.2f | `%s` |\n", subseconds[best], subnames[best]
+      }
     }
   }
 ' "${log}"

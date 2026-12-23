@@ -65,7 +65,6 @@ func TestWatchedKindsEnableAuthoritativeFullImageCDC(t *testing.T) {
 		{"009_service_account.cql", "service_accounts_by_cluster_name"},
 		{"010_rbac.cql", "rbac_resources_by_scope"},
 		{"011_translation.cql", "translations_by_key"},
-		{"006_product_variant.cql", "product_variants_by_namespace"},
 		{"006_product_variant.cql", "product_variants_by_key"},
 		{"007_collection.cql", "collections_by_namespace"},
 		{"012_admission_report.cql", "admission_reports_by_uid"},
@@ -83,7 +82,21 @@ func TestOnlyWatchedAuthoritativeTablesEnableCDC(t *testing.T) {
 		require.NoError(t, err)
 		count += strings.Count(strings.ToLower(string(raw)), "cdc = {")
 	}
-	assert.Equal(t, 12, count, "only active/shadow authoritative tables and the internal ServiceAccount source enable CDC")
+	assert.Equal(t, 11, count, "only authoritative tables and the internal ServiceAccount source enable CDC")
+}
+
+func TestProductVariantHasOneAuthoritativeEnvelopeAndCDC(t *testing.T) {
+	const file = "006_product_variant.cql"
+	authority := strings.Join(strings.Fields(createStatement(t, file, "product_variants_by_key")), " ")
+	assert.Contains(t, authority, "primary key ((namespace, creation_timestamp, uid))")
+	assert.Contains(t, authority, fullImageCDC)
+	raw, err := migrations.Files.ReadFile(file)
+	require.NoError(t, err)
+	cql := strings.ToLower(string(raw))
+	for _, legacy := range []string{"product_variants_by_namespace", "product_variants_by_name", "product_variants_by_sku", "product_variants_by_product_ref"} {
+		assert.NotContains(t, cql, "create table if not exists "+legacy+" (", "name and SKU are owned claims")
+	}
+	assert.Equal(t, 1, strings.Count(cql, "cdc = {"))
 }
 
 func TestCategoryTaxonomyClaimsAreSeparateFromLookupLocators(t *testing.T) {
@@ -252,6 +265,19 @@ func TestResourceWatchJournalIsSharedAcrossKinds(t *testing.T) {
 		assert.NotRegexpf(t, `\b[a-z_]+_watch_(events|clock)\b`, strings.ReplaceAll(cql, "resource_watch_", ""),
 			"%s: every kind must reuse the shared resource journal", entry.Name())
 	}
+}
+
+func TestRepairCheckpointIsNonExpiringAuthoritativeProgress(t *testing.T) {
+	checkpoint := strings.Join(strings.Fields(createStatement(t, "001_infra.cql", "repair_checkpoints_by_family")), " ")
+	assert.Contains(t, checkpoint, "primary key (family)")
+	for _, column := range []string{
+		"version bigint", "fence bigint", "lease_holder text", "lease_expires timestamp",
+		"checkpoint blob", "updated_at timestamp",
+	} {
+		assert.Contains(t, checkpoint, column)
+	}
+	assert.NotContains(t, checkpoint, "default_time_to_live")
+	assert.NotContains(t, checkpoint, "cdc")
 }
 
 // gocqlx/migrate splits each file on ';' and silently skips any statement
