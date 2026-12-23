@@ -1,13 +1,5 @@
 -- ProductVariant. product_variants_by_key is authoritative;
 
-CREATE TABLE IF NOT EXISTS product_variants_by_name (
-    namespace          text,
-    name               text,
-    uid                uuid,
-    creation_timestamp timestamp,
-    PRIMARY KEY ((namespace), name)
-) WITH gc_grace_seconds = 864000;
-
 CREATE TABLE IF NOT EXISTS product_variants_by_uid (
     uid                uuid,
     namespace          text,
@@ -18,23 +10,6 @@ CREATE TABLE IF NOT EXISTS product_variants_by_uid (
     initial_write_fence text,
     PRIMARY KEY (uid)
 ) WITH gc_grace_seconds = 864000;
-
-CREATE TABLE IF NOT EXISTS product_variants_by_sku (
-    namespace          text,
-    sku                text,
-    uid                uuid,
-    creation_timestamp timestamp,
-    PRIMARY KEY ((namespace), sku)
-) WITH gc_grace_seconds = 864000;
-
-CREATE TABLE IF NOT EXISTS product_variants_by_product_ref (
-    namespace          text,
-    product_ref_name   text,
-    uid                uuid,
-    creation_timestamp timestamp,
-    PRIMARY KEY ((namespace, product_ref_name), creation_timestamp, uid)
-) WITH CLUSTERING ORDER BY (creation_timestamp DESC, uid DESC)
-  AND gc_grace_seconds = 864000;
 
 CREATE TABLE IF NOT EXISTS product_variants_by_key (
     namespace text,

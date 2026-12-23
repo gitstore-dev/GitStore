@@ -266,7 +266,8 @@ func encodeNamespaceCatalogOwner(owner datastore.ProductVariantNamespaceOperatio
 		version = 10
 	}
 	if claim := owner.CombinationClaimPermission; claim != nil {
-		if (owner.Kind != datastore.ProductVariantMutationAttach &&
+		// UPDATE carries a claim only to acquire a bound source's first combination.
+		if (owner.Kind != datastore.ProductVariantMutationAttach && owner.Kind != datastore.ProductVariantMutationUpdate &&
 			!(owner.Kind == datastore.ProductVariantMutationCreate && owner.InitialCreate != nil)) || owner.RelationPermission == nil ||
 			validateProductVariantCombinationClaimPermission(*claim) != nil ||
 			claim.NamespaceUID != owner.Source.NamespaceUID || claim.ProductUID != owner.RelationPermission.Key.ProductUID ||
@@ -2833,6 +2834,11 @@ func (s *scyllaDatastore) ReserveProductVariantNamespaceOperation(ctx context.Co
 		return nil, err
 	}
 	defer cancel()
+	// Commit qualification needs a serving projection generation; refuse before
+	// reserving anything rather than after the source is published.
+	if _, err := s.readProductVariantNamespaceDomainGeneration(ctx); err != nil {
+		return nil, err
+	}
 	request.CreationTimestamp = request.CreationTimestamp.UTC().Truncate(time.Millisecond)
 	namespaceUID, err := s.getNamespaceUIDByName(ctx, request.Identity.Namespace)
 	if err != nil {
@@ -3080,7 +3086,7 @@ func (s *scyllaDatastore) RecoverProductVariantNamespaceOperation(ctx context.Co
 			if err := s.qualifyProductVariantNamespaceLiveDomain(ctx, owner); err != nil {
 				return err
 			}
-			if err := s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation); err != nil {
+			if err := s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation, fence.Variants, 0); err != nil {
 				return err
 			}
 			return s.mutations.injector.Inject("release-owned-variant-attachment-namespace", failureAfter)
@@ -3092,12 +3098,12 @@ func (s *scyllaDatastore) RecoverProductVariantNamespaceOperation(ctx context.Co
 			if err := s.qualifyProductVariantNamespaceRetiredDomain(ctx, owner); err != nil {
 				return err
 			}
-			if err := s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation); err != nil {
+			if err := s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation, fence.Variants, -1); err != nil {
 				return err
 			}
 			return s.mutations.injector.Inject("release-owned-variant-retired-namespace", failureAfter)
 		}
-		return s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation)
+		return s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation, fence.Variants, 0)
 	}
 	if owner.Phase == datastore.ProductVariantNamespacePreparing ||
 		(owner.Kind == datastore.ProductVariantMutationCreate && owner.InitialCreate != nil &&
@@ -3199,7 +3205,7 @@ func (s *scyllaDatastore) RecoverProductVariantNamespaceOperation(ctx context.Co
 				if !productVariantNamespaceCommittedClockClosed(clock, owner, source) {
 					return datastore.ErrConflict
 				}
-				if err := s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation); err != nil {
+				if err := s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation, fence.Variants, 1); err != nil {
 					return err
 				}
 				return s.mutations.injector.Inject("release-owned-variant-initial-namespace", failureAfter)
@@ -3261,7 +3267,7 @@ func (s *scyllaDatastore) RecoverProductVariantNamespaceOperation(ctx context.Co
 				return fmt.Errorf("scylla: close initial ProductVariant relation: %w", err)
 			}
 		}
-		return s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation)
+		return s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation, fence.Variants, 0)
 	}
 	if _, err := s.CloseProductVariantUnstartedMutation(ctx, owner.Source); err != nil {
 		return err
@@ -3294,7 +3300,7 @@ func (s *scyllaDatastore) RecoverProductVariantNamespaceOperation(ctx context.Co
 			return err
 		}
 	}
-	return s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation)
+	return s.closeProductVariantNamespaceOperation(ctx, gocql.UUID(uid), owner, *fence.OwnerOperation, fence.Variants, 0)
 }
 
 func productVariantNamespaceRecoveringInitialCreate(owner datastore.ProductVariantNamespaceOperation) bool {
@@ -3348,6 +3354,12 @@ func productVariantNamespaceContentRecovery(owner datastore.ProductVariantNamesp
 		len(owner.MutationPermission.OldClaimKeys) != 0 || owner.TargetWritePermission == nil || owner.TargetWritePermission.Intent == nil ||
 		owner.TargetWritePermission.Intent.Deleting || owner.TargetWritePermission.Intent.Invalidating {
 		return false
+	}
+	if claim := owner.CombinationClaimPermission; claim != nil {
+		// An acquiring UPDATE takes only the bound source's first combination.
+		return owner.Kind == datastore.ProductVariantMutationUpdate && owner.SKUClaimPermission == nil &&
+			owner.RelationPermission != nil && len(owner.MutationPermission.NewClaimKeys) == 1 &&
+			owner.MutationPermission.NewClaimKeys[0] == "combination:"+claim.Hash
 	}
 	if owner.SKUClaimPermission == nil {
 		return len(owner.MutationPermission.NewClaimKeys) == 0
@@ -4165,7 +4177,14 @@ func (s *scyllaDatastore) closeProductVariantNamespaceMutationGuards(ctx context
 	return nil
 }
 
-func (s *scyllaDatastore) closeProductVariantNamespaceOperation(ctx context.Context, namespaceUID gocql.UUID, owner datastore.ProductVariantNamespaceOperation, expected string) error {
+// closeProductVariantNamespaceOperation releases the fence and applies the
+// operation's change to the live ProductVariant count in the same LWT: +1 for a
+// committed creation, -1 for a committed removal, 0 otherwise.
+func (s *scyllaDatastore) closeProductVariantNamespaceOperation(ctx context.Context, namespaceUID gocql.UUID, owner datastore.ProductVariantNamespaceOperation,
+	expected string, variants, delta int64) error {
+	if variants+delta < 0 {
+		return fmt.Errorf("%w: namespace catalog fence %s would count %d ProductVariants", datastore.ErrRepairRequired, namespaceUID, variants+delta)
+	}
 	closed := owner
 	closed.Phase = datastore.ProductVariantNamespaceClosed
 	closedRaw, err := encodeNamespaceCatalogOwner(closed)
@@ -4173,9 +4192,9 @@ func (s *scyllaDatastore) closeProductVariantNamespaceOperation(ctx context.Cont
 		return err
 	}
 	applied, err := s.session.Query("UPDATE "+namespaceCatalogFencesTable+
-		" SET pending=?,owner_operation=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil).
+		" SET pending=?,owner_operation=?,variants=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=? AND variants=?", nil).
 		WithContext(ctx).Idempotent(false).RetryPolicy(&gocql.SimpleRetryPolicy{}).
-		Bind(int64(0), closedRaw, namespaceUID, owner.Epoch, int64(1), expected).ExecCASRelease()
+		Bind(int64(0), closedRaw, variants+delta, namespaceUID, owner.Epoch, int64(1), expected, variants).ExecCASRelease()
 	if err != nil {
 		return fmt.Errorf("scylla: release recovered Namespace catalog operation: %w", err)
 	}

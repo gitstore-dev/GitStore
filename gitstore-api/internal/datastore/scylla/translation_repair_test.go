@@ -294,6 +294,10 @@ func TestTranslationTargetWriteHoldsCatalogFenceAgainstNamespaceReplacement(t *t
 
 			// Once the write has released the fence the namespace can be replaced,
 			// and a late writer for the old birth must not touch the replacement.
+			if kind == "ProductVariant" {
+				// A live variant blocks Namespace deletion.
+				require.NoError(t, second.DeleteProductVariant(t.Context(), target.UID))
+			}
 			require.NoError(t, second.DeleteNamespace(t.Context(), namespace.UID))
 			require.NoError(t, second.CreateNamespace(t.Context(), &replacement))
 			target.Generation, target.ResourceVersion, target.Body = 3, "3", "late old-lifetime material"
@@ -306,7 +310,10 @@ func TestTranslationTargetAuditCoversPendingHeadsWithoutPositiveMaterial(t *test
 	first, second := newTestStores(t)
 	auditor := second.(datastore.TranslationTargetAuditStore)
 	fences := second.(datastore.TranslationTargetFenceStore)
-	for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
+	// Owned ProductVariant writes close their own target fence and never
+	// leave a committed-but-pending head; their crash recovery is covered by
+	// TestProductVariantNativeCrashRecoveryClosesOwnedOperation.
+	for _, kind := range []string{"Product", "CategoryTaxonomy", "Collection", "File"} {
 		t.Run(kind, func(t *testing.T) {
 			namespace := &datastore.Namespace{
 				UID: newID(), Name: "pending-coverage-" + newID(), Tier: datastore.NamespaceTierOrganization,

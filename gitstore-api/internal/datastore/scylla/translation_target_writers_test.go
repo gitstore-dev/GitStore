@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"strings"
 	"sync"
 	"testing"
@@ -600,6 +601,7 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, store)
+	ensureProductVariantProjectionTestReadiness(t, store)
 	namespace := &datastore.Namespace{
 		UID: newID(), Name: "identity-" + newID(), Tier: datastore.NamespaceTierOrganization,
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
@@ -638,7 +640,8 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 			legacy := *product
 			legacy.UID, legacy.Namespace = newID(), "missing-"+newID()
 			if kind == "ProductVariant" {
-				require.ErrorIs(t, writeNativeTranslationTarget(t.Context(), store, &legacy, true, ""), datastore.ErrRepairRequired)
+				// Owned creates resolve the Namespace first; a missing one is not found.
+				require.ErrorIs(t, writeNativeTranslationTarget(t.Context(), store, &legacy, true, ""), datastore.ErrNotFound)
 			} else {
 				require.NoError(t, writeNativeTranslationTarget(t.Context(), store, &legacy, true, ""))
 				var legacyIdentity string
@@ -661,19 +664,50 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 				require.NoError(t, json.Unmarshal([]byte(encoded), &identity))
 				return identity
 			}
+			// The stored source is the digest input: the ProductVariant writer
+			// normalises the authored source before publication.
+			storedDigest := func() string {
+				var spec, body string
+				require.NoError(t, raw.Query(
+					"SELECT spec,body FROM "+tables[kind]+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
+					product.Namespace, product.CreationTimestamp, mustTranslationUUID(t, product.UID),
+				).Consistency(gocql.Serial).Scan(&spec, &body))
+				digest, err := translation.TargetContentDigestStringSpec(t.Context(), product.APIVersion, product.Kind, spec, body)
+				require.NoError(t, err)
+				return digest
+			}
 			initial := readIdentity()
-			digest, err := translation.TargetContentDigest(t.Context(), product.APIVersion, product.Kind, product.Spec, product.Body)
-			require.NoError(t, err)
+			digest := storedDigest()
 			require.Equal(t, namespace.UID, initial.NamespaceUID)
 			require.Equal(t, digest, initial.ContentDigest)
-			require.Empty(t, initial.WriteToken, "legacy incomplete envelopes cannot claim native fence ownership")
+			if kind == "ProductVariant" {
+				require.NotEmpty(t, initial.WriteToken, "owned creates publish their source-owned birth receipt")
+			} else {
+				require.Empty(t, initial.WriteToken, "legacy incomplete envelopes cannot claim native fence ownership")
+			}
 			product.Body, product.Generation, product.ResourceVersion = "changed\r\n", 2, "2"
 			require.ErrorIs(t, writeNativeTranslationTarget(t.Context(), store, product, false, "stale"), datastore.ErrConflict)
 			require.Equal(t, initial, readIdentity(), "rejected source CAS cannot publish its desired digest")
 			require.NoError(t, writeNativeTranslationTarget(t.Context(), store, product, false, "1"))
 			changed := readIdentity()
-			digest, err = translation.TargetContentDigest(t.Context(), product.APIVersion, product.Kind, product.Spec, product.Body)
-			require.NoError(t, err)
+			digest = storedDigest()
+			if kind == "ProductVariant" {
+				// Owned updates keep the birth binding; evidence carries the
+				// stored content digest under the closed operation's fence.
+				require.Equal(t, initial, changed)
+				target := datastore.TranslationTargetKey{NamespaceUID: namespace.UID, APIVersion: product.APIVersion, Kind: kind, Name: product.Name}
+				evidence, err := store.(interface {
+					ReadTargetEvidence(context.Context, datastore.TranslationTargetKey) (*catalog.TranslationTargetEvidence, error)
+				}).ReadTargetEvidence(t.Context(), target)
+				require.NoError(t, err)
+				require.Equal(t, digest, evidence.ContentDigest)
+				require.Equal(t, "2", evidence.ResourceVersion)
+				require.NotEqual(t, initial.ContentDigest, evidence.ContentDigest)
+				product.Status, product.ResourceVersion = json.RawMessage(`{"observedGeneration":2}`), "3"
+				require.NoError(t, writeNativeTranslationTarget(t.Context(), store, product, false, "2"))
+				require.Equal(t, initial, readIdentity(), "status-only writes keep the birth binding")
+				return // owned writes have no generic publish-target-source step to pause
+			}
 			require.Equal(t, namespace.UID, changed.NamespaceUID)
 			require.Equal(t, digest, changed.ContentDigest)
 			require.NotEqual(t, initial.ContentDigest, changed.ContentDigest)
@@ -907,6 +941,7 @@ func TestTranslationNativeCreationPublishesSourceOwnedEvidence(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, store)
+	ensureProductVariantProjectionTestReadiness(t, store)
 	namespace := &datastore.Namespace{
 		UID: newID(), Name: "birth-" + newID(), Tier: datastore.NamespaceTierOrganization,
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
@@ -988,11 +1023,12 @@ func TestTranslationNativeLegacyWritersDoNotInferNamespaceOwnership(t *testing.T
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backend.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, backend)
+	ensureProductVariantProjectionTestReadiness(t, backend)
 	raw := newRawSessionForKeyspace(t, cfg.Keyspace)
 	fences := backend.(datastore.TranslationTargetWriteFenceStore)
 	for _, target := range []struct{ kind, table, uidTable, nameTable string }{
 		{"Product", "products_by_key", "products_by_uid", "products_by_identity"},
-		{"ProductVariant", "product_variants_by_key", "product_variants_by_uid", "product_variants_by_name"},
+		{"ProductVariant", "product_variants_by_key", "product_variants_by_uid", ""}, // name claims are owned
 		{"CategoryTaxonomy", "category_taxonomies_by_namespace", "category_taxonomies_by_uid", "category_taxonomies_by_name"},
 		{"Collection", "collections_by_namespace", "collections_by_uid", "collections_by_name"},
 		{"File", "files_by_namespace", "files_by_uid", "files_by_name"},
@@ -1030,22 +1066,25 @@ func TestTranslationNativeLegacyWritersDoNotInferNamespaceOwnership(t *testing.T
 					"INSERT INTO "+target.uidTable+" (uid,namespace,creation_timestamp) VALUES (?,?,?)",
 					uid, namespace.Name, product.CreationTimestamp,
 				).Exec())
-				require.NoError(t, raw.Query(
-					"INSERT INTO "+target.nameTable+" (namespace,name,uid,creation_timestamp) VALUES (?,?,?,?)",
-					namespace.Name, product.Name, uid, product.CreationTimestamp,
-				).Exec())
+				if target.nameTable != "" {
+					require.NoError(t, raw.Query(
+						"INSERT INTO "+target.nameTable+" (namespace,name,uid,creation_timestamp) VALUES (?,?,?,?)",
+						namespace.Name, product.Name, uid, product.CreationTimestamp,
+					).Exec())
+				}
 				if target.kind == "CategoryTaxonomy" {
 					insertCategoryTaxonomyIdentityClaims(t, raw, namespace.Name, product.Name, uid, product.CreationTimestamp)
 				}
 				product.Generation, product.ResourceVersion, product.Body = 2, "2", "updated legacy material"
 				var err error
 				if target.kind == "ProductVariant" {
-					variant := &datastore.ProductVariant{
+					// A valid candidate reaches the ownership proof the legacy row lacks.
+					variant := testutil.ProductVariantSource(&datastore.ProductVariant{
 						UID: product.UID, Namespace: product.Namespace, Name: product.Name,
 						Kind: product.Kind, APIVersion: product.APIVersion,
 						CreationTimestamp: product.CreationTimestamp, Generation: product.Generation,
-						ResourceVersion: product.ResourceVersion, Spec: product.Spec, Body: product.Body,
-					}
+						ResourceVersion: product.ResourceVersion, Body: product.Body,
+					})
 					err = backend.UpdateProductVariant(t.Context(), variant, "1")
 				} else {
 					err = writeNativeTranslationTarget(t.Context(), backend, product, false, "1")
@@ -1095,10 +1134,12 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = first.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, first)
+	ensureProductVariantProjectionTestReadiness(t, first)
 	second, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = second.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, second)
+	ensureProductVariantProjectionTestReadiness(t, second)
 	recovery := second.(interface {
 		RecoverTranslationTargetWrite(context.Context, datastore.TranslationTargetKey) error
 	})
@@ -1213,7 +1254,8 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, fileFence.Evidence, "File owner-projection rollback must retire its UID and vacate positive evidence")
 	for _, target := range []struct{ kind, table string }{
-		{"Product", "products_by_key"}, {"ProductVariant", "product_variants_by_key"},
+		// Owned ProductVariant writes do not use the generic source grant.
+		{"Product", "products_by_key"},
 		{"CategoryTaxonomy", "category_taxonomies_by_namespace"}, {"Collection", "collections_by_namespace"},
 		{"File", "files_by_namespace"},
 	} {
@@ -1310,7 +1352,8 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 		})
 	}
 	t.Run("source-backfill-recovery", func(t *testing.T) {
-		for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
+		// Owned ProductVariant sources are never backfilled by the generic writer.
+		for _, kind := range []string{"Product", "CategoryTaxonomy", "Collection", "File"} {
 			for _, window := range []string{"paused", "committed", "changed", "replaced"} {
 				t.Run(kind+"/"+window, func(t *testing.T) {
 					product := newProduct(namespace.Name, "backfill-"+kind+"-"+window)
@@ -1606,7 +1649,8 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 		require.NoError(t, first.CreateNamespace(t.Context(), namespace))
 		var workers sync.WaitGroup
 		results := make(chan error, 10)
-		kinds := []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"}
+		// Unproved births are a generic-writer path; owned ProductVariant creates have none.
+		kinds := []string{"Product", "CategoryTaxonomy", "Collection", "File"}
 		for i := range 10 {
 			product := newProduct(namespace.Name, fmt.Sprintf("concurrent-source-%d", i))
 			// Unproved births isolate this clock from target-discovery allocation contention.
@@ -1637,6 +1681,9 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 	})
 	for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
 		t.Run("unproved-rollback/"+kind, func(t *testing.T) {
+			if kind == "ProductVariant" {
+				t.Skip("owned ProductVariant creates have no unproved generic-writer birth")
+			}
 			product := newProduct(namespace.Name, "unproved-rollback-"+kind)
 			product.Kind, product.Generation, product.ResourceVersion = kind, 0, ""
 			if kind == "File" {
@@ -1683,7 +1730,8 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 			err := writeNativeTranslationTarget(t.Context(), first, product, true, "")
 			restore()
 			if kind == "ProductVariant" {
-				require.ErrorIs(t, err, datastore.ErrRepairRequired)
+				// Owned creates resolve the Namespace before any publication.
+				require.ErrorIs(t, err, datastore.ErrNotFound)
 				require.False(t, called, "an unowned source must be rejected before publication")
 				require.NoError(t, second.CreateNamespace(t.Context(), namespace))
 				require.NoError(t, writeNativeTranslationTarget(t.Context(), second, product, true, ""))
@@ -1720,7 +1768,8 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 			err := writeNativeTranslationTarget(t.Context(), first, product, true, "")
 			restore()
 			if kind == "ProductVariant" {
-				require.ErrorIs(t, err, datastore.ErrRepairRequired)
+				// Owned creates resolve the Namespace before any publication.
+				require.ErrorIs(t, err, datastore.ErrNotFound)
 				require.False(t, called, "an unowned source must be rejected before publication")
 				require.NoError(t, second.CreateNamespace(t.Context(), namespace))
 				require.NoError(t, writeNativeTranslationTarget(t.Context(), second, product, true, ""))
@@ -1782,6 +1831,7 @@ func writeNativeTranslationTarget(ctx context.Context, store datastore.Datastore
 			CreationTimestamp: product.CreationTimestamp, Generation: product.Generation, ResourceVersion: product.ResourceVersion,
 			Spec: product.Spec, Body: product.Body, Status: product.Status, SKU: "sku-" + product.UID, ProductRefName: "parent",
 		}
+		resource = testutil.ProductVariantSource(resource)
 		if creating {
 			return store.CreateProductVariant(ctx, resource)
 		}
@@ -1951,6 +2001,7 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backend.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, backend)
+	ensureProductVariantProjectionTestReadiness(t, backend)
 	raw := newRawSessionForKeyspace(t, cfg.Keyspace)
 	namespace := &datastore.Namespace{
 		UID: newID(), Name: "point-" + newID(), Tier: datastore.NamespaceTierOrganization,
@@ -1960,7 +2011,7 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 	var retiredRows []scylla.AuthoritativeResource
 	for _, target := range []struct{ kind, table, uidTable, nameTable string }{
 		{"Product", "products_by_key", "products_by_uid", "products_by_identity"},
-		{"ProductVariant", "product_variants_by_key", "product_variants_by_uid", "product_variants_by_name"},
+		{"ProductVariant", "product_variants_by_key", "product_variants_by_uid", ""}, // name claims are owned
 		{"CategoryTaxonomy", "category_taxonomies_by_namespace", "category_taxonomies_by_uid", "category_taxonomies_by_name"},
 		{"Collection", "collections_by_namespace", "collections_by_uid", "collections_by_name"},
 		{"File", "files_by_namespace", "files_by_uid", "files_by_name"},
@@ -1987,9 +2038,11 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 			require.NoError(t, raw.Query(
 				"INSERT INTO "+target.uidTable+" (uid,namespace,creation_timestamp) VALUES (?,?,?)", key, namespace.Name, created,
 			).Exec())
-			require.NoError(t, raw.Query(
-				"INSERT INTO "+target.nameTable+" (namespace,name,uid,creation_timestamp) VALUES (?,?,?,?)", namespace.Name, name, key, created,
-			).Exec())
+			if target.nameTable != "" {
+				require.NoError(t, raw.Query(
+					"INSERT INTO "+target.nameTable+" (namespace,name,uid,creation_timestamp) VALUES (?,?,?,?)", namespace.Name, name, key, created,
+				).Exec())
+			}
 			if target.kind == "CategoryTaxonomy" {
 				insertCategoryTaxonomyIdentityClaims(t, raw, namespace.Name, name, key, created)
 			}
@@ -2023,12 +2076,16 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 			byUID, byName = read()
 			require.NoError(t, byUID, "a prepared UID claim must not retire a still-live source")
 			require.NoError(t, byName)
-			require.NoError(t, raw.Query(
-				"UPDATE translation_target_tombstones_by_uid SET retired=true WHERE kind=? AND uid=?", target.kind, key,
-			).Exec())
-			byUID, byName = read()
-			require.ErrorIs(t, byUID, datastore.ErrNotFound)
-			require.ErrorIs(t, byName, datastore.ErrNotFound)
+			// Owned ProductVariant sources carry their own birth receipt, so only
+			// the source flag below retires them; a tombstone alone never does.
+			if target.kind != "ProductVariant" {
+				require.NoError(t, raw.Query(
+					"UPDATE translation_target_tombstones_by_uid SET retired=true WHERE kind=? AND uid=?", target.kind, key,
+				).Exec())
+				byUID, byName = read()
+				require.ErrorIs(t, byUID, datastore.ErrNotFound)
+				require.ErrorIs(t, byName, datastore.ErrNotFound)
+			}
 			require.NoError(t, raw.Query(
 				"UPDATE "+target.table+" SET translation_retired=true WHERE namespace=? AND creation_timestamp=? AND uid=?",
 				namespace.Name, created, key,

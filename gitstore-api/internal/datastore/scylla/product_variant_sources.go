@@ -408,12 +408,14 @@ func (s *scyllaDatastore) PublishProductVariantNamespaceInitialSource(ctx contex
 	if closed || pending.Expected != expected || !reflect.DeepEqual(&pending.Fence, operation.TargetWritePermission) {
 		return datastore.ErrConflict
 	}
-	columns := append(append([]string(nil), productVariantByKeyTable.Metadata().Columns...), "write_fence")
+	// An unbound source is assessed as holding no combination claim ("");
+	// NULL is reserved for unassessed legacy rows.
+	hash := ""
 	if bound != "" {
-		hash := operation.CombinationClaimPermission.Hash
-		frame.Row.CombinationHash = &hash
-		columns = append(columns, "combination_hash")
+		hash = operation.CombinationClaimPermission.Hash
 	}
+	frame.Row.CombinationHash = &hash
+	columns := append(append([]string(nil), productVariantByKeyTable.Metadata().Columns...), "write_fence", "combination_hash")
 	values := strings.TrimSuffix(strings.Repeat("?,", len(columns)), ",")
 	statement := "INSERT INTO product_variants_by_key (" + strings.Join(columns, ",") + ") VALUES (" + values + ") IF NOT EXISTS"
 	frame.Row.WriteFence = &operation.ReservationWriteFence
@@ -862,7 +864,9 @@ func validateProductVariantProductBinding(current *datastore.ProductVariant, par
 }
 
 func validateProductVariantStatusCompletion(source *datastore.ProductVariant, mutation datastore.ProductVariantMutationIntent) error {
-	if source == nil || source.DeletionTimestamp != nil || source.ResourceVersion != mutation.NextResourceVersion {
+	// Status keeps the deletion state the owned fence froze; terminating
+	// variants still accept controller status (ResumeCleanup).
+	if source == nil || source.ResourceVersion != mutation.NextResourceVersion {
 		return datastore.ErrRepairRequired
 	}
 	if err := validateProductVariantMutationBinding(source, mutation); err != nil {

@@ -40,6 +40,10 @@ func TestProductVariantMutationSKUMemdb(t *testing.T) {
 	RunProductVariantMutationSKUContract(t, newMemdbDatastore(t))
 }
 
+func TestProductVariantClaimRaceMemdb(t *testing.T) {
+	RunProductVariantClaimRaceContract(t, newMemdbDatastore(t))
+}
+
 func TestProductVariantParentResolutionMemdb(t *testing.T) {
 	RunProductVariantParentResolutionContract(t, newMemdbDatastore(t))
 }

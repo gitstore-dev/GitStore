@@ -14,6 +14,7 @@ import (
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -129,7 +130,7 @@ func mutationStoreFixture(t *testing.T, customize ...func(*datastore.ProductVari
 	for _, customize := range customize {
 		customize(variant)
 	}
-	require.NoError(t, store.CreateProductVariant(t.Context(), variant))
+	require.NoError(t, store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(variant)))
 	candidate := *variant
 	candidate.ResourceVersion, candidate.Body = "8", "committed"
 	intent.CandidateDigest, err = datastore.ProductVariantMutationDigest(&candidate)
@@ -195,7 +196,7 @@ func TestProductVariantLifecycleStoreAbsentSKUHasNoSharedClaim(t *testing.T) {
 	store, _, original, _ := mutationStoreFixture(t)
 	second := *original
 	second.UID, second.Name = uuid.NewString(), "second"
-	require.NoError(t, store.CreateProductVariant(t.Context(), &second))
+	require.NoError(t, store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(&second)))
 	_, err := store.GetProductVariantBySKU(t.Context(), original.Namespace, "")
 	assert.ErrorIs(t, err, datastore.ErrInvalidArgument)
 }
@@ -260,21 +261,21 @@ func TestProductVariantOrdinaryUpdateRejectsRetainedTermination(t *testing.T) {
 	for _, change := range []string{"edit content", "clear termination"} {
 		t.Run(change, func(t *testing.T) {
 			store, _, original, _ := mutationStoreFixture(t, func(v *datastore.ProductVariant) {
-				when := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
-				v.DeletionTimestamp = &when
-				v.Finalizers = []string{datastore.ProductVariantForegroundDeletionFinalizer}
 				v.SKU = "retained-sku"
 				v.Spec = json.RawMessage(`{"sku":"retained-sku","productRef":{"name":"not-created-yet"}}`)
 			})
-			require.Empty(t, original.WriteFence, "retained legacy termination need not have a lifecycle fence")
+			when := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
+			original, err := store.(datastore.ProductVariantLifecycleStore).MarkProductVariantTerminating(t.Context(), original.UID, "7",
+				datastore.ProductVariantForegroundDeletionFinalizer, when)
+			require.NoError(t, err)
 			candidate := *original
-			candidate.ResourceVersion = "8"
+			candidate.ResourceVersion = "9"
 			if change == "edit content" {
 				candidate.Body = "late author"
 			} else {
 				candidate.DeletionTimestamp, candidate.Finalizers = nil, nil
 			}
-			require.ErrorIs(t, store.UpdateProductVariant(t.Context(), &candidate, "7"), datastore.ErrConflict)
+			require.ErrorIs(t, store.UpdateProductVariant(t.Context(), &candidate, "8"), datastore.ErrConflict)
 			retained, err := store.GetProductVariant(t.Context(), original.UID)
 			require.NoError(t, err)
 			require.Equal(t, original, retained)
@@ -407,7 +408,7 @@ func TestProductVariantLifecycleStoreProtectsSKUAssignment(t *testing.T) {
 				other := *original
 				other.UID, other.Name = uuid.NewString(), "other"
 				setSKU(&other, test.after)
-				require.NoError(t, store.CreateProductVariant(t.Context(), &other))
+				require.NoError(t, store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(&other)))
 			}
 			candidate := *original
 			candidate.ResourceVersion, candidate.Body = "8", "committed"
@@ -439,7 +440,7 @@ func TestProductVariantLifecycleStoreDeclaredFirstSKURaces(t *testing.T) {
 	store, coordinator, original, template := mutationStoreFixture(t)
 	second := *original
 	second.UID, second.Name = uuid.NewString(), "other"
-	require.NoError(t, store.CreateProductVariant(t.Context(), &second))
+	require.NoError(t, store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(&second)))
 	var candidates [2]datastore.ProductVariant
 	var reserved [2]*datastore.ProductVariant
 	intents := [2]datastore.ProductVariantMutationIntent{template, template}
@@ -530,7 +531,7 @@ func TestProductVariantLifecycleDeclaredSKURejectsReassignmentBeforeLookup(t *te
 				other := *original
 				other.UID, other.Name, other.SKU = uuid.NewString(), "other", "other"
 				other.Spec = json.RawMessage(`{"sku":"other","productRef":{"name":"not-created-yet"}}`)
-				require.NoError(t, store.CreateProductVariant(t.Context(), &other))
+				require.NoError(t, store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(&other)))
 			}
 			candidate := *original
 			candidate.SKU, candidate.ResourceVersion = "other", "8"
@@ -844,4 +845,49 @@ func TestProductVariantLifecycleIntentBoundAndPrivateCoordination(t *testing.T) 
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "operation-fence")
 	assert.NotContains(t, string(raw), "operation-1")
+}
+
+func TestProductVariantCreateRejectsInvalidSource(t *testing.T) {
+	for name, customize := range map[string]func(*datastore.ProductVariant){
+		"malformed version":  func(v *datastore.ProductVariant) { v.ResourceVersion = "invalid" },
+		"zero generation":    func(v *datastore.ProductVariant) { v.Generation = 0 },
+		"blank sku":          func(v *datastore.ProductVariant) { v.SKU = " " },
+		"missing productRef": func(v *datastore.ProductVariant) { v.ProductRefName, v.Spec = "", json.RawMessage(`{}`) },
+		"mismatched productRef": func(v *datastore.ProductVariant) {
+			v.Spec = json.RawMessage(`{"productRef":{"name":"other"}}`)
+		},
+		"mismatched sku": func(v *datastore.ProductVariant) {
+			v.SKU, v.Spec = "a", json.RawMessage(`{"sku":"b","productRef":{"name":"parent"}}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, err := memdb.New()
+			require.NoError(t, err)
+			variant := testutil.ProductVariantSource(&datastore.ProductVariant{
+				UID: uuid.NewString(), Namespace: "invalid-source", Name: "variant",
+			})
+			customize(variant)
+			require.ErrorIs(t, store.CreateProductVariant(t.Context(), variant), datastore.ErrInvalidArgument)
+			_, err = store.GetProductVariant(t.Context(), variant.UID)
+			require.ErrorIs(t, err, datastore.ErrNotFound)
+		})
+	}
+}
+
+// #500: SKU is optional. An omitted or null SKU is unassigned and never
+// conflicts with another unassigned variant.
+func TestProductVariantCreateAcceptsUnassignedSKU(t *testing.T) {
+	store, err := memdb.New()
+	require.NoError(t, err)
+	require.NoError(t, store.CreateNamespace(t.Context(), &datastore.Namespace{UID: uuid.NewString(), Name: "unassigned-sku"}))
+	for name, spec := range map[string]string{
+		"omitted": `{"productRef":{"name":"parent"}}`,
+		"null":    `{"sku":null,"productRef":{"name":"parent"}}`,
+		"empty":   `{"sku":"","productRef":{"name":"parent"}}`,
+	} {
+		variant := testutil.ProductVariantSource(&datastore.ProductVariant{
+			UID: uuid.NewString(), Namespace: "unassigned-sku", Name: name, Spec: json.RawMessage(spec),
+		})
+		require.NoError(t, store.CreateProductVariant(t.Context(), variant), name)
+	}
 }

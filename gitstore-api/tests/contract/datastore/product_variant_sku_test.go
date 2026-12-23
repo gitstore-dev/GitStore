@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,7 +49,7 @@ func RunProductVariantSKUContract(t *testing.T, ds datastore.Datastore) {
 	t.Run("lookup is exact and namespace scoped", func(t *testing.T) {
 		f := newSKUFixture(t, ds)
 		owner := f.variant("owner", "Sku-1")
-		require.NoError(t, f.store.CreateProductVariant(t.Context(), owner))
+		require.NoError(t, f.store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(owner)))
 
 		found, err := f.store.GetProductVariantBySKU(t.Context(), f.base.Namespace, "Sku-1")
 		require.NoError(t, err)
@@ -69,8 +70,8 @@ func RunProductVariantSKUContract(t *testing.T, ds datastore.Datastore) {
 
 	t.Run("absent SKUs do not collide", func(t *testing.T) {
 		f := newSKUFixture(t, ds)
-		require.NoError(t, f.store.CreateProductVariant(t.Context(), f.variant("one", "")))
-		require.NoError(t, f.store.CreateProductVariant(t.Context(), f.variant("two", "")))
+		require.NoError(t, f.store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(f.variant("one", ""))))
+		require.NoError(t, f.store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(f.variant("two", ""))))
 		_, err := f.store.GetProductVariantBySKU(t.Context(), f.base.Namespace, "")
 		require.ErrorIs(t, err, datastore.ErrInvalidArgument)
 	})
@@ -80,12 +81,12 @@ func RunProductVariantSKUContract(t *testing.T, ds datastore.Datastore) {
 		lifecycle, ok := f.store.(datastore.ProductVariantLifecycleStore)
 		require.True(t, ok, "backend must implement the lifecycle store")
 		owner := f.variant("owner", "reuse-1")
-		require.NoError(t, f.store.CreateProductVariant(t.Context(), owner))
+		require.NoError(t, f.store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(owner)))
 
 		terminating, err := lifecycle.MarkProductVariantTerminating(t.Context(), owner.UID, owner.ResourceVersion,
 			datastore.ProductVariantForegroundDeletionFinalizer, time.Now())
 		require.NoError(t, err)
-		require.ErrorIs(t, f.store.CreateProductVariant(t.Context(), f.variant("rival", "reuse-1")), datastore.ErrAlreadyExists,
+		require.ErrorIs(t, f.store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(f.variant("rival", "reuse-1"))), datastore.ErrAlreadyExists,
 			"a terminating owner keeps its SKU")
 		held, err := f.store.GetProductVariantBySKU(t.Context(), f.base.Namespace, "reuse-1")
 		require.NoError(t, err)
@@ -95,7 +96,7 @@ func RunProductVariantSKUContract(t *testing.T, ds datastore.Datastore) {
 		_, err = f.store.GetProductVariantBySKU(t.Context(), f.base.Namespace, "reuse-1")
 		require.ErrorIs(t, err, datastore.ErrNotFound)
 		successor := f.variant("rival", "reuse-1")
-		require.NoError(t, f.store.CreateProductVariant(t.Context(), successor))
+		require.NoError(t, f.store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(successor)))
 		found, err := f.store.GetProductVariantBySKU(t.Context(), f.base.Namespace, "reuse-1")
 		require.NoError(t, err)
 		assert.Equal(t, successor.UID, found.UID)

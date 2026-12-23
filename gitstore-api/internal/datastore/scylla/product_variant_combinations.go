@@ -96,8 +96,9 @@ func (s *scyllaDatastore) FreezeProductVariantNamespaceCombinationClaim(ctx cont
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	acquiring := operation.Kind == datastore.ProductVariantMutationUpdate
 	if operation.Phase != datastore.ProductVariantNamespacePreparing ||
-		(operation.Kind != datastore.ProductVariantMutationAttach &&
+		(operation.Kind != datastore.ProductVariantMutationAttach && !acquiring &&
 			!(operation.Kind == datastore.ProductVariantMutationCreate && operation.InitialCreate != nil)) ||
 		operation.RelationPermission == nil {
 		return nil, datastore.ErrInvalidArgument
@@ -163,7 +164,7 @@ func (s *scyllaDatastore) FreezeProductVariantNamespaceCombinationClaim(ctx cont
 		return nil, err
 	}
 	if operation.Kind == datastore.ProductVariantMutationAttach && bound != "" ||
-		operation.Kind == datastore.ProductVariantMutationCreate && bound != operation.RelationPermission.Key.ProductUID {
+		(operation.Kind == datastore.ProductVariantMutationCreate || acquiring) && bound != operation.RelationPermission.Key.ProductUID {
 		return nil, datastore.ErrProjectionNotReady
 	}
 	if operation.Kind == datastore.ProductVariantMutationAttach {
@@ -357,11 +358,19 @@ func (s *scyllaDatastore) readProductVariantNamespaceCombinationSource(ctx conte
 	if err != nil {
 		return nil, nil, err
 	}
-	if bound != "" || source.DeletionTimestamp != nil || row.CombinationHash == nil || *row.CombinationHash != "" {
+	// ATTACH claims for an unbound, unresolved source; an acquiring UPDATE for
+	// a source already bound to the claim's Product without an assignment.
+	expectedBound := ""
+	if operation.Kind == datastore.ProductVariantMutationUpdate {
+		expectedBound = operation.CombinationClaimPermission.ProductUID
+	}
+	if bound != expectedBound || source.DeletionTimestamp != nil || row.CombinationHash == nil || *row.CombinationHash != "" {
 		return nil, nil, datastore.ErrConflict
 	}
-	if err := datastore.RequireUnresolvedProductVariantStatus(source); err != nil {
-		return nil, nil, err
+	if expectedBound == "" {
+		if err := datastore.RequireUnresolvedProductVariantStatus(source); err != nil {
+			return nil, nil, err
+		}
 	}
 	selected, err := catalog.DecodeProductVariantOptionKeyPairs(source.Spec)
 	if err != nil {
@@ -413,7 +422,12 @@ func (s *scyllaDatastore) prepareProductVariantNamespaceCombinationClaim(ctx con
 	if err != nil {
 		return nil, err
 	}
-	if intent.WasBlocking || intent.BlockingDelta != 1 || intent.ParentTerminating {
+	// Attaching adds this variant as a blocking dependent; acquiring keeps it.
+	wasBlocking, delta := false, int64(1)
+	if operation.Kind == datastore.ProductVariantMutationUpdate {
+		wasBlocking, delta = true, 0
+	}
+	if intent.WasBlocking != wasBlocking || intent.BlockingDelta != delta || intent.ParentTerminating {
 		return nil, datastore.ErrConflict
 	}
 	if operation.Kind == datastore.ProductVariantMutationCreate {
@@ -524,15 +538,6 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceCombinationClaim(ctx conte
 		return datastore.ErrConflict
 	}
 	return nil
-}
-
-// Callers supply verified complete parent selections under domain/head guards.
-// Canonical encoding and ownership alone do not establish completeness/readiness.
-func (s *scyllaDatastore) reserveProductVariantCombination(ctx context.Context, namespaceUID, productUID string, combination *catalog.CanonicalProductVariantOptions, owner productVariantClaimOwner) error {
-	if owner.Owned {
-		return datastore.ErrInvalidArgument
-	}
-	return s.reserveProductVariantCombinationSlot(ctx, namespaceUID, productUID, combination, owner)
 }
 
 func (s *scyllaDatastore) reserveProductVariantCombinationSlot(ctx context.Context, namespaceUID, productUID string, combination *catalog.CanonicalProductVariantOptions, owner productVariantClaimOwner) error {
@@ -922,4 +927,43 @@ func validProductVariantCombinationHash(hash string) bool {
 		}
 	}
 	return true
+}
+
+// qualifyProductVariantNamespaceAcquiredCombination proves a committed
+// acquiring UPDATE: the source, still bound to the claim's Product, records
+// the claimed hash its unchanged selections encode, and the claim is owned by
+// this operation's grant.
+func (s *scyllaDatastore) qualifyProductVariantNamespaceAcquiredCombination(ctx context.Context, operation datastore.ProductVariantNamespaceOperation,
+	row *productVariantSourceRow, source *datastore.ProductVariant) error {
+	permission := operation.CombinationClaimPermission
+	if permission == nil || operation.RelationPermission == nil || row.CombinationHash == nil || *row.CombinationHash != permission.Hash {
+		return datastore.ErrRepairRequired
+	}
+	bound, err := datastore.ProductVariantBoundProductUID(source.OwnerReferences)
+	if err != nil || bound != permission.ProductUID || bound != operation.RelationPermission.Key.ProductUID {
+		return datastore.ErrRepairRequired
+	}
+	selected, err := catalog.DecodeProductVariantOptionKeyPairs(source.Spec)
+	if err != nil {
+		return datastore.ErrRepairRequired
+	}
+	canonical, err := catalog.EncodeProductVariantOptions(selected)
+	if err != nil || canonical.Hash != permission.Hash || !bytes.Equal(canonical.Bytes, permission.CanonicalBytes) {
+		return datastore.ErrRepairRequired
+	}
+	claim, err := s.readProductVariantCombinationSlot(ctx, permission.NamespaceUID, permission.ProductUID, permission.Hash)
+	if errors.Is(err, datastore.ErrNotFound) {
+		return datastore.ErrProjectionNotReady
+	}
+	if err != nil {
+		return err
+	}
+	if claim.Owner.Closed || !claim.Owner.Owned || !bytes.Equal(claim.CanonicalBytes, permission.CanonicalBytes) ||
+		!productVariantClaimOwnerMatches(&claim.Owner, productVariantClaimOwner{
+			VariantUID: permission.VariantUID, CreationTimestamp: permission.CreationTimestamp,
+			OperationID: permission.OperationID, WriteFence: permission.WriteFence,
+		}) {
+		return datastore.ErrConflict
+	}
+	return nil
 }

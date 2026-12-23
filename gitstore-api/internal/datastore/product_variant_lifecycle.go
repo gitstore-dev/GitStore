@@ -19,6 +19,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/lifecycle"
 	"github.com/gitstore-dev/gitstore/lifecycle/productvariant"
+	"github.com/google/uuid"
 )
 
 const MaxProductVariantIntentBytes = 64 << 10
@@ -277,6 +278,43 @@ func ProductVariantMutationDigest(variant *ProductVariant) (string, error) {
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
+// ValidateProductVariantSource rejects a create or update candidate before any
+// backend reserves identity, claims or translation targets for it. SKU is optional
+// (#500): empty means unassigned and is never claimed.
+func ValidateProductVariantSource(variant *ProductVariant) error {
+	if variant == nil || variant.UID == "" || variant.Namespace == "" || variant.Name == "" {
+		return fmt.Errorf("%w: product variant uid, namespace and name are required", ErrInvalidArgument)
+	}
+	if parsed, err := uuid.Parse(variant.UID); err != nil || parsed.String() != variant.UID {
+		return fmt.Errorf("%w: invalid product variant uid %q", ErrInvalidArgument, variant.UID)
+	}
+	if variant.Generation < 1 {
+		return fmt.Errorf("%w: product variant generation must be positive", ErrInvalidArgument)
+	}
+	if _, err := AdvanceTranslationIndexVersion(variant.ResourceVersion); err != nil {
+		return fmt.Errorf("%w: invalid product variant resourceVersion %q", ErrInvalidArgument, variant.ResourceVersion)
+	}
+	if variant.SKU != "" && strings.TrimSpace(variant.SKU) == "" {
+		return fmt.Errorf("%w: product variant sku must not be blank", ErrInvalidArgument)
+	}
+	if err := ValidateProductVariantSourceIndexes(variant); err != nil {
+		return fmt.Errorf("%w: product variant spec must carry productRef.name and match sku", ErrInvalidArgument)
+	}
+	return nil
+}
+
+// ValidateProductVariantCreate also rejects a terminating initial incarnation:
+// termination is only reachable through the lifecycle store.
+func ValidateProductVariantCreate(variant *ProductVariant) error {
+	if err := ValidateProductVariantSource(variant); err != nil {
+		return err
+	}
+	if variant.DeletionTimestamp != nil {
+		return fmt.Errorf("%w: a new ProductVariant cannot be terminating", ErrInvalidArgument)
+	}
+	return nil
+}
+
 // ValidateProductVariantSourceIndexes prevents lookup/claim guards from using
 // different identities than the authored source. Full validation is separate.
 func ValidateProductVariantSourceIndexes(variant *ProductVariant) error {
@@ -524,6 +562,11 @@ func prepareProductVariantMutationCommit(current, candidate *ProductVariant, exp
 	next.Labels, next.Annotations = maps.Clone(candidate.Labels), maps.Clone(candidate.Annotations)
 	next.Spec = bytes.Clone(candidate.Spec)
 	next.Status, next.OwnerReferences = bytes.Clone(current.Status), bytes.Clone(current.OwnerReferences)
+	if intent.Kind == ProductVariantMutationUpdate {
+		if next.Status, err = WithdrawProductVariantResolution(current.Status); err != nil {
+			return nil, intent, err
+		}
+	}
 	next.Finalizers = slices.Clone(current.Finalizers)
 	next.DeletionTimestamp = current.DeletionTimestamp
 	next.TranslationTargetSource = current.TranslationTargetSource
@@ -781,6 +824,77 @@ func RequireUnresolvedProductVariantStatus(variant *ProductVariant) error {
 	return nil
 }
 
+// WithdrawProductVariantResolution returns status without the parent
+// resolution an authored update invalidates: parent evidence, the resolved
+// Product and selection hash, and positive Ready/ProductResolved/OptionsAccepted
+// conditions, which become Unknown until the controller re-resolves. Foreign
+// conditions and resolved leaves are preserved byte for byte.
+func WithdrawProductVariantResolution(raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 {
+		return raw, nil
+	}
+	var status map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &status); err != nil || status == nil {
+		return nil, ErrRepairRequired
+	}
+	changed := false
+	if _, ok := status["parentEvidence"]; ok {
+		delete(status, "parentEvidence")
+		changed = true
+	}
+	if leaves, ok := status["resolved"]; ok && !bytes.Equal(bytes.TrimSpace(leaves), []byte("null")) {
+		var resolved map[string]json.RawMessage
+		if err := json.Unmarshal(leaves, &resolved); err != nil || resolved == nil {
+			return nil, ErrRepairRequired
+		}
+		_, product := resolved["product"]
+		_, hash := resolved["selectedOptionsHash"]
+		if product || hash {
+			delete(resolved, "product")
+			delete(resolved, "selectedOptionsHash")
+			encoded, err := json.Marshal(resolved)
+			if err != nil {
+				return nil, err
+			}
+			status["resolved"] = encoded
+			changed = true
+		}
+	}
+	if len(status["conditions"]) != 0 {
+		var conditions []map[string]json.RawMessage
+		if err := json.Unmarshal(status["conditions"], &conditions); err != nil {
+			return nil, ErrRepairRequired
+		}
+		withdrawn := false
+		for _, condition := range conditions {
+			var kind, value string
+			if json.Unmarshal(condition["type"], &kind) != nil || json.Unmarshal(condition["status"], &value) != nil {
+				return nil, ErrRepairRequired
+			}
+			if value != string(catalog.ConditionTrue) || (kind != string(catalog.ConditionReady) &&
+				kind != string(catalog.ConditionProductResolved) && kind != string(catalog.ConditionOptionsAccepted)) {
+				continue
+			}
+			condition["status"] = json.RawMessage(`"` + string(catalog.ConditionUnknown) + `"`)
+			condition["reason"] = json.RawMessage(`"SourceUpdated"`)
+			delete(condition, "message")
+			withdrawn = true
+		}
+		if withdrawn {
+			encoded, err := json.Marshal(conditions)
+			if err != nil {
+				return nil, err
+			}
+			status["conditions"] = encoded
+			changed = true
+		}
+	}
+	if !changed {
+		return bytes.Clone(raw), nil
+	}
+	return json.Marshal(status)
+}
+
 func ProductVariantAuthoringSupported(store Datastore) bool {
 	for {
 		instrumented, ok := store.(*InstrumentedDatastore)
@@ -789,12 +903,11 @@ func ProductVariantAuthoringSupported(store Datastore) bool {
 		}
 		store = instrumented.next
 	}
-	_, mutations := store.(ProductVariantMutationStore)
 	_, lifecycle := store.(ProductVariantLifecycleStore)
 	if gate, ok := store.(ProductVariantAuthoringGate); ok && !gate.ProductVariantAuthoringReady() {
 		return false
 	}
-	return mutations && lifecycle
+	return lifecycle
 }
 
 // ProductVariantAuthoringGate lets a backend implement the guarded stores

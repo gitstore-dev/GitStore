@@ -75,17 +75,20 @@ queries succeed. Normal lease contention with another API replica is expected.
 
 ### ProductVariant alpha limitations
 
-Scylla ProductVariant create, update, status and delete operations currently
-return `ErrProjectionNotReady` without executing writes while their guarded
-writer protocol is incomplete. Empty-family verification does not enable these
-operations. Existing data is retained; do not bypass the guard or insert synthetic
-receipts. Automatic populated-catalogue qualification is also incomplete.
-Missing live UID-birth
-or claim evidence can produce `UID_UNVERIFIED`.
-A previously admitted writer can leave an ownerless namespace catalog
-reservation. Automatic hard-restart recovery of that reservation is not
-qualified; a UID receipt alone does not resolve it. Preserve
-the reservation and accepted data rather than clearing coordination state.
+Scylla ProductVariant create, update, status and delete run as owned Namespace
+catalog operations. An interrupted writer, including a crashed API process, is
+completed or aborted by the next maintenance turn; expect a briefly busy
+Namespace (`PROJECTION_NOT_READY` or a conflict that clients retry), not a
+repair task. Writes also wait for the ProductVariant projection domain to be
+verified, which the maintenance turn establishes after startup. Namespace
+deletion does not: it reads the live ProductVariant count on the Namespace
+catalog fence.
+
+Retained data written before the owned protocol can still report
+`UID_UNVERIFIED`. An ownerless namespace catalog reservation left by an
+earlier build is not recovered automatically; a UID receipt alone does not
+resolve it. Preserve the reservation and accepted data rather than clearing
+coordination state.
 
 Recovery can recreate missing allowlisted views, but there is no qualified
 rebuild of an existing view containing dangling entries. Direct view-row deletion,

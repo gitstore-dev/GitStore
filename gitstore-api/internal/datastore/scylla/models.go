@@ -148,34 +148,10 @@ var (
 		SortKey: []string{"creation_timestamp", "uid"},
 	})
 
-	ProductVariantByNamespace = table.New(table.Metadata{
-		Name:    "product_variants_by_namespace",
-		Columns: authoritativeColumns(true, true, "sku", "product_ref_name", "translation_retired", "translation_source_identity"),
-		PartKey: []string{"namespace"},
-		SortKey: []string{"creation_timestamp", "uid"},
-	})
-	ProductVariantByName = table.New(table.Metadata{
-		Name:    "product_variants_by_name",
-		Columns: []string{"namespace", "name", "uid", "creation_timestamp"},
-		PartKey: []string{"namespace"},
-		SortKey: []string{"name"},
-	})
 	ProductVariantByUID = table.New(table.Metadata{
 		Name:    "product_variants_by_uid",
 		Columns: []string{"uid", "namespace", "creation_timestamp"},
 		PartKey: []string{"uid"},
-	})
-	ProductVariantBySKU = table.New(table.Metadata{
-		Name:    "product_variants_by_sku",
-		Columns: []string{"namespace", "sku", "uid", "creation_timestamp"},
-		PartKey: []string{"namespace"},
-		SortKey: []string{"sku"},
-	})
-	ProductVariantByProductRef = table.New(table.Metadata{
-		Name:    "product_variants_by_product_ref",
-		Columns: []string{"namespace", "product_ref_name", "uid", "creation_timestamp"},
-		PartKey: []string{"namespace", "product_ref_name"},
-		SortKey: []string{"creation_timestamp", "uid"},
 	})
 
 	NamespaceMapping = table.New(table.Metadata{

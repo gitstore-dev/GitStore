@@ -41,5 +41,8 @@ func ReleaseRetiredProductVariantCombinationForTest(ctx context.Context, store d
 }
 
 func ReserveProductVariantCombinationForTest(ctx context.Context, store datastore.Datastore, namespaceUID, productUID string, combination *catalog.CanonicalProductVariantOptions, owner ProductVariantClaimOwnerForTest) error {
-	return store.(*scyllaDatastore).reserveProductVariantCombination(ctx, namespaceUID, productUID, combination, owner)
+	if owner.Owned {
+		return datastore.ErrInvalidArgument
+	}
+	return store.(*scyllaDatastore).reserveProductVariantCombinationSlot(ctx, namespaceUID, productUID, combination, owner)
 }

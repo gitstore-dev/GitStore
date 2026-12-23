@@ -337,11 +337,10 @@ func (s *scyllaDatastore) listProductVariantTranslationTargetAuditPage(ctx conte
 					}
 					tombstoned := err == nil && (retired == nil || *retired)
 					if !tombstoned {
-						if row.TranslationRetired != nil {
-							if *row.TranslationRetired {
-								return fail(datastore.ErrConflict)
-							}
-							return fail(datastore.ErrRepairRequired)
+						// Owned sources carry a false retirement marker while live;
+						// only a retired source contradicts a live receipt.
+						if row.TranslationRetired != nil && *row.TranslationRetired {
+							return fail(datastore.ErrConflict)
 						}
 						page.Items = append(page.Items, datastore.TranslationTargetSourceAuditHint{
 							Target: datastore.TranslationTargetKey{
@@ -476,7 +475,10 @@ func (s *scyllaDatastore) VerifyTranslationTargetSourceCoverage(ctx context.Cont
 		return err
 	}
 	var source translationTargetSourceRecord
-	if primaryRetired != nil {
+	// Owned ProductVariant sources carry a false marker while live and keep
+	// their birth identity across updates.
+	owned := hint.Target.Kind == "ProductVariant" && primaryRetired != nil && !*primaryRetired
+	if primaryRetired != nil && !owned {
 		return datastore.ErrConflict
 	}
 	if name != hint.Target.Name || version != hint.Target.APIVersion || kind != hint.Target.Kind ||
@@ -506,7 +508,7 @@ func (s *scyllaDatastore) VerifyTranslationTargetSourceCoverage(ctx context.Cont
 				return datastore.ErrRepairRequired
 			}
 			if !intent.Backfilling && (fence.Evidence == nil || !fence.CreationTimestamp.Equal(intent.CreationTimestamp) ||
-				(!intent.Deleting && (previous.WriteToken == "" || previous.ContentDigest != fence.Evidence.ContentDigest))) {
+				(!intent.Deleting && (previous.WriteToken == "" || (!owned && previous.ContentDigest != fence.Evidence.ContentDigest)))) {
 				return datastore.ErrRepairRequired
 			}
 		}

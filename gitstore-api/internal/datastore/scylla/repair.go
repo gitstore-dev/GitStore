@@ -860,18 +860,10 @@ func expectedProjections(resource AuthoritativeResource) (result []ProjectionRec
 	case "File":
 		return catalogProjections(base, "files_by_name", "files_by_uid")
 	case "ProductVariant":
-		result := catalogProjections(base, "product_variants_by_name", "product_variants_by_uid")
-		if resource.SKU != "" {
-			sku := base
-			sku.Table = "product_variants_by_sku"
-			result = append(result, sku)
-		}
-		if resource.ProductRefName != "" {
-			ref := base
-			ref.Table = "product_variants_by_product_ref"
-			result = append(result, ref)
-		}
-		return result
+		// Name and SKU are owned claims, not repairable locators.
+		uid := base
+		uid.Table = "product_variants_by_uid"
+		return []ProjectionRecord{uid}
 	default:
 		return nil
 	}
@@ -908,14 +900,10 @@ func (p ProjectionRecord) Key() string {
 		return p.Namespace + "/" + p.Name
 	case "namespace_mappings_by_repository":
 		return p.UID
-	case "products_by_identity", "category_taxonomies_by_name", "collections_by_name", "product_variants_by_name", "files_by_name":
+	case "products_by_identity", "category_taxonomies_by_name", "collections_by_name", "files_by_name":
 		return p.Namespace + "/" + p.Name
 	case "products_by_uid", "category_taxonomies_by_uid", "collections_by_uid", "product_variants_by_uid", "files_by_uid":
 		return p.UID
-	case "product_variants_by_sku":
-		return p.Namespace + "/" + p.SKU
-	case "product_variants_by_product_ref":
-		return strings.Join([]string{p.Namespace, p.ProductRefName, ts, p.UID}, "/")
 	case "category_ancestor_index":
 		return strings.Join([]string{p.Namespace, p.Ancestor, strconv.Itoa(p.Depth), p.Name}, "/")
 	case "category_products_by_category":
@@ -952,14 +940,10 @@ func (p ProjectionRecord) Equal(other ProjectionRecord) bool {
 		return p.Namespace == other.Namespace && p.Shard == other.Shard && p.CreationTimestamp.Equal(other.CreationTimestamp)
 	case "namespace_mappings", "namespace_mappings_by_repository":
 		return p.Namespace == other.Namespace && p.Name == other.Name
-	case "products_by_identity", "category_taxonomies_by_name", "collections_by_name", "product_variants_by_name", "files_by_name":
+	case "products_by_identity", "category_taxonomies_by_name", "collections_by_name", "files_by_name":
 		return p.Namespace == other.Namespace && p.Name == other.Name && p.CreationTimestamp.Equal(other.CreationTimestamp)
 	case "products_by_uid", "category_taxonomies_by_uid", "collections_by_uid", "product_variants_by_uid", "files_by_uid":
 		return p.Namespace == other.Namespace && p.CreationTimestamp.Equal(other.CreationTimestamp)
-	case "product_variants_by_sku":
-		return p.Namespace == other.Namespace && p.SKU == other.SKU && p.CreationTimestamp.Equal(other.CreationTimestamp)
-	case "product_variants_by_product_ref":
-		return p.Namespace == other.Namespace && p.ProductRefName == other.ProductRefName && p.CreationTimestamp.Equal(other.CreationTimestamp)
 	case "category_ancestor_index":
 		return p.Namespace == other.Namespace && p.Ancestor == other.Ancestor && p.Depth == other.Depth && p.Name == other.Name
 	case "category_products_by_category":
@@ -992,10 +976,7 @@ var projectionTableKinds = map[string]string{
 	"category_products_by_product":       "Product",
 	"collections_by_name":                "Collection",
 	"collections_by_uid":                 "Collection",
-	"product_variants_by_name":           "ProductVariant",
 	"product_variants_by_uid":            "ProductVariant",
-	"product_variants_by_sku":            "ProductVariant",
-	"product_variants_by_product_ref":    "ProductVariant",
 }
 
 func projectionKind(table string) string {
@@ -1130,9 +1111,7 @@ func projectionDeleteRepairable(table string) bool {
 		"category_taxonomies_by_uid",
 		"collections_by_name",
 		"collections_by_uid",
-		"product_variants_by_name",
-		"product_variants_by_uid",
-		"product_variants_by_sku":
+		"product_variants_by_uid":
 		return false
 	default:
 		return true
@@ -1239,7 +1218,8 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 			return ProjectionSnapshot{}, fmt.Errorf("audit authoritative table %s: %w", source.table, err)
 		}
 		for _, row := range rows {
-			if row.TranslationRetired != nil {
+			// Owned ProductVariant sources carry a false marker while live.
+			if row.TranslationRetired != nil && (source.kind != "ProductVariant" || *row.TranslationRetired) {
 				proven, err := translationTargetPrimaryRetired(ctx, s.session.Session, AuthoritativeResource{
 					Kind: source.kind, UID: row.UID.String(), Namespace: row.Namespace, CreationTimestamp: row.CreationTimestamp,
 				})
@@ -1258,6 +1238,12 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 					Kind: source.kind, UID: row.UID.String(), Namespace: row.Namespace, Name: row.Name,
 					CreationTimestamp: row.CreationTimestamp, ResourceVersion: row.ResourceVersion,
 				})
+				continue
+			}
+			if source.kind == "ProductVariant" && row.TranslationRetired != nil {
+				// Owned sources and their UID locator belong to the
+				// ProductVariant repair family, like the skipped owned
+				// product_variants_by_uid rows.
 				continue
 			}
 			resource := AuthoritativeResource{
@@ -1377,10 +1363,7 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 		{"category_taxonomies_by_uid", "uid,namespace,creation_timestamp", rowUID},
 		{"collections_by_name", "namespace,name,uid,creation_timestamp", rowUID},
 		{"collections_by_uid", "uid,namespace,creation_timestamp", rowUID},
-		{"product_variants_by_name", "namespace,name,uid,creation_timestamp", rowUID},
 		{"product_variants_by_uid", "uid,namespace,creation_timestamp,namespace_uid,initial_name,initial_operation_id,initial_write_fence", rowUID},
-		{"product_variants_by_sku", "namespace,sku,uid,creation_timestamp", rowUID},
-		{"product_variants_by_product_ref", "namespace,product_ref_name,creation_timestamp,uid", rowUID},
 		{"category_ancestor_index", "namespace,ancestor,depth,descendant,descendant_uid,resource_version", func(row auditRow) gocql.UUID { return row.DescendantUID }},
 		{"category_products_by_category", "namespace,category_uid,shard,creation_timestamp,product_uid AS uid", rowUID},
 		{"category_products_by_product", "namespace,category_uid,shard,product_uid AS uid", rowUID},
@@ -1768,14 +1751,10 @@ func (s *scyllaProjectionRepairStore) insertProjection(ctx context.Context, row 
 		statement, args = "INSERT INTO namespace_mappings (namespace,name,repository_id) VALUES (?,?,?) IF NOT EXISTS", []any{row.Namespace, row.Name, uid}
 	case "namespace_mappings_by_repository":
 		statement, args = "INSERT INTO namespace_mappings_by_repository (repository_id,namespace,name) VALUES (?,?,?) IF NOT EXISTS", []any{uid, row.Namespace, row.Name}
-	case "products_by_identity", "category_taxonomies_by_name", "collections_by_name", "product_variants_by_name", "files_by_name":
+	case "products_by_identity", "category_taxonomies_by_name", "collections_by_name", "files_by_name":
 		statement, args = fmt.Sprintf("INSERT INTO %s (namespace,name,uid,creation_timestamp) VALUES (?,?,?,?) IF NOT EXISTS", row.Table), []any{row.Namespace, row.Name, uid, row.CreationTimestamp}
 	case "products_by_uid", "category_taxonomies_by_uid", "collections_by_uid", "product_variants_by_uid", "files_by_uid":
 		statement, args = fmt.Sprintf("INSERT INTO %s (uid,namespace,creation_timestamp) VALUES (?,?,?) IF NOT EXISTS", row.Table), []any{uid, row.Namespace, row.CreationTimestamp}
-	case "product_variants_by_sku":
-		statement, args = "INSERT INTO product_variants_by_sku (namespace,sku,uid,creation_timestamp) VALUES (?,?,?,?) IF NOT EXISTS", []any{row.Namespace, row.SKU, uid, row.CreationTimestamp}
-	case "product_variants_by_product_ref":
-		statement, args = "INSERT INTO product_variants_by_product_ref (namespace,product_ref_name,creation_timestamp,uid) VALUES (?,?,?,?) IF NOT EXISTS", []any{row.Namespace, row.ProductRefName, row.CreationTimestamp, uid}
 	case "category_ancestor_index":
 		statement = "INSERT INTO category_ancestor_index (namespace,ancestor,depth,descendant,descendant_uid,resource_version) VALUES (?,?,?,?,?,?) IF NOT EXISTS"
 		args = []any{row.Namespace, row.Ancestor, int8(row.Depth), row.Name, uid, row.ResourceVersion}
@@ -1810,15 +1789,12 @@ func (s *scyllaProjectionRepairStore) updateProjection(ctx context.Context, befo
 		statement, args = "UPDATE namespace_mappings SET repository_id=? WHERE namespace=? AND name=? IF repository_id=?", []any{uid, after.Namespace, after.Name, mustRepairUUID(before.UID)}
 	case "namespace_mappings_by_repository":
 		statement, args = "UPDATE namespace_mappings_by_repository SET namespace=?,name=? WHERE repository_id=? IF namespace=? AND name=?", []any{after.Namespace, after.Name, uid, before.Namespace, before.Name}
-	case "products_by_identity", "category_taxonomies_by_name", "collections_by_name", "product_variants_by_name", "files_by_name":
+	case "products_by_identity", "category_taxonomies_by_name", "collections_by_name", "files_by_name":
 		statement = fmt.Sprintf("UPDATE %s SET uid=?,creation_timestamp=? WHERE namespace=? AND name=? IF uid=? AND creation_timestamp=?", after.Table)
 		args = []any{uid, after.CreationTimestamp, after.Namespace, after.Name, mustRepairUUID(before.UID), before.CreationTimestamp}
 	case "products_by_uid", "category_taxonomies_by_uid", "collections_by_uid", "product_variants_by_uid", "files_by_uid":
 		statement = fmt.Sprintf("UPDATE %s SET namespace=?,creation_timestamp=? WHERE uid=? IF namespace=? AND creation_timestamp=?", after.Table)
 		args = []any{after.Namespace, after.CreationTimestamp, uid, before.Namespace, before.CreationTimestamp}
-	case "product_variants_by_sku":
-		statement = "UPDATE product_variants_by_sku SET uid=?,creation_timestamp=? WHERE namespace=? AND sku=? IF uid=? AND creation_timestamp=?"
-		args = []any{uid, after.CreationTimestamp, after.Namespace, after.SKU, mustRepairUUID(before.UID), before.CreationTimestamp}
 	default:
 		return false, fmt.Errorf("projection %s cannot be updated in place", after.Table)
 	}
@@ -1857,14 +1833,10 @@ func (s *scyllaProjectionRepairStore) deleteProjection(ctx context.Context, row 
 		statement, args = "DELETE FROM namespace_mappings WHERE namespace=? AND name=? IF repository_id=?", []any{row.Namespace, row.Name, uid}
 	case "namespace_mappings_by_repository":
 		statement, args = "DELETE FROM namespace_mappings_by_repository WHERE repository_id=? IF namespace=? AND name=?", []any{uid, row.Namespace, row.Name}
-	case "products_by_identity", "category_taxonomies_by_name", "collections_by_name", "product_variants_by_name", "files_by_name":
+	case "products_by_identity", "category_taxonomies_by_name", "collections_by_name", "files_by_name":
 		statement, args = fmt.Sprintf("DELETE FROM %s WHERE namespace=? AND name=? IF uid=?", row.Table), []any{row.Namespace, row.Name, uid}
 	case "products_by_uid", "category_taxonomies_by_uid", "collections_by_uid", "product_variants_by_uid", "files_by_uid":
 		statement, args = fmt.Sprintf("DELETE FROM %s WHERE uid=? IF namespace=? AND creation_timestamp=?", row.Table), []any{uid, row.Namespace, row.CreationTimestamp}
-	case "product_variants_by_sku":
-		statement, args = "DELETE FROM product_variants_by_sku WHERE namespace=? AND sku=? IF uid=?", []any{row.Namespace, row.SKU, uid}
-	case "product_variants_by_product_ref":
-		statement, args = "DELETE FROM product_variants_by_product_ref WHERE namespace=? AND product_ref_name=? AND creation_timestamp=? AND uid=? IF EXISTS", []any{row.Namespace, row.ProductRefName, row.CreationTimestamp, uid}
 	case "category_ancestor_index":
 		statement, args = "DELETE FROM category_ancestor_index WHERE namespace=? AND ancestor=? AND depth=? AND descendant=? IF descendant_uid=?", []any{row.Namespace, row.Ancestor, int8(row.Depth), row.Name, uid}
 	case "category_products_by_category":

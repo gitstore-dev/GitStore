@@ -11,6 +11,7 @@ import (
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,9 +30,9 @@ func TestTranslationAdditionalTargetWritesPublishCommittedEvents(t *testing.T) {
 					Generation: 1, Spec: json.RawMessage(`{"title":"before"}`),
 					SKU: "sku", ProductRefName: "parent",
 				}
-				require.NoError(t, store.CreateProductVariant(t.Context(), resource))
+				require.NoError(t, store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(resource)))
 				resource.Spec, resource.Generation, resource.ResourceVersion = json.RawMessage(`{"title":"after"}`), 2, "2"
-				require.NoError(t, store.UpdateProductVariant(t.Context(), resource, "1"))
+				require.NoError(t, store.UpdateProductVariant(t.Context(), testutil.ProductVariantSource(resource), "1"))
 				require.ErrorIs(t, store.UpdateProductVariant(t.Context(), resource, "1"), datastore.ErrConflict)
 				require.NoError(t, store.DeleteProductVariant(t.Context(), uid))
 			case "Collection":

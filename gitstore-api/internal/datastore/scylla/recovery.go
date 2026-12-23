@@ -317,72 +317,6 @@ func (s *scyllaDatastore) reserveUIDWithMode(
 	})
 }
 
-func (s *scyllaDatastore) reserveSKU(
-	ctx context.Context,
-	namespace, sku string,
-	owner gocql.UUID,
-	createdAt time.Time,
-) error {
-	_, err := s.reserveSKUWithMode(ctx, namespace, sku, owner, createdAt, true)
-	return err
-}
-
-func (s *scyllaDatastore) reserveSKUOwned(
-	ctx context.Context,
-	namespace, sku string,
-	owner gocql.UUID,
-	createdAt time.Time,
-) (bool, error) {
-	return s.reserveSKUWithMode(ctx, namespace, sku, owner, createdAt, false)
-}
-
-func (s *scyllaDatastore) reserveSKUWithMode(
-	ctx context.Context,
-	namespace, sku string,
-	owner gocql.UUID,
-	createdAt time.Time,
-	repairSameOwner bool,
-) (bool, error) {
-	const tableName = "product_variants_by_sku"
-	statement := "INSERT INTO product_variants_by_sku (namespace,sku,uid,creation_timestamp) VALUES (?,?,?,?) IF NOT EXISTS"
-	return s.reserveOwned(ctx, datastore.MutationStep{
-		Operation:    "reserve",
-		ResourceKind: "ProductVariant",
-		ResourceUID:  owner.String(),
-		Projection:   tableName,
-		LookupKey:    namespace + "/" + sku,
-		Action:       "reserve-sku",
-	}, statement, []any{namespace, sku, owner, createdAt}, owner, func(existing map[string]any) error {
-		existingCreated, _ := existing["creation_timestamp"].(time.Time)
-		if scyllaTimestampEqual(existingCreated, createdAt) {
-			return nil
-		}
-
-		s.reportFinding(ctx, datastore.ProjectionFinding{
-			ResourceKind: "ProductVariant",
-			ResourceUID:  owner.String(),
-			Projection:   tableName,
-			LookupKey:    namespace + "/" + sku,
-			Operation:    "reserve",
-			Type:         datastore.FindingStale,
-		})
-		if !repairSameOwner {
-			return fmt.Errorf("%w: sku %s/%s has stale identity metadata", datastore.ErrConflict, namespace, sku)
-		}
-		applied, err := s.session.Query(
-			"UPDATE product_variants_by_sku SET creation_timestamp=? WHERE namespace=? AND sku=? IF uid=?",
-			nil,
-		).WithContext(ctx).Bind(createdAt, namespace, sku, owner).ExecCASRelease()
-		if err != nil {
-			return err
-		}
-		if !applied {
-			return fmt.Errorf("%w: sku %s/%s changed owner during repair", datastore.ErrAlreadyExists, namespace, sku)
-		}
-		return nil
-	})
-}
-
 func scyllaTimestampEqual(left, right time.Time) bool {
 	return left.UnixMilli() == right.UnixMilli()
 }
@@ -468,21 +402,6 @@ func (s *scyllaDatastore) releaseUID(
 	)
 }
 
-func (s *scyllaDatastore) releaseSKU(
-	ctx context.Context,
-	namespace, sku string,
-	owner gocql.UUID,
-) error {
-	return s.releaseOwned(ctx,
-		"DELETE FROM product_variants_by_sku WHERE namespace=? AND sku=? IF uid=?",
-		[]any{namespace, sku, owner},
-		datastore.ProjectionFinding{
-			ResourceKind: "ProductVariant", ResourceUID: owner.String(), Projection: "product_variants_by_sku",
-			LookupKey: namespace + "/" + sku, Operation: "release", Type: datastore.FindingStale,
-		},
-	)
-}
-
 func (s *scyllaDatastore) releaseOwned(
 	ctx context.Context,
 	statement string,
@@ -508,8 +427,7 @@ func resourceKindForProjection(tableName string) string {
 		return "CategoryTaxonomy"
 	case "collections_by_name", "collections_by_uid", "collections_by_namespace":
 		return "Collection"
-	case "product_variants_by_name", "product_variants_by_uid", "product_variants_by_sku",
-		"product_variants_by_product_ref", "product_variants_by_namespace":
+	case "product_variants_by_uid":
 		return "ProductVariant"
 	case "namespace_mappings":
 		return "Repository"

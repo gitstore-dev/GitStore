@@ -325,7 +325,7 @@ func (c *catalogCDCConsumer) changes(change scyllacdc.Change) ([]watchjournal.Ch
 	for _, uid := range ids {
 		pair := images[uid]
 		var before, after json.RawMessage
-		beforeLive, afterLive, err := catalogCDCLiveImages(pair.beforeEnvelope, pair.afterEnvelope)
+		beforeLive, afterLive, err := catalogCDCLiveImages(pair.beforeEnvelope, pair.afterEnvelope, c.kind == "ProductVariant")
 		if err != nil {
 			return nil, fmt.Errorf("%s CDC retirement: %w", c.kind, err)
 		}
@@ -364,14 +364,18 @@ func (c *catalogCDCConsumer) changes(change scyllacdc.Change) ([]watchjournal.Ch
 	return changes, nil
 }
 
-func catalogCDCLiveImages(before, after *productRow) (bool, bool, error) {
+// catalogCDCLiveImages classifies retirement markers. Live rows carry no
+// marker; owned ProductVariant sources (ownedLive) also mark live as false.
+func catalogCDCLiveImages(before, after *productRow, ownedLive bool) (bool, bool, error) {
 	for _, row := range []*productRow{before, after} {
-		if row != nil && row.TranslationRetired != nil && !*row.TranslationRetired {
+		if row != nil && row.TranslationRetired != nil && !*row.TranslationRetired && !ownedLive {
 			return false, false, fmt.Errorf("%w: invalid retirement marker", datastore.ErrNamespaceWatchDiscontinuity)
 		}
 	}
-	beforeLive := before != nil && before.TranslationRetired == nil
-	afterLive := after != nil && after.TranslationRetired == nil
+	live := func(row *productRow) bool {
+		return row != nil && (row.TranslationRetired == nil || !*row.TranslationRetired)
+	}
+	beforeLive, afterLive := live(before), live(after)
 	if before != nil && !beforeLive && afterLive {
 		return false, false, fmt.Errorf("%w: retirement reversed", datastore.ErrNamespaceWatchDiscontinuity)
 	}

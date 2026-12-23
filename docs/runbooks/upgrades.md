@@ -122,14 +122,14 @@ a few minutes of not-ready while another replica takes over the feed and
 catches up. This recovers automatically; no restart, configuration or manual
 repair command is needed. Keep NTP synchronized on API and Scylla hosts.
 Memdb providers and unrelated repair families are unaffected.
-Ordinary Scylla ProductVariant create, update, status and delete remain
-unavailable with `ErrProjectionNotReady` while the owned writer protocol is
-incomplete. No configuration or manual repair command enables those writes.
-Current populated-catalogue UID/claim proof and existing dangling-view rebuild
-gaps can keep the path unqualified; do not bypass them with synthetic claims,
-checkpoint edits or storage resets. Hard-restart recovery of ownerless namespace
-catalog reservations is also not qualified; retained data and a live UID receipt
-do not establish a safe automatic recovery path by themselves. See
+Scylla ProductVariant create, update, status and delete run as owned
+Namespace catalog operations and recover automatically after a crash.
+Migration `006_product_variant.cql` no longer creates the legacy
+`product_variants_by_name`, `_by_sku` or `_by_product_ref` tables; name and SKU
+uniqueness come from the owned claim tables. Retained pre-protocol data can
+still report `UID_UNVERIFIED`, and ownerless namespace catalog reservations
+from earlier builds are not recovered automatically; do not bypass them with
+synthetic claims, checkpoint edits or storage resets. See
 [automatic ProductVariant recovery](scylla-projection-repair.md#automatic-productvariant-recovery)
 for diagnosis and limits. Retain a compatible image and storage; there is no
 supported mixed-version rolling upgrade across this baseline.

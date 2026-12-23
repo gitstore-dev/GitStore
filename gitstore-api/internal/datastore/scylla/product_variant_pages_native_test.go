@@ -153,10 +153,10 @@ func TestProductVariantNativeRetirementClosesDiscoveryBeforeUIDPublication(t *te
 	require.NoError(t, session.Query(`SELECT uid FROM product_variants_by_parent_name
 		WHERE parent_name_bucket=? AND creation_timestamp=? AND uid=? AND namespace=?`,
 		bucket, variant.CreationTimestamp, uid, namespace).Scan(&found))
-	restore := scylla.FailMutationBeforeForTest(store, "publish-target-retirement")
+	restore := scylla.FailMutationAfterForTest(store, "publish-owned-variant-retirement")
 	err := store.DeleteProductVariant(t.Context(), variant.UID)
 	restore()
-	require.Error(t, err)
+	require.NoError(t, err, "owned recovery proves the committed retirement")
 	var retired bool
 	var namespaceBucket, globalBucket, parentNameBucket, parentUIDBucket, pendingBucket *string
 	require.NoError(t, session.Query(`SELECT translation_retired,namespace_bucket,global_bucket,parent_name_bucket,parent_uid_bucket,pending_bucket
@@ -175,7 +175,7 @@ func TestProductVariantNativeRetirementClosesDiscoveryBeforeUIDPublication(t *te
 }
 
 func TestProductVariantNativeParentPagesRespectUIDReplacement(t *testing.T) {
-	store, _, _ := newIsolatedTestStores(t)
+	store, _, session := newIsolatedTestStores(t)
 	namespace := "parent-pages-" + uuid.NewString()
 	namespaceUID := uuid.NewString()
 	require.NoError(t, store.CreateNamespace(t.Context(), &datastore.Namespace{
@@ -188,12 +188,21 @@ func TestProductVariantNativeParentPagesRespectUIDReplacement(t *testing.T) {
 		variant := newProductVariant(namespace, "variant-"+uuid.NewString(), "", "parent")
 		variant.ResourceVersion, variant.Generation = "1", 1
 		variant.CreationTimestamp = now.Add(time.Duration(index) * time.Second)
+		require.NoError(t, store.CreateProductVariant(t.Context(), variant))
 		owner := oldParent
 		if index == 2 {
 			owner = newParent
 		}
+		// Seed UID-bound membership directly: this test covers page reads, and a
+		// bound write needs a parent whose options resolve the variant's combination.
+		uid := gocql.UUID(uuid.MustParse(variant.UID))
+		bucket := scylla.VariantDiscoveryBucketForTest(datastore.ProductVariantCursorScope{
+			Namespace: namespace, NamespaceUID: namespaceUID, Kind: "product-uid", Parent: owner,
+		}, uid)
 		variant.OwnerReferences = []byte(`[{"kind":"Product","uid":"` + owner + `"}]`)
-		require.NoError(t, store.CreateProductVariant(t.Context(), variant))
+		require.NoError(t, session.Query(`UPDATE product_variants_by_key SET owner_references=?,parent_uid_bucket=?
+			WHERE namespace=? AND creation_timestamp=? AND uid=?`, string(variant.OwnerReferences), bucket,
+			namespace, variant.CreationTimestamp, uid).Exec())
 		variants[index] = variant
 	}
 	pages := store.(datastore.ProductVariantPageStore)
@@ -352,7 +361,7 @@ func TestProductVariantNativeLifecycleFailureReportsAuthority(t *testing.T) {
 	variant := newProductVariant(namespace, "variant", "", "parent")
 	variant.ResourceVersion, variant.Generation = "1", 1
 	require.NoError(t, store.CreateProductVariant(t.Context(), variant))
-	restore := scylla.FailMutationBeforeForTest(store, "update-authoritative")
+	restore := scylla.FailMutationBeforeForTest(store, "publish-owned-variant-source")
 	_, err := store.(datastore.ProductVariantLifecycleStore).MarkProductVariantTerminating(
 		t.Context(), variant.UID, variant.ResourceVersion, "", time.Now().UTC())
 	restore()

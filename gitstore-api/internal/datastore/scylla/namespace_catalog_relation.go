@@ -401,9 +401,19 @@ func (s *scyllaDatastore) qualifyProductVariantNamespaceAttachment(ctx context.C
 	}
 	combination, _, optionErr := catalog.ResolveProductVariantOptionKeys(parent.Options, selected)
 	if permission == nil {
-		// Incomplete or unoffered selections may bind without claiming readiness.
+		// Incomplete or unoffered selections may bind without claiming
+		// readiness; a resolving selection only when another variant holds it.
 		if optionErr == nil && combination != nil {
-			return datastore.ErrProjectionNotReady
+			holder, err := s.readProductVariantCombination(ctx, operation.Source.NamespaceUID, expected.Key.ProductUID, combination.Hash)
+			if errors.Is(err, datastore.ErrNotFound) {
+				return datastore.ErrProjectionNotReady
+			}
+			if err != nil {
+				return err
+			}
+			if !holder.Owner.Owned || holder.Owner.VariantUID == source.UID {
+				return datastore.ErrProjectionNotReady
+			}
 		}
 	} else {
 		if optionErr != nil || combination == nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gocql/gocql"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -183,6 +184,19 @@ func newScyllaDatastoreWithMigration(t *testing.T, keyspace string, autoMigrate 
 	ready, err := readiness.CategoryTaxonomyLocatorsReady(t.Context())
 	require.NoError(t, err)
 	require.True(t, ready, "CategoryTaxonomy locator recovery should finish before contract tests")
+	// Owned ProductVariant writes need the serving projection generation the
+	// application's translation-target maintenance loop establishes.
+	turns := store.(datastore.TranslationTargetMaintenanceStore)
+	projection := store.(datastore.ProductVariantProjectionReadiness)
+	for range 1000 {
+		ready, err = projection.ProductVariantProjectionReady(t.Context())
+		require.NoError(t, err)
+		if ready {
+			break
+		}
+		_ = turns.RecoverTranslationTargetMaintenanceTurn(t.Context())
+	}
+	require.True(t, ready, "ProductVariant projection generation should serve before contract tests")
 	return store
 }
 
@@ -195,8 +209,21 @@ func newScyllaDatastores(t *testing.T) (datastore.Datastore, datastore.Datastore
 	return first, second
 }
 
+// newScyllaDatastoreWithRepair serves guarded ProductVariant reads, such as
+// variant pages and Namespace deletion's child check, through the server's
+// repair runtime, which runs on its own connection.
+func newScyllaDatastoreWithRepair(t *testing.T) datastore.Datastore {
+	t.Helper()
+	keyspace := newScyllaTestKeyspace(t)
+	store := newScyllaDatastoreInKeyspace(t, keyspace)
+	runtime := testutil.StartRepairRuntime(t, newScyllaDatastoreWithMigration(t, keyspace, false), "ProductVariant")
+	t.Cleanup(runtime.Stop)
+	runtime.Guard(store)
+	return store
+}
+
 func TestContractScylla(t *testing.T) {
-	RunContractSuite(t, newScyllaDatastore(t))
+	RunContractSuite(t, newScyllaDatastoreWithRepair(t))
 }
 
 func TestPaginationScylla(t *testing.T) {
@@ -209,6 +236,10 @@ func TestProductVariantSKUScylla(t *testing.T) {
 
 func TestProductVariantMutationSKUScylla(t *testing.T) {
 	RunProductVariantMutationSKUContract(t, newScyllaDatastore(t))
+}
+
+func TestProductVariantClaimRaceScylla(t *testing.T) {
+	RunProductVariantClaimRaceContract(t, newScyllaDatastore(t))
 }
 
 func TestProductVariantParentResolutionScylla(t *testing.T) {
@@ -225,7 +256,7 @@ func TestAdmissionReportScylla(t *testing.T) {
 }
 
 func TestProductVariantPagesScylla(t *testing.T) {
-	RunProductVariantPagesContract(t, newScyllaDatastore(t))
+	RunProductVariantPagesContract(t, newScyllaDatastoreWithRepair(t))
 }
 
 func TestAdmissionDiagnosticsScylla(t *testing.T) {

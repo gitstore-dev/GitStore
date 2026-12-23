@@ -331,13 +331,13 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 	if cfg.Api.Datastore.Backend == "scylla" {
 		if repairEngine == nil || len(repairFeedRunners) == 0 {
 			_ = rawStore.Close()
-			return nil, errors.New("Scylla datastore must provide durable repair adapters, checkpoints, and a private change feed")
+			return nil, errors.New("scylla datastore must provide durable repair adapters, checkpoints, and a private change feed")
 		}
 		seenFeeds := make(map[string]struct{}, len(repairFeedRunners))
 		for _, runner := range repairFeedRunners {
 			if runner == nil || strings.TrimSpace(runner.Name()) == "" {
 				_ = rawStore.Close()
-				return nil, errors.New("Scylla datastore provided an invalid repair feed runner")
+				return nil, errors.New("scylla datastore provided an invalid repair feed runner")
 			}
 			if _, exists := seenFeeds[runner.Name()]; exists {
 				_ = rawStore.Close()
