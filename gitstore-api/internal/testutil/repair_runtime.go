@@ -24,6 +24,9 @@ type RepairRuntime struct {
 	engine *repair.Engine
 	stop   context.CancelFunc
 	done   sync.WaitGroup
+
+	mu      sync.Mutex
+	lastErr error // the engine's latest turn error, reported on failure
 }
 
 // StartRepairRuntime runs the repair runtime on store, a dedicated connection
@@ -43,7 +46,11 @@ func StartRepairRuntime(t testing.TB, store datastore.Datastore, family string) 
 	runtime.done.Add(1 + len(feeds))
 	go func() {
 		defer runtime.done.Done()
-		_ = engine.Run(ctx, nil)
+		_ = engine.Run(ctx, func(err error) {
+			runtime.mu.Lock()
+			runtime.lastErr = err
+			runtime.mu.Unlock()
+		})
 	}()
 	for _, feed := range feeds {
 		go func() {
@@ -70,6 +77,15 @@ func StartRepairRuntime(t testing.TB, store datastore.Datastore, family string) 
 	}
 	require.NoError(t, last, "repair coverage did not become ready")
 	t.Logf("repair coverage ready after %s", time.Since(started).Truncate(time.Millisecond))
+	t.Cleanup(func() {
+		if t.Failed() {
+			_, err := engine.CaptureCoverage(context.Background(), family)
+			runtime.mu.Lock()
+			last := runtime.lastErr
+			runtime.mu.Unlock()
+			t.Logf("repair coverage at failure: %v (last turn error: %v)", err, last)
+		}
+	})
 	return runtime
 }
 

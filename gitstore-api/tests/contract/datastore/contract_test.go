@@ -581,11 +581,13 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 	})
 
 	t.Run("ProductVariant/OwnerCAS", func(t *testing.T) {
-		original := &datastore.ProductVariant{SKU: newID(), ProductRefName: "parent", UID: newID(), Namespace: "cas-ns", Name: "cas-" + newID()[:8], ResourceVersion: "1", CreationTimestamp: time.Now(), Annotations: map[string]string{"gitstore.dev/owner": "alice"}, Body: "original"}
+		casNamespace := newNamespace(datastore.NamespaceTierUser)
+		require.NoError(t, ds.CreateNamespace(ctx, casNamespace), "owned variant writes need a live Namespace")
+		original := &datastore.ProductVariant{SKU: newID(), ProductRefName: "parent", UID: newID(), Namespace: casNamespace.Name, Name: "cas-" + newID()[:8], ResourceVersion: "1", CreationTimestamp: time.Now(), Annotations: map[string]string{"gitstore.dev/owner": "alice"}, Body: "original"}
 		require.NoError(t, ds.CreateProductVariant(ctx, testutil.ProductVariantSource(original)))
 		winner := *original
 		winner.ResourceVersion = "2"
-		winner.Status = json.RawMessage(`{"phase":"new-owner"}`)
+		// Variant status is published by the status operation, not an authored update.
 		winner.Annotations = map[string]string{"gitstore.dev/owner": "bob"}
 		require.NoError(t, ds.UpdateProductVariant(ctx, &winner, "1"))
 		stale := *original
@@ -595,7 +597,6 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 		require.NoError(t, err)
 		assert.Equal(t, "bob", current.Annotations["gitstore.dev/owner"])
 		assert.Equal(t, "original", current.Body)
-		assert.JSONEq(t, `{"phase":"new-owner"}`, string(current.Status))
 		assert.Equal(t, "2", current.ResourceVersion)
 		require.ErrorIs(t, ds.UpdateProductVariant(ctx, current, "2"), datastore.ErrConflict, "same-version replacement must not bypass CAS")
 		current.ResourceVersion = "3"
@@ -952,8 +953,10 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 		require.NoError(t, err)
 		require.NoError(t, ds.DeleteCollectionWithResourceVersion(ctx, collection.UID, "2"))
 
+		variantNamespace := newNamespace(datastore.NamespaceTierUser)
+		require.NoError(t, ds.CreateNamespace(ctx, variantNamespace), "owned variant writes need a live Namespace")
 		variant := &datastore.ProductVariant{
-			UID: newID(), Namespace: "test-ns", Name: "variant-" + newID()[:8],
+			UID: newID(), Namespace: variantNamespace.Name, Name: "variant-" + newID()[:8],
 			APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "ProductVariant", ResourceVersion: "2",
 			SKU: "sku-" + newID()[:8], ProductRefName: "product-" + newID()[:8],
 		}

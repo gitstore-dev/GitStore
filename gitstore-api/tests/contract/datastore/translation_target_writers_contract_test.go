@@ -6,6 +6,7 @@ package datastore_contract_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -254,7 +255,9 @@ func runTranslationTargetSourceBackfillContract(t *testing.T, backend datastore.
 			}
 		}
 		require.Equal(t, "Verified", verified.Phase)
-		for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
+		// ProductVariant runs last: an owned Scylla variant operation may
+		// invalidate completed coverage, which the audit later re-verifies.
+		for _, kind := range []string{"Product", "CategoryTaxonomy", "Collection", "File", "ProductVariant"} {
 			version := "catalog.gitstore.dev/v1beta1"
 			if kind == "File" {
 				version = "storage.gitstore.dev/v1beta1"
@@ -268,6 +271,12 @@ func runTranslationTargetSourceBackfillContract(t *testing.T, backend datastore.
 			require.NoError(t, createTranslationMaterialTarget(t.Context(), backend, kind, namespace.Name,
 				uid, key.Name, time.Now().UTC().Truncate(time.Millisecond)))
 			epoch, err := datastore.ReadTranslationTargetAuditCoverage(t.Context(), store, namespace.UID)
+			if kind == "ProductVariant" && errors.Is(err, datastore.ErrConflict) {
+				require.Error(t, datastore.ReadTranslationTargetAbsence(t.Context(), key, store, fences.GetTranslationTargetFence),
+					"invalidated coverage must not become false absence")
+				require.NoError(t, deleteTranslationMaterialTarget(t.Context(), backend, kind, uid))
+				continue
+			}
 			require.NoError(t, err)
 			require.Equal(t, verified.TargetMutationEpoch, epoch)
 			require.ErrorIs(t, datastore.ReadTranslationTargetAbsence(t.Context(), key, store, fences.GetTranslationTargetFence),

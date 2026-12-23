@@ -209,15 +209,21 @@ func newScyllaDatastores(t *testing.T) (datastore.Datastore, datastore.Datastore
 	return first, second
 }
 
-func TestContractScylla(t *testing.T) {
+// newScyllaDatastoreWithRepair serves guarded ProductVariant reads, such as
+// variant pages and Namespace deletion's child check, through the server's
+// repair runtime, which runs on its own connection.
+func newScyllaDatastoreWithRepair(t *testing.T) datastore.Datastore {
+	t.Helper()
 	keyspace := newScyllaTestKeyspace(t)
 	store := newScyllaDatastoreInKeyspace(t, keyspace)
-	// Namespace deletion's guarded variant child check needs the server's
-	// repair runtime, which runs on its own connection.
 	runtime := testutil.StartRepairRuntime(t, newScyllaDatastoreWithMigration(t, keyspace, false), "ProductVariant")
 	t.Cleanup(runtime.Stop)
 	runtime.Guard(store)
-	RunContractSuite(t, store)
+	return store
+}
+
+func TestContractScylla(t *testing.T) {
+	RunContractSuite(t, newScyllaDatastoreWithRepair(t))
 }
 
 func TestPaginationScylla(t *testing.T) {
@@ -250,7 +256,7 @@ func TestAdmissionReportScylla(t *testing.T) {
 }
 
 func TestProductVariantPagesScylla(t *testing.T) {
-	RunProductVariantPagesContract(t, newScyllaDatastore(t))
+	RunProductVariantPagesContract(t, newScyllaDatastoreWithRepair(t))
 }
 
 func TestAdmissionDiagnosticsScylla(t *testing.T) {
