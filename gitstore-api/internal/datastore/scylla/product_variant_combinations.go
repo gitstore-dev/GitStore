@@ -540,15 +540,6 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceCombinationClaim(ctx conte
 	return nil
 }
 
-// Callers supply verified complete parent selections under domain/head guards.
-// Canonical encoding and ownership alone do not establish completeness/readiness.
-func (s *scyllaDatastore) reserveProductVariantCombination(ctx context.Context, namespaceUID, productUID string, combination *catalog.CanonicalProductVariantOptions, owner productVariantClaimOwner) error {
-	if owner.Owned {
-		return datastore.ErrInvalidArgument
-	}
-	return s.reserveProductVariantCombinationSlot(ctx, namespaceUID, productUID, combination, owner)
-}
-
 func (s *scyllaDatastore) reserveProductVariantCombinationSlot(ctx context.Context, namespaceUID, productUID string, combination *catalog.CanonicalProductVariantOptions, owner productVariantClaimOwner) error {
 	ctx, release, err := s.beginProductVariantClaim(ctx)
 	if err != nil {

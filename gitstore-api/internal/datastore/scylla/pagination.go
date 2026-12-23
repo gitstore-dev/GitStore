@@ -55,7 +55,6 @@ type clusterKeys struct {
 }
 
 var namespaceClusterKeys = clusterKeys{TimestampCol: "creation_timestamp", IDCol: "uid"}
-var productClusterKeys = clusterKeys{TimestampCol: "creation_timestamp", IDCol: "uid"}
 var collectionClusterKeys = clusterKeys{TimestampCol: "creation_timestamp", IDCol: "uid"}
 var serviceAccountClusterKeys = clusterKeys{TimestampCol: "creation_timestamp", IDCol: "uid"}
 
@@ -134,8 +133,7 @@ func monthsBetween(start, end time.Time) int {
 //
 // partitionCol is the partition key column name (e.g. "bucket" or "namespace").
 // partitionVal is the bind value for that column.
-// ck specifies the clustering column names; pass defaultClusterKeys for all entities
-// except products (which use productClusterKeys).
+// ck specifies the clustering column names.
 // extraWhere adds additional WHERE clauses and extraArgs provides their bind values.
 func buildPaginatedSelect(tbl *table.Table, page datastore.PageParams, partitionCol string, partitionVal any, ck clusterKeys, extraWhere []string, extraArgs []any) paginatedQuery {
 	limit := page.Limit()
