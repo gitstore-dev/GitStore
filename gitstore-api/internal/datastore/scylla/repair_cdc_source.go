@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -476,6 +477,8 @@ func (c *repairCDCConsumer) Consume(ctx context.Context, change scyllacdc.Change
 	if err != nil {
 		return err
 	}
+	// A frame with no keys is a repair-only discovery toggle: it still advances
+	// retention-checked progress but schedules no work.
 	return c.apply(ctx, change.Time, keys)
 }
 
@@ -540,6 +543,18 @@ type repairCDCRow interface {
 }
 
 func repairCDCDecode(change scyllacdc.Change) ([]RepairCDCChange, error) {
+	if len(change.Delta) > 0 {
+		delta := make([]repairCDCRow, 0, len(change.Delta))
+		for _, row := range change.Delta {
+			if row == nil {
+				return nil, errors.New("nil authoritative repair CDC frame")
+			}
+			delta = append(delta, row)
+		}
+		if repairCDCBucketOnlyDelta(delta) {
+			return nil, nil
+		}
+	}
 	rows := make([]repairCDCRow, 0, len(change.PreImage)+len(change.Delta)+len(change.PostImage))
 	for side, group := range [][]*scyllacdc.ChangeRow{change.PreImage, change.Delta, change.PostImage} {
 		for _, row := range group {
@@ -555,6 +570,72 @@ func repairCDCDecode(change scyllacdc.Change) ([]RepairCDCChange, error) {
 		}
 	}
 	return repairCDCKeys(rows)
+}
+
+var repairCDCDiscoveryColumns = map[string]bool{
+	"namespace_bucket": true, "global_bucket": true, "parent_name_bucket": true,
+	"parent_uid_bucket": true, "pending_bucket": true,
+}
+
+var repairCDCKeyColumns = map[string]bool{"namespace": true, "creation_timestamp": true, "uid": true}
+
+// repairCDCBucketOnlyDelta reports whether every delta row is an Update that
+// writes or nulls only the derived discovery buckets. Automatic repair rewrites
+// those columns itself, so such frames must not feed repair back to itself;
+// forward and reverse scans still detect external bucket drift. Rows that cannot
+// enumerate their columns, and any other operation or column, are not ignored.
+func repairCDCBucketOnlyDelta(rows []repairCDCRow) bool {
+	if len(rows) == 0 {
+		return false
+	}
+	touched := false
+	for _, row := range rows {
+		columns, ok := row.(interface{ GetRawMapData() map[string]interface{} })
+		if !ok || row.GetOperation() != scyllacdc.Update {
+			return false
+		}
+		for name, value := range columns.GetRawMapData() {
+			column, deleted := strings.CutPrefix(name, "cdc$deleted_")
+			switch {
+			case deleted:
+				if strings.HasPrefix(column, "elements_") {
+					if !repairCDCNilValue(value) {
+						return false
+					}
+					continue
+				}
+				if flag, _ := value.(*bool); flag == nil || !*flag {
+					continue
+				}
+			case strings.HasPrefix(name, "cdc$"), repairCDCKeyColumns[name]:
+				continue
+			default:
+				if repairCDCNilValue(value) {
+					continue
+				}
+				column = name
+			}
+			if !repairCDCDiscoveryColumns[column] {
+				return false
+			}
+			touched = true
+		}
+	}
+	return touched
+}
+
+func repairCDCNilValue(value interface{}) bool {
+	if value == nil {
+		return true
+	}
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
+	case reflect.Ptr, reflect.Interface:
+		return v.IsNil()
+	case reflect.Map, reflect.Slice:
+		return v.Len() == 0
+	}
+	return false
 }
 
 func repairCDCKeys(rows []repairCDCRow) ([]RepairCDCChange, error) {

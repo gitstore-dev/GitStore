@@ -407,3 +407,64 @@ func SnapshotProductVariantSourceReservationForTest(ctx context.Context, store d
 func SnapshotProductVariantUnstartedSourceClosureForTest(ctx context.Context, store datastore.Datastore, closure datastore.ProductVariantUnstartedMutationClosure) (func() (bool, error), error) {
 	return store.(*scyllaDatastore).prepareProductVariantUnstartedSourceClosure(ctx, closure)
 }
+
+// RepairProductVariantSourceDiscoveryForTest rewrites the five discovery buckets
+// to their expected values through the production guarded CAS, as automatic
+// repair does after a bucket toggle. It never touches a view.
+func RepairProductVariantSourceDiscoveryForTest(ctx context.Context, store datastore.Datastore, namespace string, created time.Time, uid string) error {
+	native := store.(*scyllaDatastore)
+	row, err := native.readProductVariantSourceAuthority(ctx, namespace, created, uid)
+	if err != nil {
+		return err
+	}
+	source, err := row.source()
+	if err != nil {
+		return err
+	}
+	parentUID, err := datastore.ProductVariantBoundProductUID(source.OwnerReferences)
+	if err != nil {
+		return err
+	}
+	return native.repairProductVariantProjectionLive(ctx, row, source,
+		productVariantExpectedSourceDiscovery(row, source.ProductRefName, parentUID), func() error { return nil })
+}
+
+// CheckProductVariantProjectionEntriesForTest runs the forward source check and
+// every reverse view check for one variant, returning each outcome by view.
+func CheckProductVariantProjectionEntriesForTest(ctx context.Context, store datastore.Datastore, namespace string, created time.Time, uid string) (map[string]string, error) {
+	native := store.(*scyllaDatastore)
+	row, err := native.readProductVariantSourceAuthority(ctx, namespace, created, uid)
+	if err != nil {
+		return nil, err
+	}
+	outcomes := map[string]string{}
+	_, outcomes["forward"], err = native.qualifyProductVariantProjectionSource(ctx, nil,
+		productVariantProjectionCandidate{Namespace: namespace, CreationTimestamp: created, UID: uid}, false)
+	if err != nil {
+		return nil, err
+	}
+	buckets := map[string]*string{
+		"namespace_bucket": row.NamespaceBucket, "global_bucket": row.GlobalBucket,
+		"parent_name_bucket": row.ParentNameBucket, "parent_uid_bucket": row.ParentUIDBucket,
+	}
+	for _, view := range productVariantProjectionViews {
+		column := productVariantProjectionReverseColumn(view.view)
+		if column == "" || column == "pending_bucket" || buckets[column] == nil {
+			continue
+		}
+		_, outcomes[view.view], err = native.checkProductVariantProjectionReverseEntry(ctx, nil, view.view,
+			productVariantProjectionCandidate{Namespace: namespace, CreationTimestamp: created, UID: uid, Bucket: *buckets[column]})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return outcomes, nil
+}
+
+// CheckProductVariantProjectionReverseEntryForTest classifies one view entry
+// against authority, as the reverse scan does.
+func CheckProductVariantProjectionReverseEntryForTest(ctx context.Context, store datastore.Datastore, view, namespace string, created time.Time, uid, bucket string) (string, error) {
+	_, outcome, err := store.(*scyllaDatastore).checkProductVariantProjectionReverseEntry(ctx, nil, view,
+		productVariantProjectionCandidate{Namespace: namespace, CreationTimestamp: created, UID: uid, Bucket: bucket})
+	return outcome, err
+}

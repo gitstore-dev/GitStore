@@ -505,3 +505,56 @@ func TestRepairCDCSourceParallelEffectsUseSharedLimit(t *testing.T) {
 	}
 	require.Equal(t, repairCDCConcurrency, maximum)
 }
+
+type repairCDCSourceColumnsRow struct {
+	repairCDCSourceTestRow
+}
+
+func (r repairCDCSourceColumnsRow) GetRawMapData() map[string]interface{} { return r.values }
+
+func TestRepairCDCSourceIgnoresOnlyDiscoveryBucketToggles(t *testing.T) {
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	uid, err := gocql.RandomUUID()
+	require.NoError(t, err)
+	namespace, bucket, yes := "shop", "b1", true
+	delta := func(operation scyllacdc.OperationType, extra map[string]interface{}) repairCDCRow {
+		values := map[string]interface{}{
+			"namespace": &namespace, "creation_timestamp": &at, "uid": &uid,
+			"cdc$time": uid, "cdc$operation": int8(operation), "cdc$deleted_namespace_bucket": (*bool)(nil),
+			"namespace_bucket": (*string)(nil), "resource_version": (*string)(nil),
+			"labels": map[string]string(nil), "finalizers": []string(nil), "cdc$deleted_elements_labels": map[string]struct{}(nil),
+		}
+		for name, value := range extra {
+			values[name] = value
+		}
+		return repairCDCSourceColumnsRow{repairCDCSourceTestRow{operation, values}}
+	}
+	for _, test := range []struct {
+		name   string
+		rows   []repairCDCRow
+		ignore bool
+	}{
+		{"restore", []repairCDCRow{delta(scyllacdc.Update, map[string]interface{}{"namespace_bucket": &bucket})}, true},
+		{"null", []repairCDCRow{delta(scyllacdc.Update, map[string]interface{}{"cdc$deleted_namespace_bucket": &yes})}, true},
+		{"all buckets", []repairCDCRow{delta(scyllacdc.Update, map[string]interface{}{
+			"namespace_bucket": &bucket, "global_bucket": &bucket, "parent_name_bucket": &bucket,
+			"parent_uid_bucket": &bucket, "pending_bucket": (*string)(nil), "cdc$deleted_pending_bucket": &yes})}, true},
+		{"bucket and version", []repairCDCRow{delta(scyllacdc.Update, map[string]interface{}{
+			"namespace_bucket": &bucket, "resource_version": &bucket})}, false},
+		{"other column nulled", []repairCDCRow{delta(scyllacdc.Update, map[string]interface{}{
+			"cdc$deleted_status": &yes})}, false},
+		{"insert", []repairCDCRow{delta(scyllacdc.Insert, map[string]interface{}{"namespace_bucket": &bucket})}, false},
+		{"row delete", []repairCDCRow{delta(scyllacdc.RowDelete, nil)}, false},
+		{"no changed column", []repairCDCRow{delta(scyllacdc.Update, nil)}, false},
+		{"one non-bucket row", []repairCDCRow{
+			delta(scyllacdc.Update, map[string]interface{}{"namespace_bucket": &bucket}),
+			delta(scyllacdc.Update, map[string]interface{}{"resource_version": &bucket})}, false},
+		{"columns unknown", []repairCDCRow{repairCDCSourceTestRow{scyllacdc.Update, map[string]interface{}{
+			"namespace": namespace, "creation_timestamp": at, "uid": uid.String()}}}, false},
+		{"no delta", nil, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.ignore, repairCDCBucketOnlyDelta(test.rows))
+		})
+	}
+}
