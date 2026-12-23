@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strconv"
@@ -2822,7 +2823,40 @@ func productVariantNamespaceClosedAttachmentSource(operation datastore.ProductVa
 	return err == nil && digest == operation.MutationPermission.CandidateDigest
 }
 
+// errNamespaceCatalogFenceBusy reports that another operation currently holds
+// the Namespace catalog fence. It is transient: the holder closes within
+// milliseconds, so a reservation retries briefly instead of failing the write.
+var errNamespaceCatalogFenceBusy = fmt.Errorf("scylla: Namespace catalog fence is held by another operation: %w", datastore.ErrConflict)
+
+const (
+	namespaceCatalogFenceRetryWindow = 2 * time.Second
+	namespaceCatalogFenceRetryBase   = 5 * time.Millisecond
+	namespaceCatalogFenceRetryMax    = 50 * time.Millisecond
+)
+
+// ReserveProductVariantNamespaceOperation reserves the Namespace catalog fence,
+// retrying a busy fence with bounded, jittered backoff. Anything else, and a
+// fence still busy after the window, is returned as is (ErrConflict).
 func (s *scyllaDatastore) ReserveProductVariantNamespaceOperation(ctx context.Context, request datastore.ProductVariantNamespaceRequest) (*datastore.ProductVariantNamespaceOperation, error) {
+	deadline := time.Now().Add(namespaceCatalogFenceRetryWindow)
+	backoff := namespaceCatalogFenceRetryBase
+	for {
+		owner, err := s.reserveProductVariantNamespaceOperation(ctx, request)
+		if !errors.Is(err, errNamespaceCatalogFenceBusy) || !time.Now().Add(backoff).Before(deadline) {
+			return owner, err
+		}
+		timer := time.NewTimer(time.Duration(rand.Int64N(int64(backoff)) + 1))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		backoff = min(backoff*2, namespaceCatalogFenceRetryMax)
+	}
+}
+
+func (s *scyllaDatastore) reserveProductVariantNamespaceOperation(ctx context.Context, request datastore.ProductVariantNamespaceRequest) (*datastore.ProductVariantNamespaceOperation, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -2866,7 +2900,7 @@ func (s *scyllaDatastore) ReserveProductVariantNamespaceOperation(ctx context.Co
 				return &owner, nil
 			}
 		}
-		return nil, datastore.ErrConflict
+		return nil, errNamespaceCatalogFenceBusy
 	}
 	if fence.Epoch == math.MaxInt64 {
 		return nil, datastore.ErrRepairRequired
@@ -2942,7 +2976,7 @@ func (s *scyllaDatastore) ReserveProductVariantNamespaceOperation(ctx context.Co
 		return nil, fmt.Errorf("scylla: reserve owned Namespace catalog operation: %w", err)
 	}
 	if !applied {
-		return nil, datastore.ErrConflict
+		return nil, errNamespaceCatalogFenceBusy
 	}
 	parent, parentErr := s.loadNamespaceRepositoryFence(ctx, namespaceUID.String())
 	if parentErr == nil && parent.WatchCommitted != nil && !*parent.WatchCommitted {

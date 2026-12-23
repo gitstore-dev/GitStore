@@ -1254,3 +1254,38 @@ func TestProductVariantNativeBoundCreateWithoutCombinationClaim(t *testing.T) {
 	require.Zero(t, claims)
 	requireProductVariantNamespaceReleased(t, first, session, namespace.UID)
 }
+
+// A reservation that meets a busy Namespace catalog fence waits for the holder
+// to close instead of failing the write; with no holder closing it, it still
+// reports the conflict.
+func TestProductVariantNativeReserveRetriesBusyFence(t *testing.T) {
+	first, second, _ := newIsolatedTestStores(t)
+	namespace := &datastore.Namespace{UID: uuid.NewString(), Name: "busy-fence-" + uuid.NewString(), ResourceVersion: "1"}
+	require.NoError(t, first.CreateNamespace(t.Context(), namespace))
+	require.Eventually(t, func() bool {
+		ready, err := scylla.AdvanceProductVariantProjectionGenerationForTest(t.Context(), first)
+		return err == nil && ready
+	}, 45*time.Second, 200*time.Millisecond)
+	request := func() datastore.ProductVariantNamespaceRequest {
+		variant := newProductVariant(namespace.Name, "v-"+uuid.NewString()[:8], "", "")
+		return datastore.ProductVariantNamespaceRequest{
+			Identity:          datastore.ProductVariantIdentity{Namespace: variant.Namespace, Name: variant.Name, UID: variant.UID},
+			CreationTimestamp: variant.CreationTimestamp, ResourceVersion: "1",
+			OperationID: uuid.NewString(), Kind: datastore.ProductVariantMutationCreate,
+		}
+	}
+	holder, err := first.(datastore.ProductVariantNamespaceStore).ReserveProductVariantNamespaceOperation(t.Context(), request())
+	require.NoError(t, err)
+
+	time.AfterFunc(150*time.Millisecond, func() {
+		_ = first.(datastore.ProductVariantNamespaceStore).RecoverProductVariantNamespaceOperation(context.Background(), holder.Source.NamespaceUID, holder.Epoch, holder.OperationID)
+	})
+	started := time.Now()
+	waiter, err := second.(datastore.ProductVariantNamespaceStore).ReserveProductVariantNamespaceOperation(t.Context(), request())
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, time.Since(started), 100*time.Millisecond)
+	require.Greater(t, waiter.Epoch, holder.Epoch)
+
+	_, err = first.(datastore.ProductVariantNamespaceStore).ReserveProductVariantNamespaceOperation(t.Context(), request())
+	require.ErrorIs(t, err, datastore.ErrConflict)
+}
