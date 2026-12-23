@@ -229,6 +229,17 @@ Verification of retained data written before the owned protocol can report
 readiness. Ownerless Namespace catalog reservations left by earlier builds or
 by other kinds' unowned writers are not recovered automatically; preserve them.
 
+Repair rewrites the five `*_bucket` columns of `product_variants_by_key`
+through guarded CAS and never drops or recreates a view. Native tests prove
+that a null-then-restore toggle regenerates the discovery view rows, that a
+view entry without a base row stays `SOURCE_MISSING` (a retained conflict that
+keeps coverage not ready), that the private repair feed ignores bucket-only
+base writes (so repair does not trigger itself), and that forward and reverse
+scans report no false positive around the toggle's tombstones. The tombstone
+check runs within `gc_grace` (10 days); behaviour after tombstone expiry is
+not exercised. Such toggles still appear in the GraphQL watch journal as
+events with identical before and after images.
+
 Missing allowlisted views can be recreated and their builds checked. Existing
 views containing dangling entries do not have a qualified rebuild procedure.
 Direct materialized-view deletion, synthetic source writes, or an unfenced
