@@ -22,4 +22,5 @@ slowest="$(grep -n 'TestSlow' <<<"${output}" | head -1 | cut -d: -f1)"
 mid="$(grep -n 'TestMid' <<<"${output}" | head -1 | cut -d: -f1)"
 (( slowest < mid )) || { echo "tests must be ordered slowest first" >&2; exit 1; }
 [[ "${output}" != *"TestFast"* ]] || { echo "only the requested number of tests may be listed" >&2; exit 1; }
+[[ "${output}" == *"Slowest subtests"* && "${output}" == *'`TestSlow/sub`'* ]] || { echo "subtests must be ranked separately" >&2; exit 1; }
 echo "test duration summary tests passed"

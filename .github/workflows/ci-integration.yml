@@ -246,7 +246,18 @@ jobs:
         run: docker compose --profile local -f compose.yml -f compose.local.yml -f compose.ci.yml -f compose.scylla.yml stop api controller-manager git-service
 
       - name: Run tagged Scylla datastore hardening and failure injection
-        run: make test TARGET=datastore DATASTORE=scylla SCYLLA_TEST_ADDR=127.0.0.1:9042 SCYLLA_TEST_TIER=${{ github.event_name == 'schedule' && 'full' || 'fast' }}
+        env:
+          GOFLAGS: -v
+        run: |
+          set -o pipefail
+          make test TARGET=datastore DATASTORE=scylla SCYLLA_TEST_ADDR=127.0.0.1:9042 SCYLLA_TEST_TIER=${{ github.event_name == 'schedule' && 'full' || 'fast' }} | tee "$RUNNER_TEMP/datastore.log"
+
+      - name: Summarize slowest Scylla datastore tests
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/datastore.log" ]; then
+            scripts/test-duration-summary.sh "$RUNNER_TEMP/datastore.log" ${{ github.event_name == 'schedule' && 3600 || 900 }} 15 >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Collect logs on failure
         if: failure()
