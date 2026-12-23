@@ -1,5 +1,7 @@
 # API instructions
 
+Eventual consistency is a primary tenet (see the root `AGENTS.md`): writers and admission must not reject or block on unconverged dependencies, projections or coverage; retry contention with short bounded backoff and keep Scylla deadlines short.
+
 - Use the versions pinned in `go.mod`, the workspace and container builders.
   Existing libraries include gqlgen, validator, Zap, Prometheus, CEL, JWT,
   bcrypt and Viper; reuse these rather than introducing replacements.
