@@ -337,11 +337,10 @@ func (s *scyllaDatastore) listProductVariantTranslationTargetAuditPage(ctx conte
 					}
 					tombstoned := err == nil && (retired == nil || *retired)
 					if !tombstoned {
-						if row.TranslationRetired != nil {
-							if *row.TranslationRetired {
-								return fail(datastore.ErrConflict)
-							}
-							return fail(datastore.ErrRepairRequired)
+						// Owned sources carry a false retirement marker while live;
+						// only a retired source contradicts a live receipt.
+						if row.TranslationRetired != nil && *row.TranslationRetired {
+							return fail(datastore.ErrConflict)
 						}
 						page.Items = append(page.Items, datastore.TranslationTargetSourceAuditHint{
 							Target: datastore.TranslationTargetKey{

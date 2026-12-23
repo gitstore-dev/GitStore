@@ -1218,7 +1218,8 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 			return ProjectionSnapshot{}, fmt.Errorf("audit authoritative table %s: %w", source.table, err)
 		}
 		for _, row := range rows {
-			if row.TranslationRetired != nil {
+			// Owned ProductVariant sources carry a false marker while live.
+			if row.TranslationRetired != nil && (source.kind != "ProductVariant" || *row.TranslationRetired) {
 				proven, err := translationTargetPrimaryRetired(ctx, s.session.Session, AuthoritativeResource{
 					Kind: source.kind, UID: row.UID.String(), Namespace: row.Namespace, CreationTimestamp: row.CreationTimestamp,
 				})
@@ -1237,6 +1238,12 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 					Kind: source.kind, UID: row.UID.String(), Namespace: row.Namespace, Name: row.Name,
 					CreationTimestamp: row.CreationTimestamp, ResourceVersion: row.ResourceVersion,
 				})
+				continue
+			}
+			if source.kind == "ProductVariant" && row.TranslationRetired != nil {
+				// Owned sources and their UID locator belong to the
+				// ProductVariant repair family, like the skipped owned
+				// product_variants_by_uid rows.
 				continue
 			}
 			resource := AuthoritativeResource{

@@ -1539,6 +1539,9 @@ func translationTargetPrimaryRetired(ctx context.Context, session *gocql.Session
 		return false, err
 	}
 	if retired != nil && !*retired {
+		if row.Kind == "ProductVariant" {
+			return false, nil // owned sources carry a false marker while live
+		}
 		return false, datastore.ErrRepairRequired
 	}
 	return retired != nil, nil
