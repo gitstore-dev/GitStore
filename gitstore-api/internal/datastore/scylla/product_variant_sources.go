@@ -408,11 +408,12 @@ func (s *scyllaDatastore) PublishProductVariantNamespaceInitialSource(ctx contex
 	if closed || pending.Expected != expected || !reflect.DeepEqual(&pending.Fence, operation.TargetWritePermission) {
 		return datastore.ErrConflict
 	}
-	// An unbound source is assessed as holding no combination claim ("");
-	// NULL is reserved for unassessed legacy rows.
+	// A source without a combination claim (unbound, or selections that resolve
+	// to no combination) is assessed as holding none (""); NULL is reserved for
+	// unassessed legacy rows.
 	hash := ""
-	if bound != "" {
-		hash = operation.CombinationClaimPermission.Hash
+	if claim := operation.CombinationClaimPermission; bound != "" && claim != nil {
+		hash = claim.Hash
 	}
 	frame.Row.CombinationHash = &hash
 	columns := append(append([]string(nil), productVariantByKeyTable.Metadata().Columns...), "write_fence", "combination_hash")
