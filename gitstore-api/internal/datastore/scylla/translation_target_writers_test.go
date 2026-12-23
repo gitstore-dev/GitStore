@@ -54,7 +54,7 @@ func TestTranslationNativeTargetWriteDiscovery(t *testing.T) {
 			require.Error(t, err)
 			committed := step == "stabilize-target-source" || step == "retire-target-intent"
 			if !committed {
-				require.NoError(t, first.DeleteNamespace(t.Context(), namespace.UID))
+				requireNamespaceDeleted(t, func() error { return first.DeleteNamespace(t.Context(), namespace.UID) })
 			}
 			cursor, found := "", false
 			for turn := 0; turn < 80; turn++ {
@@ -601,6 +601,7 @@ func TestTranslationNativeSourceIdentityTravelsWithTargetCAS(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, store)
+	ensureProductVariantProjectionTestReadiness(t, store)
 	namespace := &datastore.Namespace{
 		UID: newID(), Name: "identity-" + newID(), Tier: datastore.NamespaceTierOrganization,
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
@@ -908,6 +909,7 @@ func TestTranslationNativeCreationPublishesSourceOwnedEvidence(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, store)
+	ensureProductVariantProjectionTestReadiness(t, store)
 	namespace := &datastore.Namespace{
 		UID: newID(), Name: "birth-" + newID(), Tier: datastore.NamespaceTierOrganization,
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
@@ -989,6 +991,7 @@ func TestTranslationNativeLegacyWritersDoNotInferNamespaceOwnership(t *testing.T
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backend.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, backend)
+	ensureProductVariantProjectionTestReadiness(t, backend)
 	raw := newRawSessionForKeyspace(t, cfg.Keyspace)
 	fences := backend.(datastore.TranslationTargetWriteFenceStore)
 	for _, target := range []struct{ kind, table, uidTable, nameTable string }{
@@ -1043,12 +1046,13 @@ func TestTranslationNativeLegacyWritersDoNotInferNamespaceOwnership(t *testing.T
 				product.Generation, product.ResourceVersion, product.Body = 2, "2", "updated legacy material"
 				var err error
 				if target.kind == "ProductVariant" {
-					variant := &datastore.ProductVariant{
+					// A valid candidate reaches the ownership proof the legacy row lacks.
+					variant := testutil.ProductVariantSource(&datastore.ProductVariant{
 						UID: product.UID, Namespace: product.Namespace, Name: product.Name,
 						Kind: product.Kind, APIVersion: product.APIVersion,
 						CreationTimestamp: product.CreationTimestamp, Generation: product.Generation,
-						ResourceVersion: product.ResourceVersion, Spec: product.Spec, Body: product.Body,
-					}
+						ResourceVersion: product.ResourceVersion, Body: product.Body,
+					})
 					err = backend.UpdateProductVariant(t.Context(), variant, "1")
 				} else {
 					err = writeNativeTranslationTarget(t.Context(), backend, product, false, "1")
@@ -1098,10 +1102,12 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = first.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, first)
+	ensureProductVariantProjectionTestReadiness(t, first)
 	second, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = second.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, second)
+	ensureProductVariantProjectionTestReadiness(t, second)
 	recovery := second.(interface {
 		RecoverTranslationTargetWrite(context.Context, datastore.TranslationTargetKey) error
 	})
@@ -1955,6 +1961,7 @@ func TestTranslationRetiredTargetPointReadsForEveryKind(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backend.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, backend)
+	ensureProductVariantProjectionTestReadiness(t, backend)
 	raw := newRawSessionForKeyspace(t, cfg.Keyspace)
 	namespace := &datastore.Namespace{
 		UID: newID(), Name: "point-" + newID(), Tier: datastore.NamespaceTierOrganization,

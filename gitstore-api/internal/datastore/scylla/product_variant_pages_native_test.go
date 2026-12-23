@@ -156,7 +156,7 @@ func TestProductVariantNativeRetirementClosesDiscoveryBeforeUIDPublication(t *te
 	restore := scylla.FailMutationAfterForTest(store, "publish-owned-variant-retirement")
 	err := store.DeleteProductVariant(t.Context(), variant.UID)
 	restore()
-	require.Error(t, err)
+	require.NoError(t, err, "owned recovery proves the committed retirement")
 	var retired bool
 	var namespaceBucket, globalBucket, parentNameBucket, parentUIDBucket, pendingBucket *string
 	require.NoError(t, session.Query(`SELECT translation_retired,namespace_bucket,global_bucket,parent_name_bucket,parent_uid_bucket,pending_bucket

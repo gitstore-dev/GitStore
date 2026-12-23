@@ -161,11 +161,13 @@ func newTestStore(t *testing.T) datastore.Datastore {
 
 func newTestStoreWithWatchBucket(t *testing.T, watchBucketSize int) datastore.Datastore {
 	t.Helper()
-	store, err := scylla.New(testScyllaConfigWithoutAutoMigrate(t), zap.NewNop(), watchBucketSize)
+	cfg := testScyllaConfigWithoutAutoMigrate(t)
+	store, err := scylla.New(cfg, zap.NewNop(), watchBucketSize)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, store)
 	ensureProductVariantProjectionTestReadiness(t, store)
+	startTestRepairRuntime(t, cfg, true).guard(store)
 	return store
 }
 
@@ -2606,7 +2608,7 @@ func TestScylla_CatalogFenceRepairSurvivesReopenAndRejectsStaleOwners(t *testing
 		require.EqualValues(t, 1, pending)
 		return nil
 	}))
-	require.NoError(t, reopened.DeleteNamespace(ctx, ns.UID))
+	requireNamespaceDeleted(t, func() error { return reopened.DeleteNamespace(ctx, ns.UID) })
 	raw, err := openRootSession(scyllaAddr)
 	require.NoError(t, err)
 	defer raw.Close()

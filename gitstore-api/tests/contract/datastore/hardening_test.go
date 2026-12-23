@@ -158,4 +158,3 @@ func hardeningProduct(namespace, name, uid string, trial int) *datastore.Product
 		CreationTimestamp: hardeningTimestamp(0, trial),
 	}
 }
-
