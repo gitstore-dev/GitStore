@@ -2007,7 +2007,13 @@ func (s *scyllaDatastore) CreateProductVariant(ctx context.Context, v *datastore
 	// candidate copied from a read never carries them into a new incarnation.
 	v.WriteFence, v.MutationIntent, v.TranslationTargetSource = "", nil, datastore.TranslationTargetSourceIdentity{}
 	if v.CreationTimestamp.IsZero() {
-		v.CreationTimestamp = time.Now().UTC().Truncate(time.Millisecond)
+		v.CreationTimestamp = time.Now()
+	}
+	// Scylla stores milliseconds; the frozen candidate must match the stored birth.
+	v.CreationTimestamp = v.CreationTimestamp.UTC().Truncate(time.Millisecond)
+	// Reject missing or retiring parents before the owned operation can commit.
+	if err := s.catalogParentsActive(ctx, v.Namespace, v.RepositoryID); err != nil {
+		return err
 	}
 	return s.createProductVariantWithNamespaceCatalogOperation(ctx, v, s.verifyProductVariantCreate)
 }
@@ -2204,6 +2210,9 @@ func (s *scyllaDatastore) UpdateProductVariant(ctx context.Context, v *datastore
 	}
 	if existing.DeletionTimestamp != nil || len(existing.MutationIntent) != 0 {
 		return datastore.ErrConflict
+	}
+	if err := s.catalogParentsActive(ctx, v.Namespace, v.RepositoryID); err != nil {
+		return err
 	}
 	if err := datastore.ValidateCatalogUpdateVersion(existing.ResourceVersion, expectedResourceVersion, v.ResourceVersion); err != nil {
 		return err

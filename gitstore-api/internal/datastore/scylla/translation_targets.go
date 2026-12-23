@@ -87,6 +87,9 @@ func (s *scyllaDatastore) ReadTranslationTargetMetadata(ctx context.Context, fen
 	if err != nil {
 		return nil, err
 	}
+	if fence.Target.Kind == "ProductVariant" && retired != nil && *retired {
+		return nil, datastore.ErrNotFound // owned removal retains a retired row
+	}
 	var source translationTargetSourceRecord
 	if identity == nil || len(*identity) > 512 || json.Unmarshal([]byte(*identity), &source) != nil || source.Invalidated {
 		return nil, datastore.ErrRepairRequired
