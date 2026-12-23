@@ -416,9 +416,16 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 		if err != nil {
 			return fmt.Errorf("owned ProductVariant create freeze-relation: %w", err)
 		}
-		owner, err = s.FreezeProductVariantNamespaceCombinationClaim(ctx, *owner)
+		// Incomplete or unoffered selections bind without a combination claim.
+		resolves, err := s.productVariantSelectionsResolve(ctx, owner.InitialCreate.Candidate, owner.RelationPermission)
 		if err != nil {
-			return fmt.Errorf("owned ProductVariant create freeze-combination: %w", err)
+			return fmt.Errorf("owned ProductVariant create resolve-selections: %w", err)
+		}
+		if resolves {
+			owner, err = s.FreezeProductVariantNamespaceCombinationClaim(ctx, *owner)
+			if err != nil {
+				return fmt.Errorf("owned ProductVariant create freeze-combination: %w", err)
+			}
 		}
 	}
 	digest, err := datastore.ProductVariantMutationDigest(owner.InitialCreate.Candidate)
@@ -432,7 +439,9 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 	}
 	if bound != "" {
 		intent.ParentUID, intent.ParentEpoch = owner.RelationPermission.Key.ProductUID, owner.RelationPermission.Epoch+1
-		intent.NewClaimKeys = []string{"combination:" + owner.CombinationClaimPermission.Hash}
+		if claim := owner.CombinationClaimPermission; claim != nil {
+			intent.NewClaimKeys = []string{"combination:" + claim.Hash}
+		}
 	}
 	owner, err = s.FreezeProductVariantNamespaceMutation(ctx, *owner, intent)
 	if err != nil {
@@ -470,8 +479,10 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 		if err != nil {
 			return fmt.Errorf("owned ProductVariant create reserve-relation: %w", err)
 		}
-		if err := s.ReserveProductVariantNamespaceCombinationClaim(ctx, *owner); err != nil {
-			return fmt.Errorf("owned ProductVariant create reserve-combination: %w", err)
+		if owner.CombinationClaimPermission != nil {
+			if err := s.ReserveProductVariantNamespaceCombinationClaim(ctx, *owner); err != nil {
+				return fmt.Errorf("owned ProductVariant create reserve-combination: %w", err)
+			}
 		}
 	}
 	for _, grant := range []func(context.Context, datastore.ProductVariantNamespaceOperation) error{

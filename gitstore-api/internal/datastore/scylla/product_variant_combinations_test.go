@@ -1219,3 +1219,38 @@ func TestProductVariantNativeClaimCombinationOwnership(t *testing.T) {
 	scopes = append(scopes, [2]string{otherNamespace, parentUID.String()})
 	require.NoError(t, scylla.ReserveProductVariantCombinationForTest(t.Context(), first, otherNamespace, parentUID.String(), combination, owners[1-winner]))
 }
+
+// A bound create whose selections resolve to no combination binds without a
+// combination claim: the Product offers options the variant does not select.
+func TestProductVariantNativeBoundCreateWithoutCombinationClaim(t *testing.T) {
+	first, _, session := newIsolatedTestStores(t)
+	namespace := &datastore.Namespace{UID: uuid.NewString(), Name: "bound-bare-" + uuid.NewString(), ResourceVersion: "1"}
+	require.NoError(t, first.CreateNamespace(t.Context(), namespace))
+	require.Eventually(t, func() bool {
+		ready, err := scylla.AdvanceProductVariantProjectionGenerationForTest(t.Context(), first)
+		return err == nil && ready
+	}, 45*time.Second, 200*time.Millisecond)
+	parent := &datastore.Product{
+		UID: uuid.NewString(), Namespace: namespace.Name, Name: "parent", ResourceVersion: "7",
+		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", Generation: 1,
+		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
+		Spec:              json.RawMessage(`{"title":"Parent","options":[{"key":"color","inline":{"title":"Color","dataType":"Choice","values":[{"key":"black","title":"Black"}]}}]}`),
+	}
+	require.NoError(t, first.CreateProduct(t.Context(), parent))
+	variant := newProductVariant(namespace.Name, "bare", "", parent.Name)
+	variant.Generation, variant.ResourceVersion = 1, "1"
+	variant.Spec = json.RawMessage(`{"productRef":{"name":"parent"}}`)
+	variant.OwnerReferences = json.RawMessage(`[{"uid":"` + parent.UID + `","kind":"Product","name":"parent","apiVersion":"catalog.gitstore.dev/v1beta1","blockOwnerDeletion":true}]`)
+	require.NoError(t, first.CreateProductVariant(t.Context(), variant))
+
+	var hash *string
+	require.NoError(t, session.Query(`SELECT combination_hash FROM product_variants_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?`,
+		variant.Namespace, variant.CreationTimestamp, mustTranslationUUID(t, variant.UID)).Consistency(gocql.Serial).Scan(&hash))
+	require.NotNil(t, hash)
+	require.Empty(t, *hash)
+	var claims int
+	require.NoError(t, session.Query(`SELECT count(*) FROM product_variant_combinations_by_key WHERE namespace_uid=? AND product_uid=? ALLOW FILTERING`,
+		mustTranslationUUID(t, namespace.UID), mustTranslationUUID(t, parent.UID)).Consistency(gocql.Quorum).Scan(&claims))
+	require.Zero(t, claims)
+	requireProductVariantNamespaceReleased(t, first, session, namespace.UID)
+}

@@ -2031,8 +2031,11 @@ func (s *scyllaDatastore) readProductVariantNamespaceInitialCommittedSource(ctx 
 		return nil, nil, datastore.ErrRepairRequired
 	}
 	if bound != "" {
-		if operation.CombinationClaimPermission == nil || row.CombinationHash == nil ||
-			*row.CombinationHash != operation.CombinationClaimPermission.Hash {
+		wantHash := ""
+		if claim := operation.CombinationClaimPermission; claim != nil {
+			wantHash = claim.Hash
+		}
+		if row.CombinationHash == nil || *row.CombinationHash != wantHash {
 			return nil, nil, datastore.ErrRepairRequired
 		}
 		if err := s.qualifyProductVariantNamespaceBoundInitial(ctx, operation, source); err != nil {
@@ -2992,7 +2995,7 @@ func (s *scyllaDatastore) AdvanceProductVariantNamespaceOperation(ctx context.Co
 			return nil, err
 		}
 		if bound != "" {
-			if operation.RelationPermission == nil || operation.CombinationClaimPermission == nil ||
+			if operation.RelationPermission == nil ||
 				operation.MutationPermission == nil || operation.SourceClockPermission == nil ||
 				operation.TargetPermission == nil || operation.TargetWritePermission == nil {
 				return nil, datastore.ErrProjectionNotReady
