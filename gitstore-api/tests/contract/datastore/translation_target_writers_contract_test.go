@@ -281,7 +281,7 @@ func runTranslationTargetSourceBackfillContract(t *testing.T, backend datastore.
 		require.True(t, ok, "target authorization requires serialized Namespace lifetime and ownership facts")
 		previous, err := reader.ReadTranslationTargetNamespaceMetadata(t.Context(), namespace.Name)
 		require.NoError(t, err)
-		require.NoError(t, backend.DeleteNamespace(t.Context(), namespace.UID))
+		testutil.RequireNamespaceDeleted(t, func() error { return backend.DeleteNamespace(t.Context(), namespace.UID) })
 		replacement := *namespace
 		replacement.UID, replacement.CreationActor = newID(), "replacement-owner"
 		replacement.ID = replacement.UID

@@ -294,6 +294,10 @@ func TestTranslationTargetWriteHoldsCatalogFenceAgainstNamespaceReplacement(t *t
 
 			// Once the write has released the fence the namespace can be replaced,
 			// and a late writer for the old birth must not touch the replacement.
+			if kind == "ProductVariant" {
+				// A live variant blocks Namespace deletion.
+				require.NoError(t, second.DeleteProductVariant(t.Context(), target.UID))
+			}
 			requireNamespaceDeleted(t, func() error { return second.DeleteNamespace(t.Context(), namespace.UID) })
 			require.NoError(t, second.CreateNamespace(t.Context(), &replacement))
 			target.Generation, target.ResourceVersion, target.Body = 3, "3", "late old-lifetime material"

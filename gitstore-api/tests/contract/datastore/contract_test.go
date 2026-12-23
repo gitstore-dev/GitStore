@@ -1554,7 +1554,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 		ns.DeletionTimestamp = &deletedAt
 		datastore.AdvanceNamespaceSystemVersion(ns)
 		require.NoError(t, ds.MarkNamespaceDeletion(ctx, ns, expectedVersion))
-		require.NoError(t, ds.DeleteNamespaceWithResourceVersion(ctx, ns.UID, ns.ResourceVersion))
+		testutil.RequireNamespaceDeleted(t, func() error { return ds.DeleteNamespaceWithResourceVersion(ctx, ns.UID, ns.ResourceVersion) })
 
 		_, err = ds.GetNamespace(ctx, ns.UID)
 		assert.ErrorIs(t, err, datastore.ErrNotFound)
@@ -1565,7 +1565,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 	t.Run("Namespace/TestDeleteNamespace_success", func(t *testing.T) {
 		ns := newNamespace(datastore.NamespaceTierUser)
 		require.NoError(t, ds.CreateNamespace(ctx, ns))
-		require.NoError(t, ds.DeleteNamespace(ctx, ns.UID))
+		testutil.RequireNamespaceDeleted(t, func() error { return ds.DeleteNamespace(ctx, ns.UID) })
 
 		_, err := ds.GetNamespace(ctx, ns.UID)
 		assert.ErrorIs(t, err, datastore.ErrNotFound)
@@ -1579,7 +1579,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 	t.Run("Namespace/TestDeleteNamespace_thenGetReturnsNotFound", func(t *testing.T) {
 		ns := newNamespace(datastore.NamespaceTierOrganization)
 		require.NoError(t, ds.CreateNamespace(ctx, ns))
-		require.NoError(t, ds.DeleteNamespace(ctx, ns.UID))
+		testutil.RequireNamespaceDeleted(t, func() error { return ds.DeleteNamespace(ctx, ns.UID) })
 
 		_, errID := ds.GetNamespace(ctx, ns.UID)
 		assert.ErrorIs(t, errID, datastore.ErrNotFound)

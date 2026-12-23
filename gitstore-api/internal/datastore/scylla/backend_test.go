@@ -167,7 +167,7 @@ func newTestStoreWithWatchBucket(t *testing.T, watchBucketSize int) datastore.Da
 	t.Cleanup(func() { _ = store.Close() })
 	ensureCategoryTaxonomyLocatorTestReadiness(t, store)
 	ensureProductVariantProjectionTestReadiness(t, store)
-	startTestRepairRuntime(t, cfg, true).guard(store)
+	startTestRepairRuntime(t, cfg, true).Guard(store)
 	return store
 }
 
@@ -281,6 +281,18 @@ func newIsolatedTestKeyspace(t *testing.T) config.ScyllaConfig {
 
 func newIsolatedTestStores(t *testing.T) (datastore.Datastore, datastore.Datastore, *gocql.Session) {
 	t.Helper()
+	return openIsolatedTestStores(t, false)
+}
+
+// newIsolatedTestStoresWithRepair also runs the keyspace's repair runtime, for
+// tests whose guarded reads (such as Namespace deletion) need coverage.
+func newIsolatedTestStoresWithRepair(t *testing.T) (datastore.Datastore, datastore.Datastore, *gocql.Session) {
+	t.Helper()
+	return openIsolatedTestStores(t, true)
+}
+
+func openIsolatedTestStores(t *testing.T, withRepair bool) (datastore.Datastore, datastore.Datastore, *gocql.Session) {
+	t.Helper()
 	cfg := newIsolatedTestKeyspace(t)
 	open := func() datastore.Datastore {
 		store, err := scylla.New(cfg, zap.NewNop(), 0)
@@ -288,6 +300,9 @@ func newIsolatedTestStores(t *testing.T) (datastore.Datastore, datastore.Datasto
 		t.Cleanup(func() { require.NoError(t, store.Close()) })
 		ensureCategoryTaxonomyLocatorTestReadiness(t, store)
 		ensureProductVariantProjectionTestReadiness(t, store)
+		if withRepair {
+			startTestRepairRuntime(t, cfg, false).Guard(store)
+		}
 		return store
 	}
 	return open(), open(), newRawSessionForKeyspace(t, cfg.Keyspace)
@@ -2608,10 +2623,13 @@ func TestScylla_CatalogFenceRepairSurvivesReopenAndRejectsStaleOwners(t *testing
 		require.EqualValues(t, 1, pending)
 		return nil
 	}))
-	requireNamespaceDeleted(t, func() error { return reopened.DeleteNamespace(ctx, ns.UID) })
 	raw, err := openRootSession(scyllaAddr)
 	require.NoError(t, err)
 	defer raw.Close()
+	// Namespace deletion's guarded variant child check needs repair coverage.
+	ensureProductVariantProjectionTestReadiness(t, reopened)
+	startTestRepairRuntime(t, cfg, false).Guard(reopened)
+	requireNamespaceDeleted(t, func() error { return reopened.DeleteNamespace(ctx, ns.UID) })
 	require.NoError(t, raw.Query("UPDATE "+cfg.Keyspace+".namespace_catalog_fences_by_uid SET pending=? WHERE uid=?", int64(1), ns.UID).Exec())
 	plan, err = repair.Audit(ctx)
 	require.NoError(t, err, "a held fence must remain auditable when the Namespace is absent")

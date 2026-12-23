@@ -20,6 +20,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gocql/gocql"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -209,7 +210,14 @@ func newScyllaDatastores(t *testing.T) (datastore.Datastore, datastore.Datastore
 }
 
 func TestContractScylla(t *testing.T) {
-	RunContractSuite(t, newScyllaDatastore(t))
+	keyspace := newScyllaTestKeyspace(t)
+	store := newScyllaDatastoreInKeyspace(t, keyspace)
+	// Namespace deletion's guarded variant child check needs the server's
+	// repair runtime, which runs on its own connection.
+	runtime := testutil.StartRepairRuntime(t, newScyllaDatastoreWithMigration(t, keyspace, false), "ProductVariant")
+	t.Cleanup(runtime.Stop)
+	runtime.Guard(store)
+	RunContractSuite(t, store)
 }
 
 func TestPaginationScylla(t *testing.T) {
