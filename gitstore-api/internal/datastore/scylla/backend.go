@@ -2982,7 +2982,7 @@ func (s *scyllaDatastore) DeleteNamespace(ctx context.Context, uidString string)
 }
 
 func (s *scyllaDatastore) deleteNamespace(ctx context.Context, ns *datastore.Namespace) error {
-	if err := s.checkNamespaceNativeVariantChildren(ctx, ns); err != nil {
+	if err := s.checkNamespaceVariantChildren(ctx, ns.UID); err != nil {
 		return err
 	}
 	uidString := ns.UID
@@ -3003,11 +3003,6 @@ func (s *scyllaDatastore) deleteNamespace(ctx context.Context, ns *datastore.Nam
 		}
 	}
 	return s.completeNamespaceDeleteCleanup(ctx, ns)
-}
-
-func (s *scyllaDatastore) checkNamespaceNativeVariantChildren(ctx context.Context, ns *datastore.Namespace) error {
-	scope := datastore.ProductVariantCursorScope{Namespace: ns.Name, NamespaceUID: ns.UID, Kind: "metadata"}
-	return checkNamespaceVariantChildren(ctx, scope, s.readProductVariantMetadataPage, s.readGuardedProductVariantMetadataPage)
 }
 
 func (s *scyllaDatastore) DeleteNamespaceWithResourceVersion(ctx context.Context, uidString, expectedResourceVersion string) error {
@@ -3038,7 +3033,7 @@ func (s *scyllaDatastore) deleteNamespaceWithResourceVersion(ctx context.Context
 	if blocked {
 		return datastore.ErrNamespaceNotEmpty
 	}
-	if err := s.checkNamespaceNativeVariantChildren(ctx, ns); err != nil {
+	if err := s.checkNamespaceVariantChildren(ctx, ns.UID); err != nil {
 		return err
 	}
 	// A losing controller must never restore indexes after a peer commits the

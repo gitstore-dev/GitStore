@@ -38,8 +38,9 @@ func raceCreates(t *testing.T, ds datastore.Datastore, candidates []*datastore.P
 			defer done.Done()
 			start.Wait()
 			// An owned operation holds the Namespace until it closes; bound
-			// the retries by time, not by count, so load cannot exhaust them.
-			for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); {
+			// the retries by time, not by count. A race settles within seconds; the
+			// bound fails a stalled release instead of hiding it.
+			for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
 				attempt := *candidate
 				attempt.UID = uuid.NewString()
 				err := ds.CreateProductVariant(t.Context(), &attempt)

@@ -5,7 +5,6 @@ package testutil
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -17,16 +16,13 @@ import (
 )
 
 // RepairRuntime is the server's repair runtime for one datastore: the repair
-// engine running bounded turns and the private CDC feeds that prove its
-// liveness. Guarded discovery reads (for example Namespace deletion's
-// ProductVariant child check) need real, fresh coverage from it.
+// engine running bounded turns, the private CDC feeds that prove its liveness
+// and the maintenance loop that keeps projection generations fresh. Guarded
+// ProductVariant discovery reads need real, fresh coverage from it.
 type RepairRuntime struct {
 	engine *repair.Engine
 	stop   context.CancelFunc
 	done   sync.WaitGroup
-
-	mu      sync.Mutex
-	lastErr error // the engine's latest turn error, reported on failure
 }
 
 // StartRepairRuntime runs the repair runtime on store, a dedicated connection
@@ -44,13 +40,26 @@ func StartRepairRuntime(t testing.TB, store datastore.Datastore, family string) 
 	runtime := &RepairRuntime{engine: engine, stop: cancel}
 	feeds := store.(repair.FeedProvider).RepairFeedRunners()
 	runtime.done.Add(1 + len(feeds))
+	if maintenance, ok := store.(datastore.TranslationTargetMaintenanceStore); ok {
+		// As the server does, keep the ProductVariant projection generation
+		// fresh; repair turns fail closed once it expires.
+		runtime.done.Add(1)
+		go func() {
+			defer runtime.done.Done()
+			for ctx.Err() == nil {
+				turn, cancel := context.WithTimeout(ctx, 5*time.Second)
+				_ = maintenance.RecoverTranslationTargetMaintenanceTurn(turn)
+				cancel()
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Second):
+				}
+			}
+		}()
+	}
 	go func() {
 		defer runtime.done.Done()
-		_ = engine.Run(ctx, func(err error) {
-			runtime.mu.Lock()
-			runtime.lastErr = err
-			runtime.mu.Unlock()
-		})
+		_ = engine.Run(ctx, func(error) {})
 	}()
 	for _, feed := range feeds {
 		go func() {
@@ -77,15 +86,6 @@ func StartRepairRuntime(t testing.TB, store datastore.Datastore, family string) 
 	}
 	require.NoError(t, last, "repair coverage did not become ready")
 	t.Logf("repair coverage ready after %s", time.Since(started).Truncate(time.Millisecond))
-	t.Cleanup(func() {
-		if t.Failed() {
-			_, err := engine.CaptureCoverage(context.Background(), family)
-			runtime.mu.Lock()
-			last := runtime.lastErr
-			runtime.mu.Unlock()
-			t.Logf("repair coverage at failure: %v (last turn error: %v)", err, last)
-		}
-	})
 	return runtime
 }
 
@@ -98,21 +98,4 @@ func (r *RepairRuntime) Guard(store datastore.Datastore) {
 func (r *RepairRuntime) Stop() {
 	r.stop()
 	r.done.Wait()
-}
-
-// RequireNamespaceDeleted retries a Namespace deletion the way the Namespace
-// controller does: a guarded child check fails closed with
-// ErrProjectionNotReady until the repair runtime re-verifies coverage after
-// the caller's own writes.
-func RequireNamespaceDeleted(t testing.TB, del func() error) {
-	t.Helper()
-	deadline := time.Now().Add(3 * time.Minute)
-	for {
-		err := del()
-		if !errors.Is(err, datastore.ErrProjectionNotReady) || time.Now().After(deadline) {
-			require.NoError(t, err)
-			return
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
 }

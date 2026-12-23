@@ -6,7 +6,6 @@ package scylla
 import (
 	"context"
 	"errors"
-	"fmt"
 	"reflect"
 	"slices"
 	"time"
@@ -115,27 +114,6 @@ func (s *scyllaDatastore) readGuardedProductVariantMetadataPage(ctx context.Cont
 		return nil, err
 	}
 	return result, nil
-}
-
-func checkNamespaceVariantChildren(ctx context.Context, scope datastore.ProductVariantCursorScope,
-	raw, guarded func(context.Context, datastore.ProductVariantCursorScope, datastore.PageParams) (*datastore.ProductVariantMetadataPage, error)) error {
-	// A verified positive blocks deletion; only guarded discovery proves absence.
-	for _, read := range []func(context.Context, datastore.ProductVariantCursorScope, datastore.PageParams) (*datastore.ProductVariantMetadataPage, error){raw, guarded} {
-		variants, err := read(ctx, scope, datastore.PageParams{First: 1})
-		if errors.Is(err, datastore.ErrRepairRequired) {
-			return fmt.Errorf("%w: native Variant child discovery: %v", datastore.ErrProjectionNotReady, err)
-		}
-		if err != nil {
-			return err
-		}
-		if variants == nil {
-			return datastore.ErrProjectionNotReady
-		}
-		if len(variants.Items) > 0 {
-			return datastore.ErrNamespaceNotEmpty
-		}
-	}
-	return nil
 }
 
 // Variant pages use the materialized discovery views to find bounded candidate

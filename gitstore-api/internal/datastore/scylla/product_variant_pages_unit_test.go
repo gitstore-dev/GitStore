@@ -171,47 +171,6 @@ func TestProductVariantPublicReadCoverageFence(t *testing.T) {
 	})
 }
 
-func TestNamespaceVariantChildrenRequireCoverageForAbsence(t *testing.T) {
-	page := func(count int) *datastore.ProductVariantMetadataPage {
-		return &datastore.ProductVariantMetadataPage{PageResult: datastore.PageResult[datastore.ProductVariantMetadata]{
-			Items: make([]*datastore.ProductVariantMetadata, count),
-		}}
-	}
-	for _, tc := range []struct {
-		name        string
-		raw         *datastore.ProductVariantMetadataPage
-		guarded     *datastore.ProductVariantMetadataPage
-		rawErr      error
-		guardErr    error
-		wantErr     error
-		wantGuarded bool
-	}{
-		{name: "positive blocks without coverage", raw: page(1), wantErr: datastore.ErrNamespaceNotEmpty},
-		{name: "raw corruption blocks", rawErr: datastore.ErrRepairRequired, wantErr: datastore.ErrProjectionNotReady},
-		{name: "absence needs coverage", raw: page(0), guardErr: datastore.ErrProjectionNotReady, wantErr: datastore.ErrProjectionNotReady, wantGuarded: true},
-		{name: "positive on recheck blocks", raw: page(0), guarded: page(1), wantErr: datastore.ErrNamespaceNotEmpty, wantGuarded: true},
-		{name: "verified absence", raw: page(0), guarded: page(0), wantGuarded: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			guarded := false
-			err := checkNamespaceVariantChildren(t.Context(), datastore.ProductVariantCursorScope{},
-				func(context.Context, datastore.ProductVariantCursorScope, datastore.PageParams) (*datastore.ProductVariantMetadataPage, error) {
-					return tc.raw, tc.rawErr
-				},
-				func(context.Context, datastore.ProductVariantCursorScope, datastore.PageParams) (*datastore.ProductVariantMetadataPage, error) {
-					guarded = true
-					return tc.guarded, tc.guardErr
-				})
-			if tc.wantErr != nil {
-				require.ErrorIs(t, err, tc.wantErr)
-			} else {
-				require.NoError(t, err)
-			}
-			require.Equal(t, tc.wantGuarded, guarded)
-		})
-	}
-}
-
 func syntheticVariantPageFetch(count int, calls *int) func(int, *datastore.PageCursor, bool) (*datastore.ProductVariantMetadata, error) {
 	return func(shard int, position *datastore.PageCursor, backward bool) (*datastore.ProductVariantMetadata, error) {
 		*calls++

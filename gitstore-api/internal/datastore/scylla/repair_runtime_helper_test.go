@@ -24,10 +24,9 @@ var (
 )
 
 // startTestRepairRuntime starts, once per keyspace, the repair runtime on a
-// dedicated store and waits for real coverage. Shared-keyspace stores get it
-// automatically and it lives for the test process; an isolated-keyspace test
-// that needs guarded reads starts its own, stopped when the test ends.
-func startTestRepairRuntime(t *testing.T, cfg config.ScyllaConfig, shared bool) *testutil.RepairRuntime {
+// dedicated store and waits for real coverage. It lives for the test process,
+// serving guarded ProductVariant discovery reads on shared-keyspace stores.
+func startTestRepairRuntime(t *testing.T, cfg config.ScyllaConfig) *testutil.RepairRuntime {
 	t.Helper()
 	testRepairRuntimesMu.Lock()
 	defer testRepairRuntimesMu.Unlock()
@@ -38,19 +37,5 @@ func startTestRepairRuntime(t *testing.T, cfg config.ScyllaConfig, shared bool) 
 	require.NoError(t, err)
 	runtime := testutil.StartRepairRuntime(t, store, productVariantRepairFamily)
 	testRepairRuntimes[cfg.Keyspace] = runtime
-	if !shared {
-		t.Cleanup(func() {
-			runtime.Stop()
-			_ = store.Close()
-			testRepairRuntimesMu.Lock()
-			delete(testRepairRuntimes, cfg.Keyspace)
-			testRepairRuntimesMu.Unlock()
-		})
-	}
 	return runtime
-}
-
-func requireNamespaceDeleted(t *testing.T, del func() error) {
-	t.Helper()
-	testutil.RequireNamespaceDeleted(t, del)
 }

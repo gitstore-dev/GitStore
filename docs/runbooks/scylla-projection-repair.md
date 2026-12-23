@@ -80,7 +80,9 @@ catalog operations. An interrupted writer, including a crashed API process, is
 completed or aborted by the next maintenance turn; expect a briefly busy
 Namespace (`PROJECTION_NOT_READY` or a conflict that clients retry), not a
 repair task. Writes also wait for the ProductVariant projection domain to be
-verified, which the maintenance turn establishes after startup.
+verified, which the maintenance turn establishes after startup. Namespace
+deletion does not: it reads the live ProductVariant count on the Namespace
+catalog fence.
 
 Retained data written before the owned protocol can still report
 `UID_UNVERIFIED`. An ownerless namespace catalog reservation left by an

@@ -32,7 +32,7 @@ func TestTranslationNativeTargetWriteDiscovery(t *testing.T) {
 	}
 	newWorkers := func(t *testing.T) (datastore.Datastore, datastore.Datastore, maintenance, *gocql.Session) {
 		t.Helper()
-		first, second, raw := newIsolatedTestStoresWithRepair(t)
+		first, second, raw := newIsolatedTestStores(t)
 		decorated := datastore.NewInstrumentedDatastore(second, "scylla", zap.NewNop())
 		worker, ok := decorated.(datastore.TranslationTargetMaintenanceCapable).TranslationTargetMaintenanceStore().(maintenance)
 		require.True(t, ok, "replacement stores must discover pending target work without a target-name hint")
@@ -54,7 +54,7 @@ func TestTranslationNativeTargetWriteDiscovery(t *testing.T) {
 			require.Error(t, err)
 			committed := step == "stabilize-target-source" || step == "retire-target-intent"
 			if !committed {
-				requireNamespaceDeleted(t, func() error { return first.DeleteNamespace(t.Context(), namespace.UID) })
+				require.NoError(t, first.DeleteNamespace(t.Context(), namespace.UID))
 			}
 			cursor, found := "", false
 			for turn := 0; turn < 80; turn++ {

@@ -298,7 +298,7 @@ func TestTranslationTargetWriteHoldsCatalogFenceAgainstNamespaceReplacement(t *t
 				// A live variant blocks Namespace deletion.
 				require.NoError(t, second.DeleteProductVariant(t.Context(), target.UID))
 			}
-			requireNamespaceDeleted(t, func() error { return second.DeleteNamespace(t.Context(), namespace.UID) })
+			require.NoError(t, second.DeleteNamespace(t.Context(), namespace.UID))
 			require.NoError(t, second.CreateNamespace(t.Context(), &replacement))
 			target.Generation, target.ResourceVersion, target.Body = 3, "3", "late old-lifetime material"
 			require.Error(t, writeNativeTranslationTarget(t.Context(), first, target, false, "2"))

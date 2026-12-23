@@ -246,6 +246,15 @@ reservation in `namespace_catalog_fences_by_uid`. Coordination writes do not
 produce Namespace CDC. Repository creation retains its independent Namespace
 counter.
 
+The fence row also counts the Namespace's live ProductVariants (`variants`).
+Only the release of an owned ProductVariant operation changes it, in the same
+LWT that frees the fence: a committed creation adds one, a committed removal
+subtracts one, and every other outcome leaves it unchanged. Because the
+operation holds the fence exclusively until that release, the count is exact
+whenever the fence is free. Namespace deletion holds the fence and reads the
+count with serial consistency, so it decides at once whether ProductVariants
+remain. It does not wait for discovery views or repair coverage.
+
 Ambiguous outcomes retain the catalog reservation. Repair requires quiescent
 writers and the audited epoch and pending value; a stale repair plan cannot
 clear a newer holder. See [projection repair](../runbooks/scylla-projection-repair.md)

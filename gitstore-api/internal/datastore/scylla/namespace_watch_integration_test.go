@@ -438,9 +438,7 @@ func TestNamespaceAuthoritativeCommitsProduceCDCButRejectedWritesDoNot(t *testin
 	datastore.AdvanceNamespaceSystemVersion(current)
 	require.NoError(t, store.MarkNamespaceDeletion(ctx, current, expected))
 	afterMark := waitForNamespaceCDCRows(t, afterUpdate)
-	requireNamespaceDeleted(t, func() error {
-		return store.DeleteNamespaceWithResourceVersion(ctx, current.UID, current.ResourceVersion)
-	})
+	require.NoError(t, store.DeleteNamespaceWithResourceVersion(ctx, current.UID, current.ResourceVersion))
 	assert.Greater(t, waitForNamespaceCDCRows(t, afterMark), afterMark)
 }
 
@@ -459,7 +457,7 @@ func TestNamespaceCDCDeletionRepairsOrphanedProjectionsWithoutRemovingReplacemen
 			}
 			require.NoError(t, store.CreateNamespace(ctx, namespace))
 			if scenario != "authoritative row remains" {
-				requireNamespaceDeleted(t, func() error { return store.DeleteNamespace(ctx, namespace.UID) })
+				require.NoError(t, store.DeleteNamespace(ctx, namespace.UID))
 			} else {
 				t.Cleanup(func() { require.NoError(t, store.DeleteNamespace(context.Background(), namespace.UID)) })
 			}
