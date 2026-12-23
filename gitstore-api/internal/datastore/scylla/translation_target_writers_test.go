@@ -1679,11 +1679,10 @@ func TestTranslationNativeCreationRecoveryAndCompensation(t *testing.T) {
 		require.NotEmpty(t, epoch)
 		require.Empty(t, owner)
 	})
-	for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
+	// ProductVariant creates are owned Namespace operations with no generic-writer
+	// birth to roll back; their crash recovery is covered by the owned native tests.
+	for _, kind := range []string{"Product", "CategoryTaxonomy", "Collection", "File"} {
 		t.Run("unproved-rollback/"+kind, func(t *testing.T) {
-			if kind == "ProductVariant" {
-				t.Skip("owned ProductVariant creates have no unproved generic-writer birth")
-			}
 			product := newProduct(namespace.Name, "unproved-rollback-"+kind)
 			product.Kind, product.Generation, product.ResourceVersion = kind, 0, ""
 			if kind == "File" {
