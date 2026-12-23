@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
-	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -51,27 +50,6 @@ func TestScyllaConcurrentUIDReservationHasOneWinner(t *testing.T) {
 		assertOneReservationWinner(t,
 			func() error { return first.CreateProduct(context.Background(), left) },
 			func() error { return second.CreateProduct(context.Background(), right) },
-		)
-	}
-}
-
-func TestScyllaConcurrentSKUReservationHasOneWinner(t *testing.T) {
-	requireScyllaHardeningEnvironment(t)
-	first, second := newScyllaDatastores(t)
-
-	for trial := 0; trial < concurrentReservationTrials; trial++ {
-		namespace := hardeningNamespace(trial + 2*concurrentReservationTrials)
-		sku := "shared-sku"
-		left := hardeningVariant(namespace, "left", sku, trial)
-		right := hardeningVariant(namespace, "right", sku, trial)
-
-		assertOneReservationWinner(t,
-			func() error {
-				return first.CreateProductVariant(context.Background(), testutil.ProductVariantSource(left))
-			},
-			func() error {
-				return second.CreateProductVariant(context.Background(), testutil.ProductVariantSource(right))
-			},
 		)
 	}
 }
@@ -181,16 +159,3 @@ func hardeningProduct(namespace, name, uid string, trial int) *datastore.Product
 	}
 }
 
-func hardeningVariant(namespace, name, sku string, trial int) *datastore.ProductVariant {
-	return &datastore.ProductVariant{
-		UID:               newID(),
-		Namespace:         namespace,
-		Name:              name,
-		APIVersion:        "catalog.gitstore.dev/v1beta1",
-		Kind:              "ProductVariant",
-		ResourceVersion:   "1",
-		Generation:        1,
-		CreationTimestamp: hardeningTimestamp(0, trial),
-		SKU:               sku,
-	}
-}

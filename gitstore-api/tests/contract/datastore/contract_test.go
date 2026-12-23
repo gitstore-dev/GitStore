@@ -145,15 +145,28 @@ func runOwnerReferenceLifecycleContract(t *testing.T, ds datastore.Datastore) {
 
 	product := &datastore.Product{
 		UID: newID(), Namespace: namespaceName, RepositoryID: repositoryUID,
-		Name: "parent-product", ResourceVersion: "1", CreationTimestamp: now,
+		Name: "owned-product", ResourceVersion: "1", CreationTimestamp: now,
 		OwnerReferences: encoded(repositoryOwner, categoryProductOwner),
 	}
 	require.NoError(t, ds.CreateProduct(ctx, product))
+	// A Product with bound variants keeps its owner references, so the
+	// variant's parent is a separate Product from the one edited below.
+	variantParent := &datastore.Product{
+		UID: productUID, Namespace: namespaceName, RepositoryID: repositoryUID,
+		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", Generation: 1,
+		Spec:                    json.RawMessage(`{"title":"Parent product","options":[{"key":"color","inline":{"title":"Color","dataType":"Choice","values":[{"key":"black","title":"Black"}]}}]}`),
+		TranslationTargetSource: datastore.TranslationTargetSourceIdentity{NamespaceUID: namespaceUID},
+		Name:                    "parent-product", ResourceVersion: "1", CreationTimestamp: now,
+		OwnerReferences: encoded(repositoryOwner),
+	}
+	require.NoError(t, ds.CreateProduct(ctx, variantParent))
 	variant := &datastore.ProductVariant{
 		UID: newID(), Namespace: namespaceName, RepositoryID: repositoryUID,
 		Name: "variant-" + newID()[:8], SKU: "sku-" + newID()[:8],
-		ProductRefName: product.Name, ResourceVersion: "1", CreationTimestamp: now,
+		ProductRefName: variantParent.Name, ResourceVersion: "1", CreationTimestamp: now,
 		OwnerReferences: encoded(repositoryOwner, productOwner),
+		// A bound create carries a resolving selection and takes its claim.
+		Spec: json.RawMessage(`{"productRef":{"name":"parent-product"},"selectedOptions":[{"optionKey":"color","valueKey":"black"}]}`),
 	}
 	require.NoError(t, ds.CreateProductVariant(ctx, testutil.ProductVariantSource(variant)))
 	child := &datastore.CategoryTaxonomy{
@@ -193,7 +206,7 @@ func runOwnerReferenceLifecycleContract(t *testing.T, ds datastore.Datastore) {
 		}
 		cursor = page.NextCursor
 	}
-	assert.Len(t, repositoryDependents, 5, "Repository ownership must cover every catalog kind and use bounded pages")
+	assert.Len(t, repositoryDependents, 6, "Repository ownership must cover every catalog kind and use bounded pages")
 
 	nonBlocking, err := owners.ListNonBlockingProductOwnerDependents(ctx, scope, parentUID, "", 1)
 	require.NoError(t, err)
@@ -213,7 +226,7 @@ func runOwnerReferenceLifecycleContract(t *testing.T, ds datastore.Datastore) {
 		}
 		cursor = page.NextCursor
 	}
-	assert.Len(t, repositoryDependents, 4, "removing one owner edge must not remove other dependents' edges")
+	assert.Len(t, repositoryDependents, 5, "removing one owner edge must not remove other dependents' edges")
 	nonBlocking, err = owners.ListNonBlockingProductOwnerDependents(ctx, scope, parentUID, "", 1)
 	require.NoError(t, err)
 	require.Len(t, nonBlocking.Items, 1)
