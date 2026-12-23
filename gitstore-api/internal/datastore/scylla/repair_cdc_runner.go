@@ -21,8 +21,22 @@ const (
 	repairCDCLeaseFamily = "repair-cdc:ProductVariant"
 	repairCDCSourceKey   = "repair-cdc"
 	repairCDCStreamKey   = "repair-cdc/stream/"
-	repairCDCLeaseTTL    = 30 * time.Second
 	repairCDCMaxStreams  = 4096
+
+	// repairCDCLeaseTTL bounds how long a crashed holder blocks takeover;
+	// the holder renews well inside it.
+	repairCDCLeaseTTL   = 10 * time.Second
+	repairCDCLeaseRenew = 3 * time.Second
+
+	// repairCDCConfidenceWindow is the minimum age of a CDC row before the
+	// private reader consumes it. Replication to the CDC log is milliseconds;
+	// the library's 30 s default only delays readiness.
+	repairCDCConfidenceWindow = 2 * time.Second
+	// repairCDCQueryWindow caps the span of one CDC log query.
+	repairCDCQueryWindow = 5 * time.Second
+	// repairCDCClockSkew bounds how far a replica clock may trail the CDC
+	// frontier it observes; beyond it the feed fails closed as unproven.
+	repairCDCClockSkew = 5 * time.Second
 )
 
 type productVariantRepairFeed struct{ datastore *scyllaDatastore }
@@ -62,7 +76,7 @@ func (f *productVariantRepairFeed) RunRepairCDC(ctx context.Context, invalidate 
 	renewed := make(chan struct{})
 	go func() {
 		defer close(renewed)
-		ticker := time.NewTicker(5 * time.Second)
+		ticker := time.NewTicker(repairCDCLeaseRenew)
 		defer ticker.Stop()
 		for {
 			select {
@@ -423,7 +437,7 @@ func (s *repairCDCEngineSink) OnRepairCDCGeneration(ctx context.Context, generat
 		}
 		source := cp.Sources[repairCDCSourceKey]
 		source.Generation = generation.Format(time.RFC3339Nano)
-		raw, err := json.Marshal(repairCDCCatchupState{Boundary: time.Now().Add(-30 * time.Second)})
+		raw, err := json.Marshal(repairCDCCatchupState{Boundary: time.Now().Add(-repairCDCConfidenceWindow)})
 		if err != nil {
 			return err
 		}

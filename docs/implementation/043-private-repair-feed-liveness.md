@@ -12,7 +12,7 @@ before trusting coverage-dependent reads and readiness
 
 Replicas prove feed liveness from the **durable CDC frontier**, not from lease state. The feed is
 live only when every stream of the current generation has a saved cursor no older than
-`now − repairFeedMaxLag` (2 minutes). A cursor value comes from the CDC data, not from when its
+`now − repairFeedMaxLag` (30 seconds). A cursor value comes from the CDC data, not from when its
 write committed. A delayed or revived write can therefore only make the feed look staler, which
 removes the lease-resurrection hazard without changing the lease, the schema or the write path.
 
@@ -60,7 +60,7 @@ goroutine can stay healthy while the consumer is hung.
 2. The private reader state decodes and its generation equals the root generation.
 3. `F` = the minimum cursor time across every inventoried stream. A missing cursor uses
    `max(state.Start, generation)`, the same rule as `GetProgress`.
-4. `now − F ≤ repairFeedMaxLag` and `F ≤ now + 30s`, the same future tolerance `SaveProgress` uses.
+4. `now − F ≤ repairFeedMaxLag` and `F ≤ now + repairFeedFutureTolerance` (5 seconds), the same clock-skew tolerance `SaveProgress` uses.
 
 Otherwise it returns a wrapped `ErrFeedLivenessUnproven`. The check never reads the lease holder
 or expiry. Other families are unaffected.
@@ -78,9 +78,9 @@ or expiry. Other families are unaffected.
 ### Bounded staleness
 
 Readiness means that every authoritative change older than `now − repairFeedMaxLag` has been seen.
-A read can miss changes newer than that, which is inherent to an asynchronous feed. The 2-minute
-bound covers the lease TTL (30 seconds), the default CDC confidence window (30 seconds), stream
-batch rotation and clock skew. It is a fixed constant, not configuration. Native tests record the
+A read can miss changes newer than that, which is inherent to an asynchronous feed. The 30-second
+bound covers the lease TTL (10 seconds), the private reader's CDC confidence window (2 seconds)
+and query window (5 seconds), stream batch rotation and clock skew. It is a fixed constant, not configuration. Native tests record the
 observed lag to confirm it.
 
 The rule assumes NTP-bounded skew between API replicas and Scylla coordinators. A replica whose

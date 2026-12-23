@@ -15,12 +15,12 @@ import (
 )
 
 // repairFeedMaxLag bounds how far the oldest durable private stream cursor may
-// trail the checking replica's clock. It covers the lease TTL, the default CDC
-// confidence window, stream batch rotation and NTP-bounded clock skew.
-const repairFeedMaxLag = 2 * time.Minute
+// trail the checking replica's clock. It covers the lease TTL, the CDC
+// confidence and query windows, stream batch rotation and clock skew.
+const repairFeedMaxLag = 30 * time.Second
 
 // repairFeedFutureTolerance matches the future-progress limit in SaveProgress.
-const repairFeedFutureTolerance = 30 * time.Second
+const repairFeedFutureTolerance = repairCDCClockSkew
 
 // checkRepairFeedLiveness proves private feed liveness from the durable CDC
 // frontier, never from lease holder or expiry. A cursor value is the CDC time

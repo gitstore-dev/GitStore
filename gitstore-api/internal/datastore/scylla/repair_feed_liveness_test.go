@@ -59,7 +59,7 @@ func freshFeedLivenessFixture(now time.Time) feedLivenessFixture {
 	return feedLivenessFixture{
 		rootGeneration: generation, privateGeneration: generation, start: generation,
 		streams: []string{"0a", "0b"},
-		cursors: map[string]time.Time{"0a": now.Add(-40 * time.Second), "0b": now.Add(-35 * time.Second)},
+		cursors: map[string]time.Time{"0a": now.Add(-5 * time.Second), "0b": now.Add(-4 * time.Second)},
 	}
 }
 
@@ -110,11 +110,11 @@ func TestCheckRepairFeedLivenessUsesDurableFrontier(t *testing.T) {
 		reason string
 	}{
 		{name: "fresh frontier"},
-		{name: "one stale stream", edit: func(f *feedLivenessFixture) { f.cursors["0b"] = now.Add(-3 * time.Minute) },
+		{name: "one stale stream", edit: func(f *feedLivenessFixture) { f.cursors["0b"] = now.Add(-2 * repairFeedMaxLag) },
 			reason: "stream frontier lags"},
 		{name: "missing cursor with old start", edit: func(f *feedLivenessFixture) { delete(f.cursors, "0a") },
 			reason: "stream frontier lags"},
-		{name: "future frontier", edit: func(f *feedLivenessFixture) { f.cursors["0a"] = now.Add(time.Minute) },
+		{name: "future frontier", edit: func(f *feedLivenessFixture) { f.cursors["0a"] = now.Add(2 * repairFeedFutureTolerance) },
 			reason: "in the future"},
 		{name: "generation mismatch", edit: func(f *feedLivenessFixture) { f.privateGeneration = f.rootGeneration.Add(time.Minute) },
 			reason: "generation differs"},

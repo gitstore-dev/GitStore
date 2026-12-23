@@ -162,6 +162,8 @@ func (s *scyllaDatastore) RunRepairCDC(ctx context.Context, sink RepairCDCSink, 
 		Advanced: scyllacdc.AdvancedReaderConfig{
 			MaxStreamsPerBatch:          repairCDCConcurrency,
 			ChangeAgeLimit:              time.Minute,
+			ConfidenceWindowSize:        repairCDCConfidenceWindow,
+			QueryTimeWindowSize:         repairCDCQueryWindow,
 			MaxEmptyQueryTimeWindowSize: time.Hour,
 			PostEmptyQueryDelay:         100 * time.Millisecond,
 			PostNonEmptyQueryDelay:      100 * time.Millisecond,

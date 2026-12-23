@@ -90,7 +90,7 @@ func DefaultConfig(holder string) Config {
 		MaxItems:       128,
 		MaxRetries:     8,
 		MaxDuration:    10 * time.Second,
-		LeaseDuration:  30 * time.Second,
+		LeaseDuration:  10 * time.Second,
 		RetryBase:      time.Second,
 		RetryMax:       time.Minute,
 		MaxCoverageAge: 5 * time.Minute,
