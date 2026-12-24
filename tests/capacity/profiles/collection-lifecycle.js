@@ -76,7 +76,9 @@ export const options = {
 // positive, negative and mixed forms, plus a selector that matches nothing.
 const tiers = ['gold', 'silver', 'bronze'];
 function labelsFor(i) {
-  const labels = { tier: tiers[i % tiers.length] };
+  // Every run labels its Products with a run id and scopes every selector to
+  // it, so earlier runs' Products in the same namespace cannot change counts.
+  const labels = { run, tier: tiers[i % tiers.length] };
   if (i % 10 !== 0) labels.region = 'eu';
   if (i % 7 === 0) labels.lane = `l${i % 3}`;
   return labels;
@@ -97,6 +99,9 @@ const cases = [
   { name: 'empty-result', selector: { matchLabels: { tier: 'platinum' } },
     matches: () => false },
 ];
+for (const c of cases) {
+  c.selector = { ...c.selector, matchLabels: { ...(c.selector.matchLabels || {}), run } };
+}
 
 function ok({ response, body }) {
   return response.status >= 200 && response.status < 300 && !body.errors;
