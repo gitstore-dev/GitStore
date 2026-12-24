@@ -47,8 +47,10 @@ type CORSConfig struct {
 type GraphQLLimits struct {
 	PrincipalPerSecond float64       `mapstructure:"principal_per_second" validate:"gt=0"`
 	PrincipalBurst     int           `mapstructure:"principal_burst" validate:"gt=0"`
-	BodyBytes          int64         `mapstructure:"body_size" validate:"gt=0"`
-	DocumentBytes      int64         `mapstructure:"document_size" validate:"gt=0"`
+	BodySize           string        `mapstructure:"body_size"`
+	DocumentSize       string        `mapstructure:"document_size"`
+	BodyBytes          int64         `mapstructure:"-" validate:"gt=0"`
+	DocumentBytes      int64         `mapstructure:"-" validate:"gt=0"`
 	ParserTokens       int           `mapstructure:"parser_tokens" validate:"gt=0"`
 	Depth              int           `mapstructure:"depth" validate:"gt=0"`
 	Aliases            int           `mapstructure:"aliases" validate:"gt=0"`
@@ -75,7 +77,7 @@ func DefaultEndpoint(kind string) EndpointConfig {
 	return EndpointConfig{
 		ControllerSubject: "system:serviceaccount:gitstore-controller-manager",
 		CORS:              CORSConfig{AllowedOrigins: []string{}, AllowedHeaders: []string{"Authorization", "Content-Type"}, ExposedHeaders: []string{"X-Request-Id"}, MaxAge: 10 * time.Minute},
-		Limits:            GraphQLLimits{PrincipalPerSecond: 1000, PrincipalBurst: 20000, BodyBytes: 1 << 20, DocumentBytes: 64 << 10, ParserTokens: 15000, Depth: 15, Aliases: 30, RootFields: 20, Directives: 100, FragmentVisits: 1000, ValidationErrors: 50, PageSize: 250, NodeIDs: 50, Complexity: 1000, InFlight: concurrency, LimiterKeys: 10000, WSConnections: 1000, WSOperations: 20, Deadline: 10 * time.Second, IdleTTL: 10 * time.Minute},
+		Limits:            GraphQLLimits{PrincipalPerSecond: 1000, PrincipalBurst: 20000, BodySize: "1MiB", DocumentSize: "64KiB", BodyBytes: 1 << 20, DocumentBytes: 64 << 10, ParserTokens: 15000, Depth: 15, Aliases: 30, RootFields: 20, Directives: 100, FragmentVisits: 1000, ValidationErrors: 50, PageSize: 250, NodeIDs: 50, Complexity: 1000, InFlight: concurrency, LimiterKeys: 10000, WSConnections: 1000, WSOperations: 20, Deadline: 10 * time.Second, IdleTTL: 10 * time.Minute},
 	}
 }
 
@@ -104,7 +106,11 @@ func setEndpointDefaults(v *viper.Viper) {
 		for section, value := range map[string]any{"cors": defaults.CORS, "limits": defaults.Limits} {
 			r := reflect.ValueOf(value)
 			for i := 0; i < r.NumField(); i++ {
-				v.SetDefault("api."+kind+"."+section+"."+r.Type().Field(i).Tag.Get("mapstructure"), r.Field(i).Interface())
+				key := r.Type().Field(i).Tag.Get("mapstructure")
+				if key == "" || key == "-" {
+					continue
+				}
+				v.SetDefault("api."+kind+"."+section+"."+key, r.Field(i).Interface())
 			}
 		}
 	}

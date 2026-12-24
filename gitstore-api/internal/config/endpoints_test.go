@@ -40,10 +40,20 @@ document_size = "3GiB"
 
 	cfg, err := LoadFrom(path)
 	require.NoError(t, err)
+	require.Equal(t, "2MiB", cfg.Api.Admin.Limits.BodySize)
+	require.Equal(t, "96KiB", cfg.Api.Admin.Limits.DocumentSize)
+	require.Equal(t, "32768", cfg.Api.Storefront.Limits.BodySize)
+	require.Equal(t, "3GiB", cfg.Api.Storefront.Limits.DocumentSize)
 	require.EqualValues(t, 2<<20, cfg.Api.Admin.Limits.BodyBytes)
 	require.EqualValues(t, 96<<10, cfg.Api.Admin.Limits.DocumentBytes)
 	require.EqualValues(t, 32768, cfg.Api.Storefront.Limits.BodyBytes)
 	require.EqualValues(t, 3<<30, cfg.Api.Storefront.Limits.DocumentBytes)
+
+	defaults := DefaultEndpoint("admin")
+	require.Equal(t, "1MiB", defaults.Limits.BodySize)
+	require.Equal(t, "64KiB", defaults.Limits.DocumentSize)
+	require.EqualValues(t, 1<<20, defaults.Limits.BodyBytes)
+	require.EqualValues(t, 64<<10, defaults.Limits.DocumentBytes)
 
 	t.Setenv("GITSTORE_API__ADMIN__LIMITS__BODY_SIZE", "3MiB")
 	t.Setenv("GITSTORE_API__ADMIN__LIMITS__DOCUMENT_SIZE", "128KiB")

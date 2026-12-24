@@ -744,16 +744,15 @@ func load(paths []string) (*Config, error) {
 
 	// Explicit file, overlay and environment values override this provider-aware default.
 	v.SetDefault("api.authorization.opa.writes_enabled", v.GetString("api.authorization.provider") == "opa")
-	if err := resolveEndpointByteLimits(v); err != nil {
-		return nil, err
-	}
-
 	var cfg Config
 	decodeHook := mapstructure.ComposeDecodeHookFunc(
 		strictDurationHookFunc,
 		mapstructure.StringToSliceHookFunc(","),
 	)
 	if err := v.Unmarshal(&cfg, viper.DecodeHook(decodeHook)); err != nil {
+		return nil, err
+	}
+	if err := resolveEndpointByteLimits(&cfg.Api); err != nil {
 		return nil, err
 	}
 
@@ -804,22 +803,35 @@ func load(paths []string) (*Config, error) {
 	return &cfg, nil
 }
 
-func resolveEndpointByteLimits(v *viper.Viper) error {
-	for _, endpoint := range []string{"admin", "storefront"} {
-		for _, field := range []string{"body_size", "document_size"} {
-			key := "api." + endpoint + ".limits." + field
-			raw := strings.TrimSpace(fmt.Sprint(v.Get(key)))
-			bytes, err := strconv.ParseInt(raw, 10, 64)
+func resolveEndpointByteLimits(api *ApiConfig) error {
+	for _, endpoint := range []struct {
+		name   string
+		config *EndpointConfig
+	}{
+		{"admin", &api.Admin},
+		{"storefront", &api.Storefront},
+	} {
+		for _, limit := range []struct {
+			name  string
+			value string
+			bytes *int64
+		}{
+			{"body_size", endpoint.config.Limits.BodySize, &endpoint.config.Limits.BodyBytes},
+			{"document_size", endpoint.config.Limits.DocumentSize, &endpoint.config.Limits.DocumentBytes},
+		} {
+			key := "api." + endpoint.name + ".limits." + limit.name
+			bytes, err := ParseIECBytes(limit.value)
 			if err != nil {
-				bytes, err = ParseIECBytes(raw)
-			}
-			if err != nil {
-				return fmt.Errorf("invalid %s: %w", key, err)
+				parsedInteger, integerErr := strconv.ParseInt(strings.TrimSpace(limit.value), 10, 64)
+				if integerErr != nil {
+					return fmt.Errorf("invalid %s: %w", key, err)
+				}
+				bytes = parsedInteger
 			}
 			if bytes <= 0 {
 				return fmt.Errorf("invalid %s: must be greater than zero", key)
 			}
-			v.Set(key, bytes)
+			*limit.bytes = bytes
 		}
 	}
 	return nil
