@@ -692,6 +692,13 @@ func (d *InstrumentedDatastore) UpdateCollection(ctx context.Context, c *Collect
 	return err
 }
 
+func (d *InstrumentedDatastore) UpdateCollectionStatus(ctx context.Context, namespace, name string, patch CollectionStatusPatch) (*Collection, error) {
+	start := time.Now()
+	c, err := d.next.UpdateCollectionStatus(d.withFindingObserver(ctx), namespace, name, patch)
+	d.observe("UpdateCollectionStatus", start, err)
+	return c, err
+}
+
 func (d *InstrumentedDatastore) DeleteCollection(ctx context.Context, uid string) error {
 	start := time.Now()
 	err := d.next.DeleteCollection(d.withFindingObserver(ctx), uid)

@@ -763,6 +763,12 @@ type CollectionStore interface {
 	ListCollections(ctx context.Context, namespace string, page PageParams) (*PageResult[Collection], error)
 	// UpdateCollection has the same strict CAS contract as UpdateProduct.
 	UpdateCollection(ctx context.Context, c *Collection, expectedResourceVersion string) error
+	// UpdateCollectionStatus applies a partial-merge, status-only write guarded
+	// by patch.ResourceVersion (ErrConflict when stale, ErrNotFound when the
+	// Collection is gone). It touches only status and resourceVersion, never
+	// requires active parents, and an unchanged result neither advances the
+	// resourceVersion nor emits a watch event.
+	UpdateCollectionStatus(ctx context.Context, namespace, name string, patch CollectionStatusPatch) (*Collection, error)
 	DeleteCollection(ctx context.Context, uid string) error
 	DeleteCollectionWithResourceVersion(ctx context.Context, uid, expectedResourceVersion string) error
 	ListProductsByLabelSelector(ctx context.Context, namespace string, selector catalog.LabelSelector) ([]*Product, error)

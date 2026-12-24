@@ -201,5 +201,12 @@ GraphQL input/output must agree.
    generic `updateResourceStatus` is reserved for custom resources; core
    resources get typed mutations). Action `collection.status.write`,
    `MembersResolved`/`Ready` conditions and `resolved.memberCount` only, CAS on
-   resource version, unchanged results do not advance it. Finalizer completion is
-   decided with the foreground-deletion slice (H2).
+   resource version, unchanged results do not advance it. The datastore write is a
+   narrow status-only method (`UpdateCollectionStatus`, mirroring
+   `UpdateFileStatus`/`UpdateCategoryTaxonomyStatus`): one conditional update of
+   `resource_version` and `status` on the authoritative row under the Namespace
+   catalog fence. It never rewrites authored columns, locators or owner-reference
+   dependents, and it does not require active parents, so a controller can
+   publish status for any existing Collection, including one in a terminating
+   Namespace or Repository. Finalizer completion is decided with the
+   foreground-deletion slice (H2).

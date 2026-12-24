@@ -4,7 +4,9 @@
 package resolver
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
@@ -107,4 +109,22 @@ func TestUpdateCollectionStatusCollectionRejectsForeignConditionsMissingAndBadIn
 	_, err = r.Mutation().UpdateCollectionStatus(t.Context(), missing)
 	require.ErrorAs(t, err, &gqlErr)
 	assert.Equal(t, "NOT_FOUND", gqlErr.Extensions["code"])
+}
+
+// collectionGeneralWriteForbidden fails the heavyweight authored-write path so
+// a test can prove the status mutation uses only the narrow status method.
+type collectionGeneralWriteForbidden struct{ datastore.Datastore }
+
+func (collectionGeneralWriteForbidden) UpdateCollection(context.Context, *datastore.Collection, string) error {
+	return errors.New("UpdateCollection must not carry a status write")
+}
+
+func TestUpdateCollectionStatusUsesStatusOnlyDatastoreWrite(t *testing.T) {
+	_, store, _ := collectionStatusFixture(t)
+	r, err := NewResolver(ResolverDeps{Store: collectionGeneralWriteForbidden{store}, Logger: zap.NewNop()})
+	require.NoError(t, err)
+
+	payload, err := r.Mutation().UpdateCollectionStatus(t.Context(), collectionStatusInput("1"))
+	require.NoError(t, err)
+	assert.Equal(t, "2", payload.Collection.Metadata.ResourceVersion)
 }
