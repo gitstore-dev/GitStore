@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"strings"
 	"time"
 
@@ -352,8 +353,42 @@ func (s *scyllaDatastore) withNamespaceCatalogFence(ctx context.Context, namespa
 	)
 }
 
+// productVariantCreateProgress records how far a create attempt got.
+type productVariantCreateProgress struct{ reserved, published bool }
+
+// createProductVariantWithNamespaceCatalogOperation retries an attempt that
+// lost a race (ErrConflict) before the source was published. Such an attempt
+// is fully compensated, so a concurrent parent status or clock writer only
+// costs a short bounded backoff instead of failing the create.
 func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx context.Context, variant *datastore.ProductVariant,
-	verify func(context.Context, datastore.ProductVariantNamespaceOperation) (*datastore.ProductVariant, error)) (result error) {
+	verify func(context.Context, datastore.ProductVariantNamespaceOperation) (*datastore.ProductVariant, error)) error {
+	deadline := time.Now().Add(namespaceCatalogFenceRetryWindow)
+	backoff := namespaceCatalogFenceRetryBase
+	for {
+		var progress productVariantCreateProgress
+		err := s.createProductVariantWithNamespaceCatalogOperationOnce(ctx, variant, verify, &progress)
+		// Only a compensated attempt that lost a race after reserving is
+		// retried; a conflict found at reservation (for example a retired UID)
+		// is genuine and must reach the caller.
+		if err == nil || !progress.reserved || progress.published || !errors.Is(err, datastore.ErrConflict) ||
+			errors.Is(err, datastore.ErrRepairRequired) || !time.Now().Add(backoff).Before(deadline) {
+			return err
+		}
+		timer := time.NewTimer(time.Duration(rand.Int64N(int64(backoff)) + 1))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		backoff = min(backoff*2, namespaceCatalogFenceRetryMax)
+		// The aborted attempt sealed its UID, so the next one is a new incarnation.
+		variant.UID = uuid.NewString()
+	}
+}
+
+func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperationOnce(ctx context.Context, variant *datastore.ProductVariant,
+	verify func(context.Context, datastore.ProductVariantNamespaceOperation) (*datastore.ProductVariant, error), progress *productVariantCreateProgress) (result error) {
 	if verify == nil {
 		return datastore.ErrProjectionNotReady
 	}
@@ -372,6 +407,7 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 	if err != nil {
 		return fmt.Errorf("owned ProductVariant create reserve-operation: %w", err)
 	}
+	progress.reserved = true
 	reserved := *owner
 	var frozen *datastore.ProductVariantNamespaceOperation
 	defer func() {
@@ -411,6 +447,11 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 		})
 		if err != nil {
 			return fmt.Errorf("owned ProductVariant create read-relation-head: %w", err)
+		}
+		if head.OperationID != "" || len(head.Intent) != 0 ||
+			(head.Phase != datastore.ProductVariantRelationStable && head.Phase != datastore.ProductVariantRelationTerminating) {
+			// A parent status or update writer holds the head for milliseconds.
+			return fmt.Errorf("owned ProductVariant create relation-head: parent write in flight: %w", datastore.ErrConflict)
 		}
 		owner, err = s.FreezeProductVariantNamespaceRelation(ctx, *owner, head)
 		if err != nil {
@@ -495,6 +536,7 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx 
 	if _, err := s.ReserveProductVariantNamespaceTarget(ctx, *owner); err != nil {
 		return fmt.Errorf("owned ProductVariant create reserve-target: %w", err)
 	}
+	progress.published = true
 	if err := s.PublishProductVariantNamespaceInitialSource(ctx, *owner); err != nil {
 		return fmt.Errorf("owned ProductVariant create publish-source product_variants_by_key: %w", err)
 	}

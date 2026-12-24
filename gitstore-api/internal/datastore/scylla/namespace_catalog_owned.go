@@ -1493,6 +1493,9 @@ func (s *scyllaDatastore) validateProductVariantNamespaceTargetCleanup(ctx conte
 		if clock.Owner == owned && clock.Epoch == operation.ReservationWriteFence && clock.CoverageEpoch == permission.CoverageEpoch {
 			return nil
 		}
+		if productVariantNamespaceSourceClockSuperseded(clock, owned, permission, operation) {
+			return nil
+		}
 		return datastore.ErrConflict
 	}
 	row, source, err := s.readProductVariantNamespaceSavedSource(ctx, operation)
@@ -2510,7 +2513,33 @@ func (s *scyllaDatastore) qualifyProductVariantNamespaceRetiredDomain(ctx contex
 	return s.checkProductVariantProjectionGeneration(ctx, generation)
 }
 
+// retryProductVariantQualification re-runs a read-only qualification that
+// raced a settling parent writer. Each pass revalidates everything, so a
+// persistent conflict still surfaces after the short window.
+func retryProductVariantQualification(ctx context.Context, qualify func() error) error {
+	deadline := time.Now().Add(productVariantQualifyRetryWindow)
+	for {
+		err := qualify()
+		if !errors.Is(err, datastore.ErrConflict) || !time.Now().Before(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+const productVariantQualifyRetryWindow = time.Second
+
 func (s *scyllaDatastore) qualifyProductVariantNamespaceLiveDomain(ctx context.Context, operation datastore.ProductVariantNamespaceOperation) error {
+	return retryProductVariantQualification(ctx, func() error {
+		return s.qualifyProductVariantNamespaceLiveDomainOnce(ctx, operation)
+	})
+}
+
+func (s *scyllaDatastore) qualifyProductVariantNamespaceLiveDomainOnce(ctx context.Context, operation datastore.ProductVariantNamespaceOperation) error {
 	readSource := s.readProductVariantNamespaceInitialCommittedSource
 	readDomain := s.readProductVariantRetainedDomain
 	productUID := ""
@@ -2583,7 +2612,8 @@ func (s *scyllaDatastore) qualifyProductVariantNamespaceLiveDomain(ctx context.C
 			return err
 		}
 		if !sameProductVariantRelationHead(head, expected) &&
-			!productVariantNamespaceAdvancedAttachmentHead(operation, source, head, expected) {
+			!productVariantNamespaceAdvancedAttachmentHead(operation, source, head, expected) &&
+			!productVariantNamespaceAdvancedInitialHead(operation, source, head, expected) {
 			return datastore.ErrConflict
 		}
 		references, err := decodeOwnerReferences(source.OwnerReferences)
@@ -2661,7 +2691,8 @@ func (s *scyllaDatastore) qualifyProductVariantNamespaceLiveDomain(ctx context.C
 		if err != nil {
 			return err
 		}
-		if !sameProductVariantRelationHead(head, current) {
+		if !sameProductVariantRelationHead(head, current) &&
+			!productVariantNamespaceAdvancedInitialHead(operation, source, current, head) {
 			return datastore.ErrConflict
 		}
 		if operation.Kind != datastore.ProductVariantMutationCreate {
@@ -2746,6 +2777,10 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceSourceClock(ctx context.Co
 	if current.Epoch == permission.Epoch && current.Owner == "" && current.CoverageEpoch == permission.CoverageEpoch {
 		return s.CloseProductVariantUnstartedSourceClock(ctx, permission)
 	}
+	if operation.Kind == datastore.ProductVariantMutationCreate && source == nil &&
+		productVariantNamespaceSourceClockSuperseded(current, owner, permission, operation) {
+		return nil
+	}
 	if current.Epoch != operation.ReservationWriteFence || current.Owner != owner || current.CoverageEpoch != permission.CoverageEpoch {
 		return datastore.ErrConflict
 	}
@@ -2772,6 +2807,15 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceSourceClock(ctx context.Co
 		return nil
 	}
 	return datastore.ErrConflict
+}
+
+// productVariantNamespaceSourceClockSuperseded reports a clock that another
+// writer (for example a parent status write) moved off the frozen epoch before
+// this uncommitted create reserved it. Epochs are fresh UUIDs, so the frozen
+// grant can never be reserved afterwards and needs no revocation.
+func productVariantNamespaceSourceClockSuperseded(clock translationTargetMutationClock, owned string,
+	permission datastore.ProductVariantSourceClockPermission, operation datastore.ProductVariantNamespaceOperation) bool {
+	return clock.Owner != owned && clock.Epoch != permission.Epoch && clock.Epoch != operation.ReservationWriteFence
 }
 
 func productVariantNamespaceSourceClockClosed(clock translationTargetMutationClock, permission datastore.ProductVariantSourceClockPermission) bool {
@@ -2805,6 +2849,28 @@ func productVariantNamespaceClosedRetiredSource(operation datastore.ProductVaria
 		source.UID == operation.Source.Identity.UID && source.CreationTimestamp.Equal(operation.Source.CreationTimestamp) &&
 		source.ResourceVersion == operation.Source.ResourceVersion && source.WriteFence == operation.Source.RevocationFence &&
 		len(source.MutationIntent) == 0 && validateProductVariantMutationBinding(source, *operation.MutationPermission) == nil
+}
+
+// productVariantNamespaceClosedInitialSource reports whether source is the
+// committed, closed source of this bound create.
+func productVariantNamespaceClosedInitialSource(operation datastore.ProductVariantNamespaceOperation, source *datastore.ProductVariant) bool {
+	if operation.Kind != datastore.ProductVariantMutationCreate || operation.RelationPermission == nil || source == nil ||
+		source.Namespace != operation.Source.Identity.Namespace || source.Name != operation.Source.Identity.Name ||
+		source.UID != operation.Source.Identity.UID || !source.CreationTimestamp.Equal(operation.Source.CreationTimestamp) ||
+		source.WriteFence != operation.Source.RevocationFence || len(source.MutationIntent) != 0 {
+		return false
+	}
+	bound, err := datastore.ProductVariantBoundProductUID(source.OwnerReferences)
+	return err == nil && bound == operation.RelationPermission.Key.ProductUID
+}
+
+// productVariantNamespaceAdvancedInitialHead accepts a head that a settled
+// parent status or update writer advanced after this create closed its own
+// relation grant. Parent status writes are legal as soon as the head is
+// stable, so recovery must not treat their progress as a conflict.
+func productVariantNamespaceAdvancedInitialHead(operation datastore.ProductVariantNamespaceOperation, source *datastore.ProductVariant, current, completed *datastore.ProductVariantRelationHead) bool {
+	return productVariantNamespaceAdvancedRelationHead(current, completed) &&
+		productVariantNamespaceClosedInitialSource(operation, source)
 }
 
 func productVariantNamespaceClosedAttachmentSource(operation datastore.ProductVariantNamespaceOperation, source *datastore.ProductVariant) bool {
