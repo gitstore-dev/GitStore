@@ -84,7 +84,7 @@ services:
       scylla-init:
         condition: service_completed_successfully
     environment:
-      - GITSTORE_API__DATASTORE__BACKEND=scylla
+      - GITSTORE_API__DATASTORE__PROVIDER=scylla
       - GITSTORE_API__DATASTORE__SCYLLA__HOSTS=scylla-1:9042,scylla-2:9042,scylla-3:9042
       - GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE=gitstore
       - GITSTORE_API__WATCH__JOURNAL__RETENTION=168h

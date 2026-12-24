@@ -38,6 +38,14 @@ import (
 // none of these tests exercise actual lookups.
 type stubServiceAccountLookup struct{}
 
+func configureTestSimpleAuthZ(cfg *config.Config) {
+	cfg.Api.Auth.RBACLocal.PolicyFile = filepath.Join("..", "..", "..", "config", "policy.yaml")
+}
+
+func configureTestSimpleUserDir(cfg *config.Config) {
+	cfg.Api.Auth.StaticUsers.UsersFile = filepath.Join("..", "..", "..", "config", "users.yaml")
+}
+
 func (stubServiceAccountLookup) GetServiceAccountBySubject(_ context.Context, _ string) (*datastore.ServiceAccount, error) {
 	return nil, datastore.ErrNotFound
 }
@@ -68,12 +76,14 @@ func TestWorkloadConsumerReloadStartsFreshAndCancelsOldProvider(t *testing.T) {
 	journal := store.(datastore.ResourceWatchCapable).ResourceWatchJournal()
 	cfg := &config.Config{}
 	cfg.Api.Auth.AuthN.Chain = []string{"anonymous"}
-	cfg.Api.Auth.AuthZ.Provider = "allow-all"
+	cfg.Api.Auth.AuthZ.Provider = "simple"
 	cfg.Api.Auth.UserDir.Provider = "kratos"
+	configureTestSimpleAuthZ(cfg)
+	configureTestSimpleUserDir(cfg)
 	cfg.Api.Auth.Kratos = config.KratosUserDirConfig{
 		AdminURI: server.URL, Timeout: time.Second, MaxConcurrent: 2, MaxResponseBytes: 1 << 20,
 		CacheEntries: 16, CacheTTL: time.Minute,
-		Mappings: []config.SubjectMapping{{Provider: "oidc-jwt", Issuer: "https://issuer.example", Mode: "uid"}},
+		Mappings: []config.SubjectMapping{{Provider: "oidc", Issuer: "https://issuer.example", Mode: "uid"}},
 	}
 	create := func(name string) string {
 		t.Helper()
@@ -102,7 +112,7 @@ func TestWorkloadConsumerReloadStartsFreshAndCancelsOldProvider(t *testing.T) {
 	}
 	receive(create("first-live"))
 	require.Eventually(t, func() bool { return invalidations.Load() == 1 }, time.Second, 10*time.Millisecond)
-	cfg.Api.Auth.UserDir.Provider = "none"
+	cfg.Api.Auth.UserDir.Provider = "simple"
 	require.NoError(t, reloader.Reload())
 	require.Error(t, first.StartServiceAccountConsumer(journal, store), "reload must shut down the previous consumer")
 	create("while-disabled")
@@ -118,8 +128,9 @@ func TestWorkloadConsumerReloadStartsFreshAndCancelsOldProvider(t *testing.T) {
 
 func TestBuildProviderRegistry_DefaultChain_Unchanged(t *testing.T) {
 	cfg := &config.Config{}
-	cfg.Api.Auth.AuthZ.Provider = "allow-all"
+	cfg.Api.Auth.AuthZ.Provider = "simple"
 	cfg.Api.Auth.UserDir.Provider = ""
+	configureTestSimpleAuthZ(cfg)
 	hash, err := bcrypt.GenerateFromPassword([]byte("irrelevant"), bcrypt.MinCost)
 	require.NoError(t, err)
 	usersFile := filepath.Join(t.TempDir(), "users.yaml")
@@ -133,7 +144,7 @@ func TestBuildProviderRegistry_DefaultChain_Unchanged(t *testing.T) {
 	registry, _, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), revocations)
 	require.NoError(t, err)
 	require.NotNil(t, registry)
-	// Default chain is ["static-users", "anonymous"] — static-users owns a
+	// Default chain is ["simple", "anonymous"] — the simple provider owns a
 	// background goroutine (session blacklist pruning) and so appears in
 	// shutdowns; anonymous does not.
 	assert.Len(t, shutdowns, 1)
@@ -141,8 +152,11 @@ func TestBuildProviderRegistry_DefaultChain_Unchanged(t *testing.T) {
 
 func TestBuildProviderRegistry_ServiceAccountProvidersChainedIn(t *testing.T) {
 	cfg := &config.Config{}
-	cfg.Api.Auth.AuthN.Chain = []string{"serviceaccount-assertion", "serviceaccount-jwt", "anonymous"}
-	cfg.Api.Auth.AuthZ.Provider = "allow-all"
+	cfg.Api.Auth.AuthN.Chain = []string{"serviceaccount", "anonymous"}
+	cfg.Api.Auth.AuthZ.Provider = "simple"
+	cfg.Api.Auth.UserDir.Provider = "simple"
+	configureTestSimpleAuthZ(cfg)
+	configureTestSimpleUserDir(cfg)
 	cfg.Api.Auth.ServiceAccount.SigningKey = generateEd25519PEMForServerTest(t)
 	cfg.Api.Auth.ServiceAccount.DefaultTTL = 10 * time.Minute
 	cfg.Api.Auth.ServiceAccount.MaxTTL = time.Hour
@@ -150,6 +164,7 @@ func TestBuildProviderRegistry_ServiceAccountProvidersChainedIn(t *testing.T) {
 	registry, _, shutdowns, err := buildProviderRegistry(cfg, stubServiceAccountLookup{}, zap.NewNop(), nil)
 	require.NoError(t, err)
 	require.NotNil(t, registry)
+	require.Equal(t, []string{"serviceaccount-assertion", "serviceaccount-jwt", "anonymous"}, registry.Diagnostics().AuthN)
 	// The registry runtime owns the serviceaccount-jwt revocation-pruner
 	// shutdown; assertion replay protection is datastore-owned.
 	assert.Len(t, shutdowns, 1)
@@ -164,6 +179,52 @@ func TestBuildProviderRegistry_UnknownProvider_Errors(t *testing.T) {
 
 	_, _, _, err := buildProviderRegistry(cfg, stubServiceAccountLookup{}, zap.NewNop(), nil)
 	require.Error(t, err)
+}
+
+func TestBuildProviderRegistry_RejectsLegacyProviderNames(t *testing.T) {
+	tests := []struct {
+		name string
+		set  func(*config.Config)
+	}{
+		{name: "static-users authn", set: func(cfg *config.Config) {
+			cfg.Api.Auth.AuthN.Chain = []string{"static-users"}
+		}},
+		{name: "oidc-jwt authn", set: func(cfg *config.Config) {
+			cfg.Api.Auth.AuthN.Chain = []string{"oidc-jwt"}
+		}},
+		{name: "serviceaccount-jwt authn", set: func(cfg *config.Config) {
+			cfg.Api.Auth.AuthN.Chain = []string{"serviceaccount-jwt"}
+		}},
+		{name: "serviceaccount-assertion authn", set: func(cfg *config.Config) {
+			cfg.Api.Auth.AuthN.Chain = []string{"serviceaccount-assertion"}
+		}},
+		{name: "rbac-local authz", set: func(cfg *config.Config) {
+			cfg.Api.Auth.AuthZ.Provider = "rbac-local"
+		}},
+		{name: "allow-all authz", set: func(cfg *config.Config) {
+			cfg.Api.Auth.AuthZ.Provider = "allow-all"
+		}},
+		{name: "disabled userdir", set: func(cfg *config.Config) {
+			cfg.Api.Auth.UserDir.Provider = "none"
+		}},
+		{name: "static-users userdir", set: func(cfg *config.Config) {
+			cfg.Api.Auth.UserDir.Provider = "static-users"
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Api.Auth.AuthN.Chain = []string{"anonymous"}
+			cfg.Api.Auth.AuthZ.Provider = "simple"
+			cfg.Api.Auth.UserDir.Provider = "simple"
+			configureTestSimpleAuthZ(cfg)
+			configureTestSimpleUserDir(cfg)
+			test.set(cfg)
+
+			_, _, _, err := buildProviderRegistry(cfg, stubServiceAccountLookup{}, zap.NewNop(), nil)
+			require.Error(t, err)
+		})
+	}
 }
 
 func TestBuildProviderRegistry_OPAUnavailableDoesNotFallBack(t *testing.T) {
@@ -186,10 +247,13 @@ func TestBuildProviderRegistry_OPAUnavailableDoesNotFallBack(t *testing.T) {
 func TestBuildProviderRegistry_StaticProviderRejectsDynamicWrites(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Api.Auth.AuthN.Chain = []string{"anonymous"}
-	cfg.Api.Auth.AuthZ.Provider = "allow-all"
+	cfg.Api.Auth.AuthZ.Provider = "simple"
+	cfg.Api.Auth.UserDir.Provider = "simple"
+	configureTestSimpleAuthZ(cfg)
+	configureTestSimpleUserDir(cfg)
 	cfg.Api.Auth.OPA.WritesEnabled = true
 	registry, runtime, shutdowns, err := buildProviderRegistry(cfg, stubServiceAccountLookup{}, zap.NewNop(), nil)
-	require.ErrorContains(t, err, "api.auth.opa.writes_enabled requires the opa authz provider")
+	require.ErrorContains(t, err, "api.authorization.opa.writes_enabled requires the opa authz provider")
 	require.Nil(t, registry)
 	require.Nil(t, runtime)
 	require.Empty(t, shutdowns)
@@ -200,7 +264,10 @@ func TestProviderReloadRequiresRestartForDynamicProviderChanges(t *testing.T) {
 		t.Run(fmt.Sprint(outgoing), func(t *testing.T) {
 			cfg := &config.Config{}
 			cfg.Api.Auth.AuthN.Chain = []string{"anonymous"}
-			cfg.Api.Auth.AuthZ.Provider = "allow-all"
+			cfg.Api.Auth.AuthZ.Provider = "simple"
+			cfg.Api.Auth.UserDir.Provider = "simple"
+			configureTestSimpleAuthZ(cfg)
+			configureTestSimpleUserDir(cfg)
 			registry, reloader, shutdowns, err := buildProviderRegistry(cfg, stubServiceAccountLookup{}, zap.NewNop(), nil)
 			require.NoError(t, err)
 			for _, shutdown := range shutdowns {
@@ -226,8 +293,11 @@ func TestProviderReloadRequiresRestartForDynamicProviderChanges(t *testing.T) {
 func TestStaticDirectoryDoesNotRequireStaticAuthenticationOrSigningKey(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Api.Auth.AuthN.Chain = []string{"anonymous"}
-	cfg.Api.Auth.AuthZ.Provider = "allow-all"
-	cfg.Api.Auth.UserDir.Provider = "static-users"
+	cfg.Api.Auth.AuthZ.Provider = "simple"
+	cfg.Api.Auth.UserDir.Provider = "simple"
+	cfg.Api.Auth.RBACLocal.PolicyFile = filepath.Join(t.TempDir(), "policy.yaml")
+	require.NoError(t, os.WriteFile(cfg.Api.Auth.RBACLocal.PolicyFile, []byte(
+		"apiVersion: rbac.authorization.gitstore.dev/v1beta1\nkind: RbacLocalConfiguration\nclusterRoles:\n  admin:\n    rules: [{resources: ['*'], verbs: ['*']}]\nclusterRoleBindings:\n  - roleRef: {kind: ClusterRole, name: admin}\n    subjects: [{kind: User, name: alice}]\n"), 0600))
 	hash, err := bcrypt.GenerateFromPassword([]byte("irrelevant"), bcrypt.MinCost)
 	require.NoError(t, err)
 	cfg.Api.Auth.StaticUsers.UsersFile = filepath.Join(t.TempDir(), "users.yaml")

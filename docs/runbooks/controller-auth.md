@@ -31,9 +31,9 @@ instead. A healthy credential does not prove authorization is healthy.
 
 1. **Check API connectivity and authentication configuration.** Confirm the
    configured `controller.api_uri` is reachable and the API authentication
-   chain includes both `serviceaccount-assertion` and `serviceaccount-jwt`.
+   chain includes `serviceaccount`.
    Compare the configured assertion and access-token audiences with the API
-   settings. See [service-account configuration](../configuration.md#service-account-authentication).
+   settings. See [authentication configuration](../configuration.md#authentication).
 2. **Check identity metadata without revealing secrets.** Compare the configured
    ServiceAccount name and UID, signing-record `keyID` (the enrolled `kid`),
    and audiences with the enabled account and enrolled public key. ServiceAccounts

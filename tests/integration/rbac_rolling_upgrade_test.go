@@ -656,7 +656,7 @@ func TestRBACOwnedDiagnosticCutoverRollingAndRollback(t *testing.T) {
 		cmd.WaitDelay = 15 * time.Second
 		environment := make([]string, 0, len(os.Environ()))
 		for _, value := range os.Environ() {
-			if !strings.HasPrefix(value, "GITSTORE_API__AUTH__OPA__EVIDENCE_DIRECTORY=") &&
+			if !strings.HasPrefix(value, "GITSTORE_API__AUTHORIZATION__OPA__EVIDENCE_DIRECTORY=") &&
 				!strings.HasPrefix(value, "GITSTORE_RBAC_NATIVE_TEST_MODELS_FILE=") &&
 				!strings.HasPrefix(value, "GITSTORE_RBAC_NATIVE_TEST_STATIC=") {
 				environment = append(environment, value)
@@ -671,7 +671,7 @@ func TestRBACOwnedDiagnosticCutoverRollingAndRollback(t *testing.T) {
 		}
 		cmd.Env = append(environment, "GITSTORE_RBAC_NATIVE_TEST_OWNED=1",
 			"GITSTORE_RBAC_NATIVE_TEST_CONFIG="+processConfig,
-			"GITSTORE_API__AUTH__RBAC_LOCAL__POLICY_FILE="+policy)
+			"GITSTORE_API__AUTHORIZATION__SIMPLE__POLICY_FILE="+policy)
 		cmd.Stdout, cmd.Stderr = log, log
 		if err := cmd.Start(); err != nil {
 			cancel()

@@ -1,8 +1,8 @@
 # Configure local authorization
 
-The `rbac-local` authorization provider reads a YAML policy from
-`api.auth.rbac_local.policy_file` (environment variable
-`GITSTORE_API__AUTH__RBAC_LOCAL__POLICY_FILE`). See
+The `simple` authorization provider selects `rbac-local` and reads a YAML
+policy from `api.authorization.simple.policy_file` (environment variable
+`GITSTORE_API__AUTHORIZATION__SIMPLE__POLICY_FILE`). See
 [configuration](configuration.md#authorization-and-user-directory) for provider
 settings and [the example policy](../gitstore-api/policy.yaml.example) for the
 development baseline and commented examples you can adapt. `rbac-local` is
@@ -11,37 +11,41 @@ grants does not establish production readiness. Git-backed RBAC/embedded OPA
 deployment qualification remains unclaimed and does not gate alpha review.
 Selecting OPA enables dynamic RBAC writes and AccessReview by default, subject
 to readiness and existing authorization; explicit false opts out of both.
-See [dynamic RBAC configuration](configuration.md#dynamic-rbac-configuration).
+See [authorization configuration](configuration.md#authorization-and-user-directory).
 
 ## Identity provider boundaries
 
 AuthN validates credentials, UserDir supplies trusted profiles/groups, and AuthZ
 evaluates the resulting principal. Selecting a directory does not replace
 authentication or grant permissions. For the reference human identity stack,
-pair `oidc-jwt` AuthN with Kratos UserDir; keep workload AuthN configured
+pair the `oidc` AuthN chain entry with Kratos UserDir; keep workload AuthN configured
 separately and GitStore-authoritative for ServiceAccount UID, keys and enablement.
 See the [authorization group contract v1](authorization-groups-v1.md) for
 effective group identities, directory mapping and their limits.
 
 The winning AuthN provider determines the authenticated subject: `oidc-jwt`
 uses its configured username claim with `sub` fallback; `static-users` uses
-the authenticated static username. Directory enrichment preserves that subject,
-issuer and authentication method regardless of the selected UserDir. Directory
-usernames and identity UIDs do not identify User bindings or USER namespaces.
+the authenticated static username. These are runtime authentication-method
+and diagnostic identifiers, not AuthN chain selectors: configure `oidc` or
+`simple` respectively. The `api.userdir.kratos.mappings[].provider` value
+matches the runtime identifier, such as `oidc-jwt`. Directory enrichment
+preserves the subject, issuer and authentication method regardless of the
+selected UserDir. Directory usernames and identity UIDs do not identify User
+bindings or USER namespaces.
 The `subjectUsername` condition matches the resource name to the authenticated
 subject while still requiring a valid directory username and a trusted Staff
 or Customer profile. The sample namespace-creator binding grants only Staff
 permission to create their own USER namespace; immutable ownership checks
 remain independent of the authorization provider.
 
-Avoid `static-users` AuthN/UserDir and `none` UserDir in production, including
-mixing static credentials with OIDC/Kratos profiles. These combinations remain
-configuration-valid but do not provide a shared production identity authority.
+Avoid the `simple` AuthN and UserDir providers in production, including mixing
+static credentials with OIDC/Kratos profiles. `none` is an unauthenticated
+principal method, not a supported UserDir configuration value. These static
+credential combinations do not provide a shared production identity authority.
 Directory group changes are subject to bounded replica freshness. Best-effort
 workload mirrors may stay missing or stale after delivery loss; they cannot
 restore a disabled/deleted GitStore account or transfer groups on name reuse.
-See [identity guidance](configuration.md#production-identity-guidance) and
-[mirror delivery limits](configuration.md#workload-directory-mirrors).
+See [identity provider settings](configuration.md#authorization-and-user-directory).
 
 ## Roles and binding scope
 

@@ -9,10 +9,12 @@ import (
 	"net"
 	"net/mail"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,23 +43,26 @@ type Config struct {
 
 // ApiConfig holds HTTP API server settings and everything gitstore-api owns.
 type ApiConfig struct {
-	Roles               []string            `mapstructure:"roles"`
-	GraphQLLayout       string              `mapstructure:"graphql_layout"`
-	Advertised          AdvertisedEndpoints `mapstructure:"advertised"`
-	SmartHTTP           RoleBudget          `mapstructure:"smart_http"`
-	Catalog             RoleBudget          `mapstructure:"catalog"`
-	AdminPort           int                 `mapstructure:"admin_port" validate:"min=1,max=65535"`
-	StorefrontPort      int                 `mapstructure:"storefront_port" validate:"min=1,max=65535"`
-	Admin               EndpointConfig      `mapstructure:"admin"`
-	Storefront          EndpointConfig      `mapstructure:"storefront"`
-	StorefrontRateLimit RateLimitConfig     `mapstructure:"storefront_rate_limit"`
-	TrustedProxies      []string            `mapstructure:"trusted_proxies"`
-	GitPort             int                 `mapstructure:"git_port"  validate:"min=1,max=65535"`
-	GrpcPort            int                 `mapstructure:"grpc_port" validate:"min=1,max=65535"`
+	Roles               []string             `mapstructure:"roles"`
+	GraphQLLayout       string               `mapstructure:"graphql_layout"`
+	Advertised          AdvertisedEndpoints  `mapstructure:"advertised"`
+	SmartHTTP           RoleBudget           `mapstructure:"smart_http"`
+	Catalog             RoleBudget           `mapstructure:"catalog"`
+	Authentication      AuthenticationConfig `mapstructure:"authentication"`
+	Authorization       AuthorizationConfig  `mapstructure:"authorization"`
+	UserDir             UserDirConfig        `mapstructure:"userdir"`
+	AdminPort           int                  `mapstructure:"admin_port" validate:"min=1,max=65535"`
+	StorefrontPort      int                  `mapstructure:"storefront_port" validate:"min=1,max=65535"`
+	Admin               EndpointConfig       `mapstructure:"admin"`
+	Storefront          EndpointConfig       `mapstructure:"storefront"`
+	StorefrontRateLimit RateLimitConfig      `mapstructure:"storefront_rate_limit"`
+	TrustedProxies      []string             `mapstructure:"trusted_proxies"`
+	GitPort             int                  `mapstructure:"git_port"  validate:"min=1,max=65535"`
+	GrpcPort            int                  `mapstructure:"grpc_port" validate:"min=1,max=65535"`
 
 	RateLimit    RateLimitConfig               `mapstructure:"rate_limit"`
 	GitService   GitServiceEndpointConfig      `mapstructure:"git_service"`
-	Auth         AuthConfig                    `mapstructure:"auth"`
+	Auth         AuthConfig                    `mapstructure:"-"`
 	Notification NotificationConfig            `mapstructure:"notification"`
 	Datastore    DatastoreConfig               `mapstructure:"datastore"`
 	Watch        WatchConfig                   `mapstructure:"watch"`
@@ -88,20 +93,20 @@ type OPAConfig struct {
 func (c OPAConfig) ValidateProvider(provider string) error {
 	if c.EvidenceDirectory != "" {
 		if provider != "opa" {
-			return errors.New("api.auth.opa.evidence_directory requires the opa authz provider")
+			return errors.New("api.authorization.opa.evidence_directory requires the opa authz provider")
 		}
 		if !filepath.IsAbs(c.EvidenceDirectory) || filepath.Clean(c.EvidenceDirectory) != c.EvidenceDirectory || c.EvidenceDirectory == "/" {
-			return errors.New("api.auth.opa.evidence_directory requires a clean absolute private directory")
+			return errors.New("api.authorization.opa.evidence_directory requires a clean absolute private directory")
 		}
 	}
 	if c.WritesEnabled && provider != "opa" {
-		return errors.New("api.auth.opa.writes_enabled requires the opa authz provider")
+		return errors.New("api.authorization.opa.writes_enabled requires the opa authz provider")
 	}
 	if c.InitialAdminSubject != "" && provider != "opa" {
-		return errors.New("api.auth.opa.initial_admin_subject requires the opa authz provider")
+		return errors.New("api.authorization.opa.initial_admin_subject requires the opa authz provider")
 	}
 	if c.InitialAdminSubject != "" && !auth.ValidTrustedPrincipal(&auth.Principal{Subject: c.InitialAdminSubject, AuthMethod: "bootstrap"}) {
-		return errors.New("api.auth.opa.initial_admin_subject must be a non-reserved authenticated User subject")
+		return errors.New("api.authorization.opa.initial_admin_subject must be a non-reserved authenticated User subject")
 	}
 	return nil
 }
@@ -118,7 +123,7 @@ func (c *OPAConfig) Validate(provider string) error {
 		{"validation_timeout", c.ValidationTimeout, 30 * time.Second},
 	} {
 		if limit.value <= 0 || limit.value > limit.max {
-			return fmt.Errorf("api.auth.opa.%s must be positive and at most %s", limit.key, limit.max)
+			return fmt.Errorf("api.authorization.opa.%s must be positive and at most %s", limit.key, limit.max)
 		}
 	}
 	for _, limit := range []struct {
@@ -130,7 +135,7 @@ func (c *OPAConfig) Validate(provider string) error {
 		{"snapshot_retries", c.SnapshotRetries, 3},
 	} {
 		if limit.value < 1 || limit.value > limit.max {
-			return fmt.Errorf("api.auth.opa.%s must be between 1 and %d", limit.key, limit.max)
+			return fmt.Errorf("api.authorization.opa.%s must be between 1 and %d", limit.key, limit.max)
 		}
 	}
 	for _, limit := range []struct {
@@ -143,60 +148,79 @@ func (c *OPAConfig) Validate(provider string) error {
 	} {
 		bytes, err := ParseIECBytes(limit.value)
 		if err != nil {
-			return fmt.Errorf("invalid api.auth.opa.%s: %w", limit.key, err)
+			return fmt.Errorf("invalid api.authorization.opa.%s: %w", limit.key, err)
 		}
 		if bytes < 1 || bytes > limit.max {
-			return fmt.Errorf("api.auth.opa.%s must be positive and at most %d bytes", limit.key, limit.max)
+			return fmt.Errorf("api.authorization.opa.%s must be positive and at most %d bytes", limit.key, limit.max)
 		}
 		*limit.bytes = bytes
 	}
 	if c.RebuildMemoryBytes > c.SnapshotMemoryBytes {
-		return errors.New("api.auth.opa.rebuild_memory_size must not exceed snapshot_memory_size")
+		return errors.New("api.authorization.opa.rebuild_memory_size must not exceed snapshot_memory_size")
 	}
 	return nil
 }
 
 type NotificationConfig struct {
 	Provider      string                        `mapstructure:"provider"`
-	APIKey        string                        `mapstructure:"api_key"`
 	Timeout       time.Duration                 `mapstructure:"timeout"`
 	MaxConcurrent int                           `mapstructure:"max_concurrent"`
 	MaxBodySize   string                        `mapstructure:"max_body_size"`
 	MaxBodyBytes  int64                         `mapstructure:"-"`
-	Development   DevelopmentNotificationConfig `mapstructure:"development"`
+	Simple        SimpleNotificationConfig      `mapstructure:"simple"`
+	APIKey        string                        `mapstructure:"-"`
+	Development   DevelopmentNotificationConfig `mapstructure:"-"`
+}
+
+type SimpleNotificationConfig struct {
+	APIKey  string `mapstructure:"api_key"`
+	SMTPURI string `mapstructure:"smtp_uri"`
+	Sender  string `mapstructure:"sender"`
 }
 
 type DevelopmentNotificationConfig struct {
-	SMTPURI string `mapstructure:"smtp_uri"`
-	Sender  string `mapstructure:"sender"`
+	SMTPURI string `mapstructure:"-"`
+	Sender  string `mapstructure:"-"`
 }
 
 func (c NotificationConfig) Validate() error {
 	if c.Provider == "" || c.Provider == "none" {
 		return nil
 	}
-	if c.Provider != "development" {
-		return errors.New("api.notification.provider must be none or development")
+	if c.Provider != "simple" {
+		return errors.New("api.notification.provider must be none or simple")
 	}
-	if len(c.APIKey) < 32 || strings.ContainsAny(c.APIKey, "\r\n") {
-		return errors.New("api.notification.api_key must contain at least 32 characters without header control characters")
+	apiKey := c.APIKey
+	if apiKey == "" {
+		apiKey = c.Simple.APIKey
+	}
+	if len(apiKey) < 32 || strings.ContainsAny(apiKey, "\r\n") {
+		return errors.New("api.notification.simple.api_key must contain at least 32 characters without header control characters")
 	}
 	if c.Timeout <= 0 || c.Timeout > 10*time.Second || c.MaxConcurrent < 1 || c.MaxConcurrent > 128 || c.MaxBodyBytes < 1 || c.MaxBodyBytes > 1<<20 {
 		return errors.New("api.notification requires bounded timeout, concurrency and body limits")
 	}
-	endpoint, err := url.Parse(c.Development.SMTPURI)
+	smtpURI := c.Simple.SMTPURI
+	if smtpURI == "" {
+		smtpURI = c.Development.SMTPURI
+	}
+	endpoint, err := url.Parse(smtpURI)
 	if err != nil || (endpoint.Scheme != "smtp" && endpoint.Scheme != "smtps") || endpoint.Hostname() == "" || endpoint.Port() == "" ||
 		endpoint.User != nil || (endpoint.Path != "" && endpoint.Path != "/") || endpoint.Fragment != "" {
-		return errors.New("api.notification.development.smtp_uri must name an unauthenticated development mail-catcher SMTP endpoint")
+		return errors.New("api.notification.simple.smtp_uri must name an unauthenticated development mail-catcher SMTP endpoint")
 	}
 	query, err := url.ParseQuery(endpoint.RawQuery)
 	if err != nil || len(query) > 1 || (len(query) != 0 && (endpoint.Scheme != "smtps" ||
 		(query.Get("skip_ssl_verify") != "true" && query.Get("skip_ssl_verify") != "false"))) {
-		return errors.New("api.notification.development.smtp_uri contains an unsupported TLS setting")
+		return errors.New("api.notification.simple.smtp_uri contains an unsupported TLS setting")
 	}
-	sender, err := mail.ParseAddress(c.Development.Sender)
-	if err != nil || sender.Address != c.Development.Sender {
-		return errors.New("api.notification.development.sender must be an email address")
+	senderAddress := c.Simple.Sender
+	if senderAddress == "" {
+		senderAddress = c.Development.Sender
+	}
+	sender, err := mail.ParseAddress(senderAddress)
+	if err != nil || sender.Address != senderAddress {
+		return errors.New("api.notification.simple.sender must be an email address")
 	}
 	return nil
 }
@@ -215,27 +239,47 @@ type GitServiceEndpointConfig struct {
 	Uri string `mapstructure:"uri" validate:"required"`
 }
 
+// AuthenticationConfig holds top-level authentication provider selection.
+type AuthenticationConfig struct {
+	Provider       AuthenticationProviderConfig `mapstructure:"provider"`
+	Simple         StaticUsersConfig            `mapstructure:"simple"`
+	ServiceAccount ServiceAccountConfig         `mapstructure:"serviceaccount"`
+	OIDC           OIDCConfig                   `mapstructure:"oidc"`
+}
+
+// AuthenticationProviderConfig holds the ordered authentication provider chain.
+type AuthenticationProviderConfig struct {
+	Chain []string `mapstructure:"chain"`
+}
+
+// AuthorizationConfig holds top-level authorization provider selection.
+type AuthorizationConfig struct {
+	Provider string     `mapstructure:"provider"`
+	Simple   RBACConfig `mapstructure:"simple"`
+	OPA      OPAConfig  `mapstructure:"opa"`
+}
+
 // AuthConfig holds authentication, authorization and user-directory settings.
 type AuthConfig struct {
-	StaticUsers StaticUsersConfig   `mapstructure:"static_users"`
-	AuthN       AuthNConfig         `mapstructure:"authn"`
-	AuthZ       AuthZConfig         `mapstructure:"authz"`
-	UserDir     UserDirConfig       `mapstructure:"userdir"`
-	RBACLocal   RBACConfig          `mapstructure:"rbac_local"`
-	OPA         OPAConfig           `mapstructure:"opa"`
-	Kratos      KratosUserDirConfig `mapstructure:"kratos"`
+	StaticUsers StaticUsersConfig   `mapstructure:"-"`
+	AuthN       AuthNConfig         `mapstructure:"-"`
+	AuthZ       AuthZConfig         `mapstructure:"-"`
+	UserDir     UserDirConfig       `mapstructure:"-"`
+	RBACLocal   RBACConfig          `mapstructure:"-"`
+	OPA         OPAConfig           `mapstructure:"-"`
+	Kratos      KratosUserDirConfig `mapstructure:"-"`
 
 	// ServiceAccount configures the serviceaccount-assertion/serviceaccount-jwt
 	// AuthN providers (spec 061). SigningKey is required only when one of
 	// those providers is present in AuthN.Chain (see
 	// validateAuthChainConfig), not via a struct `validate:"required"` tag.
-	ServiceAccount ServiceAccountConfig `mapstructure:"serviceaccount"`
+	ServiceAccount ServiceAccountConfig `mapstructure:"-"`
 
-	// OIDC configures the oidc-jwt AuthN provider: a generic,
+	// OIDC configures the oidc AuthN provider: a generic,
 	// issuer-agnostic OIDC Relying Party. IssuerURI and ClientID are
-	// required only when "oidc-jwt" is present in AuthN.Chain (see
+	// required only when "oidc" is present in AuthN.Chain (see
 	// validateOIDCAuthChainConfig).
-	OIDC OIDCConfig `mapstructure:"oidc_jwt"`
+	OIDC OIDCConfig `mapstructure:"-"`
 }
 
 // OIDCConfig holds settings for the oidc-jwt AuthN provider: bearer JWTs are
@@ -247,7 +291,7 @@ type OIDCConfig struct {
 	// configure a client_id at all.
 	ClientID string `mapstructure:"client_id"`
 	// Audience expected in the aud claim. Defaults to ClientID when empty.
-	// At least one of Audience/ClientID is required when oidc-jwt is chained.
+	// At least one of Audience/ClientID is required when oidc is chained.
 	Audience string `mapstructure:"audience"`
 	// ClockSkew is a duration string restricted to ms|s|m|h.
 	ClockSkew time.Duration `mapstructure:"clock_skew"`
@@ -269,8 +313,8 @@ type ServiceAccountConfig struct {
 	Audience          string `mapstructure:"audience"`
 	AssertionAudience string `mapstructure:"assertion_audience"`
 	// SigningKey is a PEM-encoded Ed25519 or ECDSA P-256 private key used to
-	// sign/verify access tokens. Required only when "serviceaccount-jwt" or
-	// "serviceaccount-assertion" is chained in (FR-015c: it must never be
+	// sign/verify access tokens. Required only when "serviceaccount" is
+	// chained in (FR-015c: it must never be
 	// resolvable from a config file shared across services).
 	SigningKey string        `mapstructure:"signing_key"`
 	DefaultTTL time.Duration `mapstructure:"default_ttl"`
@@ -288,20 +332,21 @@ type GrpcAuthConfig struct {
 
 // AuthNConfig controls the authentication provider chain.
 type AuthNConfig struct {
-	// Chain is the ordered list of AuthN provider names. Defaults to ["static-users","anonymous"].
+	// Chain is the ordered list of AuthN provider names. Defaults to ["simple","anonymous"].
 	Chain []string `mapstructure:"chain"`
 }
 
 // AuthZConfig selects the active authorization provider.
 type AuthZConfig struct {
-	// Provider is the AuthZ provider name. Defaults to "rbac-local".
+	// Provider is the AuthZ provider name. Defaults to "simple".
 	Provider string `mapstructure:"provider"`
 }
 
 // UserDirConfig selects the active user-directory provider.
 type UserDirConfig struct {
-	// Provider is the UserDir provider name. Defaults to "none".
-	Provider string `mapstructure:"provider"`
+	// Provider is the UserDir provider name. Defaults to "simple".
+	Provider string              `mapstructure:"provider"`
+	Kratos   KratosUserDirConfig `mapstructure:"kratos"`
 }
 
 type SubjectMapping struct {
@@ -332,46 +377,46 @@ func (c KratosUserDirConfig) Validate() error {
 	endpoint, err := url.Parse(c.AdminURI)
 	if err != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "https" && endpoint.Scheme != "http") ||
 		endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-		return errors.New("api.auth.kratos.admin_uri must be an HTTP(S) endpoint without credentials, query or fragment")
+		return errors.New("api.userdir.kratos.admin_uri must be an HTTP(S) endpoint without credentials, query or fragment")
 	}
 	if strings.ContainsAny(c.AdminToken, "\r\n") {
-		return errors.New("api.auth.kratos.admin_token must not contain header control characters")
+		return errors.New("api.userdir.kratos.admin_token must not contain header control characters")
 	}
 	if c.Timeout <= 0 || c.Timeout > 2*time.Second {
-		return errors.New("api.auth.kratos.timeout must be positive and at most 2s")
+		return errors.New("api.userdir.kratos.timeout must be positive and at most 2s")
 	}
 	if c.CacheTTL <= 0 || c.CacheTTL > 5*time.Minute || c.CacheEntries < 1 || c.CacheEntries > 100000 {
-		return errors.New("api.auth.kratos cache requires 1..100000 entries and a positive TTL at most 5m")
+		return errors.New("api.userdir.kratos cache requires 1..100000 entries and a positive TTL at most 5m")
 	}
 	if c.MaxConcurrent < 1 || c.MaxConcurrent > 256 || c.MaxResponseBytes < 1 || c.MaxResponseBytes > 4<<20 {
-		return errors.New("api.auth.kratos requires 1..256 concurrent requests and a response bound at most 4MiB")
+		return errors.New("api.userdir.kratos requires 1..256 concurrent requests and a response bound at most 4MiB")
 	}
 	if len(c.Mappings) == 0 || len(c.Mappings) > 128 {
-		return errors.New("api.auth.kratos requires 1..128 explicitly qualified subject mappings")
+		return errors.New("api.userdir.kratos requires 1..128 explicitly qualified subject mappings")
 	}
 	seen := make(map[string]bool, len(c.Mappings))
 	for _, mapping := range c.Mappings {
 		if strings.TrimSpace(mapping.Provider) == "" || strings.TrimSpace(mapping.Issuer) == "" {
-			return errors.New("api.auth.kratos mappings require provider and issuer qualification")
+			return errors.New("api.userdir.kratos mappings require provider and issuer qualification")
 		}
 		key := mapping.Provider + "\x00" + mapping.Issuer
 		if seen[key] {
-			return errors.New("api.auth.kratos mappings contain duplicate provider/issuer qualification")
+			return errors.New("api.userdir.kratos mappings contain duplicate provider/issuer qualification")
 		}
 		seen[key] = true
 		switch mapping.Mode {
 		case "uid", "username", "serviceaccount_uid":
 		case "external_id":
 			if mapping.Prefix == "" {
-				return errors.New("api.auth.kratos external_id mappings require an explicit prefix")
+				return errors.New("api.userdir.kratos external_id mappings require an explicit prefix")
 			}
 		default:
-			return errors.New("api.auth.kratos mapping mode must be uid, username, external_id or serviceaccount_uid")
+			return errors.New("api.userdir.kratos mapping mode must be uid, username, external_id or serviceaccount_uid")
 		}
 	}
 	for _, group := range c.CustomerGroups {
 		if strings.TrimSpace(group) == "" || strings.HasPrefix(group, "system:") {
-			return errors.New("api.auth.kratos customer groups must be nonempty ordinary group names")
+			return errors.New("api.userdir.kratos customer groups must be nonempty ordinary group names")
 		}
 	}
 	return nil
@@ -384,11 +429,11 @@ func (c KratosUserDirConfig) ValidateWebhookURI() error {
 	endpoint, err := url.Parse(c.WebhookURI)
 	if err != nil || endpoint.Scheme != "http" || endpoint.User != nil || endpoint.Port() == "" ||
 		endpoint.RawQuery != "" || endpoint.Fragment != "" || (endpoint.Path != "" && endpoint.Path != "/") {
-		return errors.New("api.auth.kratos.webhook_uri must be an internal HTTP listener URI")
+		return errors.New("api.userdir.kratos.webhook_uri must be an internal HTTP listener URI")
 	}
 	host := net.ParseIP(endpoint.Hostname())
 	if host == nil || (!host.IsPrivate() && !host.IsLoopback() && !host.IsUnspecified()) {
-		return errors.New("api.auth.kratos.webhook_uri must bind a private, loopback or container address")
+		return errors.New("api.userdir.kratos.webhook_uri must bind a private, loopback or container address")
 	}
 	return nil
 }
@@ -498,10 +543,10 @@ type PushLimitsConfig struct {
 	MaxFileSizeBytes int64 `mapstructure:"-"`
 }
 
-// DatastoreConfig selects the active storage backend.
+// DatastoreConfig selects the active datastore provider.
 type DatastoreConfig struct {
-	Backend string       `mapstructure:"backend"`
-	Scylla  ScyllaConfig `mapstructure:"scylla"`
+	Provider string       `mapstructure:"provider"`
+	Scylla   ScyllaConfig `mapstructure:"scylla"`
 }
 
 // ScyllaConfig holds ScyllaDB connection parameters.
@@ -576,54 +621,55 @@ func load(paths []string) (*Config, error) {
 	v.SetDefault("grpc_auth.hmac_secret_previous", "")
 	v.SetDefault("push_limits.max_pack_size", "512MiB")
 	v.SetDefault("push_limits.max_file_size", "100MiB")
-	v.SetDefault("api.auth.static_users.users_file", "users.yaml")
-	v.SetDefault("api.auth.static_users.jwt.secret", "")
-	v.SetDefault("api.auth.static_users.jwt.ttl", "24h")
-	v.SetDefault("api.auth.static_users.jwt.issuer", "gitstore")
-	v.SetDefault("api.auth.static_users.jwt.refresh_grace", "60s")
-	v.SetDefault("api.auth.authn.chain", []string{"static-users", "anonymous"})
-	v.SetDefault("api.auth.authz.provider", "rbac-local")
-	v.SetDefault("api.auth.opa.initial_admin_subject", "")
-	v.SetDefault("api.auth.opa.evidence_directory", "")
-	v.SetDefault("api.auth.opa.max_staleness", "5s")
-	v.SetDefault("api.auth.opa.validation_timeout", "30s")
-	v.SetDefault("api.auth.opa.rebuild_workers", 4)
-	v.SetDefault("api.auth.opa.dirty_queue_capacity", 1024)
-	v.SetDefault("api.auth.opa.snapshot_retries", 3)
-	v.SetDefault("api.auth.opa.snapshot_memory_size", "512MiB")
-	v.SetDefault("api.auth.opa.rebuild_memory_size", "64MiB")
-	v.SetDefault("api.auth.userdir.provider", "none")
-	v.SetDefault("api.auth.kratos.admin_uri", "")
-	v.SetDefault("api.auth.kratos.webhook_uri", "")
-	v.SetDefault("api.auth.kratos.admin_token", "")
-	v.SetDefault("api.auth.kratos.timeout", "2s")
-	v.SetDefault("api.auth.kratos.max_concurrent", 16)
-	v.SetDefault("api.auth.kratos.max_response_size", "1MiB")
-	v.SetDefault("api.auth.kratos.cache_entries", 4096)
-	v.SetDefault("api.auth.kratos.cache_ttl", "5m")
+	v.SetDefault("api.authentication.simple.users_file", "users.yaml")
+	v.SetDefault("api.authentication.simple.jwt.secret", "")
+	v.SetDefault("api.authentication.simple.jwt.ttl", "24h")
+	v.SetDefault("api.authentication.simple.jwt.issuer", "gitstore")
+	v.SetDefault("api.authentication.simple.jwt.refresh_grace", "60s")
+	v.SetDefault("api.authentication.provider.chain", []string{"simple", "anonymous"})
+	v.SetDefault("api.authorization.provider", "simple")
+	v.SetDefault("api.authorization.opa.writes_enabled", false)
+	v.SetDefault("api.authorization.opa.initial_admin_subject", "")
+	v.SetDefault("api.authorization.opa.evidence_directory", "")
+	v.SetDefault("api.authorization.opa.max_staleness", "5s")
+	v.SetDefault("api.authorization.opa.validation_timeout", "30s")
+	v.SetDefault("api.authorization.opa.rebuild_workers", 4)
+	v.SetDefault("api.authorization.opa.dirty_queue_capacity", 1024)
+	v.SetDefault("api.authorization.opa.snapshot_retries", 3)
+	v.SetDefault("api.authorization.opa.snapshot_memory_size", "512MiB")
+	v.SetDefault("api.authorization.opa.rebuild_memory_size", "64MiB")
+	v.SetDefault("api.userdir.provider", "simple")
+	v.SetDefault("api.userdir.kratos.admin_uri", "")
+	v.SetDefault("api.userdir.kratos.webhook_uri", "")
+	v.SetDefault("api.userdir.kratos.admin_token", "")
+	v.SetDefault("api.userdir.kratos.timeout", "2s")
+	v.SetDefault("api.userdir.kratos.max_concurrent", 16)
+	v.SetDefault("api.userdir.kratos.max_response_size", "1MiB")
+	v.SetDefault("api.userdir.kratos.cache_entries", 4096)
+	v.SetDefault("api.userdir.kratos.cache_ttl", "5m")
 	v.SetDefault("api.notification.provider", "none")
-	v.SetDefault("api.notification.api_key", "")
+	v.SetDefault("api.notification.simple.api_key", "")
 	v.SetDefault("api.notification.timeout", "2s")
 	v.SetDefault("api.notification.max_concurrent", 16)
 	v.SetDefault("api.notification.max_body_size", "64KiB")
-	v.SetDefault("api.notification.development.smtp_uri", "")
-	v.SetDefault("api.notification.development.sender", "noreply@gitstore.local")
-	v.SetDefault("api.auth.kratos.mappings", []SubjectMapping{})
-	v.SetDefault("api.auth.kratos.customer_groups", []string{})
-	v.SetDefault("api.auth.rbac_local.policy_file", "policy.yaml")
-	v.SetDefault("api.auth.serviceaccount.issuer", "gitstore")
-	v.SetDefault("api.auth.serviceaccount.audience", "gitstore-api")
-	v.SetDefault("api.auth.serviceaccount.assertion_audience", "gitstore-api/serviceaccount-token")
-	v.SetDefault("api.auth.serviceaccount.signing_key", "")
-	v.SetDefault("api.auth.serviceaccount.default_ttl", "10m")
-	v.SetDefault("api.auth.serviceaccount.max_ttl", "1h")
-	v.SetDefault("api.auth.serviceaccount.clock_skew", "2m")
-	v.SetDefault("api.auth.oidc_jwt.issuer_uri", "")
-	v.SetDefault("api.auth.oidc_jwt.client_id", "")
-	v.SetDefault("api.auth.oidc_jwt.audience", "")
-	v.SetDefault("api.auth.oidc_jwt.clock_skew", "2m")
-	v.SetDefault("api.auth.oidc_jwt.username_claim", "sub")
-	v.SetDefault("api.datastore.backend", "memdb")
+	v.SetDefault("api.notification.simple.smtp_uri", "")
+	v.SetDefault("api.notification.simple.sender", "noreply@gitstore.local")
+	v.SetDefault("api.userdir.kratos.mappings", []SubjectMapping{})
+	v.SetDefault("api.userdir.kratos.customer_groups", []string{})
+	v.SetDefault("api.authorization.simple.policy_file", "policy.yaml")
+	v.SetDefault("api.authentication.serviceaccount.issuer", "gitstore")
+	v.SetDefault("api.authentication.serviceaccount.audience", "gitstore-api")
+	v.SetDefault("api.authentication.serviceaccount.assertion_audience", "gitstore-api/serviceaccount-token")
+	v.SetDefault("api.authentication.serviceaccount.signing_key", "")
+	v.SetDefault("api.authentication.serviceaccount.default_ttl", "10m")
+	v.SetDefault("api.authentication.serviceaccount.max_ttl", "1h")
+	v.SetDefault("api.authentication.serviceaccount.clock_skew", "2m")
+	v.SetDefault("api.authentication.oidc.issuer_uri", "")
+	v.SetDefault("api.authentication.oidc.client_id", "")
+	v.SetDefault("api.authentication.oidc.audience", "")
+	v.SetDefault("api.authentication.oidc.clock_skew", "2m")
+	v.SetDefault("api.authentication.oidc.username_claim", "sub")
+	v.SetDefault("api.datastore.provider", "simple")
 	v.SetDefault("api.datastore.scylla.hosts", []string{"localhost:9042"})
 	v.SetDefault("api.datastore.scylla.auto_migrate", true)
 	v.SetDefault("api.datastore.scylla.keyspace", "gitstore")
@@ -672,7 +718,7 @@ func load(paths []string) (*Config, error) {
 	}
 
 	// Read independently of the merge above: a later overlay that sets
-	// api.auth.serviceaccount.signing_key = "" would otherwise erase the shared
+	// api.authentication.serviceaccount.signing_key = "" would otherwise erase the shared
 	// file's value from v before it's inspected, letting key material that
 	// physically still sits in the shared mount (read directly by git-service
 	// and controller-manager, bypassing this process's merge order) slip past
@@ -686,10 +732,18 @@ func load(paths []string) (*Config, error) {
 	v.SetEnvPrefix("GITSTORE")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "__"))
 	v.AutomaticEnv()
+	if err := rejectRemovedLegacyAPIConfigPaths(v); err != nil {
+		return nil, err
+	}
+	if err := rejectRemovedAuthConfigPaths(v); err != nil {
+		return nil, err
+	}
+	if err := rejectRemovedEndpointLimitConfigPaths(v); err != nil {
+		return nil, err
+	}
 
 	// Explicit file, overlay and environment values override this provider-aware default.
-	v.SetDefault("api.auth.opa.writes_enabled", v.GetString("api.auth.authz.provider") == "opa")
-
+	v.SetDefault("api.authorization.opa.writes_enabled", v.GetString("api.authorization.provider") == "opa")
 	var cfg Config
 	decodeHook := mapstructure.ComposeDecodeHookFunc(
 		strictDurationHookFunc,
@@ -698,13 +752,33 @@ func load(paths []string) (*Config, error) {
 	if err := v.Unmarshal(&cfg, viper.DecodeHook(decodeHook)); err != nil {
 		return nil, err
 	}
+	if err := resolveEndpointByteLimits(&cfg.Api); err != nil {
+		return nil, err
+	}
+
+	// Resolve the approved top-level provider paths into the application-facing
+	// Auth configuration consumed by provider registries and validators.
+	cfg.Api.Auth.AuthN.Chain = cfg.Api.Authentication.Provider.Chain
+	cfg.Api.Auth.AuthZ.Provider = cfg.Api.Authorization.Provider
+	cfg.Api.Auth.UserDir.Provider = cfg.Api.UserDir.Provider
+	cfg.Api.Auth.StaticUsers = cfg.Api.Authentication.Simple
+	cfg.Api.Auth.ServiceAccount = cfg.Api.Authentication.ServiceAccount
+	cfg.Api.Auth.OIDC = cfg.Api.Authentication.OIDC
+	cfg.Api.Auth.RBACLocal = cfg.Api.Authorization.Simple
+	cfg.Api.Auth.OPA = cfg.Api.Authorization.OPA
+	cfg.Api.Auth.Kratos = cfg.Api.UserDir.Kratos
+	cfg.Api.Notification.APIKey = cfg.Api.Notification.Simple.APIKey
+	cfg.Api.Notification.Development = DevelopmentNotificationConfig{
+		SMTPURI: cfg.Api.Notification.Simple.SMTPURI,
+		Sender:  cfg.Api.Notification.Simple.Sender,
+	}
 
 	cfg.Api.Auth.Kratos.MaxResponseBytes, err = ParseIECBytes(cfg.Api.Auth.Kratos.MaxResponseSize)
 	if err != nil {
-		return nil, fmt.Errorf("invalid api.auth.kratos.max_response_size: %w", err)
+		return nil, fmt.Errorf("invalid api.userdir.kratos.max_response_size: %w", err)
 	}
 	if cfg.Api.Auth.Kratos.MaxResponseBytes < 1 || cfg.Api.Auth.Kratos.MaxResponseBytes > 4<<20 {
-		return nil, errors.New("api.auth.kratos.max_response_size must be positive and at most 4MiB")
+		return nil, errors.New("api.userdir.kratos.max_response_size must be positive and at most 4MiB")
 	}
 	cfg.Api.Notification.MaxBodyBytes, err = ParseIECBytes(cfg.Api.Notification.MaxBodySize)
 	if err != nil {
@@ -727,6 +801,178 @@ func load(paths []string) (*Config, error) {
 	logger.Info("Configuration loaded", zap.Object("config", &cfg))
 
 	return &cfg, nil
+}
+
+func resolveEndpointByteLimits(api *ApiConfig) error {
+	for _, endpoint := range []struct {
+		name   string
+		config *EndpointConfig
+	}{
+		{"admin", &api.Admin},
+		{"storefront", &api.Storefront},
+	} {
+		for _, limit := range []struct {
+			name  string
+			value string
+			bytes *int64
+		}{
+			{"body_size", endpoint.config.Limits.BodySize, &endpoint.config.Limits.BodyBytes},
+			{"document_size", endpoint.config.Limits.DocumentSize, &endpoint.config.Limits.DocumentBytes},
+		} {
+			key := "api." + endpoint.name + ".limits." + limit.name
+			bytes, err := ParseIECBytes(limit.value)
+			if err != nil {
+				parsedInteger, integerErr := strconv.ParseInt(strings.TrimSpace(limit.value), 10, 64)
+				if integerErr != nil {
+					return fmt.Errorf("invalid %s: %w", key, err)
+				}
+				bytes = parsedInteger
+			}
+			if bytes <= 0 {
+				return fmt.Errorf("invalid %s: must be greater than zero", key)
+			}
+			*limit.bytes = bytes
+		}
+	}
+	return nil
+}
+
+// rejectRemovedLegacyAPIConfigPaths reports API-owned configuration paths
+// retired by the config migrations instead of allowing them to fall back to
+// current defaults. It intentionally checks only paths the API used to own;
+// config is shared across services, so service-owned legacy paths stay with
+// their respective loaders.
+func rejectRemovedLegacyAPIConfigPaths(v *viper.Viper) error {
+	legacyPaths := []struct {
+		path        string
+		replacement string
+	}{
+		{"api.datastore.backend", "api.datastore.provider"},
+		{"api.rate_limit_per_second", "api.rate_limit.per_second"},
+		{"api.rate_limit_burst", "api.rate_limit.burst"},
+		{"datastore.backend", "api.datastore.provider"},
+		{"datastore.scylla", "api.datastore.scylla"},
+		{"git.grpc", "api.git_service.uri"},
+		{"git.repo.max_file_size", "push_limits.max_file_size"},
+		{"git.repo.max_pack_size_bytes", "push_limits.max_pack_size"},
+	}
+	keys := v.AllKeys()
+	slices.Sort(keys)
+	for _, key := range keys {
+		key = strings.ToLower(key)
+		if key == "features.namespace_repository_fence" {
+			return fmt.Errorf("configuration key %q has been removed; namespace repository fencing is always enabled", key)
+		}
+		for _, legacy := range legacyPaths {
+			if key == legacy.path || strings.HasPrefix(key, legacy.path+".") {
+				return fmt.Errorf("configuration key %q has been removed; use %q", key, legacy.replacement)
+			}
+		}
+	}
+
+	legacyEnvironment := map[string]string{
+		"GITSTORE_API__DATASTORE__BACKEND":              "GITSTORE_API__DATASTORE__PROVIDER",
+		"GITSTORE_API__RATE_LIMIT_PER_SECOND":           "GITSTORE_API__RATE_LIMIT__PER_SECOND",
+		"GITSTORE_API__RATE_LIMIT_BURST":                "GITSTORE_API__RATE_LIMIT__BURST",
+		"GITSTORE_GIT__GRPC__URI":                       "GITSTORE_API__GIT_SERVICE__URI",
+		"GITSTORE_GIT__REPO__MAX_FILE_SIZE":             "GITSTORE_PUSH_LIMITS__MAX_FILE_SIZE",
+		"GITSTORE_GIT__REPO__MAX_PACK_SIZE_BYTES":       "GITSTORE_PUSH_LIMITS__MAX_PACK_SIZE",
+		"GITSTORE_DATASTORE__BACKEND":                   "GITSTORE_API__DATASTORE__PROVIDER",
+		"GITSTORE_FEATURES__NAMESPACE_REPOSITORY_FENCE": "",
+	}
+	var retiredEnvironment []string
+	environment := os.Environ()
+	slices.Sort(environment)
+	for _, entry := range environment {
+		name, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		normalizedName := strings.ToUpper(name)
+		if replacement, retired := legacyEnvironment[normalizedName]; retired {
+			if replacement == "" {
+				return fmt.Errorf("environment variable %q has been removed; namespace repository fencing is always enabled", name)
+			}
+			return fmt.Errorf("environment variable %q has been removed; use %q", name, replacement)
+		}
+		if normalizedName == "GITSTORE_DATASTORE__SCYLLA" || strings.HasPrefix(normalizedName, "GITSTORE_DATASTORE__SCYLLA__") {
+			retiredEnvironment = append(retiredEnvironment, name)
+		}
+	}
+	if len(retiredEnvironment) > 0 {
+		slices.Sort(retiredEnvironment)
+		return fmt.Errorf("environment variable %q has been removed; use the current GITSTORE_API__DATASTORE__SCYLLA__ path", retiredEnvironment[0])
+	}
+	return nil
+}
+
+// rejectRemovedEndpointLimitConfigPaths reports the retired endpoint limit keys
+// explicitly instead of allowing Viper to ignore them.
+func rejectRemovedEndpointLimitConfigPaths(v *viper.Viper) error {
+	keys := v.AllKeys()
+	slices.Sort(keys)
+	for _, key := range keys {
+		key = strings.ToLower(key)
+		for _, endpoint := range []string{"admin", "storefront"} {
+			prefix := "api." + endpoint + ".limits."
+			if strings.HasPrefix(key, prefix) {
+				field := strings.TrimPrefix(key, prefix)
+				if field == "body_bytes" || field == "document_bytes" {
+					canonical := prefix + map[string]string{
+						"body_bytes":     "body_size",
+						"document_bytes": "document_size",
+					}[field]
+					return fmt.Errorf("configuration key %q has been removed; use %q", key, canonical)
+				}
+			}
+		}
+	}
+
+	for _, endpoint := range []string{"admin", "storefront"} {
+		for _, field := range []string{"body_bytes", "document_bytes"} {
+			envSuffix := "__" + strings.ToUpper(endpoint) + "__LIMITS__" + strings.ToUpper(field)
+			for _, entry := range os.Environ() {
+				name, _, ok := strings.Cut(entry, "=")
+				if ok && strings.EqualFold(name, "GITSTORE_API"+envSuffix) {
+					canonicalField := map[string]string{
+						"body_bytes":     "BODY_SIZE",
+						"document_bytes": "DOCUMENT_SIZE",
+					}[field]
+					canonical := "GITSTORE_API__" + strings.ToUpper(endpoint) + "__LIMITS__" + canonicalField
+					return fmt.Errorf("environment variable %q has been removed; use %q", name, canonical)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// rejectRemovedAuthConfigPaths reports only the retired api.auth namespace.
+// Other unknown config keys retain Viper's warning-only behavior.
+func rejectRemovedAuthConfigPaths(v *viper.Viper) error {
+	keys := v.AllKeys()
+	slices.Sort(keys)
+	for _, key := range keys {
+		key = strings.ToLower(key)
+		if key == "api.auth" || strings.HasPrefix(key, "api.auth.") {
+			return fmt.Errorf("configuration key %q has been removed; use the current api.authentication, api.authorization, or api.userdir path", key)
+		}
+	}
+
+	const retiredEnvPrefix = "GITSTORE_API__AUTH__"
+	var retiredEnv []string
+	for _, entry := range os.Environ() {
+		name, _, ok := strings.Cut(entry, "=")
+		normalizedName := strings.ToUpper(name)
+		if ok && (normalizedName == "GITSTORE_API__AUTH" || strings.HasPrefix(normalizedName, retiredEnvPrefix)) {
+			retiredEnv = append(retiredEnv, name)
+		}
+	}
+	slices.Sort(retiredEnv)
+	if len(retiredEnv) > 0 {
+		return fmt.Errorf("environment variable %q has been removed; use the current GITSTORE_API__AUTHENTICATION__, GITSTORE_API__AUTHORIZATION__, or GITSTORE_API__USERDIR__ path", retiredEnv[0])
+	}
+	return nil
 }
 
 // validateConfig runs all struct validations and returns a combined error.
@@ -809,21 +1055,21 @@ func validateConfig(cfg *Config) error {
 
 func validateAuthChainConfig(cfg *Config) error {
 	for _, provider := range cfg.Api.Auth.AuthN.Chain {
-		if strings.EqualFold(strings.TrimSpace(provider), "static-users") && cfg.Api.Auth.StaticUsers.JWT.Secret == "" {
-			return errors.New("startup failed: api.auth.static_users.jwt.secret is required\n\n  Problem: static-users is present in api.auth.authn.chain, but api.auth.static_users.jwt.secret (env: GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET) is empty. static-users cannot issue or verify session tokens without it\n\n  To fix, do ONE of the following:\n    1. Set GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET to a random string (32+ chars). You can generate one with: make secret TARGET=jwt\n    2. If you don't intend to use static-users, remove it from api.auth.authn.chain (GITSTORE_API__AUTH__AUTHN__CHAIN)\n\n  See specs/060-local-multiuser-authn/quickstart.md, step 4, for a worked example")
+		if strings.EqualFold(strings.TrimSpace(provider), "simple") && cfg.Api.Auth.StaticUsers.JWT.Secret == "" {
+			return errors.New("startup failed: api.authentication.simple.jwt.secret is required\n\n  Problem: simple is present in api.authentication.provider.chain, but api.authentication.simple.jwt.secret (env: GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET) is empty. simple cannot issue or verify session tokens without it\n\n  To fix, do ONE of the following:\n    1. Set GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET to a random string (32+ chars). You can generate one with: make secret TARGET=jwt\n    2. If you don't intend to use simple, remove it from api.authentication.provider.chain (GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN)\n\n  See specs/060-local-multiuser-authn/quickstart.md, step 4, for a worked example")
 		}
 	}
 	return nil
 }
 
-// validateOIDCAuthChainConfig enforces that api.auth.oidc_jwt.issuer_uri and
-// api.auth.oidc_jwt.client_id are configured when "oidc-jwt" is present in
-// api.auth.authn.chain, mirroring validateAuthChainConfig's
+// validateOIDCAuthChainConfig enforces that api.authentication.oidc.issuer_uri and
+// api.authentication.oidc.client_id are configured when "oidc" is present in
+// api.authentication.provider.chain, mirroring validateAuthChainConfig's
 // conditional-requirement pattern.
 func validateOIDCAuthChainConfig(auth *AuthConfig) error {
 	chained := false
 	for _, provider := range auth.AuthN.Chain {
-		if strings.EqualFold(strings.TrimSpace(provider), "oidc-jwt") {
+		if strings.EqualFold(strings.TrimSpace(provider), "oidc") {
 			chained = true
 			break
 		}
@@ -832,20 +1078,17 @@ func validateOIDCAuthChainConfig(auth *AuthConfig) error {
 		return nil
 	}
 	if strings.TrimSpace(auth.OIDC.IssuerURI) == "" {
-		return errors.New("startup failed: api.auth.oidc_jwt.issuer_uri is required\n\n  Problem: oidc-jwt is present in api.auth.authn.chain, but api.auth.oidc_jwt.issuer_uri (env: GITSTORE_API__AUTH__OIDC_JWT__ISSUER_URI) is empty. oidc-jwt cannot verify bearer tokens without an OIDC issuer to run discovery against\n\n  To fix, do ONE of the following:\n    1. Point api.auth.oidc_jwt.issuer_uri at any standards-compliant OIDC issuer (e.g. the optional reference stack from `make compose IDENTITY=oidc`, Keycloak, Auth0)\n    2. If you don't intend to use OIDC, remove oidc-jwt from api.auth.authn.chain (GITSTORE_API__AUTH__AUTHN__CHAIN)\n\n  See specs/059-optional-oidc-provider/quickstart.md for a worked example")
+		return errors.New("startup failed: api.authentication.oidc.issuer_uri is required\n\n  Problem: oidc is present in api.authentication.provider.chain, but api.authentication.oidc.issuer_uri (env: GITSTORE_API__AUTHENTICATION__OIDC__ISSUER_URI) is empty. oidc cannot verify bearer tokens without an OIDC issuer to run discovery against\n\n  To fix, do ONE of the following:\n    1. Point api.authentication.oidc.issuer_uri at any standards-compliant OIDC issuer (e.g. the optional reference stack from `make compose IDENTITY=oidc`, Keycloak, Auth0)\n    2. If you don't intend to use OIDC, remove oidc from api.authentication.provider.chain (GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN)\n\n  See specs/059-optional-oidc-provider/quickstart.md for a worked example")
 	}
 	if strings.TrimSpace(auth.OIDC.Audience) == "" && strings.TrimSpace(auth.OIDC.ClientID) == "" {
-		return errors.New("startup failed: api.auth.oidc_jwt.audience or api.auth.oidc_jwt.client_id is required\n\n  Problem: oidc-jwt is present in api.auth.authn.chain, but neither api.auth.oidc_jwt.audience nor api.auth.oidc_jwt.client_id is set. gitstore-api is a resource server: it must know which aud value to expect — set api.auth.oidc_jwt.audience explicitly, or set api.auth.oidc_jwt.client_id and the audience defaults to it\n\n  To fix, do ONE of the following:\n    1. Set GITSTORE_API__AUTH__OIDC_JWT__AUDIENCE to the audience your clients request (e.g. gitstore)\n    2. Set GITSTORE_API__AUTH__OIDC_JWT__CLIENT_ID to the registered client id (audience defaults to it)\n    3. If you don't intend to use OIDC, remove oidc-jwt from api.auth.authn.chain (GITSTORE_API__AUTH__AUTHN__CHAIN)")
+		return errors.New("startup failed: api.authentication.oidc.audience or api.authentication.oidc.client_id is required\n\n  Problem: oidc is present in api.authentication.provider.chain, but neither api.authentication.oidc.audience nor api.authentication.oidc.client_id is set. gitstore-api is a resource server: it must know which aud value to expect — set api.authentication.oidc.audience explicitly, or set api.authentication.oidc.client_id and the audience defaults to it\n\n  To fix, do ONE of the following:\n    1. Set GITSTORE_API__AUTHENTICATION__OIDC__AUDIENCE to the audience your clients request (e.g. gitstore)\n    2. Set GITSTORE_API__AUTHENTICATION__OIDC__CLIENT_ID to the registered client id (audience defaults to it)\n    3. If you don't intend to use OIDC, remove oidc from api.authentication.provider.chain (GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN)")
 	}
 	return nil
 }
 
-// serviceAccountChainProviders are the api.auth.authn.chain entries that
-// require api.auth.serviceaccount.signing_key to be configured.
-var serviceAccountChainProviders = map[string]bool{
-	"serviceaccount-jwt":       true,
-	"serviceaccount-assertion": true,
-}
+// serviceAccountChainProviders are the api.authentication.provider.chain entries that
+// require api.authentication.serviceaccount.signing_key to be configured.
+var serviceAccountChainProviders = map[string]bool{"serviceaccount": true}
 
 // chainRequiresServiceAccountSigningKey reports whether chain includes a
 // service-account AuthN provider.
@@ -859,27 +1102,26 @@ func chainRequiresServiceAccountSigningKey(chain []string) bool {
 }
 
 // validateServiceAccountAuthChainConfig enforces conditional requirements driven by
-// api.auth.authn.chain membership: api.auth.serviceaccount.signing_key is
-// required only when "serviceaccount-jwt" or "serviceaccount-assertion" is
+// api.authentication.provider.chain membership: api.authentication.serviceaccount.signing_key is
+// required only when "serviceaccount" is
 // chained in, not via a struct `validate:"required"` tag (which would force
 // every deployment to set it even when no service-account provider is in use).
 func validateServiceAccountAuthChainConfig(auth *AuthConfig) error {
 	if chainRequiresServiceAccountSigningKey(auth.AuthN.Chain) && strings.TrimSpace(auth.ServiceAccount.SigningKey) == "" {
 		return errors.New(
-			"api.auth.serviceaccount.signing_key is required when \"serviceaccount-jwt\" or " +
-				"\"serviceaccount-assertion\" is present in api.auth.authn.chain",
+			"api.authentication.serviceaccount.signing_key is required when \"serviceaccount\" is present in api.authentication.provider.chain",
 		)
 	}
 	if chainRequiresServiceAccountSigningKey(auth.AuthN.Chain) {
 		sa := auth.ServiceAccount
 		if sa.DefaultTTL <= 0 {
-			return errors.New("api.auth.serviceaccount.default_ttl must be positive")
+			return errors.New("api.authentication.serviceaccount.default_ttl must be positive")
 		}
 		if sa.MaxTTL <= 0 {
-			return errors.New("api.auth.serviceaccount.max_ttl must be positive")
+			return errors.New("api.authentication.serviceaccount.max_ttl must be positive")
 		}
 		if sa.ClockSkew < 0 {
-			return errors.New("api.auth.serviceaccount.clock_skew must not be negative")
+			return errors.New("api.authentication.serviceaccount.clock_skew must not be negative")
 		}
 	}
 	return nil
@@ -888,7 +1130,7 @@ func validateServiceAccountAuthChainConfig(auth *AuthConfig) error {
 // sharedServiceConfigMountPath is the container path GitStore's local/dev
 // compose profile (compose.local.yml) mounts a single host config file into
 // git-service, api, and controller-manager alike, read-only. Per FR-015c,
-// api.auth.serviceaccount.signing_key must never be resolvable from that
+// api.authentication.serviceaccount.signing_key must never be resolvable from that
 // file: doing so would let any of those three services mint or forge a
 // service-account access token for the others, bypassing the
 // assertion/proof-of-possession flow and every least-privilege guarantee in
@@ -897,7 +1139,7 @@ func validateServiceAccountAuthChainConfig(auth *AuthConfig) error {
 // of writing to the real /config directory on the host.
 var sharedServiceConfigMountPath = "/etc/gitstore/gitstore.toml"
 
-// signingKeyInFile reads api.auth.serviceaccount.signing_key from path on its
+// signingKeyInFile reads api.authentication.serviceaccount.signing_key from path on its
 // own, independent of any other file in paths, if path appears in paths.
 // Used instead of inspecting the final merged viper state, because a later
 // overlay that sets the key to "" would otherwise erase evidence that the
@@ -913,7 +1155,7 @@ func signingKeyInFile(paths []string, path string) (string, error) {
 	if err := single.ReadInConfig(); err != nil {
 		return "", err
 	}
-	return single.GetString("api.auth.serviceaccount.signing_key"), nil
+	return single.GetString("api.authentication.serviceaccount.signing_key"), nil
 }
 
 // validateServiceAccountSigningKeySource enforces FR-015c: refuses startup
@@ -935,13 +1177,13 @@ func validateServiceAccountSigningKeySource(cfg *Config, paths []string, fileSig
 		return nil
 	}
 	return fmt.Errorf(
-		"api.auth.serviceaccount.signing_key must not be set in %q: this file is mounted read-only "+
+		"api.authentication.serviceaccount.signing_key must not be set in %q: this file is mounted read-only "+
 			"into git-service, api, and controller-manager alike (see compose.local.yml), so any "+
 			"of those services could forge a service-account access token; instead, mount a "+
 			"per-service file containing only the signing key (e.g. "+
 			"./config/api/serviceaccount-signing-key.toml -> /config/serviceaccount-signing-key.toml, "+
 			"mounted into the api service alone, read-only) and set "+
-			"GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY from it, or resolve it from a per-service "+
+			"GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY from it, or resolve it from a per-service "+
 			"secret store instead",
 		sharedServiceConfigMountPath,
 	)
@@ -972,17 +1214,17 @@ func validateWatchJournalConfig(w *WatchJournalConfig) error {
 	return nil
 }
 
-// validateDatastoreConfig validates backend selection and ScyllaDB settings.
+// validateDatastoreConfig validates provider selection and ScyllaDB settings.
 func validateDatastoreConfig(ds *DatastoreConfig) error {
-	switch strings.ToLower(ds.Backend) {
-	case "memdb":
-		ds.Backend = "memdb"
+	switch strings.ToLower(ds.Provider) {
+	case "simple":
+		ds.Provider = "simple"
 		return nil
 	case "scylla":
-		ds.Backend = "scylla"
+		ds.Provider = "scylla"
 		return nil
 	default:
-		return fmt.Errorf("invalid datastore backend %q; valid values: memdb, scylla", ds.Backend)
+		return fmt.Errorf("invalid datastore provider %q; valid values: simple, scylla", ds.Provider)
 	}
 }
 
@@ -1072,27 +1314,29 @@ func (c *Config) MarshalLogObject(enc zapcore.ObjectEncoder) error {
 	enc.AddInt("api.git_port", c.Api.GitPort)
 	enc.AddInt("api.grpc_port", c.Api.GrpcPort)
 	enc.AddString("api.git_service.uri", c.Api.GitService.Uri)
-	enc.AddString("api.auth.userdir.provider", c.Api.Auth.UserDir.Provider)
-	enc.AddString("api.auth.kratos.admin_token", redact(c.Api.Auth.Kratos.AdminToken))
+	enc.AddReflected("api.authentication.provider.chain", c.Api.Auth.AuthN.Chain)
+	enc.AddString("api.authorization.provider", c.Api.Auth.AuthZ.Provider)
+	enc.AddString("api.userdir.provider", c.Api.Auth.UserDir.Provider)
+	enc.AddString("api.userdir.kratos.admin_token", redact(c.Api.Auth.Kratos.AdminToken))
 	enc.AddString("api.notification.provider", c.Api.Notification.Provider)
-	enc.AddString("api.notification.api_key", redact(c.Api.Notification.APIKey))
-	enc.AddString("api.auth.static_users.users_file", c.Api.Auth.StaticUsers.UsersFile)
-	enc.AddString("api.auth.static_users.jwt.secret", redact(c.Api.Auth.StaticUsers.JWT.Secret))
-	enc.AddDuration("api.auth.static_users.jwt.ttl", c.Api.Auth.StaticUsers.JWT.TTL)
-	enc.AddString("api.auth.static_users.jwt.issuer", c.Api.Auth.StaticUsers.JWT.Issuer)
-	enc.AddDuration("api.auth.static_users.jwt.refresh_grace", c.Api.Auth.StaticUsers.JWT.RefreshGrace)
+	enc.AddString("api.notification.simple.api_key", redact(c.Api.Notification.APIKey))
+	enc.AddString("api.authentication.simple.users_file", c.Api.Auth.StaticUsers.UsersFile)
+	enc.AddString("api.authentication.simple.jwt.secret", redact(c.Api.Auth.StaticUsers.JWT.Secret))
+	enc.AddDuration("api.authentication.simple.jwt.ttl", c.Api.Auth.StaticUsers.JWT.TTL)
+	enc.AddString("api.authentication.simple.jwt.issuer", c.Api.Auth.StaticUsers.JWT.Issuer)
+	enc.AddDuration("api.authentication.simple.jwt.refresh_grace", c.Api.Auth.StaticUsers.JWT.RefreshGrace)
 	enc.AddString("grpc_auth.hmac_secret", redact(c.GrpcAuth.HmacSecret))
 	enc.AddString("grpc_auth.hmac_secret_previous", redact(c.GrpcAuth.HmacSecretPrevious))
-	enc.AddString("api.auth.serviceaccount.issuer", c.Api.Auth.ServiceAccount.Issuer)
-	enc.AddString("api.auth.serviceaccount.audience", c.Api.Auth.ServiceAccount.Audience)
-	enc.AddString("api.auth.serviceaccount.assertion_audience", c.Api.Auth.ServiceAccount.AssertionAudience)
-	enc.AddString("api.auth.serviceaccount.signing_key", redact(c.Api.Auth.ServiceAccount.SigningKey))
-	enc.AddDuration("api.auth.serviceaccount.default_ttl", c.Api.Auth.ServiceAccount.DefaultTTL)
-	enc.AddDuration("api.auth.serviceaccount.max_ttl", c.Api.Auth.ServiceAccount.MaxTTL)
-	enc.AddDuration("api.auth.serviceaccount.clock_skew", c.Api.Auth.ServiceAccount.ClockSkew)
+	enc.AddString("api.authentication.serviceaccount.issuer", c.Api.Auth.ServiceAccount.Issuer)
+	enc.AddString("api.authentication.serviceaccount.audience", c.Api.Auth.ServiceAccount.Audience)
+	enc.AddString("api.authentication.serviceaccount.assertion_audience", c.Api.Auth.ServiceAccount.AssertionAudience)
+	enc.AddString("api.authentication.serviceaccount.signing_key", redact(c.Api.Auth.ServiceAccount.SigningKey))
+	enc.AddDuration("api.authentication.serviceaccount.default_ttl", c.Api.Auth.ServiceAccount.DefaultTTL)
+	enc.AddDuration("api.authentication.serviceaccount.max_ttl", c.Api.Auth.ServiceAccount.MaxTTL)
+	enc.AddDuration("api.authentication.serviceaccount.clock_skew", c.Api.Auth.ServiceAccount.ClockSkew)
 	enc.AddString("log.level", c.Log.Level)
 	enc.AddString("log.format", c.Log.Format)
-	enc.AddString("api.datastore.backend", c.Api.Datastore.Backend)
+	enc.AddString("api.datastore.provider", c.Api.Datastore.Provider)
 	enc.AddString("api.datastore.scylla.password", redact(c.Api.Datastore.Scylla.Password))
 	enc.AddString("push_limits.max_pack_size", c.PushLimits.MaxPackSize)
 	enc.AddString("push_limits.max_file_size", c.PushLimits.MaxFileSize)

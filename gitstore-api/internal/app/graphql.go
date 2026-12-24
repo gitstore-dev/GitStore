@@ -75,6 +75,17 @@ type GraphQLHandlerDeps struct {
 	ConnectionRegistry *wsregistry.Registry
 }
 
+func (deps GraphQLHandlerDeps) rateLimitConfig() config.RateLimitConfig {
+	limits := config.RateLimitConfig{PerSecond: deps.RateLimitPerSecond, Burst: deps.RateLimitBurst}
+	if limits.PerSecond <= 0 {
+		limits.PerSecond = defaultRateLimitPerSecond
+	}
+	if limits.Burst <= 0 {
+		limits.Burst = defaultRateLimitBurst
+	}
+	return limits
+}
+
 // NewGraphQLHandler builds a GraphQL HTTP handler.
 func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 	if deps.Endpoint.Limits.BodyBytes == 0 {
@@ -192,15 +203,8 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 		operationHandler.ServeHTTP(c.Writer, c.Request)
 	})
 
-	rateLimitPerSecond := deps.RateLimitPerSecond
-	if rateLimitPerSecond <= 0 {
-		rateLimitPerSecond = defaultRateLimitPerSecond
-	}
-	rateLimitBurst := deps.RateLimitBurst
-	if rateLimitBurst <= 0 {
-		rateLimitBurst = defaultRateLimitBurst
-	}
-	rateLimitMiddleware := security.NewBoundedRateLimit(rateLimitPerSecond, rateLimitBurst, limits.LimiterKeys, limits.IdleTTL)
+	rateLimit := deps.rateLimitConfig()
+	rateLimitMiddleware := security.NewBoundedRateLimit(rateLimit.PerSecond, rateLimit.Burst, limits.LimiterKeys, limits.IdleTTL)
 	if deps.RegisterCleanup != nil {
 		deps.RegisterCleanup(rateLimitMiddleware.Close)
 		deps.RegisterCleanup(control.budget.Close)

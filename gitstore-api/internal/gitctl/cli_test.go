@@ -272,6 +272,19 @@ func TestUsersAddCreatesFileWithHashedPassword(t *testing.T) {
 	}
 }
 
+func TestGenerateJWTSecretUsesCanonicalEnvironmentVariable(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"gen-jwt-secret"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("generation failed: code=%d stderr=%s", code, stderr.String())
+	}
+
+	line := strings.TrimSpace(stdout.String())
+	key, secret, ok := strings.Cut(line, "=")
+	if !ok || key != "GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET" || secret == "" || strings.Contains(secret, "\n") {
+		t.Fatal("generated JWT secret output must contain the canonical environment key and a nonempty value")
+	}
+}
+
 func TestValidateLocalConfigRejectsMalformedInputs(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.toml")
@@ -290,7 +303,7 @@ func TestValidateLocalConfigRejectsMalformedInputs(t *testing.T) {
 
 	validConfig := filepath.Join("..", "..", "..", "config", "config.toml")
 	stderr.Reset()
-	t.Setenv("GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY", "config-validation-placeholder")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY", "config-validation-placeholder")
 	code = run([]string{"validate-local-config", "--config-file", validConfig, "--policy-file", policyPath}, strings.NewReader(""), &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "Invalid RBAC policy") {
 		t.Fatalf("malformed policy: code = %d, stderr = %q", code, stderr.String())

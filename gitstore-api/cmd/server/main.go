@@ -187,5 +187,5 @@ func loadSigningKeyFile(path string) error {
 	}
 	// Match the former container wrapper: an explicitly mounted key overrides
 	// the environment, while config.Load still enforces the shared-file guard.
-	return os.Setenv("GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY", string(key))
+	return os.Setenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY", string(key))
 }

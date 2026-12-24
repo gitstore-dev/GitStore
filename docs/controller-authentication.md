@@ -16,13 +16,14 @@ different secrets: the issuer key belongs only to the API, and the controller
 key belongs only to its controller. Keep both out of shared configuration and
 mount each secret read-only into its owning service.
 
-The API authentication chain must include both `serviceaccount-assertion` and
-`serviceaccount-jwt`. The controller is configured with the ServiceAccount
-name and API-assigned UID, assertion and access-token audiences, and a
-`SecretRef` identifying its signing record. ServiceAccounts are cluster-scoped;
-do not configure a namespace. Static controller API tokens are not supported.
+The API authentication chain must include the `serviceaccount` provider, which
+handles both assertion exchange and access-token verification. The controller
+is configured with the ServiceAccount name and API-assigned UID, assertion and
+access-token audiences, and a `SecretRef` identifying its signing record.
+ServiceAccounts are cluster-scoped; do not configure a namespace. Static
+controller API tokens are not supported.
 The API-side settings are described in
-[service-account configuration](configuration.md#service-account-authentication).
+[authentication configuration](configuration.md#authentication).
 
 The controller creates a fresh 45-second proof-of-possession assertion and
 exchanges it for an access token. It refreshes before token expiry; concurrent

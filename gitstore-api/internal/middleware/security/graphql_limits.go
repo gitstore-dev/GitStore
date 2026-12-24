@@ -56,7 +56,7 @@ type OperationBounds struct{ Limits config.GraphQLLimits }
 func (OperationBounds) ExtensionName() string                   { return "GitStoreOperationBounds" }
 func (OperationBounds) Validate(graphql.ExecutableSchema) error { return nil }
 func (b OperationBounds) MutateOperationParameters(_ context.Context, p *graphql.RawParams) *gqlerror.Error {
-	if len(p.Query) > b.Limits.DocumentBytes {
+	if int64(len(p.Query)) > b.Limits.DocumentBytes {
 		return boundError("MAX_DOCUMENT_SIZE_EXCEEDED")
 	}
 	return nil
@@ -94,7 +94,7 @@ func listSize(value any) int {
 // ValidateOperation bounds expanded selections before complexity calculation or
 // execution. Fragment spreads count per use, with a hard visit budget for cycles.
 func ValidateOperation(op *graphql.OperationContext, limit config.GraphQLLimits) *gqlerror.Error {
-	if len(op.RawQuery) > limit.DocumentBytes {
+	if int64(len(op.RawQuery)) > limit.DocumentBytes {
 		return boundError("MAX_DOCUMENT_SIZE_EXCEEDED")
 	}
 	if op.Operation == nil {

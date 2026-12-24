@@ -77,7 +77,7 @@ concurrency and deadline limits.
 
 Responses never include message content or setup/verification secrets.
 Duplicate delivery is possible; acceptance is not an exactly-once guarantee.
-See [Identity mail configuration](configuration.md#identity-mail) for private
+See [notification configuration](configuration.md#notifications) for private
 routing, the development TLS boundary and upstream logging limitations.
 
 Directory contact facts are resolved by immutable subject, not recipient
@@ -171,9 +171,9 @@ Authorization: Bearer <token>
 ```
 
 GitStore delegates OAuth2/OIDC federation to external identity providers. The GraphQL `login`
-mutation is a local-provider convenience (for example `static-users`) and returns an OIDC-style
-token payload. External providers such as `oidc-jwt` are expected to authenticate out-of-band and
-present a token to GitStore for verification.
+mutation is a local-provider convenience for the configured `simple` AuthN provider and returns
+an OIDC-style token payload. The `oidc` AuthN chain entry verifies externally issued tokens;
+`oidc-jwt` is the runtime authentication-method and diagnostic identifier, not a chain selector.
 
 Login:
 
@@ -219,7 +219,8 @@ mutation Logout {
 }
 ```
 
-`scope` requests are currently unsupported for local providers; send no scope to avoid a validation error.
+`scope` requests are currently unsupported for the local `simple` provider; send no scope to
+avoid a validation error.
 
 ## Operation Summary
 
@@ -1130,7 +1131,7 @@ preserving directory groups. Delivery retries three times, then discards; buffer
 overflow also discards events. Restart/reload starts at the current journal
 boundary without replay or automatic repair. Missing, stale or orphaned mirrors
 can therefore persist indefinitely. See
-[workload directory mirrors](configuration.md#workload-directory-mirrors).
+[workload directory mirrors](authorization.md#identity-provider-boundaries).
 
 Human operations use action-specific `input` and payload wrappers:
 `createStaff` and `resendStaffInvitation` wrap `staff`; `updateUser`,
@@ -1156,7 +1157,7 @@ Staff revisions are best-effort and Customer counters are unsupported
 (-1/"-1"); neither provides native compare-and-swap. Directory state and session
 revocation, and invitation creation and delivery, are separate operations.
 Successful writes invalidate local profile/connection snapshots; other replicas
-retain their bounded freshness leases. See [identity configuration limitations](configuration.md#reference-identity-schemas-and-metadata).
+retain their bounded freshness leases. See [identity provider boundaries](authorization.md#identity-provider-boundaries).
 
 ### login
 

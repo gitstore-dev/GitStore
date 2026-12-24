@@ -74,7 +74,7 @@ func NewWithRevocationStore(cfg config.AuthConfig, logger *zap.Logger, revocatio
 		return nil, err
 	}
 	if cfg.StaticUsers.JWT.Secret == "" {
-		return nil, errors.New("staticusers: GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET is required")
+		return nil, errors.New("staticusers: GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET is required")
 	}
 	issuer := cfg.StaticUsers.JWT.Issuer
 	if issuer == "" {

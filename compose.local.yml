@@ -8,7 +8,7 @@ services:
   api:
     profiles: [local]
     # The API issuer key is intentionally read from this API-only mount. The
-    # shared gitstore.toml must never contain api.auth.serviceaccount.signing_key.
+    # shared gitstore.toml must never contain api.authentication.serviceaccount.signing_key.
     command:
       - /app/api
       - --config-file

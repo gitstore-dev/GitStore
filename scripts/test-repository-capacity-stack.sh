@@ -184,9 +184,9 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
     (.services["capacity-git-service"].image | startswith("localhost/git@sha256:")) and
     (.services["api-a"].environment.REPOSITORY_CAPACITY_SECRET_SCENARIO == "1") and
     (.services["api-b"].environment.REPOSITORY_CAPACITY_SECRET_SCENARIO == "1") and
-    (.services["api-a"].environment.GITSTORE_API__AUTH__SERVICEACCOUNT__DEFAULT_TTL == "60s") and
-    (.services["api-a"].environment.GITSTORE_API__AUTH__SERVICEACCOUNT__MAX_TTL == "60s") and
-    (.services["api-b"].environment.GITSTORE_API__AUTH__SERVICEACCOUNT__MAX_TTL == "60s") and
+    (.services["api-a"].environment.GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__DEFAULT_TTL == "60s") and
+    (.services["api-a"].environment.GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__MAX_TTL == "60s") and
+    (.services["api-b"].environment.GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__MAX_TTL == "60s") and
     (.services["capacity-git-service"].environment.GITSTORE_GIT_SERVICE__CATALOG__URI == "dns:///api-a:6000") and
     ([.services["controller-manager-a"], .services["controller-manager-b"]] |
       all((.volumes | length) == 4 and
