@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -70,6 +71,19 @@ func TestEndpointByteSizesKeepBareIntegerCompatibilityAndCanonicalErrors(t *test
 	t.Setenv("GITSTORE_API__ADMIN__LIMITS__BODY_SIZE", "64KB")
 	_, err = Load()
 	require.ErrorContains(t, err, "api.admin.limits.body_size")
+}
+
+func TestEndpointDocumentSizeRejectsPlatformIntOverflow(t *testing.T) {
+	if strconv.IntSize != 32 {
+		t.Skip("int64 configuration values cannot exceed int on 64-bit platforms")
+	}
+
+	defer clearEnv(t)()
+	setRequiredAuth(t)
+	t.Setenv("GITSTORE_API__ADMIN__LIMITS__DOCUMENT_SIZE", "2147483648")
+
+	_, err := Load()
+	require.ErrorContains(t, err, "api.admin.limits.document_size: value exceeds the platform integer range")
 }
 
 func TestRemovedEndpointLimitKeysAreRejected(t *testing.T) {
