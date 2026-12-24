@@ -2086,7 +2086,17 @@ func productVariantInitialEnvelopeMatches(candidate, source *datastore.ProductVa
 	expected.WriteFence = source.WriteFence
 	expected.MutationIntent = source.MutationIntent
 	expected.TranslationTargetSource = source.TranslationTargetSource
-	actualJSON, actualErr := json.Marshal(source)
+	// Scylla stores an empty map as null, so an empty candidate map reads back nil.
+	actual := *source
+	for _, v := range []*datastore.ProductVariant{&expected, &actual} {
+		if len(v.Labels) == 0 {
+			v.Labels = nil
+		}
+		if len(v.Annotations) == 0 {
+			v.Annotations = nil
+		}
+	}
+	actualJSON, actualErr := json.Marshal(&actual)
 	expectedJSON, expectedErr := json.Marshal(&expected)
 	return actualErr == nil && expectedErr == nil && bytes.Equal(actualJSON, expectedJSON)
 }

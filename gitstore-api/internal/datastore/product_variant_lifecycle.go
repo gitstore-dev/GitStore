@@ -254,6 +254,14 @@ func ProductVariantMutationDigest(variant *ProductVariant) (string, error) {
 	if variant == nil {
 		return "", ErrInvalidArgument
 	}
+	// Scylla stores an empty map as null, so empty and nil must digest the same.
+	labels, annotations := variant.Labels, variant.Annotations
+	if len(labels) == 0 {
+		labels = nil
+	}
+	if len(annotations) == 0 {
+		annotations = nil
+	}
 	candidate := struct {
 		Identity                               ProductVariantIdentity
 		APIVersion, Kind, SKU, ProductRefName  string
@@ -265,7 +273,7 @@ func ProductVariantMutationDigest(variant *ProductVariant) (string, error) {
 	}{
 		Identity:   ProductVariantIdentity{Namespace: variant.Namespace, Name: variant.Name, UID: variant.UID},
 		APIVersion: variant.APIVersion, Kind: variant.Kind, SKU: variant.SKU, ProductRefName: variant.ProductRefName,
-		Labels: variant.Labels, Annotations: variant.Annotations,
+		Labels: labels, Annotations: annotations,
 		RepositoryID: variant.RepositoryID, SourcePath: variant.SourcePath, GitCommitSHA: variant.GitCommitSHA,
 		GitRef: variant.GitRef, Revision: variant.Revision, Body: variant.Body, UpdateActor: variant.UpdateActor,
 		UpdateTimestamp: variant.UpdateTimestamp.UTC().Truncate(time.Millisecond), Spec: variant.Spec,
