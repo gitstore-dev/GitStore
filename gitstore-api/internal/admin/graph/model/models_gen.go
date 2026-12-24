@@ -2833,7 +2833,7 @@ type UpdateCollectionStatusInput struct {
 }
 
 type UpdateCollectionStatusPayload struct {
-	Collection *Collection `json:"collection"`
+	Collection *Collection `json:"collection,omitempty"`
 }
 
 // Declarative resource envelope for updating a namespace.
@@ -2859,7 +2859,7 @@ type UpdateNamespaceStatusInput struct {
 }
 
 type UpdateNamespaceStatusPayload struct {
-	Namespace *Namespace `json:"namespace"`
+	Namespace *Namespace `json:"namespace,omitempty"`
 }
 
 type UpdateProductInput struct {
@@ -2946,7 +2946,7 @@ type UpdateRepositoryStatusInput struct {
 }
 
 type UpdateRepositoryStatusPayload struct {
-	Repository *Repository `json:"repository"`
+	Repository *Repository `json:"repository,omitempty"`
 }
 
 type UpdateResourceStatusInput struct {
