@@ -281,7 +281,7 @@ else
   fi
   while IFS='=' read -r name _; do
     case "${name}" in
-      CAPACITY_*|PRODUCT_CAPACITY_*|K6_*) docker_args+=(-e "${name}") ;;
+      CAPACITY_*|PRODUCT_CAPACITY_*|COLLECTION_CAPACITY_*|K6_*) docker_args+=(-e "${name}") ;;
     esac
   done < <(env)
   if [[ "${profile}" == api-readiness && "${CAPACITY_IDENTITY_READINESS:-0}" == 1 ]]; then

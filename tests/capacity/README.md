@@ -1580,13 +1580,14 @@ implementation, and each candidate is measured against it:
 | --- | --- |
 | live selector scan | full paged `collection.products` evaluation: correctness and latency |
 | controller projection | time until `status.resolved.memberCount` equals the expected count, up to `COLLECTION_CAPACITY_CONVERGENCE_SECONDS` (default 60) |
-| inverted/secondary index | no prototype exists; recorded as unmeasured |
-| external search | no prototype exists; recorded as unmeasured |
+| inverted/secondary index | diagnostic in-memory `(label key, value)` posting-list prototype (`tests/integration/cmd/collection-index-candidate`), enabled by `COLLECTION_CAPACITY_INDEX_URL`: correctness, match latency, load time and heap |
+| external search | Meilisearch driven over REST (`COLLECTION_CAPACITY_SEARCH_URL`, optional `COLLECTION_CAPACITY_SEARCH_KEY`): correctness, query latency and load time |
 
 `verifiers/collection-lifecycle.sh` fails on any count mismatch or unconverged
 projection and writes each candidate's `measured`/`correct` state to
-`domain-verifier.json`. Unmeasured candidates are visible in the evidence, are
-tolerated in diagnostic and alpha runs, and fail a production run. A diagnostic
+`domain-verifier.json`. Unmeasured candidates (endpoint not configured) are visible in the evidence,
+are tolerated in diagnostic and alpha runs, and fail a production run; a
+partially evaluated or mismatching prototype always fails. A diagnostic
 run on the default dataset is a wiring check, not qualification: it does not
 cover cardinality percentiles, mutation rate, write amplification, storage or
 resource cost, which the evidence review must still obtain on a representative
@@ -1595,6 +1596,25 @@ dataset.
 ```bash
 make capacity TARGET=collection PROFILE=lifecycle MODE=diagnostic
 ```
+
+To measure the two prototypes, start them next to the stack (both are
+test-owned and diagnostic only; the index is a capacity-bounded in-memory
+structure that is not a production design and never touches Scylla):
+
+```bash
+(cd tests/integration && go run ./cmd/collection-index-candidate -listen 127.0.0.1:18080) &
+docker run -d --name gitstore-collection-capacity-search -p 127.0.0.1:7700:7700 \
+  -e MEILI_NO_ANALYTICS=true getmeili/meilisearch:v1.12
+COLLECTION_CAPACITY_INDEX_URL=http://127.0.0.1:18080 \
+COLLECTION_CAPACITY_SEARCH_URL=http://127.0.0.1:7700 \
+  make capacity TARGET=collection PROFILE=lifecycle MODE=diagnostic
+docker rm -f gitstore-collection-capacity-search
+```
+
+The Meilisearch index is created per run and deleted afterwards. These
+prototypes answer correctness, latency and load cost only; the evidence review
+must still judge consistency lag, operational cost and fit with the
+controller-owned, no-repair-table constraint.
 
 ## Namespace staged progression
 

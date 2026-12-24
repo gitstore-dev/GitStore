@@ -2931,24 +2931,35 @@ assert_rejected "invalid capacity observability mode unexpectedly succeeded" "${
 # independent expectation; unmeasured candidates are recorded, and only a
 # production run may not leave any unmeasured.
 collection_summary() {
-  jq -n --argjson mismatches "$1" --argjson timeouts "$2" '{metrics:{
+  jq -n --argjson mismatches "$1" --argjson timeouts "$2" --argjson index "$3" --argjson search "$4" --argjson search_mismatches "${5:-0}" '{metrics:{
     checks:{fails:0}, http_req_failed:{value:0},
     collection_lifecycle_seeded_products:{count:24}, collection_lifecycle_seeded_collections:{count:6},
     collection_lifecycle_live_scan_checks:{count:6}, collection_lifecycle_live_scan_mismatches:{count:$mismatches},
     collection_lifecycle_projection_converged:{count:(6 - $timeouts)}, collection_lifecycle_projection_timeouts:{count:$timeouts},
-    collection_lifecycle_inverted_index_unavailable:{count:1}, collection_lifecycle_external_search_unavailable:{count:1}}}'
+    collection_lifecycle_inverted_index_checks:{count:$index}, collection_lifecycle_inverted_index_mismatches:{count:0},
+    collection_lifecycle_external_search_checks:{count:$search}, collection_lifecycle_external_search_mismatches:{count:$search_mismatches}}}'
 }
 mkdir -p "${test_dir}/collection-verifier"
-collection_summary 0 0 >"${test_dir}/collection-verifier/summary.json"
+collection_summary 0 0 0 0 >"${test_dir}/collection-verifier/summary.json"
 MODE=diagnostic "${repo_root}/tests/capacity/verifiers/collection-lifecycle.sh" "${test_dir}/collection-verifier"
 jq -e '.passed == true and .complete == false and ([.candidates[] | select(.measured == false)] | length) == 2' \
   "${test_dir}/collection-verifier/domain-verifier.json" >/dev/null
 assert_rejected "production Collection evidence accepted unmeasured candidates" "${test_dir}/output" \
   env MODE=production "${repo_root}/tests/capacity/verifiers/collection-lifecycle.sh" "${test_dir}/collection-verifier"
-collection_summary 1 0 >"${test_dir}/collection-verifier/summary.json"
+collection_summary 0 0 6 6 >"${test_dir}/collection-verifier/summary.json"
+MODE=production "${repo_root}/tests/capacity/verifiers/collection-lifecycle.sh" "${test_dir}/collection-verifier"
+jq -e '.passed == true and .complete == true and ([.candidates[] | select(.measured == true and .correct == true)] | length) == 4' \
+  "${test_dir}/collection-verifier/domain-verifier.json" >/dev/null
+collection_summary 0 0 3 6 >"${test_dir}/collection-verifier/summary.json"
+assert_rejected "Collection verifier accepted a partially evaluated prototype" "${test_dir}/output" \
+  env MODE=diagnostic "${repo_root}/tests/capacity/verifiers/collection-lifecycle.sh" "${test_dir}/collection-verifier"
+collection_summary 0 0 6 6 1 >"${test_dir}/collection-verifier/summary.json"
+assert_rejected "Collection verifier accepted an external-search count mismatch" "${test_dir}/output" \
+  env MODE=diagnostic "${repo_root}/tests/capacity/verifiers/collection-lifecycle.sh" "${test_dir}/collection-verifier"
+collection_summary 1 0 0 0 >"${test_dir}/collection-verifier/summary.json"
 assert_rejected "Collection verifier accepted a live-scan count mismatch" "${test_dir}/output" \
   env MODE=diagnostic "${repo_root}/tests/capacity/verifiers/collection-lifecycle.sh" "${test_dir}/collection-verifier"
-collection_summary 0 1 >"${test_dir}/collection-verifier/summary.json"
+collection_summary 0 1 0 0 >"${test_dir}/collection-verifier/summary.json"
 assert_rejected "Collection verifier accepted an unconverged projection" "${test_dir}/output" \
   env MODE=diagnostic "${repo_root}/tests/capacity/verifiers/collection-lifecycle.sh" "${test_dir}/collection-verifier"
 
