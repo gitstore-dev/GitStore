@@ -2024,7 +2024,7 @@ func (s *scyllaDatastore) readProductVariantNamespaceInitialCommittedSource(ctx 
 		(source.WriteFence != operation.ReservationWriteFence && source.WriteFence != operation.Source.RevocationFence) ||
 		source.TranslationTargetSource.WriteToken != operation.TargetWritePermission.Token ||
 		source.TranslationTargetSource.ContentDigest != operation.TargetWritePermission.Intent.SourceDigest {
-		return nil, nil, fmt.Errorf("DBG2: %w", datastore.ErrConflict)
+		return nil, nil, datastore.ErrConflict
 	}
 	proof, err := json.Marshal(source.TranslationTargetSource)
 	if err != nil || row.TranslationSourceIdentity != string(proof) {
@@ -2052,7 +2052,7 @@ func (s *scyllaDatastore) readProductVariantNamespaceInitialCommittedSource(ctx 
 		}
 	} else {
 		if !productVariantInitialEnvelopeMatches(operation.InitialCreate.Candidate, source) {
-			return nil, nil, fmt.Errorf("DBG3: %w", datastore.ErrConflict)
+			return nil, nil, datastore.ErrConflict
 		}
 	}
 	digest, err := datastore.ProductVariantMutationDigest(source)
@@ -2109,7 +2109,7 @@ func (s *scyllaDatastore) closeProductVariantNamespaceInitialCommittedSource(ctx
 		return err
 	}
 	if !applied {
-		return fmt.Errorf("DBG1: %w", datastore.ErrConflict)
+		return datastore.ErrConflict
 	}
 	return s.mutations.injector.Inject("close-owned-variant-initial-source", failureAfter)
 }
