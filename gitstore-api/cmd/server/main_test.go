@@ -112,8 +112,8 @@ func TestOperatorCommandDoesNotLoadServerConfiguration(t *testing.T) {
 	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestOperatorCommandDoesNotLoadServerConfiguration$")
 	command.Env = append(os.Environ(),
 		"GITSTORE_TEST_OPERATOR_ENTRYPOINT=1",
-		"GITSTORE_API__DATASTORE__BACKEND=invalid",
-		"GITSTORE_API__AUTH__AUTHN__CHAIN=invalid",
+		"GITSTORE_API__DATASTORE__PROVIDER=invalid",
+		"GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN=invalid",
 	)
 	output, err := command.CombinedOutput()
 	var exit *exec.ExitError
@@ -124,7 +124,8 @@ func TestOperatorCommandDoesNotLoadServerConfiguration(t *testing.T) {
 }
 
 func TestSigningKeyFileOverridesEnvironmentWithoutChangingConfigLayers(t *testing.T) {
-	t.Setenv("GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY", "environment-key")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY", "environment-key")
+	t.Setenv("GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY", "legacy-environment-key")
 	path := filepath.Join(t.TempDir(), "issuer-key")
 	require.NoError(t, os.WriteFile(path, []byte("mounted-key\n"), 0600))
 	options, err := parseOptions([]string{
@@ -133,10 +134,12 @@ func TestSigningKeyFileOverridesEnvironmentWithoutChangingConfigLayers(t *testin
 	})
 	require.NoError(t, err)
 	require.NoError(t, loadSigningKeyFile(options.signingKeyFile))
-	assert.Equal(t, "mounted-key\n", os.Getenv("GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY"))
+	assert.Equal(t, "mounted-key\n", os.Getenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY"))
+	assert.Equal(t, "legacy-environment-key", os.Getenv("GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY"))
 	assert.Equal(t, configFileFlags{"shared.toml", "overlay.toml"}, options.configFiles)
 	require.NoError(t, loadSigningKeyFile(""))
-	assert.Equal(t, "mounted-key\n", os.Getenv("GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY"))
+	assert.Equal(t, "mounted-key\n", os.Getenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY"))
+	assert.Equal(t, "legacy-environment-key", os.Getenv("GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY"))
 	require.NoError(t, os.WriteFile(path, []byte(" \n"), 0600))
 	assert.Error(t, loadSigningKeyFile(path))
 	assert.Error(t, loadSigningKeyFile(filepath.Join(t.TempDir(), "missing")))

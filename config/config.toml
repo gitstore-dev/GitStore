@@ -59,41 +59,50 @@ uri = ""
 per_second = 500
 burst = 1000
 
+[api.admin.limits]
+body_size = "1MiB"
+document_size = "64KiB"
+
+[api.storefront.limits]
+body_size = "1MiB"
+document_size = "64KiB"
+
 [api.git_service]
 uri = "dns:///git-service:50051"
 
 [api.datastore]
-backend = "memdb"
+provider = "simple"
 
-[api.auth.static_users]
+[api.authentication.simple]
 users_file = "/etc/gitstore/users.yaml"
 
-[api.auth.static_users.jwt]
+[api.authentication.simple.jwt]
 secret = "local-development-jwt-secret-at-least-32-characters"
 ttl = "24h"
 issuer = "gitstore"
 refresh_grace = "60s"
 
-[api.auth.authn]
-chain = ["static-users", "serviceaccount-assertion", "serviceaccount-jwt", "anonymous"]
+[api.authentication.provider]
+chain = ["simple", "serviceaccount", "anonymous"]
 
-[api.auth.serviceaccount]
+[api.authentication.serviceaccount]
 issuer = "gitstore"
 audience = "gitstore-api"
 assertion_audience = "gitstore-api/serviceaccount-token"
 # The API issuer key is injected from its API-only /run/secrets mount.
 
-[api.auth.authz]
-provider = "rbac-local"
+[api.authorization]
+provider = "simple"
 
-[api.auth.userdir]
-provider = "static-users"
+[api.userdir]
+provider = "simple"
 
-# Production directories are independent of the AuthN chain. Use "kratos" above;
-# inject GITSTORE_API__AUTH__KRATOS__ADMIN_TOKEN privately only when the Admin
-# gateway requires it. Never use the development static-users or none directory
-# as a production directory.
-# [api.auth.kratos]
+# Production directories are independent of the AuthN chain. Set provider =
+# "kratos" in [api.userdir] and configure the settings below. Inject
+# GITSTORE_API__USERDIR__KRATOS__ADMIN_TOKEN privately only when the Admin
+# gateway requires it. Never use the development simple directory as a
+# production directory.
+# [api.userdir.kratos]
 # admin_uri = "http://kratos:4434"
 # webhook_uri = "http://127.0.0.1:8085"
 # timeout = "2s"
@@ -102,17 +111,18 @@ provider = "static-users"
 # cache_entries = 4096
 # cache_ttl = "5m"
 # customer_groups = []
-# [[api.auth.kratos.mappings]]
-# provider = "oidc-jwt"
+# [[api.userdir.kratos.mappings]]
+# provider = "oidc"
 # issuer = "http://localhost:4444/"
 # mode = "uid"
 # Additional mappings must explicitly qualify their AuthN provider and issuer.
 # No email matching, consumer checkpoints or restart repair are configured.
 
-# Optional OIDC Relying Party. Uncomment and chain "oidc-jwt" into
-# api.auth.authn.chain to verify bearer tokens against any standards-compliant
-# OIDC issuer — e.g. the optional reference stack (make compose IDENTITY=oidc).
-# [api.auth.oidc_jwt]
+# Optional OIDC Relying Party. Uncomment and chain "oidc" into
+# api.authentication.provider.chain to verify bearer tokens against any
+# standards-compliant OIDC issuer — e.g. the optional reference stack
+# (make compose IDENTITY=oidc).
+# [api.authentication.oidc]
 # issuer_uri = "http://localhost:4444/"
 # client_id = "gitstore"
 # audience = ""        # defaults to client_id
@@ -120,10 +130,10 @@ provider = "static-users"
 # username_claim = "sub"  # claim that becomes Principal.Subject (bindings/audit);
                           # "email" or "preferred_username" = human-readable but mutable
 
-[api.auth.rbac_local]
+[api.authorization.simple]
 policy_file = "/etc/gitstore/policy.yaml"
 
-[api.auth.opa]
+[api.authorization.opa]
 # OPA enables dynamic RBAC writes and AccessReview by default.
 # Set writes_enabled = false only to explicitly opt out of both.
 initial_admin_subject = ""

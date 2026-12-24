@@ -47,8 +47,8 @@ type CORSConfig struct {
 type GraphQLLimits struct {
 	PrincipalPerSecond float64       `mapstructure:"principal_per_second" validate:"gt=0"`
 	PrincipalBurst     int           `mapstructure:"principal_burst" validate:"gt=0"`
-	BodyBytes          int64         `mapstructure:"body_bytes" validate:"gt=0"`
-	DocumentBytes      int           `mapstructure:"document_bytes" validate:"gt=0"`
+	BodyBytes          int64         `mapstructure:"body_size" validate:"gt=0"`
+	DocumentBytes      int           `mapstructure:"document_size" validate:"gt=0"`
 	ParserTokens       int           `mapstructure:"parser_tokens" validate:"gt=0"`
 	Depth              int           `mapstructure:"depth" validate:"gt=0"`
 	Aliases            int           `mapstructure:"aliases" validate:"gt=0"`

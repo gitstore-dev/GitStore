@@ -122,7 +122,7 @@ func TestRepairNativeScyllaTwoAppInstancesGateReadinessOnFeedFrontier(t *testing
 		cfg := roleTestConfig(t)
 		cfg.Api.Roles = []string{config.RoleAdmin}
 		cfg.Api.GitService.Uri = "passthrough:///" + gitListener.Addr().String()
-		cfg.Api.Datastore.Backend = "scylla"
+		cfg.Api.Datastore.Provider = "scylla"
 		cfg.Api.Datastore.Scylla = config.ScyllaConfig{
 			AutoMigrate: true, Hosts: []string{addr}, Keyspace: keyspace,
 			DisableShardAwarePort: true, IgnorePeerAddr: true, AddressTranslator: translator,

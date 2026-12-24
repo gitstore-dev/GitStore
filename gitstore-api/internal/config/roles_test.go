@@ -30,9 +30,9 @@ func TestRuntimeRoleEnvironmentAndDefault(t *testing.T) {
 func TestStorefrontOnlyDoesNotRequireAuthoringConfiguration(t *testing.T) {
 	defer clearEnv(t)()
 	t.Setenv("GITSTORE_API__ROLES", "storefront")
-	t.Setenv("GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET", "")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET", "")
 	t.Setenv("GITSTORE_GRPC_AUTH__HMAC_SECRET", "")
-	t.Setenv("GITSTORE_API__DATASTORE__BACKEND", "unavailable")
+	t.Setenv("GITSTORE_API__DATASTORE__PROVIDER", "unavailable")
 	t.Setenv("GITSTORE_API__GIT_SERVICE__URI", "")
 	cfg, err := Load()
 	require.NoError(t, err)

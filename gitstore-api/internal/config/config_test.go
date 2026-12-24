@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,60 +34,84 @@ func clearEnv(t *testing.T) func() {
 		"GITSTORE_API__PROFILING__TOKEN",
 		"GITSTORE_API__RATE_LIMIT__PER_SECOND",
 		"GITSTORE_API__RATE_LIMIT__BURST",
+		"GITSTORE_API__RATE_LIMIT_PER_SECOND",
+		"GITSTORE_API__RATE_LIMIT_BURST",
 		"GITSTORE_API__GIT_SERVICE__URI",
+		"GITSTORE_GIT__GRPC__URI",
+		"GITSTORE_GIT__REPO__MAX_FILE_SIZE",
+		"GITSTORE_GIT__REPO__MAX_PACK_SIZE_BYTES",
+		"GITSTORE_DATASTORE__BACKEND",
+		"GITSTORE_DATASTORE__SCYLLA__HOSTS",
+		"GITSTORE_FEATURES__NAMESPACE_REPOSITORY_FENCE",
 		"GITSTORE_LOG__LEVEL",
 		"GITSTORE_LOG__FORMAT",
 		"GITSTORE_GRPC_AUTH__HMAC_SECRET",
 		"GITSTORE_PUSH_LIMITS__MAX_PACK_SIZE",
 		"GITSTORE_PUSH_LIMITS__MAX_FILE_SIZE",
-		"GITSTORE_API__AUTH__STATIC_USERS__USERS_FILE",
-		"GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET",
-		"GITSTORE_API__AUTH__STATIC_USERS__JWT__TTL",
-		"GITSTORE_API__AUTH__STATIC_USERS__JWT__ISSUER",
-		"GITSTORE_API__AUTH__STATIC_USERS__JWT__REFRESH_GRACE",
+		"GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE",
+		"GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET",
+		"GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__TTL",
+		"GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__ISSUER",
+		"GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__REFRESH_GRACE",
+		"GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN",
+		"GITSTORE_API__AUTHORIZATION__PROVIDER",
+		"GITSTORE_API__USERDIR__PROVIDER",
 		"GITSTORE_API__AUTH__AUTHN__CHAIN",
 		"GITSTORE_API__AUTH__AUTHZ__PROVIDER",
-		"GITSTORE_API__AUTH__OPA__WRITES_ENABLED",
-		"GITSTORE_API__AUTH__OPA__INITIAL_ADMIN_SUBJECT",
-		"GITSTORE_API__AUTH__OPA__MAX_STALENESS",
-		"GITSTORE_API__AUTH__OPA__VALIDATION_TIMEOUT",
-		"GITSTORE_API__AUTH__OPA__REBUILD_WORKERS",
-		"GITSTORE_API__AUTH__OPA__DIRTY_QUEUE_CAPACITY",
-		"GITSTORE_API__AUTH__OPA__SNAPSHOT_RETRIES",
-		"GITSTORE_API__AUTH__OPA__SNAPSHOT_MEMORY_SIZE",
-		"GITSTORE_API__AUTH__OPA__REBUILD_MEMORY_SIZE",
 		"GITSTORE_API__AUTH__USERDIR__PROVIDER",
+		"GITSTORE_API__AUTHORIZATION__OPA__WRITES_ENABLED",
+		"GITSTORE_API__AUTHORIZATION__OPA__INITIAL_ADMIN_SUBJECT",
+		"GITSTORE_API__AUTHORIZATION__OPA__MAX_STALENESS",
+		"GITSTORE_API__AUTHORIZATION__OPA__VALIDATION_TIMEOUT",
+		"GITSTORE_API__AUTHORIZATION__OPA__REBUILD_WORKERS",
+		"GITSTORE_API__AUTHORIZATION__OPA__DIRTY_QUEUE_CAPACITY",
+		"GITSTORE_API__AUTHORIZATION__OPA__SNAPSHOT_RETRIES",
+		"GITSTORE_API__AUTHORIZATION__OPA__SNAPSHOT_MEMORY_SIZE",
+		"GITSTORE_API__AUTHORIZATION__OPA__REBUILD_MEMORY_SIZE",
+		"GITSTORE_API__AUTHORIZATION__OPA__EVIDENCE_DIRECTORY",
 		"GITSTORE_API__NOTIFICATION__PROVIDER",
 		"GITSTORE_API__NOTIFICATION__API_KEY",
+		"GITSTORE_API__NOTIFICATION__SIMPLE__API_KEY",
+		"GITSTORE_API__NOTIFICATION__SIMPLE__SMTP_URI",
+		"GITSTORE_API__NOTIFICATION__SIMPLE__SENDER",
 		"GITSTORE_API__NOTIFICATION__TIMEOUT",
 		"GITSTORE_API__NOTIFICATION__MAX_CONCURRENT",
 		"GITSTORE_API__NOTIFICATION__MAX_BODY_SIZE",
 		"GITSTORE_API__NOTIFICATION__DEVELOPMENT__SMTP_URI",
 		"GITSTORE_API__NOTIFICATION__DEVELOPMENT__SENDER",
-		"GITSTORE_API__AUTH__KRATOS__ADMIN_URI",
-		"GITSTORE_API__AUTH__KRATOS__WEBHOOK_URI",
-		"GITSTORE_API__AUTH__KRATOS__ADMIN_TOKEN",
-		"GITSTORE_API__AUTH__KRATOS__TIMEOUT",
-		"GITSTORE_API__AUTH__KRATOS__MAX_CONCURRENT",
-		"GITSTORE_API__AUTH__KRATOS__MAX_RESPONSE_SIZE",
-		"GITSTORE_API__AUTH__KRATOS__CACHE_ENTRIES",
-		"GITSTORE_API__AUTH__KRATOS__CACHE_TTL",
-		"GITSTORE_API__AUTH__KRATOS__MAPPINGS",
-		"GITSTORE_API__AUTH__KRATOS__CUSTOMER_GROUPS",
-		"GITSTORE_API__AUTH__RBAC_LOCAL__POLICY_FILE",
-		"GITSTORE_API__AUTH__SERVICEACCOUNT__ISSUER",
-		"GITSTORE_API__AUTH__SERVICEACCOUNT__AUDIENCE",
-		"GITSTORE_API__AUTH__SERVICEACCOUNT__ASSERTION_AUDIENCE",
-		"GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY",
-		"GITSTORE_API__AUTH__SERVICEACCOUNT__DEFAULT_TTL",
-		"GITSTORE_API__AUTH__SERVICEACCOUNT__MAX_TTL",
-		"GITSTORE_API__AUTH__SERVICEACCOUNT__CLOCK_SKEW",
-		"GITSTORE_API__AUTH__OIDC_JWT__ISSUER_URI",
-		"GITSTORE_API__AUTH__OIDC_JWT__CLIENT_ID",
-		"GITSTORE_API__AUTH__OIDC_JWT__AUDIENCE",
-		"GITSTORE_API__AUTH__OIDC_JWT__CLOCK_SKEW",
-		"GITSTORE_API__AUTH__OIDC_JWT__USERNAME_CLAIM",
+		"GITSTORE_API__USERDIR__KRATOS__ADMIN_URI",
+		"GITSTORE_API__USERDIR__KRATOS__WEBHOOK_URI",
+		"GITSTORE_API__USERDIR__KRATOS__ADMIN_TOKEN",
+		"GITSTORE_API__USERDIR__KRATOS__TIMEOUT",
+		"GITSTORE_API__USERDIR__KRATOS__MAX_CONCURRENT",
+		"GITSTORE_API__USERDIR__KRATOS__MAX_RESPONSE_SIZE",
+		"GITSTORE_API__USERDIR__KRATOS__CACHE_ENTRIES",
+		"GITSTORE_API__USERDIR__KRATOS__CACHE_TTL",
+		"GITSTORE_API__USERDIR__KRATOS__MAPPINGS",
+		"GITSTORE_API__USERDIR__KRATOS__CUSTOMER_GROUPS",
+		"GITSTORE_API__AUTHORIZATION__SIMPLE__POLICY_FILE",
+		"GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__ISSUER",
+		"GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__AUDIENCE",
+		"GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__ASSERTION_AUDIENCE",
+		"GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY",
+		"GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__DEFAULT_TTL",
+		"GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__MAX_TTL",
+		"GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__CLOCK_SKEW",
+		"GITSTORE_API__AUTHENTICATION__OIDC__ISSUER_URI",
+		"GITSTORE_API__AUTHENTICATION__OIDC__CLIENT_ID",
+		"GITSTORE_API__AUTHENTICATION__OIDC__AUDIENCE",
+		"GITSTORE_API__AUTHENTICATION__OIDC__CLOCK_SKEW",
+		"GITSTORE_API__AUTHENTICATION__OIDC__USERNAME_CLAIM",
+		"GITSTORE_API__ADMIN__LIMITS__BODY_SIZE",
+		"GITSTORE_API__ADMIN__LIMITS__DOCUMENT_SIZE",
+		"GITSTORE_API__STOREFRONT__LIMITS__BODY_SIZE",
+		"GITSTORE_API__STOREFRONT__LIMITS__DOCUMENT_SIZE",
+		"GITSTORE_API__ADMIN__LIMITS__BODY_BYTES",
+		"GITSTORE_API__ADMIN__LIMITS__DOCUMENT_BYTES",
+		"GITSTORE_API__STOREFRONT__LIMITS__BODY_BYTES",
+		"GITSTORE_API__STOREFRONT__LIMITS__DOCUMENT_BYTES",
 		"GITSTORE_API__DATASTORE__BACKEND",
+		"GITSTORE_API__DATASTORE__PROVIDER",
 		"GITSTORE_API__DATASTORE__SCYLLA__HOSTS",
 		"GITSTORE_API__DATASTORE__SCYLLA__AUTO_MIGRATE",
 		"GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE",
@@ -108,6 +133,12 @@ func clearEnv(t *testing.T) func() {
 		"GITSTORE_API__WATCH__JOURNAL__MATERIALIZER__LEASE_RENEW_INTERVAL",
 		"GITSTORE_API__WATCH__JOURNAL__MATERIALIZER__MAX_LAG",
 	}
+	for _, entry := range os.Environ() {
+		name, _, ok := strings.Cut(entry, "=")
+		if ok && strings.HasPrefix(strings.ToUpper(name), "GITSTORE_API__AUTH__") {
+			keys = append(keys, name)
+		}
+	}
 	saved := make(map[string]string, len(keys))
 	for _, k := range keys {
 		saved[k] = os.Getenv(k)
@@ -122,6 +153,68 @@ func clearEnv(t *testing.T) func() {
 			}
 		}
 	}
+}
+
+func TestLoadApprovedTopLevelProviderPathsFromTOML(t *testing.T) {
+	defer clearEnv(t)()
+	path := filepath.Join(t.TempDir(), "gitstore.toml")
+	content := `[grpc_auth]
+hmac_secret = "top-level-provider-path-hmac"
+[api.authentication.provider]
+chain = ["anonymous"]
+[api.authorization]
+provider = "simple"
+[api.userdir]
+provider = "simple"
+`
+	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
+
+	cfg, err := LoadFrom(path)
+	require.NoError(t, err)
+	require.Equal(t, []string{"anonymous"}, cfg.Api.Auth.AuthN.Chain)
+	require.Equal(t, "simple", cfg.Api.Auth.AuthZ.Provider)
+	require.Equal(t, "simple", cfg.Api.Auth.UserDir.Provider)
+	require.Empty(t, cfg.Api.Auth.StaticUsers.JWT.Secret)
+}
+
+func TestLoadApprovedTopLevelProviderPathsFromEnvironment(t *testing.T) {
+	defer clearEnv(t)()
+	t.Setenv("GITSTORE_GRPC_AUTH__HMAC_SECRET", "top-level-provider-path-hmac")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN", "anonymous")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__PROVIDER", "simple")
+	t.Setenv("GITSTORE_API__USERDIR__PROVIDER", "simple")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, []string{"anonymous"}, cfg.Api.Auth.AuthN.Chain)
+	require.Equal(t, "simple", cfg.Api.Auth.AuthZ.Provider)
+	require.Equal(t, "simple", cfg.Api.Auth.UserDir.Provider)
+	require.Empty(t, cfg.Api.Auth.StaticUsers.JWT.Secret)
+}
+
+func TestLoadRejectsOldAuthSelectorPaths(t *testing.T) {
+	t.Run("TOML", func(t *testing.T) {
+		defer clearEnv(t)()
+		path := filepath.Join(t.TempDir(), "gitstore.toml")
+		content := `[api.auth.authn]
+chain = ["oidc"]
+`
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+		_, err := LoadFrom(path)
+		require.ErrorContains(t, err, `configuration key "api.auth.authn.chain" has been removed`)
+	})
+
+	t.Run("environment", func(t *testing.T) {
+		defer clearEnv(t)()
+		setRequiredAuth(t)
+		t.Setenv("GITSTORE_API__AUTH__AUTHN__CHAIN", "oidc")
+
+		path := filepath.Join(t.TempDir(), "gitstore.toml")
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+		_, err := LoadFrom(path)
+		require.ErrorContains(t, err, `environment variable "GITSTORE_API__AUTH__AUTHN__CHAIN" has been removed`)
+	})
 }
 
 func TestTranslationRolloutConfiguration(t *testing.T) {
@@ -148,25 +241,25 @@ func TestDynamicRBACProviderConfiguration(t *testing.T) {
 	setRequiredAuth(t)
 	cfg, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, "rbac-local", cfg.Api.Auth.AuthZ.Provider)
-	require.Equal(t, []string{"static-users", "anonymous"}, cfg.Api.Auth.AuthN.Chain)
-	require.Equal(t, "none", cfg.Api.Auth.UserDir.Provider)
+	require.Equal(t, "simple", cfg.Api.Auth.AuthZ.Provider)
+	require.Equal(t, []string{"simple", "anonymous"}, cfg.Api.Auth.AuthN.Chain)
+	require.Equal(t, "simple", cfg.Api.Auth.UserDir.Provider)
 	require.False(t, cfg.Api.Auth.OPA.WritesEnabled)
 
-	t.Setenv("GITSTORE_API__AUTH__OPA__WRITES_ENABLED", "true")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__WRITES_ENABLED", "true")
 	_, err = Load()
-	require.ErrorContains(t, err, "api.auth.opa.writes_enabled requires the opa authz provider")
+	require.ErrorContains(t, err, "api.authorization.opa.writes_enabled requires the opa authz provider")
 
-	t.Setenv("GITSTORE_API__AUTH__AUTHZ__PROVIDER", "allow-all")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__PROVIDER", "simple")
 	_, err = Load()
-	require.ErrorContains(t, err, "api.auth.opa.writes_enabled requires the opa authz provider")
+	require.ErrorContains(t, err, "api.authorization.opa.writes_enabled requires the opa authz provider")
 
-	t.Setenv("GITSTORE_API__AUTH__AUTHZ__PROVIDER", "opa")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__PROVIDER", "opa")
 	cfg, err = Load()
 	require.NoError(t, err)
 	require.Equal(t, "opa", cfg.Api.Auth.AuthZ.Provider)
-	require.Equal(t, []string{"static-users", "anonymous"}, cfg.Api.Auth.AuthN.Chain)
-	require.Equal(t, "none", cfg.Api.Auth.UserDir.Provider)
+	require.Equal(t, []string{"simple", "anonymous"}, cfg.Api.Auth.AuthN.Chain)
+	require.Equal(t, "simple", cfg.Api.Auth.UserDir.Provider)
 	require.True(t, cfg.Api.Auth.OPA.WritesEnabled)
 	require.Equal(t, int64(512<<20), cfg.Api.Auth.OPA.SnapshotMemoryBytes)
 	require.Equal(t, int64(64<<20), cfg.Api.Auth.OPA.RebuildMemoryBytes)
@@ -180,33 +273,33 @@ func TestDynamicRBACWritesDefaultsAndPrecedence(t *testing.T) {
 		provider    string
 		enabled     bool
 	}{
-		{name: "static default", provider: "rbac-local"},
+		{name: "static default", provider: "simple"},
 		{name: "OPA environment default", environment: map[string]string{
-			"GITSTORE_API__AUTH__AUTHZ__PROVIDER": "opa",
+			"GITSTORE_API__AUTHORIZATION__PROVIDER": "opa",
 		}, provider: "opa", enabled: true},
-		{name: "OPA file default", files: []string{"[api.auth.authz]\nprovider = \"opa\"\n"}, provider: "opa", enabled: true},
-		{name: "explicit file opt-out", files: []string{"[api.auth.authz]\nprovider = \"opa\"\n[api.auth.opa]\nwrites_enabled = false\n"}, provider: "opa"},
+		{name: "OPA file default", files: []string{"[api.authorization]\nprovider = \"opa\"\n"}, provider: "opa", enabled: true},
+		{name: "explicit file opt-out", files: []string{"[api.authorization]\nprovider = \"opa\"\n[api.authorization.opa]\nwrites_enabled = false\n"}, provider: "opa"},
 		{name: "overlay enables", files: []string{
-			"[api.auth.authz]\nprovider = \"opa\"\n[api.auth.opa]\nwrites_enabled = false\n",
-			"[api.auth.opa]\nwrites_enabled = true\n",
+			"[api.authorization]\nprovider = \"opa\"\n[api.authorization.opa]\nwrites_enabled = false\n",
+			"[api.authorization.opa]\nwrites_enabled = true\n",
 		}, provider: "opa", enabled: true},
 		{name: "overlay opts out", files: []string{
-			"[api.auth.authz]\nprovider = \"opa\"\n[api.auth.opa]\nwrites_enabled = true\n",
-			"[api.auth.opa]\nwrites_enabled = false\n",
+			"[api.authorization]\nprovider = \"opa\"\n[api.authorization.opa]\nwrites_enabled = true\n",
+			"[api.authorization.opa]\nwrites_enabled = false\n",
 		}, provider: "opa"},
 		{name: "overlay selects static provider", files: []string{
-			"[api.auth.authz]\nprovider = \"opa\"\n",
-			"[api.auth.authz]\nprovider = \"allow-all\"\n",
-		}, provider: "allow-all"},
+			"[api.authorization]\nprovider = \"opa\"\n",
+			"[api.authorization]\nprovider = \"simple\"\n",
+		}, provider: "simple"},
 		{name: "environment overrides file opt-out", files: []string{
-			"[api.auth.authz]\nprovider = \"opa\"\n[api.auth.opa]\nwrites_enabled = false\n",
-		}, environment: map[string]string{"GITSTORE_API__AUTH__OPA__WRITES_ENABLED": "true"}, provider: "opa", enabled: true},
+			"[api.authorization]\nprovider = \"opa\"\n[api.authorization.opa]\nwrites_enabled = false\n",
+		}, environment: map[string]string{"GITSTORE_API__AUTHORIZATION__OPA__WRITES_ENABLED": "true"}, provider: "opa", enabled: true},
 		{name: "environment opts out", files: []string{
-			"[api.auth.authz]\nprovider = \"opa\"\n[api.auth.opa]\nwrites_enabled = true\n",
-		}, environment: map[string]string{"GITSTORE_API__AUTH__OPA__WRITES_ENABLED": "false"}, provider: "opa"},
+			"[api.authorization]\nprovider = \"opa\"\n[api.authorization.opa]\nwrites_enabled = true\n",
+		}, environment: map[string]string{"GITSTORE_API__AUTHORIZATION__OPA__WRITES_ENABLED": "false"}, provider: "opa"},
 		{name: "environment selects static provider", files: []string{
-			"[api.auth.authz]\nprovider = \"opa\"\n",
-		}, environment: map[string]string{"GITSTORE_API__AUTH__AUTHZ__PROVIDER": "rbac-local"}, provider: "rbac-local"},
+			"[api.authorization]\nprovider = \"opa\"\n",
+		}, environment: map[string]string{"GITSTORE_API__AUTHORIZATION__PROVIDER": "simple"}, provider: "simple"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			defer clearEnv(t)()
@@ -238,13 +331,13 @@ func TestDynamicRBACWritesDefaultsAndPrecedence(t *testing.T) {
 func TestDynamicRBACBoundedOverrides(t *testing.T) {
 	defer clearEnv(t)()
 	setRequiredAuth(t)
-	t.Setenv("GITSTORE_API__AUTH__OPA__MAX_STALENESS", "3s")
-	t.Setenv("GITSTORE_API__AUTH__OPA__VALIDATION_TIMEOUT", "10s")
-	t.Setenv("GITSTORE_API__AUTH__OPA__REBUILD_WORKERS", "2")
-	t.Setenv("GITSTORE_API__AUTH__OPA__DIRTY_QUEUE_CAPACITY", "128")
-	t.Setenv("GITSTORE_API__AUTH__OPA__SNAPSHOT_RETRIES", "2")
-	t.Setenv("GITSTORE_API__AUTH__OPA__SNAPSHOT_MEMORY_SIZE", "128MiB")
-	t.Setenv("GITSTORE_API__AUTH__OPA__REBUILD_MEMORY_SIZE", "32MiB")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__MAX_STALENESS", "3s")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__VALIDATION_TIMEOUT", "10s")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__REBUILD_WORKERS", "2")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__DIRTY_QUEUE_CAPACITY", "128")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__SNAPSHOT_RETRIES", "2")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__SNAPSHOT_MEMORY_SIZE", "128MiB")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__REBUILD_MEMORY_SIZE", "32MiB")
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, 3*time.Second, cfg.Api.Auth.OPA.MaxStaleness)
@@ -264,15 +357,15 @@ func TestRBACPrivateEvidenceConfigurationIsExplicit(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, cfg.Api.Auth.OPA.EvidenceDirectory)
 	directory := t.TempDir()
-	t.Setenv("GITSTORE_API__AUTH__OPA__EVIDENCE_DIRECTORY", directory)
+	t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__EVIDENCE_DIRECTORY", directory)
 	_, err = Load()
 	require.ErrorContains(t, err, "evidence_directory requires the opa")
-	t.Setenv("GITSTORE_API__AUTH__AUTHZ__PROVIDER", "opa")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__PROVIDER", "opa")
 	cfg, err = Load()
 	require.NoError(t, err)
 	require.Equal(t, directory, cfg.Api.Auth.OPA.EvidenceDirectory)
 	for _, invalid := range []string{"relative", directory + "/../alias"} {
-		t.Setenv("GITSTORE_API__AUTH__OPA__EVIDENCE_DIRECTORY", invalid)
+		t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__EVIDENCE_DIRECTORY", invalid)
 		_, err = Load()
 		require.ErrorContains(t, err, "clean absolute private directory")
 	}
@@ -282,27 +375,27 @@ func TestOPAConfigurationFileUsesProviderNamespaceAndEntryCount(t *testing.T) {
 	defer clearEnv(t)()
 	setRequiredAuth(t)
 	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte("[api.auth.opa]\ndirty_queue_capacity = 7\nmax_staleness = \"2s\"\n"), 0600))
+	require.NoError(t, os.WriteFile(path, []byte("[api.authorization.opa]\ndirty_queue_capacity = 7\nmax_staleness = \"2s\"\n"), 0600))
 	cfg, err := LoadFrom(path)
 	require.NoError(t, err)
 	require.Equal(t, 7, cfg.Api.Auth.OPA.DirtyQueueCapacity)
 	require.Equal(t, 2*time.Second, cfg.Api.Auth.OPA.MaxStaleness)
-	require.Equal(t, []string{"static-users", "anonymous"}, cfg.Api.Auth.AuthN.Chain)
-	require.Equal(t, "none", cfg.Api.Auth.UserDir.Provider)
+	require.Equal(t, []string{"simple", "anonymous"}, cfg.Api.Auth.AuthN.Chain)
+	require.Equal(t, "simple", cfg.Api.Auth.UserDir.Provider)
 }
 
 func TestDynamicRBACInitialAdministratorRequiresAnExternalUserAndOPA(t *testing.T) {
 	defer clearEnv(t)()
 	setRequiredAuth(t)
-	t.Setenv("GITSTORE_API__AUTH__OPA__INITIAL_ADMIN_SUBJECT", "initial-admin-subject")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__INITIAL_ADMIN_SUBJECT", "initial-admin-subject")
 	_, err := Load()
 	require.ErrorContains(t, err, "initial_admin_subject requires the opa")
-	t.Setenv("GITSTORE_API__AUTH__AUTHZ__PROVIDER", "opa")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__PROVIDER", "opa")
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, "initial-admin-subject", cfg.Api.Auth.OPA.InitialAdminSubject)
 	for _, invalid := range []string{"system:api", "system:serviceaccount:controller", "anon", "invalid\nsubject"} {
-		t.Setenv("GITSTORE_API__AUTH__OPA__INITIAL_ADMIN_SUBJECT", invalid)
+		t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__INITIAL_ADMIN_SUBJECT", invalid)
 		_, err := Load()
 		require.ErrorContains(t, err, "non-reserved authenticated User subject")
 	}
@@ -332,18 +425,18 @@ func TestDynamicRBACRejectsInvalidLimits(t *testing.T) {
 		t.Run(test.key+"/"+test.value, func(t *testing.T) {
 			defer clearEnv(t)()
 			setRequiredAuth(t)
-			t.Setenv("GITSTORE_API__AUTH__OPA__"+test.key, test.value)
+			t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__"+test.key, test.value)
 			_, err := Load()
-			require.ErrorContains(t, err, "api.auth.opa.")
+			require.ErrorContains(t, err, "api.authorization.opa.")
 		})
 	}
 	t.Run("scratch exceeds aggregate budget", func(t *testing.T) {
 		defer clearEnv(t)()
 		setRequiredAuth(t)
-		t.Setenv("GITSTORE_API__AUTH__OPA__SNAPSHOT_MEMORY_SIZE", "32MiB")
-		t.Setenv("GITSTORE_API__AUTH__OPA__REBUILD_MEMORY_SIZE", "64MiB")
+		t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__SNAPSHOT_MEMORY_SIZE", "32MiB")
+		t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__REBUILD_MEMORY_SIZE", "64MiB")
 		_, err := Load()
-		require.ErrorContains(t, err, "api.auth.opa.rebuild_memory_size")
+		require.ErrorContains(t, err, "api.authorization.opa.rebuild_memory_size")
 	})
 }
 
@@ -366,19 +459,19 @@ func TestProfilingConfigurationRequiresLoopbackAndToken(t *testing.T) {
 func TestNotificationConfigurationRequiresBoundedProviderAndRedactsKey(t *testing.T) {
 	defer clearEnv(t)()
 	setRequiredAuth(t)
-	t.Setenv("GITSTORE_API__NOTIFICATION__PROVIDER", "development")
-	t.Setenv("GITSTORE_API__NOTIFICATION__DEVELOPMENT__SMTP_URI", "smtp://mailslurper:1025/")
-	t.Setenv("GITSTORE_API__NOTIFICATION__DEVELOPMENT__SENDER", "noreply@example.test")
+	t.Setenv("GITSTORE_API__NOTIFICATION__PROVIDER", "simple")
+	t.Setenv("GITSTORE_API__NOTIFICATION__SIMPLE__SMTP_URI", "smtp://mailslurper:1025/")
+	t.Setenv("GITSTORE_API__NOTIFICATION__SIMPLE__SENDER", "noreply@example.test")
 	_, err := Load()
-	require.ErrorContains(t, err, "api.notification.api_key")
+	require.ErrorContains(t, err, "api.notification.simple.api_key")
 	const key = "notification-test-key-at-least-32-characters"
-	t.Setenv("GITSTORE_API__NOTIFICATION__API_KEY", key)
+	t.Setenv("GITSTORE_API__NOTIFICATION__SIMPLE__API_KEY", key)
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, 2*time.Second, cfg.Api.Notification.Timeout)
 	encoder := zapcore.NewMapObjectEncoder()
 	require.NoError(t, cfg.MarshalLogObject(encoder))
-	require.Equal(t, "<redacted>", encoder.Fields["api.notification.api_key"])
+	require.Equal(t, "<redacted>", encoder.Fields["api.notification.simple.api_key"])
 	t.Setenv("GITSTORE_API__NOTIFICATION__MAX_CONCURRENT", "129")
 	_, err = Load()
 	require.ErrorContains(t, err, "api.notification")
@@ -386,14 +479,17 @@ func TestNotificationConfigurationRequiresBoundedProviderAndRedactsKey(t *testin
 	t.Setenv("GITSTORE_API__NOTIFICATION__MAX_CONCURRENT", "16")
 	t.Setenv("GITSTORE_API__NOTIFICATION__PROVIDER", "production")
 	_, err = Load()
-	require.ErrorContains(t, err, "api.notification.provider")
+	require.ErrorContains(t, err, "api.notification.provider must be none or simple")
+	t.Setenv("GITSTORE_API__NOTIFICATION__PROVIDER", "development")
+	_, err = Load()
+	require.ErrorContains(t, err, "api.notification.provider must be none or simple")
 }
 
 // setRequiredAuth sets the required auth env vars including the gRPC HMAC secret.
 func setRequiredAuth(t *testing.T) {
 	t.Helper()
-	os.Setenv("GITSTORE_API__AUTH__STATIC_USERS__USERS_FILE", "config/users.yaml")
-	os.Setenv("GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET", "supersecretkey-minimum-32-chars!!")
+	os.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE", "config/users.yaml")
+	os.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET", "supersecretkey-minimum-32-chars!!")
 	os.Setenv("GITSTORE_GRPC_AUTH__HMAC_SECRET", "ci-test-grpc-hmac-secret")
 }
 
@@ -441,10 +537,10 @@ func TestNotificationBodySizeRequiresBoundedIECUnits(t *testing.T) {
 func TestKratosUserDirConfiguration(t *testing.T) {
 	defer clearEnv(t)()
 	setRequiredAuth(t)
-	t.Setenv("GITSTORE_API__AUTH__USERDIR__PROVIDER", "kratos")
-	t.Setenv("GITSTORE_API__AUTH__KRATOS__ADMIN_URI", "http://kratos:4434")
-	t.Setenv("GITSTORE_API__AUTH__KRATOS__ADMIN_TOKEN", "private-directory-token")
-	t.Setenv("GITSTORE_API__AUTH__KRATOS__WEBHOOK_URI", "http://127.0.0.1:8085")
+	t.Setenv("GITSTORE_API__USERDIR__PROVIDER", "kratos")
+	t.Setenv("GITSTORE_API__USERDIR__KRATOS__ADMIN_URI", "http://kratos:4434")
+	t.Setenv("GITSTORE_API__USERDIR__KRATOS__ADMIN_TOKEN", "private-directory-token")
+	t.Setenv("GITSTORE_API__USERDIR__KRATOS__WEBHOOK_URI", "http://127.0.0.1:8085")
 	cfg, err := LoadFrom(kratosMappingConfig(t))
 	require.NoError(t, err)
 	require.Equal(t, "http://kratos:4434", cfg.Api.Auth.Kratos.AdminURI)
@@ -455,8 +551,8 @@ func TestKratosUserDirConfiguration(t *testing.T) {
 	require.Positive(t, cfg.Api.Auth.Kratos.CacheEntries)
 	require.Positive(t, cfg.Api.Auth.Kratos.MaxConcurrent)
 	require.Equal(t, "kratos", cfg.Api.Auth.UserDir.Provider)
-	require.Contains(t, cfg.Api.Auth.AuthN.Chain, "static-users")
-	t.Setenv("GITSTORE_API__AUTH__KRATOS__ADMIN_TOKEN", "")
+	require.Contains(t, cfg.Api.Auth.AuthN.Chain, "simple")
+	t.Setenv("GITSTORE_API__USERDIR__KRATOS__ADMIN_TOKEN", "")
 	_, err = LoadFrom(kratosMappingConfig(t))
 	require.NoError(t, err, "a private self-hosted endpoint does not require an invented Admin gateway")
 }
@@ -465,8 +561,8 @@ func kratosMappingConfig(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.toml")
 	require.NoError(t, os.WriteFile(path, []byte(`
-[[api.auth.kratos.mappings]]
-provider = "static-users"
+[[api.userdir.kratos.mappings]]
+provider = "simple"
 issuer = "gitstore/static-users"
 mode = "username"
 `), 0600))
@@ -478,14 +574,14 @@ func TestKratosProviderSettingsLoadFromAuthTable(t *testing.T) {
 	setRequiredAuth(t)
 	path := filepath.Join(t.TempDir(), "config.toml")
 	require.NoError(t, os.WriteFile(path, []byte(`
-[api.auth.userdir]
+[api.userdir]
 provider = "kratos"
-[api.auth.kratos]
+[api.userdir.kratos]
 admin_uri = "http://kratos:4434"
 webhook_uri = "http://0.0.0.0:8085"
 timeout = "1s"
-[[api.auth.kratos.mappings]]
-provider = "static-users"
+[[api.userdir.kratos.mappings]]
+provider = "simple"
 issuer = "gitstore/static-users"
 mode = "username"
 `), 0600))
@@ -523,10 +619,10 @@ func TestKratosUserDirRejectsUnsafeOrUnboundedConfiguration(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			defer clearEnv(t)()
 			setRequiredAuth(t)
-			t.Setenv("GITSTORE_API__AUTH__USERDIR__PROVIDER", "kratos")
-			t.Setenv("GITSTORE_API__AUTH__KRATOS__ADMIN_URI", "http://kratos:4434")
-			t.Setenv("GITSTORE_API__AUTH__KRATOS__ADMIN_TOKEN", "private-directory-token")
-			t.Setenv("GITSTORE_API__AUTH__KRATOS__"+test.key, test.value)
+			t.Setenv("GITSTORE_API__USERDIR__PROVIDER", "kratos")
+			t.Setenv("GITSTORE_API__USERDIR__KRATOS__ADMIN_URI", "http://kratos:4434")
+			t.Setenv("GITSTORE_API__USERDIR__KRATOS__ADMIN_TOKEN", "private-directory-token")
+			t.Setenv("GITSTORE_API__USERDIR__KRATOS__"+test.key, test.value)
 			_, err := LoadFrom(kratosMappingConfig(t))
 			require.Error(t, err)
 			require.NotContains(t, err.Error(), "private-directory-token")
@@ -555,11 +651,11 @@ func TestKratosResponseSizeRequiresBoundedIECUnits(t *testing.T) {
 			setRequiredAuth(t)
 			path := filepath.Join(t.TempDir(), "config.toml")
 			require.NoError(t, os.WriteFile(path, []byte(
-				"[api.auth.kratos]\nmax_response_size = "+test.raw+"\n",
+				"[api.userdir.kratos]\nmax_response_size = "+test.raw+"\n",
 			), 0600))
 			cfg, err := LoadFrom(path)
 			if test.bytes == 0 {
-				require.ErrorContains(t, err, "api.auth.kratos.max_response_size")
+				require.ErrorContains(t, err, "api.userdir.kratos.max_response_size")
 				return
 			}
 			require.NoError(t, err)
@@ -569,7 +665,7 @@ func TestKratosResponseSizeRequiresBoundedIECUnits(t *testing.T) {
 	t.Run("environment override", func(t *testing.T) {
 		defer clearEnv(t)()
 		setRequiredAuth(t)
-		t.Setenv("GITSTORE_API__AUTH__KRATOS__MAX_RESPONSE_SIZE", "2MiB")
+		t.Setenv("GITSTORE_API__USERDIR__KRATOS__MAX_RESPONSE_SIZE", "2MiB")
 		cfg, err := LoadFrom(kratosMappingConfig(t))
 		require.NoError(t, err)
 		require.Equal(t, int64(2<<20), cfg.Api.Auth.Kratos.MaxResponseBytes)
@@ -583,12 +679,12 @@ func TestKratosConfigurationLogsRedactDirectoryToken(t *testing.T) {
 	encoder := zapcore.NewMapObjectEncoder()
 	require.NoError(t, cfg.MarshalLogObject(encoder))
 	require.NotContains(t, encoder.Fields, "private-directory-token")
-	require.Contains(t, encoder.Fields, "api.auth.kratos.admin_token")
-	require.NotEqual(t, "private-directory-token", encoder.Fields["api.auth.kratos.admin_token"])
+	require.Contains(t, encoder.Fields, "api.userdir.kratos.admin_token")
+	require.NotEqual(t, "private-directory-token", encoder.Fields["api.userdir.kratos.admin_token"])
 }
 
 func TestKratosSubjectMappingsRequireProviderAndIssuerQualification(t *testing.T) {
-	valid := SubjectMapping{Provider: "oidc-jwt", Issuer: "https://issuer.example", Mode: "uid"}
+	valid := SubjectMapping{Provider: "oidc", Issuer: "https://issuer.example", Mode: "uid"}
 	for _, test := range []struct {
 		name     string
 		mappings []SubjectMapping
@@ -621,7 +717,7 @@ func TestLoad_DefaultsAppliedWhenNoSourceSet(t *testing.T) {
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.NotNil(t, cfg)
-	assert.Equal(t, "none", cfg.Api.Auth.UserDir.Provider)
+	assert.Equal(t, "simple", cfg.Api.Auth.UserDir.Provider)
 
 	assert.Equal(t, 4000, cfg.Api.AdminPort)
 	assert.Equal(t, 9000, cfg.Api.GitPort)
@@ -644,7 +740,7 @@ func TestLoad_DefaultsAppliedWhenNoSourceSet(t *testing.T) {
 	assert.Equal(t, time.Hour, cfg.Api.Auth.ServiceAccount.MaxTTL)
 	assert.Equal(t, 2*time.Minute, cfg.Api.Auth.ServiceAccount.ClockSkew)
 
-	assert.Equal(t, "memdb", cfg.Api.Datastore.Backend)
+	assert.Equal(t, "simple", cfg.Api.Datastore.Provider)
 
 	// Durable watch journal: always on, bounded by the following defaults.
 	assert.Equal(t, 168*time.Hour, cfg.Api.Watch.Journal.Retention)
@@ -818,7 +914,7 @@ func TestLoad_EnvVarOverridesDefault(t *testing.T) {
 	os.Setenv("GITSTORE_API__RATE_LIMIT__BURST", "15")
 	os.Setenv("GITSTORE_LOG__LEVEL", "debug")
 	os.Setenv("GITSTORE_LOG__FORMAT", "text")
-	os.Setenv("GITSTORE_API__AUTH__STATIC_USERS__JWT__REFRESH_GRACE", "30s")
+	os.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__REFRESH_GRACE", "30s")
 
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -845,7 +941,7 @@ format = "text"
 [api]
 admin_port = 7777
 
-[api.auth.static_users.jwt]
+[api.authentication.simple.jwt]
 refresh_grace = "45s"
 `
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(content), 0600))
@@ -874,17 +970,17 @@ func TestLoad_StaticUsersJWTSettings(t *testing.T) {
 			require.NoError(t, os.WriteFile(path, []byte(`
 [grpc_auth]
 hmac_secret = "fixture-hmac"
-[api.auth.static_users]
+[api.authentication.simple]
 users_file = "fixture-users.yaml"
-[api.auth.static_users.jwt]
+[api.authentication.simple.jwt]
 secret = "file-static-users-signing-secret"
 ttl = "15m"
 issuer = "local-users"
 refresh_grace = "90s"
-[api.auth.serviceaccount]
+[api.authentication.serviceaccount]
 issuer = "service-accounts"
 default_ttl = "9m"
-[api.auth.oidc_jwt]
+[api.authentication.oidc]
 issuer_uri = "https://issuer.example"
 `), 0600))
 			want := JWTConfig{
@@ -894,10 +990,10 @@ issuer_uri = "https://issuer.example"
 				RefreshGrace: 90 * time.Second,
 			}
 			if source == "environment" {
-				t.Setenv("GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET", "environment-static-users-signing-secret")
-				t.Setenv("GITSTORE_API__AUTH__STATIC_USERS__JWT__TTL", "30m")
-				t.Setenv("GITSTORE_API__AUTH__STATIC_USERS__JWT__ISSUER", "environment-local-users")
-				t.Setenv("GITSTORE_API__AUTH__STATIC_USERS__JWT__REFRESH_GRACE", "2m")
+				t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET", "environment-static-users-signing-secret")
+				t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__TTL", "30m")
+				t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__ISSUER", "environment-local-users")
+				t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__REFRESH_GRACE", "2m")
 				want = JWTConfig{
 					Secret:       "environment-static-users-signing-secret",
 					TTL:          30 * time.Minute,
@@ -945,9 +1041,9 @@ func TestLoadFrom_ExplicitSharedFileAndEnvPrecedence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "shared.toml")
 	content := `[api]
 admin_port = 7111
-[api.auth.static_users]
+[api.authentication.simple]
 users_file = "users.yaml"
-[api.auth.static_users.jwt]
+[api.authentication.simple.jwt]
 secret = "explicit-file-secret-at-least-32-characters"
 [grpc_auth]
 hmac_secret = "explicit-hmac"
@@ -1001,19 +1097,19 @@ func TestLoadFromFiles_OverlayMergesOnTopOfBase(t *testing.T) {
 admin_port = 4000
 [api.git_service]
 uri = "dns:///localhost:50051"
-[api.auth.static_users.jwt]
+[api.authentication.simple.jwt]
 secret = "base-secret-at-least-32-characters-x"
 [grpc_auth]
 hmac_secret = "base-hmac-secret"
 [api.datastore]
-backend = "memdb"
+provider = "simple"
 `
 	require.NoError(t, os.WriteFile(basePath, []byte(base), 0600))
 
 	overlayPath := filepath.Join(dir, "overlay.toml")
 	overlay := `
 [api.datastore]
-backend = "scylla"
+provider = "scylla"
 [api.datastore.scylla]
 hosts = ["scylla:9042"]
 keyspace = "gitstore"
@@ -1023,7 +1119,7 @@ keyspace = "gitstore"
 	cfg, err := LoadFromFiles([]string{basePath, overlayPath})
 	require.NoError(t, err)
 	// Overlay-only key wins.
-	assert.Equal(t, "scylla", cfg.Api.Datastore.Backend)
+	assert.Equal(t, "scylla", cfg.Api.Datastore.Provider)
 	assert.Equal(t, []string{"scylla:9042"}, cfg.Api.Datastore.Scylla.Hosts)
 	// Base-only key is preserved, not wiped by the overlay.
 	assert.Equal(t, 4000, cfg.Api.AdminPort)
@@ -1069,8 +1165,8 @@ func TestLoad_EnvFileLoadsWithoutShellVars(t *testing.T) {
 	defer restore()
 
 	dir := t.TempDir()
-	envContent := `GITSTORE_API__AUTH__STATIC_USERS__USERS_FILE=users-from-env.yaml
-GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET=supersecretkey-minimum-32-chars!!
+	envContent := `GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE=users-from-env.yaml
+GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET=supersecretkey-minimum-32-chars!!
 GITSTORE_GRPC_AUTH__HMAC_SECRET=ci-test-grpc-hmac-secret
 GITSTORE_LOG__LEVEL=warn
 `
@@ -1140,8 +1236,8 @@ func TestLoad_MissingRequiredKeyReturnsError(t *testing.T) {
 func TestLoad_EmptyStringForRequiredKeyIsError(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
-	os.Setenv("GITSTORE_API__AUTH__STATIC_USERS__USERS_FILE", "")
-	os.Setenv("GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET", "")
+	os.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE", "")
+	os.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET", "")
 
 	_, err := Load()
 	require.Error(t, err)
@@ -1173,9 +1269,9 @@ func TestLoad_InvalidLogFormatReturnsError(t *testing.T) {
 func TestLoad_MultipleValidationErrorsReportedTogether(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
-	t.Setenv("GITSTORE_API__AUTH__AUTHN__CHAIN", "anonymous")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN", "anonymous")
 	// No auth set at all — JWT.Secret is provider-conditional and is not
-	// required when the static-users provider is not selected explicitly,
+	// required when the simple provider is not selected explicitly,
 	// but the struct-level required grpc_auth.hmac_secret fails first.
 
 	_, err := Load()
@@ -1186,17 +1282,17 @@ func TestLoad_MultipleValidationErrorsReportedTogether(t *testing.T) {
 }
 
 func TestValidateAuthChainConfig_StaticUsersRequiresJWTSecret(t *testing.T) {
-	err := validateAuthChainConfig(&Config{Api: ApiConfig{Auth: AuthConfig{AuthN: AuthNConfig{Chain: []string{"static-users"}}}}})
+	err := validateAuthChainConfig(&Config{Api: ApiConfig{Auth: AuthConfig{AuthN: AuthNConfig{Chain: []string{"simple"}}}}})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "api.auth.static_users.jwt.secret")
+	assert.Contains(t, err.Error(), "api.authentication.simple.jwt.secret")
 }
 
 func TestValidateAuthChainConfig_OtherProvidersDoNotRequireStaticUsersJWTSecret(t *testing.T) {
-	for _, provider := range []string{"anonymous", "serviceaccount-jwt", "serviceaccount-assertion", "oidc-jwt"} {
+	for _, provider := range []string{"anonymous", "serviceaccount", "oidc"} {
 		t.Run(provider, func(t *testing.T) {
 			cfg := &Config{Api: ApiConfig{Auth: AuthConfig{
 				AuthN:   AuthNConfig{Chain: []string{provider}},
-				UserDir: UserDirConfig{Provider: "static-users"},
+				UserDir: UserDirConfig{Provider: "simple"},
 			}}}
 			require.NoError(t, validateAuthChainConfig(cfg))
 		})
@@ -1207,8 +1303,8 @@ func TestValidateAuthChainConfig_OtherProvidersDoNotRequireStaticUsersJWTSecret(
 func TestLoad_MissingGrpcHmacSecretReturnsError(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
-	os.Setenv("GITSTORE_API__AUTH__STATIC_USERS__USERS_FILE", "config/users.yaml")
-	os.Setenv("GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET", "supersecretkey-minimum-32-chars!!")
+	os.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE", "config/users.yaml")
+	os.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET", "supersecretkey-minimum-32-chars!!")
 	// GITSTORE_GRPC_AUTH__HMAC_SECRET intentionally absent
 
 	_, err := Load()
@@ -1251,51 +1347,209 @@ func TestLoad_ScyllaDockerAddressOptionsAreKnown(t *testing.T) {
 	assert.True(t, cfg.Api.Datastore.Scylla.IgnorePeerAddr)
 }
 
-// T009: datastore backend config validation tests
+// T009: datastore provider config validation tests
 
-func TestLoad_DatastoreBackendDefaultsToMemdb(t *testing.T) {
+func TestLoad_DatastoreProviderDefaultsToSimple(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
 	setRequiredAuth(t)
 
 	cfg, err := Load()
 	require.NoError(t, err)
-	assert.Equal(t, "memdb", cfg.Api.Datastore.Backend)
+	assert.Equal(t, "simple", cfg.Api.Datastore.Provider)
 }
 
-func TestLoad_DatastoreBackendMemdbIsValid(t *testing.T) {
+func TestLoad_DatastoreProviderSimpleIsValid(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
 	setRequiredAuth(t)
-	os.Setenv("GITSTORE_API__DATASTORE__BACKEND", "memdb")
+	os.Setenv("GITSTORE_API__DATASTORE__PROVIDER", "simple")
 
 	cfg, err := Load()
 	require.NoError(t, err)
-	assert.Equal(t, "memdb", cfg.Api.Datastore.Backend)
+	assert.Equal(t, "simple", cfg.Api.Datastore.Provider)
 }
 
-func TestLoad_DatastoreBackendScyllaIsValid(t *testing.T) {
+func TestLoad_DatastoreLegacyBackendKeyIsNotAnAlias(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
 	setRequiredAuth(t)
 	os.Setenv("GITSTORE_API__DATASTORE__BACKEND", "scylla")
 
-	cfg, err := Load()
-	require.NoError(t, err)
-	assert.Equal(t, "scylla", cfg.Api.Datastore.Backend)
+	_, err := Load()
+	require.ErrorContains(t, err, `environment variable "GITSTORE_API__DATASTORE__BACKEND" has been removed`)
+	require.ErrorContains(t, err, "GITSTORE_API__DATASTORE__PROVIDER")
 }
 
-func TestLoad_DatastoreBackendUnknownValueReturnsError(t *testing.T) {
+func TestLoadFrom_RejectsRemovedAPIConfigPaths(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		toml        string
+		removedPath string
+	}{
+		{
+			name:        "datastore backend",
+			toml:        "[api.datastore]\nbackend = \"scylla\"\n",
+			removedPath: "api.datastore.backend",
+		},
+		{
+			name:        "feature flag",
+			toml:        "[features]\nnamespace_repository_fence = false\n",
+			removedPath: "features.namespace_repository_fence",
+		},
+		{
+			name:        "flat rate limit",
+			toml:        "[api]\nrate_limit_per_second = 10\n",
+			removedPath: "api.rate_limit_per_second",
+		},
+		{
+			name:        "flat rate limit burst",
+			toml:        "[api]\nrate_limit_burst = 20\n",
+			removedPath: "api.rate_limit_burst",
+		},
+		{
+			name:        "git service address",
+			toml:        "[git.grpc]\nuri = \"dns:///legacy:50051\"\n",
+			removedPath: "git.grpc.uri",
+		},
+		{
+			name:        "git push file limit",
+			toml:        "[git.repo]\nmax_file_size = 1000000\n",
+			removedPath: "git.repo.max_file_size",
+		},
+		{
+			name:        "git push pack limit",
+			toml:        "[git.repo]\nmax_pack_size_bytes = 1000000\n",
+			removedPath: "git.repo.max_pack_size_bytes",
+		},
+		{
+			name:        "old datastore namespace",
+			toml:        "[datastore]\nbackend = \"scylla\"\n",
+			removedPath: "datastore.backend",
+		},
+		{
+			name:        "old datastore Scylla namespace",
+			toml:        "[datastore.scylla]\nhosts = [\"localhost:9042\"]\n",
+			removedPath: "datastore.scylla.hosts",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			defer clearEnv(t)()
+			setRequiredAuth(t)
+			path := filepath.Join(t.TempDir(), "legacy.toml")
+			require.NoError(t, os.WriteFile(path, []byte(test.toml), 0o600))
+
+			_, err := LoadFrom(path)
+			require.ErrorContains(t, err, `configuration key "`+test.removedPath+`" has been removed`)
+		})
+	}
+}
+
+func TestLoad_RejectsRemovedAPIEnvironmentVariables(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		env         string
+		value       string
+		replacement string
+	}{
+		{
+			name:        "flat rate limit",
+			env:         "GITSTORE_API__RATE_LIMIT_PER_SECOND",
+			value:       "10",
+			replacement: "GITSTORE_API__RATE_LIMIT__PER_SECOND",
+		},
+		{
+			name:        "flat rate limit burst",
+			env:         "GITSTORE_API__RATE_LIMIT_BURST",
+			value:       "20",
+			replacement: "GITSTORE_API__RATE_LIMIT__BURST",
+		},
+		{
+			name:        "git service address",
+			env:         "GITSTORE_GIT__GRPC__URI",
+			value:       "dns:///legacy:50051",
+			replacement: "GITSTORE_API__GIT_SERVICE__URI",
+		},
+		{
+			name:        "git push file limit",
+			env:         "GITSTORE_GIT__REPO__MAX_FILE_SIZE",
+			value:       "1000000",
+			replacement: "GITSTORE_PUSH_LIMITS__MAX_FILE_SIZE",
+		},
+		{
+			name:        "git push pack limit",
+			env:         "GITSTORE_GIT__REPO__MAX_PACK_SIZE_BYTES",
+			value:       "1000000",
+			replacement: "GITSTORE_PUSH_LIMITS__MAX_PACK_SIZE",
+		},
+		{
+			name:        "old datastore namespace",
+			env:         "GITSTORE_DATASTORE__BACKEND",
+			value:       "scylla",
+			replacement: "GITSTORE_API__DATASTORE__PROVIDER",
+		},
+		{
+			name:        "old datastore Scylla namespace",
+			env:         "GITSTORE_DATASTORE__SCYLLA__HOSTS",
+			value:       "localhost:9042",
+			replacement: "GITSTORE_API__DATASTORE__SCYLLA__",
+		},
+		{
+			name:  "removed feature flag",
+			env:   "GITSTORE_FEATURES__NAMESPACE_REPOSITORY_FENCE",
+			value: "false",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			defer clearEnv(t)()
+			setRequiredAuth(t)
+			t.Setenv(test.env, test.value)
+
+			_, err := Load()
+			require.ErrorContains(t, err, `environment variable "`+test.env+`" has been removed`)
+			if test.replacement != "" {
+				require.ErrorContains(t, err, test.replacement)
+			}
+		})
+	}
+}
+
+func TestLoad_DatastoreProviderMemdbIsInvalid(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
 	setRequiredAuth(t)
-	os.Setenv("GITSTORE_API__DATASTORE__BACKEND", "badvalue")
+	os.Setenv("GITSTORE_API__DATASTORE__PROVIDER", "memdb")
+
+	_, err := Load()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "memdb")
+	assert.Contains(t, err.Error(), "simple")
+	assert.Contains(t, err.Error(), "scylla")
+}
+
+func TestLoad_DatastoreProviderScyllaIsValid(t *testing.T) {
+	restore := clearEnv(t)
+	defer restore()
+	setRequiredAuth(t)
+	os.Setenv("GITSTORE_API__DATASTORE__PROVIDER", "scylla")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	assert.Equal(t, "scylla", cfg.Api.Datastore.Provider)
+}
+
+func TestLoad_DatastoreProviderUnknownValueReturnsError(t *testing.T) {
+	restore := clearEnv(t)
+	defer restore()
+	setRequiredAuth(t)
+	os.Setenv("GITSTORE_API__DATASTORE__PROVIDER", "badvalue")
 
 	_, err := Load()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "badvalue")
-	assert.Contains(t, err.Error(), "memdb")
+	assert.Contains(t, err.Error(), "simple")
 	assert.Contains(t, err.Error(), "scylla")
+	assert.Contains(t, err.Error(), "provider")
 }
 
 func TestLoad_DatastoreScyllaPasswordLoadedAndRedactable(t *testing.T) {
@@ -1334,68 +1588,48 @@ func TestLoad_ServiceAccountSigningKeyNotRequiredWhenProviderNotChained(t *testi
 	restore := clearEnv(t)
 	defer restore()
 	setRequiredAuth(t)
-	// Default chain is ["static-users", "anonymous"] — no service-account provider.
+	// Default chain is ["simple", "anonymous"] — no service-account provider.
 
 	_, err := Load()
 	require.NoError(t, err)
 }
 
-func TestLoad_ServiceAccountSigningKeyRequiredWhenJWTProviderChained(t *testing.T) {
+func TestLoad_ServiceAccountSigningKeyRequiredWhenProviderChained(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
 	path := filepath.Join(t.TempDir(), "gitstore.toml")
-	content := `[api.auth.static_users]
+	content := `[api.authentication.simple]
 users_file = "users.yaml"
-[api.auth.static_users.jwt]
+[api.authentication.simple.jwt]
 secret = "explicit-file-secret-at-least-32-characters"
 [grpc_auth]
 hmac_secret = "explicit-hmac"
-[api.auth.authn]
-chain = ["static-users", "serviceaccount-jwt", "anonymous"]
+[api.authentication.provider]
+chain = ["simple", "serviceaccount", "anonymous"]
 `
 	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
 
 	_, err := LoadFrom(path)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "api.auth.serviceaccount.signing_key is required")
-	assert.Contains(t, err.Error(), "serviceaccount-jwt")
-}
-
-func TestLoad_ServiceAccountSigningKeyRequiredWhenAssertionProviderChained(t *testing.T) {
-	restore := clearEnv(t)
-	defer restore()
-	path := filepath.Join(t.TempDir(), "gitstore.toml")
-	content := `[api.auth.static_users]
-users_file = "users.yaml"
-[api.auth.static_users.jwt]
-secret = "explicit-file-secret-at-least-32-characters"
-[grpc_auth]
-hmac_secret = "explicit-hmac"
-[api.auth.authn]
-chain = ["static-users", "serviceaccount-assertion", "anonymous"]
-`
-	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
-
-	_, err := LoadFrom(path)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "api.auth.serviceaccount.signing_key is required")
+	assert.Contains(t, err.Error(), "api.authentication.serviceaccount.signing_key is required")
+	assert.Contains(t, err.Error(), "serviceaccount")
 }
 
 func TestLoad_ServiceAccountSigningKeySatisfiesRequirementWhenChained(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
 	path := filepath.Join(t.TempDir(), "gitstore.toml")
-	content := `[api.auth.static_users]
+	content := `[api.authentication.simple]
 users_file = "users.yaml"
-[api.auth.static_users.jwt]
+[api.authentication.simple.jwt]
 secret = "explicit-file-secret-at-least-32-characters"
 [grpc_auth]
 hmac_secret = "explicit-hmac"
-[api.auth.authn]
-chain = ["static-users", "serviceaccount-jwt", "anonymous"]
+[api.authentication.provider]
+chain = ["simple", "serviceaccount", "anonymous"]
 `
 	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
-	os.Setenv("GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY", "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----")
+	os.Setenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY", "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----")
 
 	cfg, err := LoadFrom(path)
 	require.NoError(t, err)
@@ -1406,7 +1640,7 @@ func TestLoad_ServiceAccountSigningKeyRedactedInStartupLog(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
 	setRequiredAuth(t)
-	os.Setenv("GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY", "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----")
+	os.Setenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY", "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----")
 
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -1432,15 +1666,15 @@ func TestLoadFrom_RefusesServiceAccountSigningKeyFromSharedMountPath(t *testing.
 	defer restore()
 	path := withTempSharedServiceConfigMountPath(t)
 
-	content := `[api.auth.static_users]
+	content := `[api.authentication.simple]
 users_file = "users.yaml"
-[api.auth.static_users.jwt]
+[api.authentication.simple.jwt]
 secret = "explicit-file-secret-at-least-32-characters"
 [grpc_auth]
 hmac_secret = "explicit-hmac"
-[api.auth.authn]
-chain = ["static-users", "serviceaccount-jwt", "anonymous"]
-[api.auth.serviceaccount]
+[api.authentication.provider]
+chain = ["simple", "serviceaccount", "anonymous"]
+[api.authentication.serviceaccount]
 signing_key = "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----"
 `
 	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
@@ -1457,18 +1691,18 @@ func TestLoadFrom_AllowsServiceAccountSigningKeyFromEnvVarEvenAtSharedMountPath(
 	defer restore()
 	path := withTempSharedServiceConfigMountPath(t)
 
-	content := `[api.auth.static_users]
+	content := `[api.authentication.simple]
 users_file = "users.yaml"
-[api.auth.static_users.jwt]
+[api.authentication.simple.jwt]
 secret = "explicit-file-secret-at-least-32-characters"
 [grpc_auth]
 hmac_secret = "explicit-hmac"
-[api.auth.authn]
-chain = ["static-users", "serviceaccount-jwt", "anonymous"]
+[api.authentication.provider]
+chain = ["simple", "serviceaccount", "anonymous"]
 `
 	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
 
-	os.Setenv("GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY", "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----")
+	os.Setenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY", "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----")
 
 	cfg, err := LoadFrom(path)
 	require.NoError(t, err)
@@ -1480,15 +1714,15 @@ func TestLoadFromFiles_RefusesServiceAccountSigningKeyFromSharedMountPathEvenWhe
 	defer restore()
 	sharedPath := withTempSharedServiceConfigMountPath(t)
 
-	sharedContent := `[api.auth.static_users]
+	sharedContent := `[api.authentication.simple]
 users_file = "users.yaml"
-[api.auth.static_users.jwt]
+[api.authentication.simple.jwt]
 secret = "explicit-file-secret-at-least-32-characters"
 [grpc_auth]
 hmac_secret = "explicit-hmac"
-[api.auth.authn]
-chain = ["static-users", "serviceaccount-jwt", "anonymous"]
-[api.auth.serviceaccount]
+[api.authentication.provider]
+chain = ["simple", "serviceaccount", "anonymous"]
+[api.authentication.serviceaccount]
 signing_key = "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----"
 `
 	require.NoError(t, os.WriteFile(sharedPath, []byte(sharedContent), 0600))
@@ -1499,9 +1733,9 @@ signing_key = "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----"
 	// key material: git-service and controller-manager mount and read that
 	// same file directly, independent of this process's merge order.
 	overlayPath := filepath.Join(t.TempDir(), "overlay.toml")
-	require.NoError(t, os.WriteFile(overlayPath, []byte("[api.auth.serviceaccount]\nsigning_key = \"\"\n"), 0600))
+	require.NoError(t, os.WriteFile(overlayPath, []byte("[api.authentication.serviceaccount]\nsigning_key = \"\"\n"), 0600))
 
-	os.Setenv("GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY", "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----")
+	os.Setenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY", "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----")
 
 	_, err := LoadFromFiles([]string{sharedPath, overlayPath})
 	require.Error(t, err)
@@ -1510,61 +1744,61 @@ signing_key = "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----"
 }
 
 func TestValidateServiceAccountSigningKeySource_IgnoresNonSharedPath(t *testing.T) {
-	cfg := &Config{Api: ApiConfig{Auth: AuthConfig{AuthN: AuthNConfig{Chain: []string{"serviceaccount-jwt"}}}}}
+	cfg := &Config{Api: ApiConfig{Auth: AuthConfig{AuthN: AuthNConfig{Chain: []string{"serviceaccount"}}}}}
 	err := validateServiceAccountSigningKeySource(cfg, []string{"/some/other/path.toml"}, "signing-key-material")
 	assert.NoError(t, err)
 }
 
 func TestValidateServiceAccountSigningKeySource_IgnoresWhenProviderNotChained(t *testing.T) {
-	cfg := &Config{Api: ApiConfig{Auth: AuthConfig{AuthN: AuthNConfig{Chain: []string{"static-users", "anonymous"}}}}}
+	cfg := &Config{Api: ApiConfig{Auth: AuthConfig{AuthN: AuthNConfig{Chain: []string{"simple", "anonymous"}}}}}
 	err := validateServiceAccountSigningKeySource(cfg, []string{sharedServiceConfigMountPath}, "signing-key-material")
 	assert.NoError(t, err)
 }
 
 func TestValidateServiceAccountSigningKeySource_RejectsSharedPathWithKeyMaterial(t *testing.T) {
-	cfg := &Config{Api: ApiConfig{Auth: AuthConfig{AuthN: AuthNConfig{Chain: []string{"serviceaccount-jwt"}}}}}
+	cfg := &Config{Api: ApiConfig{Auth: AuthConfig{AuthN: AuthNConfig{Chain: []string{"serviceaccount"}}}}}
 	err := validateServiceAccountSigningKeySource(cfg, []string{sharedServiceConfigMountPath}, "signing-key-material")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), sharedServiceConfigMountPath)
 }
 
 func TestValidateServiceAccountSigningKeySource_RejectsSharedPathAmongOverlays(t *testing.T) {
-	cfg := &Config{Api: ApiConfig{Auth: AuthConfig{AuthN: AuthNConfig{Chain: []string{"serviceaccount-jwt"}}}}}
+	cfg := &Config{Api: ApiConfig{Auth: AuthConfig{AuthN: AuthNConfig{Chain: []string{"serviceaccount"}}}}}
 	err := validateServiceAccountSigningKeySource(cfg, []string{"/some/other/path.toml", sharedServiceConfigMountPath}, "signing-key-material")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), sharedServiceConfigMountPath)
 }
 
 func TestValidateOIDCAuthChainConfig_NotChained(t *testing.T) {
-	cfg := &AuthConfig{AuthN: AuthNConfig{Chain: []string{"static-users", "anonymous"}}}
+	cfg := &AuthConfig{AuthN: AuthNConfig{Chain: []string{"simple", "anonymous"}}}
 	assert.NoError(t, validateOIDCAuthChainConfig(cfg))
 }
 
 func TestValidateOIDCAuthChainConfig_RequiresIssuerURI(t *testing.T) {
 	cfg := &AuthConfig{
-		AuthN: AuthNConfig{Chain: []string{"oidc-jwt"}},
+		AuthN: AuthNConfig{Chain: []string{"oidc"}},
 		OIDC:  OIDCConfig{Audience: "gitstore"},
 	}
 	err := validateOIDCAuthChainConfig(cfg)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "api.auth.oidc_jwt.issuer_uri")
+	assert.Contains(t, err.Error(), "api.authentication.oidc.issuer_uri")
 }
 
 func TestValidateOIDCAuthChainConfig_RequiresAudienceOrClientID(t *testing.T) {
 	cfg := &AuthConfig{
-		AuthN: AuthNConfig{Chain: []string{"oidc-jwt", "anonymous"}},
+		AuthN: AuthNConfig{Chain: []string{"oidc", "anonymous"}},
 		OIDC:  OIDCConfig{IssuerURI: "http://localhost:4444/"},
 	}
 	err := validateOIDCAuthChainConfig(cfg)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "api.auth.oidc_jwt.audience")
-	assert.Contains(t, err.Error(), "api.auth.oidc_jwt.client_id")
+	assert.Contains(t, err.Error(), "api.authentication.oidc.audience")
+	assert.Contains(t, err.Error(), "api.authentication.oidc.client_id")
 }
 
 func TestValidateOIDCAuthChainConfig_AudienceOnlySuffices(t *testing.T) {
 	// Pure resource-server mode: no client_id configured at all.
 	cfg := &AuthConfig{
-		AuthN: AuthNConfig{Chain: []string{"oidc-jwt"}},
+		AuthN: AuthNConfig{Chain: []string{"oidc"}},
 		OIDC:  OIDCConfig{IssuerURI: "http://localhost:4444/", Audience: "gitstore-api"},
 	}
 	assert.NoError(t, validateOIDCAuthChainConfig(cfg))
@@ -1572,7 +1806,7 @@ func TestValidateOIDCAuthChainConfig_AudienceOnlySuffices(t *testing.T) {
 
 func TestValidateOIDCAuthChainConfig_ClientIDOnlySuffices(t *testing.T) {
 	cfg := &AuthConfig{
-		AuthN: AuthNConfig{Chain: []string{"oidc-jwt"}},
+		AuthN: AuthNConfig{Chain: []string{"oidc"}},
 		OIDC:  OIDCConfig{IssuerURI: "http://localhost:4444/", ClientID: "gitstore"},
 	}
 	assert.NoError(t, validateOIDCAuthChainConfig(cfg))
@@ -1580,7 +1814,7 @@ func TestValidateOIDCAuthChainConfig_ClientIDOnlySuffices(t *testing.T) {
 
 func TestValidateOIDCAuthChainConfig_Satisfied(t *testing.T) {
 	cfg := &AuthConfig{
-		AuthN: AuthNConfig{Chain: []string{"oidc-jwt"}},
+		AuthN: AuthNConfig{Chain: []string{"oidc"}},
 		OIDC:  OIDCConfig{IssuerURI: "http://localhost:4444/", ClientID: "gitstore", ClockSkew: 2 * time.Minute},
 	}
 	assert.NoError(t, validateOIDCAuthChainConfig(cfg))
@@ -1592,7 +1826,7 @@ func TestLoad_StrictDurationGrammarAcceptsSingleMagnitude(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
 	setRequiredAuth(t)
-	t.Setenv("GITSTORE_API__AUTH__STATIC_USERS__JWT__REFRESH_GRACE", "500ms")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__REFRESH_GRACE", "500ms")
 
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -1603,7 +1837,7 @@ func TestLoad_StrictDurationGrammarRejectsCompoundDuration(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
 	setRequiredAuth(t)
-	t.Setenv("GITSTORE_API__AUTH__STATIC_USERS__JWT__REFRESH_GRACE", "1h30m")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__REFRESH_GRACE", "1h30m")
 
 	_, err := Load()
 	require.Error(t, err)
@@ -1614,7 +1848,7 @@ func TestLoad_StrictDurationGrammarRejectsDayUnit(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
 	setRequiredAuth(t)
-	t.Setenv("GITSTORE_API__AUTH__STATIC_USERS__JWT__REFRESH_GRACE", "1d")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__REFRESH_GRACE", "1d")
 
 	_, err := Load()
 	require.Error(t, err)
@@ -1625,7 +1859,7 @@ func TestLoad_StrictDurationGrammarRejectsSubMillisecondUnit(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
 	setRequiredAuth(t)
-	t.Setenv("GITSTORE_API__AUTH__STATIC_USERS__JWT__REFRESH_GRACE", "500us")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__REFRESH_GRACE", "500us")
 
 	_, err := Load()
 	require.Error(t, err)
@@ -1729,10 +1963,10 @@ func TestLoad_RejectsNonPositiveServiceAccountTokenTTLs(t *testing.T) {
 			restore := clearEnv(t)
 			defer restore()
 			setRequiredAuth(t)
-			os.Setenv("GITSTORE_API__AUTH__AUTHN__CHAIN", "static-users,serviceaccount-jwt,anonymous")
-			os.Setenv("GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY", "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----")
-			os.Setenv("GITSTORE_API__AUTH__SERVICEACCOUNT__"+key, "0s")
-			defer os.Unsetenv("GITSTORE_API__AUTH__SERVICEACCOUNT__" + key)
+			os.Setenv("GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN", "simple,serviceaccount,anonymous")
+			os.Setenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY", "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----")
+			os.Setenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__"+key, "0s")
+			defer os.Unsetenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__" + key)
 
 			_, err := Load()
 			require.ErrorContains(t, err, "must be positive")

@@ -57,9 +57,9 @@ func TestProviderRegistryReloadPreservesUsableBindingInvariant(t *testing.T) {
 			UsersFile: usersPath,
 			JWT:       config.JWTConfig{Secret: "secret", Issuer: "gitstore", TTL: 1 * time.Hour},
 		},
-		AuthN:     config.AuthNConfig{Chain: []string{"static-users", "anonymous"}},
-		AuthZ:     config.AuthZConfig{Provider: "rbac-local"},
-		UserDir:   config.UserDirConfig{Provider: "static-users"},
+		AuthN:     config.AuthNConfig{Chain: []string{"simple", "anonymous"}},
+		AuthZ:     config.AuthZConfig{Provider: "simple"},
+		UserDir:   config.UserDirConfig{Provider: "simple"},
 		RBACLocal: config.RBACConfig{PolicyFile: policyPath},
 	}}}
 	store, err := memdb.New()
@@ -139,7 +139,7 @@ func TestProviderRegistryReloadPreservesUsableBindingInvariant(t *testing.T) {
 		fields := entry.ContextMap()
 		require.Equal(t, initial.PolicyDigest, fields["policy_digest"])
 		require.Equal(t, diagnostics.CatalogDigest, fields["catalog_digest"])
-		require.Equal(t, "rbac-local", fields["authz_provider"])
+		require.Equal(t, diagnostics.AuthZ, fields["authz_provider"])
 		require.NotContains(t, fields, "error")
 		require.NotContains(t, fmt.Sprint(fields), "secret-candidate-marker")
 	}

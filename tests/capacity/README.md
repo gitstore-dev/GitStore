@@ -619,8 +619,8 @@ replays every k6 receipt. Native seeding errors, unavailability, mismatched sour
 joins, missing receipts and drops fail the command.
 
 Source production is now part of the runtime composition, selected by
-`api.auth.opa.evidence_directory` (or
-`GITSTORE_API__AUTH__OPA__EVIDENCE_DIRECTORY`) on each owned API. Precreate a
+`api.authorization.opa.evidence_directory` (or
+`GITSTORE_API__AUTHORIZATION__OPA__EVIDENCE_DIRECTORY`) on each owned API. Precreate a
 separate private directory per API/process epoch; the runtime exclusively opens
 `source-models.jsonl` (1-GiB bound) and `decisions.jsonl` (8-GiB bound).
 Declare those exact private paths as the seed's source/decision streams.

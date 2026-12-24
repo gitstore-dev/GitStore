@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -31,14 +32,16 @@ import (
 
 func roleTestConfig(t *testing.T) *config.Config {
 	t.Helper()
-	t.Setenv("GITSTORE_API__AUTH__AUTHN__CHAIN", "anonymous")
-	t.Setenv("GITSTORE_API__AUTH__AUTHZ__PROVIDER", "allow-all")
-	t.Setenv("GITSTORE_API__AUTH__USERDIR__PROVIDER", "none")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN", "anonymous")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__PROVIDER", "simple")
+	t.Setenv("GITSTORE_API__USERDIR__PROVIDER", "simple")
 	t.Setenv("GITSTORE_GRPC_AUTH__HMAC_SECRET", "test-runtime-role-signing-secret")
 	t.Setenv("GITSTORE_API__GIT_SERVICE__URI", "passthrough:///127.0.0.1:1")
 	t.Setenv("GITSTORE_API__TRANSLATION__DESCRIPTOR_DIGEST", "")
 	cfg, err := config.Load()
 	require.NoError(t, err)
+	cfg.Api.Auth.RBACLocal.PolicyFile = filepath.Join("..", "..", "..", "config", "policy.yaml")
+	cfg.Api.Auth.StaticUsers.UsersFile = filepath.Join("..", "..", "..", "config", "users.yaml")
 	ports := []*int{&cfg.Api.AdminPort, &cfg.Api.StorefrontPort, &cfg.Api.GitPort, &cfg.Api.GrpcPort}
 	var reservations []net.Listener
 	for _, port := range ports {
@@ -64,7 +67,7 @@ func TestTranslationRolloutRejectsUnsupportedConfigurationBeforeRuntime(t *testi
 				cfg := roleTestConfig(t)
 				cfg.Api.Roles = []string{role}
 				cfg.Api.Translation.DescriptorDigest = invalid.digest
-				cfg.Api.Datastore.Backend = "must-not-construct"
+				cfg.Api.Datastore.Provider = "must-not-construct"
 				server, err := NewServer(cfg, zap.NewNop())
 				if server != nil {
 					t.Cleanup(server.Close)

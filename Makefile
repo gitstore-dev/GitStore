@@ -26,10 +26,10 @@ CONTROLLER_SECRET_NAME ?= controller-manager
 CONTROLLER_SECRET_KEY ?= privateKey
 # API_SERVICEACCOUNT_SIGNING_KEY_PATH is the API's own ServiceAccount token
 # issuer/verifier key (distinct from the controller-manager's enrollment
-# key above). Required whenever auth.authn.chain includes
-# serviceaccount-jwt/serviceaccount-assertion (see gitstore-api's
-# validateServiceAccountSigningKeySource) — it must be supplied via the
-# GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY env var, never via config.toml.
+# key above). Required whenever [api.authentication.provider].chain includes
+# serviceaccount chain (see gitstore-api's validateServiceAccountSigningKeySource)
+# — it must be supplied via the
+# GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY env var, never via config.toml.
 API_SERVICEACCOUNT_SIGNING_KEY_PATH ?= $(ROOT)/.gitstore/secrets/api-issuer/privateKey
 CONTROLLER_SERVICEACCOUNT_NAME ?= gitstore-controller-manager
 CONTROLLER_SERVICEACCOUNT_KEY_ID ?= controller-key
@@ -312,7 +312,7 @@ api: ## Run gitstore-api locally in the foreground.
 	@test -f "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" || \
 		( cd "$(API_DIR)" && go run ./cmd/server gitctl generate-signing-key --private-key-path "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" )
 	@cd "$(API_DIR)" && \
-		GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY="$$(cat "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")" \
+		GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY="$$(cat "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")" \
 		go run ./cmd/server
 
 dev: ## Generate/enroll local credentials and run all three core services in the foreground.
@@ -367,8 +367,8 @@ dev: ## Generate/enroll local credentials and run all three core services in the
 		done; \
 		exec 3<&- 2>/dev/null || true; \
 		exec 3>&- 2>/dev/null || true; \
-		GITSTORE_API__AUTH__AUTHN__CHAIN="static-users,serviceaccount-assertion,serviceaccount-jwt,anonymous" \
-		GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY="$$(cat "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")" \
+		GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN="simple,serviceaccount,anonymous" \
+		GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY="$$(cat "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")" \
 		go run ./cmd/server & child=$$!; \
 		trap 'kill "$$child" 2>/dev/null; wait "$$child" 2>/dev/null; exit 143' INT TERM; \
 		wait "$$child"; status=$$?; \
@@ -427,7 +427,7 @@ _check-local-config:
 	@test -f "$(POLICY_FILE)" || { echo "Local RBAC policy does not exist: $(POLICY_FILE)"; exit 2; }
 	@test -r "$(POLICY_FILE)" || { echo "Local RBAC policy is not readable: $(POLICY_FILE)"; exit 2; }
 	@cd "$(API_DIR)" && \
-		GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY="$${GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY:-config-validation-placeholder}" \
+		GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY="$${GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY:-config-validation-placeholder}" \
 		go run ./cmd/server gitctl validate-local-config \
 			--config-file "$(abspath $(CONFIG_FILE))" --policy-file "$(abspath $(POLICY_FILE))"
 
@@ -807,11 +807,11 @@ secret: ## Generate local security material; TARGET=jwt, grpc-hmac, or signing-k
 	@./scripts/run-make-workflow.sh secret "$(TARGET)"
 
 _secret-jwt:
-	@secret=$$(cd "$(API_DIR)" && go run ./cmd/server gitctl gen-jwt-secret | sed -n 's/^GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET=//p') || { \
+	@secret=$$(cd "$(API_DIR)" && go run ./cmd/server gitctl gen-jwt-secret | sed -n 's/^GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET=//p') || { \
 		echo "Failed to generate JWT secret. Make sure the gitstore-api module builds correctly."; \
 		exit 1; \
 	}; \
-	./scripts/update-env-secret.sh GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET "$$secret" "$(API_DIR)/.env"
+	./scripts/update-env-secret.sh GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET "$$secret" "$(API_DIR)/.env"
 
 _secret-grpc-hmac:
 	@secret=$$(cd "$(API_DIR)" && go run ./cmd/server gitctl gen-hmac-secret | sed -n 's/^GITSTORE_GRPC_AUTH__HMAC_SECRET=//p') || { \

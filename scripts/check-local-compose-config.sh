@@ -12,8 +12,7 @@ fail() {
 config_file=${CONFIG_FILE:-./config/config.toml}
 policy_file=${POLICY_FILE:-./config/policy.yaml}
 command -v jq >/dev/null 2>&1 || fail "jq is required to validate rendered mounts"
-grep -q '"serviceaccount-assertion"' "$config_file" || fail "enable serviceaccount-assertion"
-grep -q '"serviceaccount-jwt"' "$config_file" || fail "enable serviceaccount-jwt"
+grep -q '"serviceaccount"' "$config_file" || fail "enable the serviceaccount authentication provider"
 grep -q '^\[controller.serviceaccount\]' "$config_file" || fail "use controller.serviceaccount settings"
 grep -q '^key_ref = ' "$config_file" || fail "configure controller.serviceaccount.key_ref"
 # The strict parser/effective-grant tests validate policy semantics. Do not

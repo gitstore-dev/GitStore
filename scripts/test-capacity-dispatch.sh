@@ -2601,7 +2601,7 @@ esac
 MOCK
 export MOCK_SOURCE_REVISION="${source_revision}"
 jq '.[0].Path = "/bin/sh" |
-  .[0].Args = ["-ec","export GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY=\"$(cat /run/secrets/serviceaccount-signing-key)\"; exec /app/api --config-file /etc/gitstore/gitstore.toml"]' \
+  .[0].Args = ["-ec","export GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY=\"$(cat /run/secrets/serviceaccount-signing-key)\"; exec /app/api --config-file /etc/gitstore/gitstore.toml"]' \
   "${test_dir}/base-service-containers.json" >"${test_dir}/service-containers.json"
 jq 'map(.Config.Image |= sub("@sha256:[0-9a-f]+$"; ":local-alpha"))' "${test_dir}/service-containers.json" >"${test_dir}/local-service-containers.json"
 jq 'map(.Config.Env = [

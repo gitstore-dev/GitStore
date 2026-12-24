@@ -455,7 +455,7 @@ curl -s http://localhost:4000/admin/graphql \
 Use GraphQL mutations for authentication, namespaces, and repositories. The Make bootstrap targets wrap these calls for the common local workflow.
 
 GitStore delegates OAuth2/OIDC federation to external identity providers. The GraphQL
-`login(input:)` mutation is a convenience flow for local providers (for example `static-users`).
+`login(input:)` mutation is a convenience flow for the local `simple` provider.
 
 Login:
 
@@ -538,7 +538,10 @@ make logs SERVICE=git-service
 make logs SERVICE=controller-manager
 ```
 
-If required auth configuration is missing, the API will not become healthy. Set `GITSTORE_API__AUTH__STATIC_USERS__USERS_FILE` and `GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET`, or use the provided compose defaults for local development.
+If required auth configuration is missing, the API will not become healthy. Set
+`GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE` and
+`GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET`, or use the provided Compose
+defaults for local development.
 
 ### Bootstrap Fails
 

@@ -13,26 +13,35 @@ import (
 	"go.uber.org/zap"
 )
 
-func TestNewDatastore_MemdbReturnsDatastore(t *testing.T) {
-	cfg := config.DatastoreConfig{Backend: "memdb"}
+func TestNewDatastore_SimpleProviderReturnsDatastore(t *testing.T) {
+	cfg := config.DatastoreConfig{Provider: "simple"}
 	ds, err := factory.NewDatastore(cfg, zap.NewNop())
 	require.NoError(t, err)
 	require.NotNil(t, ds)
 	ds.Close() //nolint:errcheck
 }
 
-func TestNewDatastore_UnknownBackendReturnsError(t *testing.T) {
-	cfg := config.DatastoreConfig{Backend: "postgres"}
+func TestNewDatastore_UnknownProviderReturnsError(t *testing.T) {
+	cfg := config.DatastoreConfig{Provider: "postgres"}
 	ds, err := factory.NewDatastore(cfg, zap.NewNop())
 	require.Error(t, err)
 	assert.Nil(t, ds)
 	assert.Contains(t, err.Error(), "postgres")
-	assert.Contains(t, err.Error(), "memdb")
+	assert.Contains(t, err.Error(), "simple")
 	assert.Contains(t, err.Error(), "scylla")
+	assert.Contains(t, err.Error(), "provider")
 }
 
-func TestNewDatastore_EmptyBackendReturnsError(t *testing.T) {
-	cfg := config.DatastoreConfig{Backend: ""}
+func TestNewDatastore_MemdbProviderIsInvalid(t *testing.T) {
+	cfg := config.DatastoreConfig{Provider: "memdb"}
+	ds, err := factory.NewDatastore(cfg, zap.NewNop())
+	require.Error(t, err)
+	assert.Nil(t, ds)
+	assert.Contains(t, err.Error(), "memdb")
+}
+
+func TestNewDatastore_EmptyProviderReturnsError(t *testing.T) {
+	cfg := config.DatastoreConfig{Provider: ""}
 	ds, err := factory.NewDatastore(cfg, zap.NewNop())
 	require.Error(t, err)
 	assert.Nil(t, ds)

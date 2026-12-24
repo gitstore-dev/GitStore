@@ -52,7 +52,7 @@ func TestRBACNativeProcess(t *testing.T) {
 	require.Equal(t, "1", os.Getenv("GITSTORE_RBAC_NATIVE_TEST_OWNED"), "explicit ownership acknowledgement is required")
 	cfg, err := config.LoadFrom(path)
 	require.NoError(t, err)
-	require.Equal(t, "scylla", cfg.Api.Datastore.Backend)
+	require.Equal(t, "scylla", cfg.Api.Datastore.Provider)
 	_, err = rbacNativeProcessAllowsRBAC(cfg.Api.Auth.AuthZ.Provider,
 		os.Getenv("GITSTORE_RBAC_NATIVE_TEST_STATIC"))
 	require.NoError(t, err)
@@ -116,8 +116,8 @@ func rbacNativeProcessAllowsRBAC(provider, staticFlag string) (bool, error) {
 		}
 		return true, nil
 	case "1":
-		if provider != "rbac-local" {
-			return false, fmt.Errorf("explicit native static mode requires rbac-local provider")
+		if provider != "simple" {
+			return false, fmt.Errorf("explicit native static mode requires simple provider")
 		}
 		return false, nil
 	default:
@@ -132,10 +132,9 @@ func TestRBACNativeProcessProviderSelection(t *testing.T) {
 		wantError            string
 	}{
 		{name: "default-opa", provider: "opa", allowRBAC: true},
-		{name: "explicit-static", provider: "rbac-local", flag: "1"},
-		{name: "unselected-static", provider: "rbac-local", wantError: "requires opa"},
-		{name: "static-cannot-enable-opa", provider: "opa", flag: "1", wantError: "requires rbac-local"},
-		{name: "static-cannot-select-allow-all", provider: "allow-all", flag: "1", wantError: "requires rbac-local"},
+		{name: "explicit-static", provider: "simple", flag: "1"},
+		{name: "unselected-static", provider: "simple", wantError: "requires opa"},
+		{name: "static-cannot-enable-opa", provider: "opa", flag: "1", wantError: "requires simple"},
 		{name: "unknown-selection", provider: "opa", flag: "true", wantError: "explicit"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -305,12 +304,13 @@ func (s *bootstrapRPCServer) CommitFileAtRevision(ctx context.Context, request *
 }
 
 func TestRBACProviderReloadRefusesHotEntryIntoOPA(t *testing.T) {
-	for _, provider := range []string{"rbac-local", "allow-all"} {
+	for _, provider := range []string{"simple"} {
 		t.Run(provider, func(t *testing.T) {
 			cfg := &config.Config{}
 			cfg.Api.Auth.AuthN.Chain = []string{"anonymous"}
-			cfg.Api.Auth.AuthZ.Provider, cfg.Api.Auth.UserDir.Provider = provider, "none"
+			cfg.Api.Auth.AuthZ.Provider, cfg.Api.Auth.UserDir.Provider = provider, "simple"
 			cfg.Api.Auth.RBACLocal.PolicyFile = filepath.Join("..", "..", "..", "config", "policy.yaml")
+			configureTestSimpleUserDir(cfg)
 			registry, shutdowns, err := constructProviderRegistryWithOPA(cfg, nil, zap.NewNop(), nil, nil)
 			require.NoError(t, err)
 			runtime := &providerRegistryRuntime{cfg: cfg, registry: registry, shutdowns: shutdowns, log: zap.NewNop()}
@@ -367,7 +367,7 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	}
 	configPath := filepath.Join(t.TempDir(), "opa-default.toml")
 	require.NoError(t, os.WriteFile(configPath, []byte(fmt.Sprintf(
-		"[grpc_auth]\nhmac_secret = %q\n[api.auth.authn]\nchain = [\"anonymous\"]\n[api.auth.authz]\nprovider = \"opa\"\n", secret)), 0600))
+		"[grpc_auth]\nhmac_secret = %q\n[api.authentication.provider]\nchain = [\"anonymous\"]\n[api.authorization]\nprovider = \"opa\"\n", secret)), 0600))
 	cfg, err := config.LoadFrom(configPath)
 	require.NoError(t, err)
 	require.True(t, cfg.Api.Auth.OPA.WritesEnabled)
@@ -375,11 +375,12 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	cfg.Api.Admin, cfg.Api.Storefront = config.DefaultEndpoint("admin"), config.DefaultEndpoint("storefront")
 	cfg.Api.SmartHTTP = config.RoleBudget{InFlight: 32, Deadline: 2 * time.Minute}
 	cfg.Api.Catalog = config.RoleBudget{InFlight: 32, Deadline: 30 * time.Second}
-	cfg.Api.Datastore.Backend = "memdb"
+	cfg.Api.Datastore.Provider = "simple"
 	cfg.Api.GitService.Uri = listener.Addr().String()
 	cfg.GrpcAuth.HmacSecret = secret
-	cfg.Api.Auth.AuthN.Chain = []string{"anonymous"}
-	cfg.Api.Auth.AuthZ.Provider, cfg.Api.Auth.UserDir.Provider = "opa", "none"
+	usersPath := filepath.Join(t.TempDir(), "users.yaml")
+	require.NoError(t, os.WriteFile(usersPath, []byte("version: v1\nusers:\n  - username: fixture\n    password_hash: unused\n"), 0600))
+	cfg.Api.Auth.StaticUsers.UsersFile = usersPath
 	cfg.Api.Auth.OPA = config.OPAConfig{WritesEnabled: cfg.Api.Auth.OPA.WritesEnabled, InitialAdminSubject: "first-admin", MaxStaleness: 5 * time.Second,
 		ValidationTimeout: 30 * time.Second, RebuildWorkers: 1, DirtyQueueCapacity: 8, SnapshotRetries: 1,
 		SnapshotMemorySize: "16MiB", RebuildMemorySize: "1MiB"}
@@ -394,7 +395,7 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	invalid := *cfg
 	invalid.Api.Auth.OPA.MaxStaleness = 0
 	_, err = NewServer(&invalid, zap.NewNop())
-	require.ErrorContains(t, err, "api.auth.opa.max_staleness")
+	require.ErrorContains(t, err, "api.authorization.opa.max_staleness")
 	entries, err := os.ReadDir(evidenceDirectory)
 	require.NoError(t, err)
 	require.Empty(t, entries, "invalid configuration must not create evidence")
@@ -506,7 +507,7 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	require.Equal(t, before, after, "same-provider reload must preserve the prepared engine and live publication")
 	require.NoError(t, runtime.Ready(t.Context()))
 	prepared := registry.AuthZ()
-	for _, provider := range []string{"rbac-local", "allow-all"} {
+	for _, provider := range []string{"simple"} {
 		t.Run("refuse-hot-switch-to-"+provider, func(t *testing.T) {
 			cfg.Api.Auth.AuthZ.Provider = provider
 			defer func() { cfg.Api.Auth.AuthZ.Provider = "opa" }()

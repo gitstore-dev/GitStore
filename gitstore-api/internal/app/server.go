@@ -20,7 +20,6 @@ import (
 	catalogv1 "github.com/gitstore-dev/gitstore/api/gen/gitstore/catalog/v1"
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
-	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/allowall"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/anonymous"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/kratos"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/oidcjwt"
@@ -29,7 +28,6 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/serviceaccountassertion"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/serviceaccountjwt"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/staticusers"
-	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/userdirnone"
 	"github.com/gitstore-dev/gitstore/api/internal/cataloggrpc"
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
@@ -53,12 +51,12 @@ import (
 const version = "0.1.0-alpha.13" // x-release-please-version
 
 // defaultRateLimitPerSecond/defaultRateLimitBurst mirror config.Load's
-// api.rate_limit_per_second/api.rate_limit_burst defaults, used as a
+// api.rate_limit.per_second/api.rate_limit.burst defaults, used as a
 // fallback when NewGraphQLHandler is called directly with a zero value
 // (e.g. by tests that don't go through config.Load).
 const (
-	defaultRateLimitPerSecond = 50
-	defaultRateLimitBurst     = 100
+	defaultRateLimitPerSecond = 500
+	defaultRateLimitBurst     = 1000
 	namespaceWatchStopTimeout = 5 * time.Second
 )
 
@@ -213,7 +211,7 @@ func registerIdentityMailRoute(router *gin.Engine, cfg config.ApiConfig, runtime
 	if err := cfg.Notification.Validate(); err != nil {
 		return err
 	}
-	if cfg.Notification.Provider != "development" {
+	if cfg.Notification.Provider != "simple" {
 		return nil
 	}
 	provider, err := notification.NewDevelopment(cfg.Notification.Development.SMTPURI, cfg.Notification.Development.Sender, cfg.Notification.MaxConcurrent)
@@ -328,7 +326,7 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 			_ = repairMetrics.Close()
 		}
 	}()
-	if cfg.Api.Datastore.Backend == "scylla" {
+	if cfg.Api.Datastore.Provider == "scylla" {
 		if repairEngine == nil || len(repairFeedRunners) == 0 {
 			_ = rawStore.Close()
 			return nil, errors.New("scylla datastore must provide durable repair adapters, checkpoints, and a private change feed")
@@ -399,7 +397,7 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 			namespaceWatch.catalogRunner = runner
 		}
 	}
-	store := datastore.NewInstrumentedDatastore(rawStore, cfg.Api.Datastore.Backend, log)
+	store := datastore.NewInstrumentedDatastore(rawStore, cfg.Api.Datastore.Provider, log)
 	ids := apiruntime.UUIDGenerator{}
 
 	gitClient, err := gitclient.NewClientWithAddr(cfg.Api.GitService.Uri, cfg.GrpcAuth.HmacSecret)
@@ -866,7 +864,7 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 	// Build AuthN providers in chain order.
 	chain := cfg.Api.Auth.AuthN.Chain
 	if len(chain) == 0 {
-		chain = []string{"static-users", "anonymous"}
+		chain = []string{"simple", "anonymous"}
 	}
 
 	var authnProviders []auth.AuthNProvider
@@ -879,37 +877,35 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 	var staticUsersProvider *staticusers.StaticUsersProvider
 	for _, name := range chain {
 		switch name {
-		case "static-users":
+		case "simple":
 			p, err := staticusers.NewWithRevocationStore(cfg.Api.Auth, log, revocations)
 			if err != nil {
 				cleanup()
-				return nil, nil, fmt.Errorf("init static-users provider: %w", err)
+				return nil, nil, fmt.Errorf("init simple provider: %w", err)
 			}
 			staticUsersProvider = p
 			authnProviders = append(authnProviders, p)
 			shutdowns = append(shutdowns, p)
 		case "anonymous":
 			authnProviders = append(authnProviders, anonymous.New())
-		case "serviceaccount-assertion":
-			p, err := serviceaccountassertion.New(cfg.Api.Auth.ServiceAccount, store, log)
+		case "serviceaccount":
+			assertion, err := serviceaccountassertion.New(cfg.Api.Auth.ServiceAccount, store, log)
 			if err != nil {
 				cleanup()
-				return nil, nil, fmt.Errorf("init serviceaccount-assertion provider: %w", err)
+				return nil, nil, fmt.Errorf("init serviceaccount assertion provider: %w", err)
 			}
-			authnProviders = append(authnProviders, p)
-		case "serviceaccount-jwt":
-			p, err := serviceaccountjwt.New(cfg.Api.Auth.ServiceAccount, store, log)
+			jwt, err := serviceaccountjwt.New(cfg.Api.Auth.ServiceAccount, store, log)
 			if err != nil {
 				cleanup()
-				return nil, nil, fmt.Errorf("init serviceaccount-jwt provider: %w", err)
+				return nil, nil, fmt.Errorf("init serviceaccount JWT provider: %w", err)
 			}
-			authnProviders = append(authnProviders, p)
-			shutdowns = append(shutdowns, p)
-		case "oidc-jwt":
+			authnProviders = append(authnProviders, assertion, jwt)
+			shutdowns = append(shutdowns, jwt)
+		case "oidc":
 			p, err := oidcjwt.New(context.Background(), cfg.Api.Auth.OIDC, log)
 			if err != nil {
 				cleanup()
-				return nil, nil, fmt.Errorf("init oidc-jwt provider: %w", err)
+				return nil, nil, fmt.Errorf("init oidc provider: %w", err)
 			}
 			authnProviders = append(authnProviders, p)
 			shutdowns = append(shutdowns, p)
@@ -923,16 +919,14 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 	var authzProvider auth.AuthZProvider
 	var rbacProvider *rbaclocal.RBACLocalProvider
 	switch cfg.Api.Auth.AuthZ.Provider {
-	case "rbac-local":
+	case "simple":
 		p, err := rbaclocal.New(cfg.Api.Auth.RBACLocal, log)
 		if err != nil {
 			cleanup()
-			return nil, nil, fmt.Errorf("init rbac-local authz provider: %w", err)
+			return nil, nil, fmt.Errorf("init simple authz provider: %w", err)
 		}
 		authzProvider = p
 		rbacProvider = p
-	case "allow-all":
-		authzProvider = allowall.New(log)
 	case "opa":
 		if prepared == nil {
 			cleanup()
@@ -949,15 +943,17 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 
 	// Build UserDir provider.
 	var userdirProvider auth.UserDirProvider
-	switch cfg.Api.Auth.UserDir.Provider {
-	case "none", "":
-		userdirProvider = userdirnone.New()
-	case "static-users":
+	userdirName := cfg.Api.Auth.UserDir.Provider
+	if userdirName == "" {
+		userdirName = "simple"
+	}
+	switch userdirName {
+	case "simple":
 		if staticUsersProvider == nil {
 			p, err := staticusers.NewDirectory(cfg.Api.Auth.StaticUsers, log)
 			if err != nil {
 				cleanup()
-				return nil, nil, fmt.Errorf("init static-users directory: %w", err)
+				return nil, nil, fmt.Errorf("init simple user directory: %w", err)
 			}
 			staticUsersProvider = p
 		}

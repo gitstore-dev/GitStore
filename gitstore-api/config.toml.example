@@ -38,32 +38,52 @@ disclose = false
 per_second = 50
 burst = 100
 
+[api.admin.limits]
+body_size = "1MiB"
+document_size = "64KiB"
+
+[api.storefront.limits]
+body_size = "1MiB"
+document_size = "64KiB"
+
 [api.git_service]
 uri = "dns:///localhost:50051"
 
-[api.auth.static_users]
+[api.authentication.simple]
 users_file = "/etc/gitstore/users.yaml"
 
-[api.auth.static_users.jwt]
+[api.authentication.simple.jwt]
 secret = "replace-with-strong-random-secret-at-least-32-chars"
 ttl = "24h"
 issuer = "gitstore"
 refresh_grace = "60s"
 
-[api.auth.authn]
-chain = ["static-users", "anonymous"]
+[api.authentication.provider]
+# Service-account authentication is optional and disabled here so this example
+# can be copied without a signing key. To enable it, add "serviceaccount" to
+# this chain and inject GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY
+# from an API-only secret source (for example, a per-service mounted secret).
+# Never put the signing key in a shared config file.
+chain = ["simple", "anonymous"]
 
-[api.auth.authz]
-provider = "allow-all"
+[api.authorization]
+provider = "simple"
 
-[api.auth.userdir]
-provider = "static-users"
+[api.userdir]
+provider = "simple"
 
-[api.auth.rbac_local]
+[api.authorization.simple]
 policy_file = "/etc/gitstore/policy.yaml"
 
+[api.notification]
+provider = "none"
+
+[api.notification.simple]
+smtp_uri = ""
+sender = "noreply@gitstore.local"
+
 [api.datastore]
-backend = "memdb"
+provider = "simple"
 
 [grpc_auth]
 hmac_secret = "replace-with-shared-hmac-secret"
@@ -76,7 +96,7 @@ max_file_size = "100MiB"
 level = "info"
 format = "json"
 
-# Optional Scylla configuration when api.datastore.backend = "scylla"
+# Optional Scylla configuration when api.datastore.provider = "scylla"
 # [api.datastore.scylla]
 # hosts = ["localhost:9042"]
 # keyspace = "gitstore"

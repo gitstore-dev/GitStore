@@ -10,7 +10,7 @@ Go API service for GitStore. It is the public front door for GraphQL and Git Sma
 - Control-plane mutations for authentication, namespaces, and repositories.
 - Git Smart HTTP routing for `git clone`, `git fetch`, and `git push`.
 - CatalogService gRPC handlers for `ValidateResources` and `AdmitResources`.
-- Datastore access through the `memdb` and ScyllaDB backends.
+- Datastore access through the `simple` (`memdb`) provider and the ScyllaDB provider.
 - Authentication, request middleware, health checks, and generated gqlgen wiring.
 
 Catalogue writes are primarily Git-driven. Product and CategoryTaxonomy also expose
@@ -114,13 +114,13 @@ Required for local API startup unless provided by `.env`:
 
 | Variable                                        | Default                  | Purpose                  |
 |---------------------------------------------------|--------------------------|--------------------------|
-| `GITSTORE_API__AUTH__STATIC_USERS__USERS_FILE`  | `users.yaml`             | Local users YAML         |
-| `GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET`               | unset                    | JWT signing secret       |
+| `GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE`  | `users.yaml`             | Local users YAML         |
+| `GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET`               | unset                    | JWT signing secret       |
 | `GITSTORE_API__ADMIN_PORT`                            | `4000`                   | GraphQL HTTP port        |
 | `GITSTORE_API__GIT_PORT`                        | `9000`                   | Git Smart HTTP port      |
 | `GITSTORE_API__GRPC_PORT`                       | `6000`                   | CatalogService gRPC port |
 | `GITSTORE_API__GIT_SERVICE__URI`                | `dns:///localhost:50051` | GitService gRPC target   |
-| `GITSTORE_API__DATASTORE__BACKEND`              | `memdb`                  | `memdb` or `scylla`      |
+| `GITSTORE_API__DATASTORE__PROVIDER`              | `simple`                  | `simple` or `scylla`      |
 | `GITSTORE_LOG__LEVEL`                           | `info`                   | Log level                |
 | `GITSTORE_LOG__FORMAT`                          | `json`                   | `json` or `text`         |
 

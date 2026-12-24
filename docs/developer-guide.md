@@ -107,15 +107,17 @@ for profile authoring, correctness-verifier, evidence, and safety requirements.
 
 AuthN, UserDir and AuthZ are independent selections. The optional
 `compose.oidc.yml` stack pins Kratos, Hydra and the self-service UI; use
-`oidc-jwt` for human AuthN, Kratos for UserDir and the configured AuthZ policy
+`oidc` for human AuthN, Kratos for UserDir and the configured AuthZ policy
 for permissions. Keep native Admin endpoints private and supply runtime
 credentials outside committed configuration. Kratos replicas must share the
 same PostgreSQL identity store; do not provision an identity database per API.
 Reference schema and hook configuration lives under `config/oidc/kratos/`.
 
-The local static login below is a development fixture. Avoid `static-users`
-AuthN/UserDir and `none` UserDir in production, including static/OIDC/Kratos
-mixes, even though they are accepted configuration combinations.
+The local `simple` AuthN and UserDir providers below are development fixtures;
+their runtime authentication-method and diagnostic identifier is
+`static-users`. Avoid the `simple` AuthN/UserDir providers in production,
+including static/OIDC/Kratos mixes. `none` is not a supported UserDir
+configuration value.
 ServiceAccount credentials and enablement remain GitStore-owned.
 
 Each API's workload mirror consumer starts at the current internal journal
@@ -124,7 +126,7 @@ leave missing, stale or orphaned directory mirrors and incomplete unified actor
 lists indefinitely; no automatic replay or repair is shipped. Native
 ServiceAccount reads remain source-backed. See
 [identity configuration](configuration.md#authorization-and-user-directory)
-and [workload delivery limits](configuration.md#workload-directory-mirrors).
+and [workload mirror behavior](authorization.md#identity-provider-boundaries).
 
 ## Local Development
 
@@ -288,8 +290,9 @@ perform recovery.
 | `memdb`  | Development and fast tests  | In-memory only; no persistence             |
 | `scylla` | Production-oriented backend | Uses ScyllaDB 5.x+ and embedded migrations |
 
-The local development profile uses memdb, rbac-local authorization, static-users
-authentication/user directory, and an optional development notification sink
+The local development profile uses memdb, rbac-local authorization, `simple`
+authentication and user directory (reported as `static-users` in runtime
+diagnostics), and an optional development notification sink
 such as MailSlurper. These and other documented development-only providers have
 no distributed-state, replica failover or rolling-upgrade guarantee and do not
 need implementations of those capabilities. Ordinary correctness,
@@ -2131,7 +2134,7 @@ Runtime pieces:
 - Panic capture with stack traces.
 - Per-kind health statistics.
 - Collector-routed OTLP metrics, operational logs and traces when enabled.
-  See [telemetry configuration](configuration.md#telemetry-export).
+  See [telemetry configuration](configuration.md#telemetry-and-api-utilities).
   Metrics originate from SDK instruments, including runtime and gRPC sources;
   compatibility scrapes use SDK collection. See the contributor
   [metrics inventory](implementation/041-sdk-native-metrics.md) for signal contracts.
@@ -3553,9 +3556,9 @@ remain required before activation.
 | `GITSTORE_API__GIT_PORT`              | `9000`                   | Git Smart HTTP port      |
 | `GITSTORE_API__GRPC_PORT`             | `6000`                   | CatalogService gRPC port |
 | `GITSTORE_API__GIT_SERVICE__URI`      | `dns:///localhost:50051` | GitService gRPC target   |
-| `GITSTORE_API__DATASTORE__BACKEND`    | `memdb`                  | `memdb` or `scylla`      |
-| `GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET`     | unset                    | JWT signing secret       |
-| `GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY` | unset | API-only service-account access-token signing key; required when service-account providers are enabled |
+| `GITSTORE_API__DATASTORE__PROVIDER` | `simple` | `simple` (memdb) or `scylla` |
+| `GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET` | unset | JWT signing secret |
+| `GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY` | unset | API-only service-account access-token signing key; required when `serviceaccount` is chained |
 
 ### Git Service
 

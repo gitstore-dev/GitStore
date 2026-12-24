@@ -13,9 +13,9 @@ import (
 	"go.uber.org/zap"
 )
 
-// NewDatastore constructs the active Datastore backend from cfg.
-// Returns an error immediately if the backend value is unrecognised or
-// if the backend cannot be initialised (e.g. ScyllaDB unreachable).
+// NewDatastore constructs the active Datastore provider from cfg.
+// Returns an error immediately if the provider value is unrecognised or
+// if the provider cannot be initialised (e.g. ScyllaDB unreachable).
 // watchConfig optionally overrides the durable watch journal's retention;
 // the journal's bucket size is fixed at config.JournalBucketSize.
 func NewDatastore(cfg config.DatastoreConfig, log *zap.Logger, watchConfig ...config.WatchJournalConfig) (datastore.Datastore, error) {
@@ -23,13 +23,13 @@ func NewDatastore(cfg config.DatastoreConfig, log *zap.Logger, watchConfig ...co
 	if len(watchConfig) > 0 {
 		watch = watchConfig[0]
 	}
-	switch cfg.Backend {
-	case "memdb":
+	switch cfg.Provider {
+	case "simple":
 		return memdb.New(watch.Retention)
 	case "scylla":
 		return scylla.New(cfg.Scylla, log, config.JournalBucketSize)
 	default:
-		return nil, fmt.Errorf("invalid datastore backend %q; valid values: memdb, scylla", cfg.Backend)
+		return nil, fmt.Errorf("invalid datastore provider %q; valid values: simple, scylla", cfg.Provider)
 	}
 }
 
