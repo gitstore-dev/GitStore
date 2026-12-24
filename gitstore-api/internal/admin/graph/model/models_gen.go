@@ -2077,6 +2077,11 @@ type ResolvedCollectionDefinition struct {
 	MemberCount int32 `json:"memberCount"`
 }
 
+// Controller-only resolved-status payload accepted by updateCollectionStatus.
+type ResolvedCollectionStatusInput struct {
+	MemberCount int32 `json:"memberCount"`
+}
+
 type ResolvedFileDefinition struct {
 	Name             string                 `json:"name"`
 	URL              string                 `json:"url"`
@@ -2811,6 +2816,24 @@ type UpdateCollectionInput struct {
 
 type UpdateCollectionPayload struct {
 	Collection *Collection `json:"collection,omitempty"`
+}
+
+type UpdateCollectionStatusInput struct {
+	Name            string `json:"name"`
+	Namespace       string `json:"namespace"`
+	ResourceVersion string `json:"resourceVersion"`
+	// Null = unchanged. Set on every successful reconcile.
+	ObservedGeneration *int32 `json:"observedGeneration,omitempty"`
+	// Null = unchanged, e.g. "main@sha1:a1b2c3d".
+	LastAppliedRevision *string `json:"lastAppliedRevision,omitempty"`
+	// Only the controller-owned MembersResolved and Ready conditions are accepted.
+	Conditions []*ConditionInput `json:"conditions,omitempty"`
+	// Null = unchanged.
+	Resolved *ResolvedCollectionStatusInput `json:"resolved,omitempty"`
+}
+
+type UpdateCollectionStatusPayload struct {
+	Collection *Collection `json:"collection"`
 }
 
 // Declarative resource envelope for updating a namespace.

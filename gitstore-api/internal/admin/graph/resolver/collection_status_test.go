@@ -33,24 +33,23 @@ func collectionStatusFixture(t *testing.T) (*Resolver, datastore.Datastore, *dat
 	return r, store, collection
 }
 
-func collectionStatusInput(rv string) model.UpdateResourceStatusInput {
-	return model.UpdateResourceStatusInput{
-		Kind: "Collection", Namespace: "acme", Name: "summer", ResourceVersion: rv,
+func collectionStatusInput(rv string) model.UpdateCollectionStatusInput {
+	return model.UpdateCollectionStatusInput{
+		Namespace: "acme", Name: "summer", ResourceVersion: rv,
 		Conditions: []*model.ConditionInput{{Type: "MembersResolved", Status: "True", Reason: ptr("Evaluated")}},
-		Resolved:   map[string]any{"memberCount": 3},
+		Resolved:   &model.ResolvedCollectionStatusInput{MemberCount: 3},
 	}
 }
 
 func ptr[T any](v T) *T { return &v }
 
-func TestUpdateResourceStatusWritesCollectionStatusGuardedByResourceVersion(t *testing.T) {
+func TestUpdateCollectionStatusWritesCollectionStatusGuardedByResourceVersion(t *testing.T) {
 	r, store, collection := collectionStatusFixture(t)
 
-	payload, err := r.Mutation().UpdateResourceStatus(t.Context(), collectionStatusInput("1"))
+	payload, err := r.Mutation().UpdateCollectionStatus(t.Context(), collectionStatusInput("1"))
 	require.NoError(t, err)
-	require.NotNil(t, payload.Object)
-	metadata, _ := payload.Object["metadata"].(map[string]any)
-	assert.Equal(t, "2", metadata["resourceVersion"])
+	require.NotNil(t, payload.Collection)
+	assert.Equal(t, "2", payload.Collection.Metadata.ResourceVersion)
 
 	stored, err := store.GetCollection(t.Context(), collection.UID)
 	require.NoError(t, err)
@@ -68,51 +67,44 @@ func TestUpdateResourceStatusWritesCollectionStatusGuardedByResourceVersion(t *t
 	assert.EqualValues(t, 3, status.Resolved.MemberCount)
 
 	// A stale precondition cannot overwrite the newer status.
-	_, err = r.Mutation().UpdateResourceStatus(t.Context(), collectionStatusInput("1"))
+	_, err = r.Mutation().UpdateCollectionStatus(t.Context(), collectionStatusInput("1"))
 	var gqlErr *gqlerror.Error
 	require.ErrorAs(t, err, &gqlErr)
 	assert.Equal(t, "CONFLICT", gqlErr.Extensions["code"])
 }
 
-func TestUpdateResourceStatusCollectionUnchangedResultDoesNotAdvanceVersion(t *testing.T) {
+func TestUpdateCollectionStatusCollectionUnchangedResultDoesNotAdvanceVersion(t *testing.T) {
 	r, store, collection := collectionStatusFixture(t)
-	_, err := r.Mutation().UpdateResourceStatus(t.Context(), collectionStatusInput("1"))
+	_, err := r.Mutation().UpdateCollectionStatus(t.Context(), collectionStatusInput("1"))
 	require.NoError(t, err)
 
-	payload, err := r.Mutation().UpdateResourceStatus(t.Context(), collectionStatusInput("2"))
+	payload, err := r.Mutation().UpdateCollectionStatus(t.Context(), collectionStatusInput("2"))
 	require.NoError(t, err)
-	metadata, _ := payload.Object["metadata"].(map[string]any)
-	assert.Equal(t, "2", metadata["resourceVersion"])
+	assert.Equal(t, "2", payload.Collection.Metadata.ResourceVersion)
 	stored, err := store.GetCollection(t.Context(), collection.UID)
 	require.NoError(t, err)
 	assert.Equal(t, "2", stored.ResourceVersion)
 }
 
-func TestUpdateResourceStatusCollectionRejectsForeignConditionsMissingAndBadInput(t *testing.T) {
+func TestUpdateCollectionStatusCollectionRejectsForeignConditionsMissingAndBadInput(t *testing.T) {
 	r, _, _ := collectionStatusFixture(t)
 
 	foreign := collectionStatusInput("1")
 	foreign.Conditions = []*model.ConditionInput{{Type: "AdmissionAccepted", Status: "False"}}
-	_, err := r.Mutation().UpdateResourceStatus(t.Context(), foreign)
+	_, err := r.Mutation().UpdateCollectionStatus(t.Context(), foreign)
 	var gqlErr *gqlerror.Error
 	require.ErrorAs(t, err, &gqlErr)
 	assert.Equal(t, "BAD_USER_INPUT", gqlErr.Extensions["code"])
 
 	negative := collectionStatusInput("1")
-	negative.Resolved = map[string]any{"memberCount": -1}
-	_, err = r.Mutation().UpdateResourceStatus(t.Context(), negative)
+	negative.Resolved = &model.ResolvedCollectionStatusInput{MemberCount: -1}
+	_, err = r.Mutation().UpdateCollectionStatus(t.Context(), negative)
 	require.ErrorAs(t, err, &gqlErr)
 	assert.Equal(t, "BAD_USER_INPUT", gqlErr.Extensions["code"])
 
 	missing := collectionStatusInput("1")
 	missing.Name = "gone"
-	_, err = r.Mutation().UpdateResourceStatus(t.Context(), missing)
+	_, err = r.Mutation().UpdateCollectionStatus(t.Context(), missing)
 	require.ErrorAs(t, err, &gqlErr)
 	assert.Equal(t, "NOT_FOUND", gqlErr.Extensions["code"])
-
-	finalizers := collectionStatusInput("1")
-	finalizers.Finalizers = []string{"x"}
-	_, err = r.Mutation().UpdateResourceStatus(t.Context(), finalizers)
-	require.ErrorAs(t, err, &gqlErr)
-	assert.Equal(t, "BAD_USER_INPUT", gqlErr.Extensions["code"], "controller status writes cannot touch finalizers")
 }

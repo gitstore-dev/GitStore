@@ -33,6 +33,14 @@ extend type Mutation {
   metadata.resourceVersion is an optional precondition.
   """
   updateCollection(input: UpdateCollectionInput!): UpdateCollectionPayload!
+
+  """
+  Write controller-owned Collection status (MembersResolved, Ready and the
+  resolved member count) with optimistic concurrency. Controller-only: it never
+  touches the Git-authored spec, and an unchanged result does not advance
+  metadata.resourceVersion.
+  """
+  updateCollectionStatus(input: UpdateCollectionStatusInput!): UpdateCollectionStatusPayload!
 }
 
 extend type Subscription {
@@ -167,6 +175,33 @@ input CreateCollectionInput {
   metadata: ObjectMetaInput!
   spec: CollectionSpecInput!
   body: String
+}
+
+input UpdateCollectionStatusInput {
+  name: String!
+  namespace: String!
+  resourceVersion: String!
+
+  """Null = unchanged. Set on every successful reconcile."""
+  observedGeneration: Int
+
+  """Null = unchanged, e.g. "main@sha1:a1b2c3d"."""
+  lastAppliedRevision: String
+
+  """Only the controller-owned MembersResolved and Ready conditions are accepted."""
+  conditions: [ConditionInput!]
+
+  """Null = unchanged."""
+  resolved: ResolvedCollectionStatusInput
+}
+
+"""Controller-only resolved-status payload accepted by updateCollectionStatus."""
+input ResolvedCollectionStatusInput {
+  memberCount: Int!
+}
+
+type UpdateCollectionStatusPayload {
+  collection: Collection!
 }
 
 input UpdateCollectionInput {
