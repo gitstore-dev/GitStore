@@ -112,8 +112,8 @@ make capacity TARGET=api PROFILE=readiness MODE=diagnostic \
 Valid target/profile pairs are `api/readiness`, `api/endpoint-split`,
 `api/authorization`, `namespace/admission`,
 `namespace/validation`, `namespace/watch`, `namespace/recovery`,
-`repository/lifecycle`, `product/lifecycle`, `category/hierarchy` and
-`scylla/soak`. `api/authorization` is diagnostic-only until policy reload-soak
+`repository/lifecycle`, `product/lifecycle`, `category/hierarchy`,
+`collection/lifecycle` and `scylla/soak`. `api/authorization` is diagnostic-only until policy reload-soak
 and zero-I/O acceptance evidence are complete. Admission is deployed k6 load;
 validation is a two-helper-process soak, not a released API deployment.
 `CAPACITY_PROFILE` is now only an internal k6 dispatch detail.
@@ -1563,6 +1563,38 @@ admission enforces two shards per node in alpha and production, while Namespace
 watch/recovery and Repository lifecycle enforce one in alpha and two in
 production. Use `MODE=diagnostic` only for short bottleneck discovery; diagnostic
 results can never be cited as a capacity pass.
+
+## Collection lifecycle membership-storage evidence
+
+`collection/lifecycle` (spec 068) is the same-dataset workload behind the
+membership storage decision in
+`specs/068-collection-lifecycle/contracts/storage-evidence.md`. One k6 iteration
+seeds `COLLECTION_CAPACITY_PRODUCTS` labelled Products (default 24, diagnostic
+only; alpha and production runs must set it) and six Collections covering
+positive, hot-label, negative, `NOT_IN`, mixed and empty-result selectors in
+`COLLECTION_CAPACITY_NAMESPACE` (default `default`). Expected membership is
+computed in the profile from the seeded labels, independently of every server
+implementation, and each candidate is measured against it:
+
+| Candidate | Measurement |
+| --- | --- |
+| live selector scan | full paged `collection.products` evaluation: correctness and latency |
+| controller projection | time until `status.resolved.memberCount` equals the expected count, up to `COLLECTION_CAPACITY_CONVERGENCE_SECONDS` (default 60) |
+| inverted/secondary index | no prototype exists; recorded as unmeasured |
+| external search | no prototype exists; recorded as unmeasured |
+
+`verifiers/collection-lifecycle.sh` fails on any count mismatch or unconverged
+projection and writes each candidate's `measured`/`correct` state to
+`domain-verifier.json`. Unmeasured candidates are visible in the evidence, are
+tolerated in diagnostic and alpha runs, and fail a production run. A diagnostic
+run on the default dataset is a wiring check, not qualification: it does not
+cover cardinality percentiles, mutation rate, write amplification, storage or
+resource cost, which the evidence review must still obtain on a representative
+dataset.
+
+```bash
+make capacity TARGET=collection PROFILE=lifecycle MODE=diagnostic
+```
 
 ## Namespace staged progression
 
