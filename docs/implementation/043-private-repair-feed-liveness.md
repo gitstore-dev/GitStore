@@ -72,8 +72,17 @@ or expiry. Other families are unaffected.
 - **Fenced.** Only the current fence holder's `Save` applies. A replaced holder's writes are
   rejected, and a delayed write from the current holder carries an older value.
 - **Monotone.** `SaveProgress` rejects backwards progress.
-- **Effects before cursor.** `ApplyRepairChange` durably records the change as pending and
-  invalidates coverage before the window completes and the cursor advances.
+- **Effects before cursor.** `ApplyRepairChange` verifies the changed key inline before the window
+  completes and the cursor advances. A change that verifies leaves coverage and the scan alone; a
+  crash redelivers it because the cursor has not moved. A change that stays contended past a short
+  window is recorded as pending, invalidates coverage and restarts the scan; the feed retries it
+  every second and acknowledges it once the writer settles. A failed effect stops the reader,
+  which invalidates coverage. Anything the key check cannot see, such as a stale artifact of a
+  previous state, is caught by the next full verification (at most `MaxCoverageAge`).
+- **Bookkeeping frames are not changes.** Frames that touch only the discovery buckets and the
+  `write_fence`/`mutation_intent` columns, including the reserve and settle of an aborted write,
+  carry no projection content and do not invalidate coverage. Any other column, an insert or a
+  delete is still a change.
 
 ### Bounded staleness
 

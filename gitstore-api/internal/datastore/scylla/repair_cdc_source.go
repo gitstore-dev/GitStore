@@ -553,7 +553,7 @@ func repairCDCDecode(change scyllacdc.Change) ([]RepairCDCChange, error) {
 			}
 			delta = append(delta, row)
 		}
-		if repairCDCBucketOnlyDelta(delta) {
+		if repairCDCBookkeepingOnlyDelta(delta) {
 			return nil, nil
 		}
 	}
@@ -574,19 +574,27 @@ func repairCDCDecode(change scyllacdc.Change) ([]RepairCDCChange, error) {
 	return repairCDCKeys(rows)
 }
 
-var repairCDCDiscoveryColumns = map[string]bool{
+// repairCDCBookkeepingColumns are written by the owned writer protocol and by
+// repair itself without changing what a projection must contain: the derived
+// discovery buckets plus the operation fence and intent that bracket every
+// write. Content columns (spec, sku, status, retirement, ...) are absent, so
+// any frame that carries one is still verified.
+var repairCDCBookkeepingColumns = map[string]bool{
 	"namespace_bucket": true, "global_bucket": true, "parent_name_bucket": true,
 	"parent_uid_bucket": true, "pending_bucket": true,
+	"write_fence": true, "mutation_intent": true,
 }
 
 var repairCDCKeyColumns = map[string]bool{"namespace": true, "creation_timestamp": true, "uid": true}
 
-// repairCDCBucketOnlyDelta reports whether every delta row is an Update that
-// writes or nulls only the derived discovery buckets. Automatic repair rewrites
-// those columns itself, so such frames must not feed repair back to itself;
-// forward and reverse scans still detect external bucket drift. Rows that cannot
-// enumerate their columns, and any other operation or column, are not ignored.
-func repairCDCBucketOnlyDelta(rows []repairCDCRow) bool {
+// repairCDCBookkeepingOnlyDelta reports whether every delta row is an Update
+// that writes or nulls only repairCDCBookkeepingColumns. Repair rewrites the
+// buckets itself and every owned operation, including an aborted status write,
+// reserves and settles through the fence and intent, so such frames must not
+// feed repair back to itself and restart verification. Forward and reverse
+// scans still detect external drift. Rows that cannot enumerate their columns,
+// and any other operation or column, are not ignored.
+func repairCDCBookkeepingOnlyDelta(rows []repairCDCRow) bool {
 	if len(rows) == 0 {
 		return false
 	}
@@ -617,7 +625,7 @@ func repairCDCBucketOnlyDelta(rows []repairCDCRow) bool {
 				}
 				column = name
 			}
-			if !repairCDCDiscoveryColumns[column] {
+			if !repairCDCBookkeepingColumns[column] {
 				return false
 			}
 			touched = true

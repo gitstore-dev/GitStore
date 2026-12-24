@@ -640,8 +640,9 @@ func (e *Engine) step(ctx context.Context, name string) (used bool, result error
 		e.validated[name] = checkpointCoverageToken(cp)
 		return true, nil
 	}
+	first := e.laneNext[name]
 	for i := 0; i < len(item.directions); i++ {
-		index := (e.laneNext[name] + i) % len(item.directions)
+		index := (first + i) % len(item.directions)
 		dir := item.directions[index]
 		lane := cp.Lanes[dir]
 		if lane.Done || lane.RetryExhausted || lane.RetryAfter.After(now) {
