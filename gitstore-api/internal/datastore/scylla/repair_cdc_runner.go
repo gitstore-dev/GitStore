@@ -12,16 +12,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/repair"
 	"github.com/gocql/gocql"
 	scyllacdc "github.com/scylladb/scylla-cdc-go"
 )
 
 const (
-	repairCDCLeaseFamily = "repair-cdc:ProductVariant"
-	repairCDCSourceKey   = "repair-cdc"
-	repairCDCStreamKey   = "repair-cdc/stream/"
-	repairCDCMaxStreams  = 4096
+	repairCDCConflictRetryWindow = time.Second
+	repairCDCLeaseFamily         = "repair-cdc:ProductVariant"
+	repairCDCSourceKey           = "repair-cdc"
+	repairCDCStreamKey           = "repair-cdc/stream/"
+	repairCDCMaxStreams          = 4096
 
 	// repairCDCLeaseTTL bounds how long a crashed holder blocks takeover;
 	// the holder renews well inside it.
@@ -372,10 +374,32 @@ func (s *repairCDCEngineSink) ApplyRepairChange(ctx context.Context, change Repa
 	if err := s.invalidate(ctx, repairCDCFamily, "authoritative change requires verification"); err != nil {
 		return err
 	}
-	if err := s.apply(ctx, change.Namespace, change.CreationTimestamp, change.UID); err != nil {
+	if err := s.applyRetryingConflict(ctx, change); errors.Is(err, datastore.ErrConflict) {
+		// A concurrent writer owns the resource right now. The change stays
+		// pending in the checkpoint for the engine to reconcile, so a contended
+		// write must not stop the reader and lose its continuity.
+		return nil
+	} else if err != nil {
 		return err
 	}
 	return s.acknowledge(ctx, key)
+}
+
+// applyRetryingConflict gives a racing status or authoring write a short
+// bounded chance to settle before the change is left to the engine.
+func (s *repairCDCEngineSink) applyRetryingConflict(ctx context.Context, change RepairCDCChange) error {
+	deadline := time.Now().Add(repairCDCConflictRetryWindow)
+	for {
+		err := s.apply(ctx, change.Namespace, change.CreationTimestamp, change.UID)
+		if !errors.Is(err, datastore.ErrConflict) || !time.Now().Before(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 func (s *repairCDCEngineSink) acknowledge(ctx context.Context, key string) error {

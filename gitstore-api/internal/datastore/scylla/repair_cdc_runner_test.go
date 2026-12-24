@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/repair"
 	"github.com/gocql/gocql"
 	scyllacdc "github.com/scylladb/scylla-cdc-go"
@@ -508,5 +509,42 @@ func TestRepairCDCStaleSinkCannotMutateFamily(t *testing.T) {
 	}
 	if _, err := store.Load(ctx, repairCDCFamily); !errors.Is(err, repair.ErrCheckpointNotFound) {
 		t.Fatalf("stale owner created checkpoint: %v", err)
+	}
+}
+
+func TestRepairCDCFeedKeepsReaderAliveOnContendedApply(t *testing.T) {
+	ctx := context.Background()
+	store := repair.NewMemoryCheckpointStore()
+	conflicts := 1 << 30
+	sink := &repairCDCEngineSink{
+		store: store, invalidate: func(context.Context, string, string) error { return nil },
+		apply: func(context.Context, string, time.Time, string) error {
+			if conflicts > 0 {
+				conflicts--
+				return datastore.ErrConflict
+			}
+			return nil
+		},
+	}
+	change := RepairCDCChange{
+		Family: repairCDCFamily, Table: "ks." + repairCDCTable, Namespace: "ns", UID: "uid",
+		CreationTimestamp: time.Now().Add(-time.Hour), Generation: time.Now().Add(-time.Minute),
+		Position: gocql.TimeUUID(), StreamID: "stream",
+	}
+	if err := sink.ApplyRepairChange(ctx, change); err != nil {
+		t.Fatalf("a persistent conflict must not stop the reader: %v", err)
+	}
+	cp, err := store.Load(ctx, repairCDCFamily)
+	if err != nil || len(cp.Sources[repairCDCSourceKey].Pending) != 1 {
+		t.Fatalf("contended change must stay pending: %+v %v", cp, err)
+	}
+	conflicts = 2
+	change.Position = gocql.TimeUUID()
+	if err := sink.ApplyRepairChange(ctx, change); err != nil {
+		t.Fatal(err)
+	}
+	cp, err = store.Load(ctx, repairCDCFamily)
+	if err != nil || len(cp.Sources[repairCDCSourceKey].Pending) != 1 {
+		t.Fatalf("a settled conflict must acknowledge only its own change: %+v %v", cp, err)
 	}
 }
