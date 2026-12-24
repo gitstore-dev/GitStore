@@ -23,6 +23,7 @@ import (
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/cache"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/categorytaxonomy"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/checkpoint"
+	collectioncontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/collection"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/config"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/graphqlclient"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/health"
@@ -382,7 +383,7 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 		return result
 	}
 	kinds := []string{"Namespace", "Repository", "CategoryTaxonomy", "Product", "ProductVariant"}
-	kinds = append(kinds, "Translation", "Collection", "File")
+	kinds = append(kinds, "Translation", "Collection", "File", collectioncontroller.Kind)
 	if enableRBAC {
 		kinds = append(kinds, rbaccontroller.Kinds...)
 		kinds = append(kinds, rbaccontroller.NamespaceCleanupWorkKind)
@@ -418,6 +419,12 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 			return types.WorkItemKey{Kind: "Product", Namespace: p.Namespace, Name: p.Name}
 		},
 		func(p categorytaxonomy.Product) string { return p.ResourceVersion })
+	collectionMembers := newDiskRunner(collectioncontroller.Kind, listwatch.NewCollectionListWatcher(client), stores[collectioncontroller.Kind], cfg, log,
+		func(c collectioncontroller.Resource) types.WorkItemKey { return c.Key() },
+		func(c collectioncontroller.Resource) string { return c.Metadata.ResourceVersion })
+	collectionMembers.DiskIndexes = func(c collectioncontroller.Resource) []string {
+		return []string{collectioncontroller.NamespaceIndex(c.Metadata.Namespace)}
+	}
 	variantWatcher, err := listwatch.NewProductVariantMetadataListWatcher(client)
 	if err != nil {
 		return nil, errors.Join(err, closeStores())
@@ -502,17 +509,22 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 		return categoryRelatedVersion(c)
 	}
 	product.DiskIndexes = func(p categorytaxonomy.Product) []string {
-		if p.CategoryRefName == "" {
-			return nil
+		indexes := []string{collectioncontroller.NamespaceIndex(p.Namespace)}
+		if p.CategoryRefName != "" {
+			indexes = append(indexes, relationIndex("category", p.Namespace, p.CategoryRefName))
 		}
-		return []string{relationIndex("category", p.Namespace, p.CategoryRefName)}
+		return indexes
 	}
+	// A Product's labels and termination decide Collection membership. The
+	// pending related key is durable and coalesces per namespace.
 	product.DiskRelated = func(p categorytaxonomy.Product) []types.WorkItemKey {
-		if p.CategoryRefName == "" {
-			return nil
+		keys := []types.WorkItemKey{{Kind: collectioncontroller.RelatedKind, Namespace: p.Namespace, Name: p.Namespace}}
+		if p.CategoryRefName != "" {
+			keys = append(keys, types.WorkItemKey{Kind: "CategoryTaxonomy", Namespace: p.Namespace, Name: p.CategoryRefName})
 		}
-		return []types.WorkItemKey{{Kind: "CategoryTaxonomy", Namespace: p.Namespace, Name: p.CategoryRefName}}
+		return keys
 	}
+	product.DiskRelatedVersion = collectioncontroller.ProductRelatedVersion
 	related := func(ctx context.Context, key types.WorkItemKey) error {
 		if key.Kind == "RBACRoleChanged" {
 			roleKind, name, ok := strings.Cut(key.Name, "/")
@@ -525,6 +537,9 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 				}
 			}
 			return nil
+		}
+		if key.Kind == collectioncontroller.RelatedKind {
+			return collectionMembers.Disk.RequestCoalescedFanout(ctx, collectioncontroller.NamespaceIndex(key.Namespace))
 		}
 		if key.Kind == "ProductCategory" {
 			return product.Disk.RequestFanout(ctx, relationIndex("category", key.Namespace, key.Name))
@@ -582,6 +597,13 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 	registrations = append(registrations, func() error {
 		return registerDiskRunner(ctx, runners, mgr, translationRunner,
 			translationcontroller.NewReconcilerWithLookup(translationRunner.Lookup, translationClient, translationClient), cfg, related)
+	})
+	registrations = append(registrations, func() error {
+		products := collectioncontroller.DiskProducts{Store: product.Disk, Synced: product.Cache.HasSynced,
+			Recovering: func() bool { return product.Cache.RecoveryState().Recovering }}
+		return registerDiskRunner(ctx, runners, mgr, collectionMembers,
+			collectioncontroller.NewReconcilerWithLookup(collectionMembers.Lookup, products,
+				status.NewGraphQLCollectionStatusClient(client)), cfg, related)
 	})
 	for _, runner := range targetRunners {
 		registrations = append(registrations, func() error {

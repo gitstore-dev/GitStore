@@ -160,13 +160,21 @@ Populated by the admission pipeline after a successful push. Never author-writab
 | `status.observedGeneration`   | int    | Generation of the spec this status reflects                                    |
 | `status.lastAppliedRevision`  | string | Git ref + SHA, e.g. `main@sha1:abc123`                                         |
 | `status.conditions`           | array  | See Condition Types below                                                      |
-| `status.resolved.memberCount` | int    | Exposed schema field, not currently materialized; do not use as a membership count |
+| `status.resolved.memberCount` | int    | Count of non-terminating Products matching the selector, published asynchronously by the Collection reconciler. A cached hint: it can lag Product edits; `collection.products` is authoritative |
 
 ### Admission and membership status
 
 Successful admission records `AdmissionAccepted=True` with reason
-`AdmittedByHookPipeline`. There is no Collection reconciler computing
-`MembersResolved`, `Ready`, resolved media or a membership count.
+`AdmittedByHookPipeline`.
+
+The controller-manager's Collection reconciler then evaluates the selector
+against its durable Product observation and publishes `MembersResolved`,
+`Ready` (true only once admission has accepted the revision) and
+`status.resolved.memberCount` through the guarded `updateCollectionStatus` mutation.
+A Product label or termination change, or a Product appearing or disappearing,
+re-evaluates every Collection in the namespace through durable, bounded
+fan-out; no operator repair step is involved. An unchanged result does not
+advance the resource version. Resolved media is not materialized.
 
 `collection.products` evaluates the current label selector when each page is
 requested. It is not a frozen membership snapshot, so concurrent product edits
@@ -255,7 +263,7 @@ Apple laptop products across MacBook Air and MacBook Pro families.
 ### Zero-Member Selector (no `spec.selector`)
 
 Omitting `spec.selector` is valid. The Collection's `products` connection is
-empty; admission does not materialize `status.resolved.memberCount`.
+empty and the reconciler publishes `status.resolved.memberCount: 0`.
 
 ```markdown
 ---
