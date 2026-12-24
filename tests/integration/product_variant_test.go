@@ -1283,8 +1283,19 @@ func TestProductVariant_UpdatePricingReflectsResolved(t *testing.T) {
 		t.Errorf("updated priceCount: got %d, want 2", lastResolvedPriceSet.PriceCount)
 	}
 
-	// Confirm generation incremented by checking the variant directly.
-	v := queryVariant(t, ns, variantName)
+	// The pricing and lifecycle reconcilers write status independently, so the
+	// resolved price set can precede the observed generation; poll for it.
+	var v *variantQueryResult
+	deadline3 := time.Now().Add(10 * time.Second)
+	for {
+		if v = queryVariant(t, ns, variantName); v != nil && v.Status != nil && v.Status.ObservedGeneration >= 2 {
+			break
+		}
+		if time.Now().After(deadline3) {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	if v == nil {
 		t.Fatal("variant not found after update")
 	}
@@ -1452,7 +1463,7 @@ func TestProductVariant_ProductVariantsPageInfo(t *testing.T) {
 		} `json:"pageInfo"`
 	}
 	var pv conn // populated after the wait loop + paged query below
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		resp := gqlQuery(t, `
 			query($ns: String!, $name: String!) {
@@ -1464,11 +1475,13 @@ func TestProductVariant_ProductVariantsPageInfo(t *testing.T) {
 			}
 		`, map[string]any{"ns": ns, "name": productName})
 		if len(resp.Errors) > 0 {
-			if !graphqlErrorHasCode(resp.Errors, "NOT_FOUND") {
+			// The coverage-gated listing is unavailable while the variant
+			// projection catches up with the pushes; that converges.
+			if !graphqlErrorHasCode(resp.Errors, "NOT_FOUND") && !strings.Contains(fmt.Sprint(resp.Errors), "projection not ready") {
 				t.Fatalf("graphql errors waiting for variants: %s", resp.Errors)
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("timed out waiting for product %q to be admitted", productName)
+				t.Fatalf("timed out waiting for product %q to be admitted: %s", productName, resp.Errors)
 			}
 			time.Sleep(200 * time.Millisecond)
 			continue

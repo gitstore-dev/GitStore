@@ -86,19 +86,19 @@ func (s *scyllaDatastore) updateProductWithRelationHead(ctx context.Context, exi
 	candidate.Namespace, candidate.Name, candidate.UID = existing.Namespace, existing.Name, existing.UID
 	candidate.CreationTimestamp, candidate.CreationActor = existing.CreationTimestamp, existing.CreationActor
 	candidate.Status, candidate.TranslationTargetSource = existing.Status, existing.TranslationTargetSource
-	head, err := s.prepareProductVariantParentMutation(ctx, existing, &candidate, phase)
+	head, pending, err := s.prepareProvenProductVariantParentMutation(ctx, existing, &candidate, phase)
 	if err != nil {
 		return err
 	}
 	applied, err := s.compareProductVariantParentMutation(ctx, head, &candidate, phase)
-	if err != nil {
+	row := toProductRow(&candidate)
+	row.CreationTimestamp = existing.CreationTimestamp
+	if err := s.finishTranslationTargetSourceUpdate(ctx, row, pending, applied, err); err != nil {
 		return err
 	}
 	if !applied {
 		return datastore.ErrConflict
 	}
-	row := toProductRow(&candidate)
-	row.CreationTimestamp = existing.CreationTimestamp
 	if err := s.writeProductListing(ctx, row); err != nil {
 		return err
 	}
