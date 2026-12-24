@@ -1284,6 +1284,32 @@ func (m *memdbDatastore) UpdateCollection(ctx context.Context, c *datastore.Coll
 	return nil
 }
 
+// UpdateCollectionStatus is the status-only write: it needs no active parents
+// and rewrites nothing but status and resourceVersion.
+func (m *memdbDatastore) UpdateCollectionStatus(ctx context.Context, namespace, name string, patch datastore.CollectionStatusPatch) (*datastore.Collection, error) {
+	m.targetWatchMutationMu.Lock()
+	defer m.targetWatchMutationMu.Unlock()
+	txn := m.db.Txn(true)
+	raw, err := txn.First("collection", "name_namespace", namespace, name)
+	if err != nil || raw == nil {
+		txn.Abort()
+		return nil, fmt.Errorf("%w: collection %s/%s", datastore.ErrNotFound, namespace, name)
+	}
+	updated := cloneCollection(raw.(*datastore.Collection))
+	changed, err := datastore.ApplyCollectionStatusPatch(updated, patch)
+	if err != nil || !changed {
+		txn.Abort()
+		return updated, err
+	}
+	if err := insertTranslationMaterialTarget(ctx, txn, "collection", updated); err != nil {
+		txn.Abort()
+		return nil, fmt.Errorf("memdb: update collection status: %w", err)
+	}
+	txn.Commit()
+	m.recordCommittedCollection(datastore.ResourceWatchModified, updated, raw.(*datastore.Collection).Labels)
+	return cloneCollection(updated), nil
+}
+
 func (m *memdbDatastore) DeleteCollection(_ context.Context, uid string) error {
 	return m.deleteCollection(uid, "", false)
 }

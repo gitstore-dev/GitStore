@@ -715,6 +715,9 @@ func (s *stubDatastore) ListCollections(_ context.Context, _ string, _ datastore
 func (s *stubDatastore) UpdateCollection(_ context.Context, _ *datastore.Collection, expectedResourceVersion string) error {
 	return s.getProductErr
 }
+func (s *stubDatastore) UpdateCollectionStatus(_ context.Context, _, _ string, _ datastore.CollectionStatusPatch) (*datastore.Collection, error) {
+	return nil, s.getProductErr
+}
 func (s *stubDatastore) DeleteCollection(_ context.Context, _ string) error {
 	return s.getProductErr
 }

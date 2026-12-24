@@ -100,45 +100,26 @@ func (r *mutationResolver) UpdateCollectionStatus(ctx context.Context, input mod
 		patch.Resolved = &datastore.CollectionResolvedStatus{MemberCount: int64(input.Resolved.MemberCount)}
 	}
 
-	collection, err := r.store.GetCollectionByName(ctx, input.Namespace, input.Name)
-	if err != nil {
-		if errors.Is(err, datastore.ErrNotFound) {
-			return nil, notFound
-		}
-		return nil, gqlerror.Errorf("retrieve Collection status: %v", err)
-	}
-	conflict := func() error {
-		StatusWriteConflictsTotal.Add(context.Background(), 1, metric.WithAttributes(attribute.String("kind", "Collection")))
-		current, getErr := r.store.GetCollectionByName(ctx, input.Namespace, input.Name)
-		if getErr != nil {
-			return gqlerror.Errorf("status update conflict, and could not re-fetch current version: %v", getErr)
-		}
-		return statusConflictError("Collection", input.Namespace, input.Name, current.ResourceVersion)
-	}
-	// The merge preserves every other status field and never touches spec or
-	// generation; the guarded UpdateCollection CAS keeps a concurrent admission
-	// or deletion from being overwritten. An unchanged result is returned
-	// without advancing the resource version.
-	changed, err := datastore.ApplyCollectionStatusPatch(collection, patch)
+	// The datastore merges the patch into status only (author-owned fields and
+	// generation are never touched), guards it with the resourceVersion CAS and
+	// does not advance the version for an unchanged result. Unlike
+	// UpdateCollection it does not require active parents.
+	collection, err := r.store.UpdateCollectionStatus(ctx, input.Namespace, input.Name, patch)
 	if err != nil {
 		switch {
 		case errors.Is(err, datastore.ErrConflict):
-			return nil, statusConflictError("Collection", input.Namespace, input.Name, collection.ResourceVersion)
+			StatusWriteConflictsTotal.Add(context.Background(), 1, metric.WithAttributes(attribute.String("kind", "Collection")))
+			current, getErr := r.store.GetCollectionByName(ctx, input.Namespace, input.Name)
+			if getErr != nil {
+				return nil, gqlerror.Errorf("status update conflict, and could not re-fetch current version: %v", getErr)
+			}
+			return nil, statusConflictError("Collection", input.Namespace, input.Name, current.ResourceVersion)
+		case errors.Is(err, datastore.ErrNotFound):
+			return nil, notFound
 		case errors.Is(err, datastore.ErrInvalidArgument):
 			return nil, badInput("%v", err)
 		}
 		return nil, gqlerror.Errorf("update Collection status: %v", err)
-	}
-	if changed {
-		if err := r.store.UpdateCollection(ctx, collection, input.ResourceVersion); err != nil {
-			switch {
-			case errors.Is(err, datastore.ErrConflict):
-				return nil, conflict()
-			case errors.Is(err, datastore.ErrNotFound):
-				return nil, notFound
-			}
-			return nil, gqlerror.Errorf("update Collection status: %v", err)
-		}
 	}
 	return &model.UpdateCollectionStatusPayload{Collection: DatastoreCollectionToGraphQL(collection)}, nil
 }

@@ -1901,6 +1901,42 @@ func (s *scyllaDatastore) updateCollection(ctx context.Context, c *datastore.Col
 	return nil
 }
 
+// UpdateCollectionStatus is the controller's status-only write: one
+// conditional update of resource_version and status on the authoritative row.
+// It never rewrites authored columns, locators or owner-reference dependents,
+// and (like UpdateFileStatus) it runs under the Namespace catalog fence even
+// for a terminating Namespace and does not require active parents, so a
+// controller can always publish status for a Collection that still exists.
+func (s *scyllaDatastore) UpdateCollectionStatus(ctx context.Context, namespace, name string, patch datastore.CollectionStatusPatch) (*datastore.Collection, error) {
+	c, err := s.GetCollectionByName(ctx, namespace, name)
+	if err != nil {
+		return nil, err
+	}
+	changed, err := datastore.ApplyCollectionStatusPatch(c, patch)
+	if err != nil || !changed {
+		return c, err
+	}
+	err = s.withExistingNamespaceCatalogFence(ctx, c.Namespace, true, func() error {
+		// The CAS also fails when the Collection was deleted or recreated
+		// since the read: the row key includes its UID and creation time.
+		applied, err := s.session.Query(
+			"UPDATE collections_by_namespace SET resource_version=?,status=? WHERE namespace=? AND creation_timestamp=? AND uid=? IF resource_version=? AND translation_retired=null", nil,
+		).WithContext(ctx).Consistency(gocql.Quorum).SerialConsistency(gocql.Serial).
+			Bind(c.ResourceVersion, string(c.Status), c.Namespace, c.CreationTimestamp, mustParseUUID(c.UID), patch.ResourceVersion).ExecCASRelease()
+		if err != nil {
+			return fmt.Errorf("scylla: update collections_by_namespace status: %w", err)
+		}
+		if !applied {
+			return datastore.ErrConflict
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
 func (s *scyllaDatastore) DeleteCollection(ctx context.Context, uid string) error {
 	c, err := s.GetCollection(ctx, uid)
 	if err != nil {

@@ -35,3 +35,30 @@ func TestCollectionLabelChangePublishesPreviousSelectorLabels(t *testing.T) {
 	require.Equal(t, map[string]string{"team": "other"}, events[1].SelectorLabels)
 	require.Equal(t, map[string]string{"team": "catalog"}, events[1].PreviousSelectorLabels)
 }
+
+// A status-only write publishes exactly one Modified event carrying the new
+// status, and an unchanged result publishes none.
+func TestCollectionStatusWritePublishesOneModifiedEventOnlyWhenChanged(t *testing.T) {
+	store, err := memdb.New()
+	require.NoError(t, err)
+	collection := &datastore.Collection{
+		UID: uuid.NewString(), Namespace: "acme", Name: "summer", ResourceVersion: "1", Generation: 1,
+		Labels: map[string]string{"team": "catalog"}, Spec: json.RawMessage(`{}`),
+	}
+	require.NoError(t, store.CreateCollection(t.Context(), collection))
+
+	patch := datastore.CollectionStatusPatch{ResourceVersion: "1", Resolved: &datastore.CollectionResolvedStatus{MemberCount: 2}}
+	_, err = store.UpdateCollectionStatus(t.Context(), "acme", "summer", patch)
+	require.NoError(t, err)
+	patch.ResourceVersion = "2"
+	_, err = store.UpdateCollectionStatus(t.Context(), "acme", "summer", patch)
+	require.NoError(t, err)
+
+	journal := any(store).(datastore.ResourceWatchCapable).ResourceWatchJournal()
+	events, err := journal.ReadAfter(t.Context(), datastore.ResourceWatchCursor{}, 10)
+	require.NoError(t, err)
+	require.Len(t, events, 2, "create plus one status write; the unchanged retry emits nothing")
+	require.Equal(t, datastore.ResourceWatchModified, events[1].Type)
+	require.Equal(t, map[string]string{"team": "catalog"}, events[1].SelectorLabels)
+	require.Contains(t, string(events[1].Payload), `"memberCount":2`)
+}

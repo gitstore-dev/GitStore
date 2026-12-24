@@ -580,6 +580,140 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 		assert.Equal(t, "original", final.Body)
 	})
 
+	t.Run("Collection/StatusWrite", func(t *testing.T) {
+		count := func(n int64) datastore.CollectionStatusPatch {
+			return datastore.CollectionStatusPatch{Resolved: &datastore.CollectionResolvedStatus{MemberCount: n}}
+		}
+		seed := func(t *testing.T, ns, repositoryID string) *datastore.Collection {
+			c := &datastore.Collection{UID: newID(), Namespace: ns, Name: "status-" + newID()[:8], RepositoryID: repositoryID, ResourceVersion: "1",
+				Generation: 4, CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond), Labels: map[string]string{"tier": "gold"},
+				Annotations: map[string]string{"gitstore.dev/owner": "alice"}, Spec: json.RawMessage(`{"title":"Summer"}`), Body: "authored",
+				Status: json.RawMessage(`{"conditions":[{"type":"AdmissionAccepted","status":"True"}]}`)}
+			require.NoError(t, ds.CreateCollection(ctx, c))
+			return c
+		}
+		requireAuthoredIntact := func(t *testing.T, want, got *datastore.Collection) {
+			t.Helper()
+			assert.Equal(t, want.Generation, got.Generation)
+			assert.Equal(t, want.Labels, got.Labels)
+			assert.Equal(t, want.Annotations, got.Annotations)
+			assert.JSONEq(t, string(want.Spec), string(got.Spec))
+			assert.Equal(t, want.Body, got.Body)
+			assert.Equal(t, want.RepositoryID, got.RepositoryID)
+		}
+
+		t.Run("CASAndAuthoredFieldsUntouched", func(t *testing.T) {
+			original := seed(t, "status-ns", "")
+			patch := count(3)
+			patch.ResourceVersion = "1"
+			patch.Conditions = []catalog.Condition{{Type: catalog.ConditionMembersResolved, Status: "True", Reason: "Evaluated"}}
+			updated, err := ds.UpdateCollectionStatus(ctx, original.Namespace, original.Name, patch)
+			require.NoError(t, err)
+			assert.Equal(t, "2", updated.ResourceVersion)
+			stored, err := ds.GetCollection(ctx, original.UID)
+			require.NoError(t, err)
+			assert.Equal(t, "2", stored.ResourceVersion)
+			requireAuthoredIntact(t, original, stored)
+			var status struct {
+				Conditions []struct{ Type string } `json:"conditions"`
+				Resolved   struct{ MemberCount int64 }
+			}
+			require.NoError(t, json.Unmarshal(stored.Status, &status))
+			require.Len(t, status.Conditions, 2, "the admission-owned condition is preserved")
+			assert.EqualValues(t, 3, status.Resolved.MemberCount)
+
+			// The name and UID locators still resolve the same row.
+			byName, err := ds.GetCollectionByName(ctx, original.Namespace, original.Name)
+			require.NoError(t, err)
+			assert.Equal(t, original.UID, byName.UID)
+
+			// A stale precondition conflicts and does not overwrite.
+			stale := count(9)
+			stale.ResourceVersion = "1"
+			_, err = ds.UpdateCollectionStatus(ctx, original.Namespace, original.Name, stale)
+			require.ErrorIs(t, err, datastore.ErrConflict)
+			stored, err = ds.GetCollection(ctx, original.UID)
+			require.NoError(t, err)
+			assert.Equal(t, "2", stored.ResourceVersion)
+		})
+
+		t.Run("ConcurrentWritersOneWins", func(t *testing.T) {
+			original := seed(t, "status-ns", "")
+			results := make(chan error, 8)
+			start := make(chan struct{})
+			for i := range 8 {
+				go func() {
+					patch := count(int64(i + 1))
+					patch.ResourceVersion = "1"
+					<-start
+					_, err := ds.UpdateCollectionStatus(ctx, original.Namespace, original.Name, patch)
+					results <- err
+				}()
+			}
+			close(start)
+			winners := 0
+			for range 8 {
+				if err := <-results; err == nil {
+					winners++
+				} else {
+					require.ErrorIs(t, err, datastore.ErrConflict)
+				}
+			}
+			assert.Equal(t, 1, winners, "one writer may consume a version")
+			stored, err := ds.GetCollection(ctx, original.UID)
+			require.NoError(t, err)
+			assert.Equal(t, "2", stored.ResourceVersion)
+		})
+
+		t.Run("UnchangedResultIsNoOp", func(t *testing.T) {
+			original := seed(t, "status-ns", "")
+			patch := count(5)
+			patch.ResourceVersion = "1"
+			_, err := ds.UpdateCollectionStatus(ctx, original.Namespace, original.Name, patch)
+			require.NoError(t, err)
+			patch.ResourceVersion = "2"
+			same, err := ds.UpdateCollectionStatus(ctx, original.Namespace, original.Name, patch)
+			require.NoError(t, err)
+			assert.Equal(t, "2", same.ResourceVersion, "an unchanged status must not advance the version")
+			stored, err := ds.GetCollection(ctx, original.UID)
+			require.NoError(t, err)
+			assert.Equal(t, "2", stored.ResourceVersion)
+		})
+
+		t.Run("MissingAndInvalid", func(t *testing.T) {
+			original := seed(t, "status-ns", "")
+			_, err := ds.UpdateCollectionStatus(ctx, "status-ns", "ghost-"+newID()[:8], datastore.CollectionStatusPatch{ResourceVersion: "1"})
+			require.ErrorIs(t, err, datastore.ErrNotFound)
+			bad := count(-1)
+			bad.ResourceVersion = "1"
+			_, err = ds.UpdateCollectionStatus(ctx, original.Namespace, original.Name, bad)
+			require.ErrorIs(t, err, datastore.ErrInvalidArgument)
+		})
+
+		t.Run("TerminatingNamespaceStillAllowsStatus", func(t *testing.T) {
+			ns := newNamespace(datastore.NamespaceTierUser)
+			require.NoError(t, ds.CreateNamespace(ctx, ns))
+			original := seed(t, ns.Name, "")
+			current, err := ds.GetNamespace(ctx, ns.UID)
+			require.NoError(t, err)
+			expected := current.ResourceVersion
+			deletedAt := time.Now().UTC().Truncate(time.Millisecond)
+			current.DeletionTimestamp = &deletedAt
+			datastore.AdvanceNamespaceSystemVersion(current)
+			require.NoError(t, ds.MarkNamespaceDeletion(ctx, current, expected))
+
+			authored := *original
+			authored.ResourceVersion = "2"
+			require.Error(t, ds.UpdateCollection(ctx, &authored, "1"), "premise: the general write requires an active namespace")
+
+			patch := count(2)
+			patch.ResourceVersion = "1"
+			updated, err := ds.UpdateCollectionStatus(ctx, ns.Name, original.Name, patch)
+			require.NoError(t, err)
+			assert.Equal(t, "2", updated.ResourceVersion)
+		})
+	})
+
 	t.Run("ProductVariant/OwnerCAS", func(t *testing.T) {
 		casNamespace := newNamespace(datastore.NamespaceTierUser)
 		require.NoError(t, ds.CreateNamespace(ctx, casNamespace), "owned variant writes need a live Namespace")
