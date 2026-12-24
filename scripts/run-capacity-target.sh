@@ -24,6 +24,7 @@ valid target/profile combinations:
   repository/lifecycle
   product/lifecycle
   category/hierarchy
+  collection/lifecycle
   scylla/soak
 
 valid modes: diagnostic, alpha, production
@@ -121,6 +122,11 @@ case "${target}/${profile}" in
     # Concurrent Git pushes come from a companion driver (see the README).
     runner_kind=k6
     command=(make --no-print-directory _capacity-k6 CAPACITY_PROFILE=category-hierarchy "MODE=${mode}")
+    ;;
+  collection/lifecycle)
+    # Spec 068 membership-storage evidence workload and independent verifier.
+    runner_kind=k6
+    command=(make --no-print-directory _capacity-k6 CAPACITY_PROFILE=collection-lifecycle "MODE=${mode}")
     ;;
   scylla/soak)
     runner_kind=go-test
