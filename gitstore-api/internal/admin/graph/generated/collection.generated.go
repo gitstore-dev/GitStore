@@ -1044,10 +1044,10 @@ func (ec *executionContext) _UpdateCollectionStatusPayload_collection(ctx contex
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v *model.Collection) graphql.Marshaler {
-			return ec.marshalNCollection2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐCollection(ctx, selections, v)
+			return ec.marshalOCollection2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐCollection(ctx, selections, v)
 		},
 		true,
-		true,
+		false,
 	)
 }
 func (ec *executionContext) fieldContext_UpdateCollectionStatusPayload_collection(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
@@ -1980,9 +1980,6 @@ func (ec *executionContext) _UpdateCollectionStatusPayload(ctx context.Context, 
 			out.Values[i] = graphql.MarshalString("UpdateCollectionStatusPayload")
 		case "collection":
 			out.Values[i] = ec._UpdateCollectionStatusPayload_collection(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				out.Invalids++
-			}
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}

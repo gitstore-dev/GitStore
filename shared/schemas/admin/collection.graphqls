@@ -201,7 +201,7 @@ input ResolvedCollectionStatusInput {
 }
 
 type UpdateCollectionStatusPayload {
-  collection: Collection!
+  collection: Collection
 }
 
 input UpdateCollectionInput {

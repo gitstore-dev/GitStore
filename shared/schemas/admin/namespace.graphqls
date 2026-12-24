@@ -249,7 +249,7 @@ input UpdateNamespaceStatusInput {
 }
 
 type UpdateNamespaceStatusPayload {
-  namespace: Namespace!
+  namespace: Namespace
 }
 
 """

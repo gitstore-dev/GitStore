@@ -9251,7 +9251,7 @@ input ResolvedCollectionStatusInput {
 }
 
 type UpdateCollectionStatusPayload {
-  collection: Collection!
+  collection: Collection
 }
 
 input UpdateCollectionInput {
@@ -9761,7 +9761,7 @@ input UpdateNamespaceStatusInput {
 }
 
 type UpdateNamespaceStatusPayload {
-  namespace: Namespace!
+  namespace: Namespace
 }
 
 """
@@ -11736,7 +11736,7 @@ input RepositoryResolvedStatusInput {
 }
 
 type UpdateRepositoryStatusPayload {
-  repository: Repository!
+  repository: Repository
 }
 
 input DeleteRepositoryInput {
