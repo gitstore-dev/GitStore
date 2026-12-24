@@ -589,41 +589,52 @@ func prepareProductVariantMutationCommit(current, candidate *ProductVariant, exp
 }
 
 func requireUnchangedBoundProductVariantSelections(current, candidate *ProductVariant) error {
-	if bytes.Equal(current.Spec, candidate.Spec) {
-		return nil
-	}
-	bound, err := ProductVariantBoundProductUID(current.OwnerReferences)
+	changed, err := ProductVariantBoundSelectionsChanged(current, candidate)
 	if err != nil {
 		return err
 	}
+	if changed {
+		return ErrProjectionNotReady
+	}
+	return nil
+}
+
+// ProductVariantBoundSelectionsChanged reports whether candidate changes the
+// selections of a variant bound to a Product. Replacing a bound combination is
+// not implemented, so admission rejects it rather than retrying it forever.
+func ProductVariantBoundSelectionsChanged(current, candidate *ProductVariant) (bool, error) {
+	if bytes.Equal(current.Spec, candidate.Spec) {
+		return false, nil
+	}
+	bound, err := ProductVariantBoundProductUID(current.OwnerReferences)
+	if err != nil {
+		return false, err
+	}
 	if bound == "" {
-		return nil
+		return false, nil
 	}
 	var previous, selected []catalog.ProductOptionKeyPair
 	if len(current.Spec) != 0 {
 		previous, err = catalog.DecodeProductVariantOptionKeyPairs(current.Spec)
 		if err != nil {
-			return ErrRepairRequired
+			return false, ErrRepairRequired
 		}
 	}
 	if len(candidate.Spec) != 0 {
 		selected, err = catalog.DecodeProductVariantOptionKeyPairs(candidate.Spec)
 		if err != nil {
-			return ErrInvalidArgument
+			return false, ErrInvalidArgument
 		}
 	}
 	before, err := catalog.EncodeProductVariantOptions(previous)
 	if err != nil {
-		return ErrRepairRequired
+		return false, ErrRepairRequired
 	}
 	after, err := catalog.EncodeProductVariantOptions(selected)
 	if err != nil {
-		return ErrInvalidArgument
+		return false, ErrInvalidArgument
 	}
-	if !bytes.Equal(before.Bytes, after.Bytes) {
-		return ErrProjectionNotReady
-	}
-	return nil
+	return !bytes.Equal(before.Bytes, after.Bytes), nil
 }
 
 func validateProductVariantSKUClaimEvidence(current, candidate *ProductVariant, intent ProductVariantMutationIntent, fence string, claim *ProductVariantSKUClaimEvidence) error {

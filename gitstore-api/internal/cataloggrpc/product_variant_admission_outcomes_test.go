@@ -912,3 +912,36 @@ func TestVariantPreflightRejectsCandidateClaimCollisions(t *testing.T) {
 		}
 	}
 }
+
+// Replacing the combination of a bound variant is not implemented. The push
+// must be rejected, not retried by the datastore indefinitely.
+func TestVariantBoundSelectionChangeIsRejected(t *testing.T) {
+	store := newTestDatastore(t)
+	first, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	current := first
+	product := []byte(strings.Replace(string(productWithOfferedChoice("red")),
+		"values: [{key: red, title: Offered}]", "values: [{key: red, title: Red}, {key: blue, title: Blue}]", 1))
+	require.Contains(t, string(product), "key: blue", "fixture must offer both choices")
+	select_ := func(value string) []byte {
+		return []byte(strings.Replace(string(makeProductVariant("red", "SKU-1")), "  title: red",
+			"  selectedOptions: [{optionKey: color, valueKey: "+value+"}]\n  title: red", 1))
+	}
+	git := newTreeGitReader(&current, map[string]map[string][]byte{
+		first: {"products/widget.md": product, "variants/red.md": select_("red")},
+		next:  {"products/widget.md": product, "variants/red.md": select_("blue")},
+	})
+	server := newCatalogServer(t, store, git)
+	admitDelta(t, server, strings.Repeat("0", 40), first)
+	original, err := store.GetProductVariantByName(t.Context(), "gitstore", "red")
+	require.NoError(t, err)
+	current = next
+	response, err := server.AdmitResources(t.Context(), &catalogv1.AdmitResourcesRequest{
+		RepositoryId: testRepoID, OldCommitSha: first, NewCommitSha: next, RefName: "refs/heads/main",
+	})
+	require.Equal(t, codes.FailedPrecondition, grpcstatus.Code(err))
+	require.Nil(t, response)
+	require.ErrorContains(t, err, "spec.selectedOptions cannot change once the ProductVariant is bound")
+	retained, err := store.GetProductVariant(t.Context(), original.UID)
+	require.NoError(t, err)
+	require.Equal(t, original, retained)
+}

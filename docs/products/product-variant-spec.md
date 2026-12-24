@@ -99,7 +99,7 @@ All spec fields are individually optional unless noted otherwise. Constraints ap
 | `spec.title`           | string | Max 200 characters                                                                                  |
 | `spec.sku`             | string/null | Omitted, null or empty means unassigned; non-empty values are exact, unique per namespace and immutable |
 | `spec.productRef.name` | string | Required; name of the parent `Product` resource                                                     |
-| `spec.selectedOptions` | list   | Optional; each entry must match a parent product option                                             |
+| `spec.selectedOptions` | list   | Optional; each entry must match a parent product option. Once the variant is bound to a Product, changing the selections is rejected (`SELECTION_CHANGE_UNSUPPORTED`); replacement is not implemented |
 | `spec.pricing`         | object | Optional; see Pricing Fields                                                                        |
 | `spec.inventory`       | object | Optional; see Inventory Fields                                                                      |
 | `spec.media`           | list   | Optional; file references for catalog presentation                                                  |

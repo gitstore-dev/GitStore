@@ -3728,6 +3728,16 @@ func (s *Server) admitProductVariant(
 		if !changedSpecBody && !changedMetadata && !changedProvenance && !changedDenorm && !changedOwnerReferences {
 			return nil
 		}
+		// Replacing the combination of a bound variant is not implemented; reject
+		// it instead of leaving the datastore to retry it indefinitely.
+		selection := *existing
+		selection.Spec = specJSON
+		if changed, cerr := datastore.ProductVariantBoundSelectionsChanged(existing, &selection); cerr == nil && changed {
+			return admission.Rejected(admission.PhasePostReceive, admCtx.CommitSHA, []admission.Diagnostic{{
+				Reason: "SELECTION_CHANGE_UNSUPPORTED", Message: "spec.selectedOptions cannot change once the ProductVariant is bound to a Product",
+				Level: admission.LevelFailure, File: sourcePath, Field: "spec.selectedOptions",
+			}})
+		}
 		if admitResult.PricingAccepted {
 			admitResult.PricingEvidence, err = checkedPricing.Bind(existing.UID, resource.Spec.Pricing)
 			if err != nil {
