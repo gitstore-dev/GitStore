@@ -182,11 +182,12 @@ type ProjectionSnapshot struct {
 }
 
 type NamespaceRepositoryFenceRepair struct {
-	Namespace                  string `json:"namespace"`
-	UID                        string `json:"uid"`
-	RepositoryCreationEpoch    int64  `json:"repositoryCreationEpoch"`
-	PendingRepositoryCreations int64  `json:"pendingRepositoryCreations"`
-	Catalog                    bool   `json:"catalog,omitempty"`
+	Namespace                  string  `json:"namespace"`
+	UID                        string  `json:"uid"`
+	RepositoryCreationEpoch    int64   `json:"repositoryCreationEpoch"`
+	PendingRepositoryCreations int64   `json:"pendingRepositoryCreations"`
+	Catalog                    bool    `json:"catalog,omitempty"`
+	CatalogOwnerOperation      *string `json:"catalogOwnerOperation,omitempty"`
 }
 
 type ProjectionFinding struct {
@@ -794,6 +795,9 @@ func validateNamespaceRepositoryFence(fence NamespaceRepositoryFenceRepair) erro
 	if fence.Catalog && fence.PendingRepositoryCreations != 1 {
 		return errors.New("catalog fence requires exactly one pending reservation")
 	}
+	if fence.CatalogOwnerOperation != nil && (!fence.Catalog || !isNamespaceCatalogOrdinaryOwner(*fence.CatalogOwnerOperation)) {
+		return errors.New("invalid catalog fence owner")
+	}
 	return nil
 }
 
@@ -1310,7 +1314,8 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 		if *row.RepositoryCreationEpoch < 0 || *row.PendingRepositoryCreations < 0 || *row.PendingRepositoryCreations > 1 {
 			return ProjectionSnapshot{}, fmt.Errorf("audit namespace catalog fence %s: invalid state", row.UID)
 		}
-		if row.CatalogOwnerOperation != nil || *row.PendingRepositoryCreations == 0 {
+		if *row.PendingRepositoryCreations == 0 ||
+			(row.CatalogOwnerOperation != nil && !isNamespaceCatalogOrdinaryOwner(*row.CatalogOwnerOperation)) {
 			continue
 		}
 		name := namespaces[row.UID.String()]
@@ -1320,6 +1325,7 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 		snapshot.NamespaceRepositoryFences = append(snapshot.NamespaceRepositoryFences, NamespaceRepositoryFenceRepair{
 			Namespace: name, UID: row.UID.String(), Catalog: true,
 			RepositoryCreationEpoch: *row.RepositoryCreationEpoch, PendingRepositoryCreations: *row.PendingRepositoryCreations,
+			CatalogOwnerOperation: row.CatalogOwnerOperation,
 		})
 	}
 	categories := make(map[string]string)

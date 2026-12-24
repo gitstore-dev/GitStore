@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -274,19 +277,15 @@ func TestProductVariant_GitAdminAuthoringEquivalence(t *testing.T) {
 			if len(errs) != 0 {
 				t.Fatalf("Admin authoring failed: %s", errs)
 			}
-			for _, name := range []string{gitName, adminName} {
-				waitVariantCondition(t, ns, name, "ProductResolved", "TRUE", 45*time.Second)
-				if len(test.selections) != 0 {
-					waitVariantCondition(t, ns, name, "OptionsAccepted", "TRUE", 45*time.Second)
-				}
-				if len(test.prices) != 0 {
-					waitVariantCondition(t, ns, name, "PricingAccepted", "TRUE", 45*time.Second)
-				}
+			waited := []string{"ProductResolved"}
+			if len(test.selections) != 0 {
+				waited = append(waited, "OptionsAccepted")
 			}
-			git, admin := readEquivSummary(t, ns, gitName), readEquivSummary(t, ns, adminName)
-			if git == nil || admin == nil {
-				t.Fatalf("both variants must be readable: git=%+v admin=%+v", git, admin)
+			if len(test.prices) != 0 {
+				waited = append(waited, "PricingAccepted")
 			}
+			git := waitEquivSummary(t, ns, gitName, waited, 45*time.Second)
+			admin := waitEquivSummary(t, ns, adminName, waited, 45*time.Second)
 			if git.UID == admin.UID {
 				t.Errorf("the two authored variants must be distinct incarnations: %s", git.UID)
 			}
@@ -302,19 +301,63 @@ func TestProductVariant_GitAdminAuthoringEquivalence(t *testing.T) {
 			if len(test.prices) != 0 && git.PriceCount != len(test.prices) {
 				t.Errorf("priceCount = %d, want %d", git.PriceCount, len(test.prices))
 			}
-			waited := []string{"ProductResolved"}
-			if len(test.selections) != 0 {
-				waited = append(waited, "OptionsAccepted")
-			}
-			if len(test.prices) != 0 {
-				waited = append(waited, "PricingAccepted")
-			}
 			for _, condType := range waited {
 				if g, a := git.Condition(condType), admin.Condition(condType); g != "TRUE" || a != "TRUE" {
 					t.Errorf("condition %s: git=%q admin=%q, want TRUE on both", condType, g, a)
 				}
 			}
 		})
+	}
+}
+
+func waitEquivSummary(t *testing.T, namespace, name string, conditions []string, timeout time.Duration) *equivSummary {
+	t.Helper()
+	var last *equivSummary
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		last = readEquivSummary(t, namespace, name)
+		if last != nil {
+			ready := true
+			for _, condition := range conditions {
+				if last.Condition(condition) != "TRUE" {
+					ready = false
+					break
+				}
+			}
+			if ready {
+				return last
+			}
+		}
+		time.Sleep(time.Second)
+	}
+	t.Fatalf("variant %q conditions %v did not converge within %s: last=%+v", name, conditions, timeout, last)
+	return nil
+}
+
+func TestWaitEquivSummaryRequiresOneConvergedSnapshot(t *testing.T) {
+	var attempts atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		product, options := "UNKNOWN", "TRUE"
+		switch attempts.Add(1) {
+		case 1:
+			product, options = "TRUE", "UNKNOWN"
+		case 3:
+			product = "TRUE"
+		}
+		fmt.Fprintf(w, `{"data":{"productVariant":{"metadata":{"uid":"fixture"},"status":{"conditions":[{"type":"ProductResolved","status":%q},{"type":"OptionsAccepted","status":%q}]}}}}`, product, options)
+	}))
+	t.Cleanup(server.Close)
+	previousURL := apiURL
+	apiURL = server.URL
+	integrationAdminTokens.Store(server.URL, "fixture-token")
+	t.Cleanup(func() {
+		apiURL = previousURL
+		integrationAdminTokens.Delete(server.URL)
+	})
+
+	summary := waitEquivSummary(t, "fixture", "variant", []string{"ProductResolved", "OptionsAccepted"}, 5*time.Second)
+	if attempts.Load() != 3 || summary.Condition("ProductResolved") != "TRUE" || summary.Condition("OptionsAccepted") != "TRUE" {
+		t.Fatalf("expected a single converged snapshot after 3 attempts, got %+v after %d", summary, attempts.Load())
 	}
 }
 

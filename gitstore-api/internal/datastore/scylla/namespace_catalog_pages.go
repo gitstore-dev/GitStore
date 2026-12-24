@@ -115,6 +115,9 @@ func (s *scyllaDatastore) GetProductVariantNamespaceOperation(ctx context.Contex
 		}
 		return nil, nil
 	}
+	if isNamespaceCatalogOrdinaryOwner(*fence.OwnerOperation) {
+		return nil, datastore.ErrRepairRequired
+	}
 	owner, err := decodeNamespaceCatalogOwner(*fence.OwnerOperation)
 	if err != nil {
 		return nil, err

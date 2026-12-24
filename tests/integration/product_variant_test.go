@@ -124,9 +124,10 @@ type variantQueryResult struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
 	Metadata   struct {
-		Name      string `json:"name"`
-		Namespace string `json:"namespace"`
-		UID       string `json:"uid"`
+		Name       string `json:"name"`
+		Namespace  string `json:"namespace"`
+		UID        string `json:"uid"`
+		Generation int    `json:"generation"`
 	} `json:"metadata"`
 	Spec struct {
 		Title      string `json:"title"`
@@ -161,7 +162,7 @@ func queryVariant(t *testing.T, namespace, name string) *variantQueryResult {
 			query($ns: String!, $name: String!) {
 				productVariant(by: { namespacePath: { namespace: $ns, name: $name } }) {
 					id apiVersion kind
-					metadata { name namespace uid }
+					metadata { name namespace uid generation }
 					spec {
 						title sku
 						productRef { name }
@@ -635,7 +636,7 @@ type listVariantsResult struct {
 }
 
 // listVariants fetches all ProductVariants for a namespace (up to first=50).
-func listVariants(t *testing.T, namespace string) *listVariantsResult {
+func listVariants(t *testing.T, namespace string) (*listVariantsResult, []json.RawMessage) {
 	t.Helper()
 	resp := gqlQuery(t, `
 		query($ns: String!) {
@@ -654,7 +655,7 @@ func listVariants(t *testing.T, namespace string) *listVariantsResult {
 		}
 	`, map[string]any{"ns": namespace})
 	if len(resp.Errors) > 0 {
-		t.Fatalf("graphql errors listing variants in ns %q: %s", namespace, resp.Errors)
+		return nil, resp.Errors
 	}
 	type data struct {
 		ProductVariants *listVariantsResult `json:"productVariants"`
@@ -663,7 +664,172 @@ func listVariants(t *testing.T, namespace string) *listVariantsResult {
 	if err := json.Unmarshal(resp.Data, &d); err != nil {
 		t.Fatalf("decode productVariants response: %v", err)
 	}
-	return d.ProductVariants
+	return d.ProductVariants, nil
+}
+
+func retryableVariantListErrors(errors []json.RawMessage) bool {
+	if len(errors) == 0 {
+		return false
+	}
+	for _, raw := range errors {
+		var graphqlError struct {
+			Message    string `json:"message"`
+			Extensions struct {
+				Code string `json:"code"`
+			} `json:"extensions"`
+		}
+		if json.Unmarshal(raw, &graphqlError) != nil {
+			return false
+		}
+		switch graphqlError.Extensions.Code {
+		case "PROJECTION_NOT_READY":
+		case "":
+			if !strings.Contains(graphqlError.Message, "datastore: projection not ready") {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func TestRetryableVariantListErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		errors []json.RawMessage
+		want   bool
+	}{
+		{name: "not found", errors: []json.RawMessage{json.RawMessage(`{"extensions":{"code":"NOT_FOUND"}}`)}, want: false},
+		{name: "throttled", errors: []json.RawMessage{json.RawMessage(`{"extensions":{"code":"THROTTLED"}}`)}, want: false},
+		{name: "projection not ready", errors: []json.RawMessage{json.RawMessage(`{"extensions":{"code":"PROJECTION_NOT_READY"}}`)}, want: true},
+		{name: "datastore projection not ready", errors: []json.RawMessage{json.RawMessage(`{"message":"datastore: projection not ready: variant page"}`)}, want: true},
+		{name: "unrelated projection message", errors: []json.RawMessage{json.RawMessage(`{"message":"projection not ready"}`)}, want: false},
+		{name: "genuine error", errors: []json.RawMessage{json.RawMessage(`{"extensions":{"code":"FORBIDDEN"}}`)}, want: false},
+		{name: "mixed errors", errors: []json.RawMessage{
+			json.RawMessage(`{"extensions":{"code":"PROJECTION_NOT_READY"}}`),
+			json.RawMessage(`{"extensions":{"code":"BAD_USER_INPUT"}}`),
+		}, want: false},
+		{name: "malformed error", errors: []json.RawMessage{json.RawMessage(`not-json`)}, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := retryableVariantListErrors(tt.errors); got != tt.want {
+				t.Errorf("retryableVariantListErrors() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+func waitForVariants(t *testing.T, namespace string, names []string, deadline time.Time) (*listVariantsResult, error) {
+	t.Helper()
+	for {
+		result, listErrors := listVariants(t, namespace)
+		if len(listErrors) > 0 {
+			if !retryableVariantListErrors(listErrors) {
+				return nil, fmt.Errorf("graphql errors listing variants in ns %q: %s", namespace, listErrors)
+			}
+		} else if result == nil {
+			return nil, fmt.Errorf("productVariants list returned nil")
+		} else {
+			foundCount := 0
+			for _, e := range result.Edges {
+				for _, name := range names {
+					if e.Node.Metadata.Name == name {
+						foundCount++
+					}
+				}
+			}
+			if foundCount >= len(names) || !time.Now().Before(deadline) {
+				return result, nil
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("timed out waiting for productVariants listing in ns %q; last GraphQL errors: %s", namespace, listErrors)
+		}
+		time.Sleep(min(200*time.Millisecond, time.Until(deadline)))
+	}
+}
+
+func TestWaitForVariantsGraphQLErrors(t *testing.T) {
+	const projection = `{"message":"datastore: projection not ready: variant page"}`
+	tests := []struct {
+		name       string
+		firstError string
+		expired    bool
+		wantError  string
+		wantCalls  int64
+	}{
+		{name: "projection recovers", firstError: projection, wantCalls: 2},
+		{name: "other error fails immediately", firstError: `{"message":"denied","extensions":{"code":"FORBIDDEN"}}`, wantError: "denied", wantCalls: 1},
+		{name: "projection timeout preserves error", firstError: projection, expired: true, wantError: "datastore: projection not ready: variant page", wantCalls: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var attempts atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if attempts.Add(1) == 1 {
+					fmt.Fprintf(w, `{"data":{"productVariants":null},"errors":[%s]}`, tt.firstError)
+					return
+				}
+				fmt.Fprint(w, `{"data":{"productVariants":{"edges":[{"node":{"metadata":{"name":"variant"}}}]}}}`)
+			}))
+			defer server.Close()
+			previousURL := apiURL
+			apiURL = server.URL
+			integrationAdminTokens.Store(server.URL, "fixture-token")
+			defer func() {
+				apiURL = previousURL
+				integrationAdminTokens.Delete(server.URL)
+			}()
+			deadline := time.Now().Add(2 * time.Second)
+			if tt.expired {
+				deadline = time.Now()
+			}
+			result, err := waitForVariants(t, "fixture", []string{"variant"}, deadline)
+			if tt.wantError == "" && (err != nil || result == nil) {
+				t.Fatalf("waitForVariants() = %v, %v; want result", result, err)
+			}
+			if tt.wantError != "" && (err == nil || !strings.Contains(err.Error(), tt.wantError)) {
+				t.Fatalf("waitForVariants() error = %v, want %q", err, tt.wantError)
+			}
+			if tt.expired && !strings.Contains(err.Error(), "timed out") {
+				t.Errorf("waitForVariants() error = %v, want timeout", err)
+			}
+			if attempts.Load() != tt.wantCalls {
+				t.Errorf("calls = %d, want %d", attempts.Load(), tt.wantCalls)
+			}
+		})
+	}
+}
+
+func TestWaitForResolvedPriceSetRetriesMissingProjection(t *testing.T) {
+	var attempts atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if attempts.Add(1) == 1 {
+			fmt.Fprint(w, `{"data":{"productVariant":{"metadata":{"name":"variant","namespace":"fixture","uid":"uid"},"status":{"observedGeneration":1,"conditions":[],"resolved":{"priceSet":null,"inventory":null}}}}}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":{"productVariant":{"metadata":{"name":"variant","namespace":"fixture","uid":"uid"},"status":{"observedGeneration":1,"conditions":[],"resolved":{"priceSet":{"priceCount":1,"currencies":["USD"],"strategies":["fixed"],"compiledExpressions":0},"inventory":null}}}}}`)
+	}))
+	t.Cleanup(server.Close)
+	previousURL := apiURL
+	apiURL = server.URL
+	integrationAdminTokens.Store(server.URL, "fixture-token")
+	t.Cleanup(func() {
+		apiURL = previousURL
+		integrationAdminTokens.Delete(server.URL)
+	})
+
+	variant := waitForResolvedPriceSet(t, "fixture", "variant", time.Now().Add(2*time.Second))
+	if variant == nil || variant.Metadata.Name != "variant" {
+		t.Fatalf("variant missing after resolved projection appeared: %+v", variant)
+	}
+	if lastResolvedPriceSet == nil || lastResolvedPriceSet.PriceCount != 1 || attempts.Load() != 2 {
+		t.Fatalf("resolved projection did not recover after initial lag: priceSet=%+v attempts=%d", lastResolvedPriceSet, attempts.Load())
+	}
 }
 
 // TestProductVariant_QueryByNamespacePath verifies that a pushed variant can be
@@ -769,28 +935,10 @@ func TestProductVariant_ListByNamespace(t *testing.T) {
 	}
 
 	// Wait until both variants appear in the namespace listing (retry for ScyllaDB lag).
-	var result *listVariantsResult
 	deadline := time.Now().Add(5 * time.Second)
-	for {
-		result = listVariants(t, ns)
-		if result == nil {
-			t.Fatal("productVariants list returned nil")
-		}
-		foundCount := 0
-		for _, e := range result.Edges {
-			for _, vn := range variantNames {
-				if e.Node.Metadata.Name == vn {
-					foundCount++
-				}
-			}
-		}
-		if foundCount >= len(variantNames) {
-			break
-		}
-		if time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
+	result, err := waitForVariants(t, ns, variantNames, deadline)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	if len(result.Edges) < 2 {
@@ -1023,15 +1171,11 @@ Variant with multi-currency price set.
 }
 
 // queryVariantWithResolved fetches a ProductVariant including status.resolved fields.
-// It retries up to 5s while the variant is null (async admission lag, especially on ScyllaDB).
-// Any GraphQL error is immediately fatal.
-func queryVariantWithResolved(t *testing.T, namespace, name string) *variantQueryResult {
+// It retries null results and NOT_FOUND errors until the supplied deadline
+// (async admission lag, especially on ScyllaDB); other GraphQL errors are fatal.
+func queryVariantWithResolved(t *testing.T, namespace, name string, deadline time.Time) *variantQueryResult {
 	t.Helper()
-	const (
-		maxWait  = 5 * time.Second
-		interval = 200 * time.Millisecond
-	)
-	deadline := time.Now().Add(maxWait)
+	const interval = 200 * time.Millisecond
 	// variantQueryResult doesn't have resolved fields — use an extended struct.
 	type resolvedVariant struct {
 		ID       string `json:"id"`
@@ -1087,8 +1231,8 @@ func queryVariantWithResolved(t *testing.T, namespace, name string) *variantQuer
 		if len(resp.Errors) > 0 {
 			// The variant is created asynchronously after the push, and the API reports
 			// an unpublished one as a NOT_FOUND error rather than a null result.
-			if strings.Contains(fmt.Sprintf("%s", resp.Errors), "not found") && time.Now().Before(deadline) {
-				time.Sleep(interval)
+			if resourceQueryNotFound(resp, "productVariant", "PRODUCT_VARIANT_NOT_FOUND") && time.Now().Before(deadline) {
+				time.Sleep(min(interval, time.Until(deadline)))
 				continue
 			}
 			t.Fatalf("graphql errors querying variant %q with resolved: %s", name, resp.Errors)
@@ -1097,11 +1241,12 @@ func queryVariantWithResolved(t *testing.T, namespace, name string) *variantQuer
 			t.Fatalf("decode productVariant resolved response: %v", err)
 		}
 		if raw.ProductVariant == nil && time.Now().Before(deadline) {
-			time.Sleep(interval)
+			time.Sleep(min(interval, time.Until(deadline)))
 			continue
 		}
 		break
 	}
+	lastResolvedPriceSet = nil
 	if raw.ProductVariant == nil {
 		return nil
 	}
@@ -1124,11 +1269,22 @@ func queryVariantWithResolved(t *testing.T, namespace, name string) *variantQuer
 		}
 	}
 	// Store resolved fields in a package-level variable for the test to read.
-	lastResolvedPriceSet = nil
 	if raw.ProductVariant.Status != nil && raw.ProductVariant.Status.Resolved != nil {
 		lastResolvedPriceSet = raw.ProductVariant.Status.Resolved.PriceSet
 	}
 	return r
+}
+
+func waitForResolvedPriceSet(t *testing.T, namespace, name string, deadline time.Time) *variantQueryResult {
+	t.Helper()
+	var variant *variantQueryResult
+	for {
+		variant = queryVariantWithResolved(t, namespace, name, deadline)
+		if lastResolvedPriceSet != nil || !time.Now().Before(deadline) {
+			return variant
+		}
+		time.Sleep(min(200*time.Millisecond, time.Until(deadline)))
+	}
 }
 
 // lastResolvedPriceSet is set by queryVariantWithResolved for inspection in tests.
@@ -1204,7 +1360,7 @@ func TestProductVariant_ValidPriceSetPopulatesResolved(t *testing.T) {
 	}
 	time.Sleep(500 * time.Millisecond)
 
-	queryVariantWithResolved(t, ns, variantName)
+	waitForResolvedPriceSet(t, ns, variantName, time.Now().Add(5*time.Second))
 	if lastResolvedPriceSet == nil {
 		t.Fatal("status.resolved.priceSet is nil; expected it to be populated after admission")
 	}
@@ -1245,7 +1401,7 @@ func TestProductVariant_UpdatePricingReflectsResolved(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 
 	// Verify initial priceCount=1; this blocks until the variant is readable.
-	queryVariantWithResolved(t, ns, variantName)
+	waitForResolvedPriceSet(t, ns, variantName, time.Now().Add(5*time.Second))
 	if lastResolvedPriceSet == nil {
 		t.Fatal("initial resolved.priceSet is nil")
 	}
@@ -1267,7 +1423,7 @@ func TestProductVariant_UpdatePricingReflectsResolved(t *testing.T) {
 	// Verify priceCount increased to 2; retry because ScyllaDB propagation may lag.
 	deadline2 := time.Now().Add(5 * time.Second)
 	for {
-		queryVariantWithResolved(t, ns, variantName)
+		queryVariantWithResolved(t, ns, variantName, deadline2)
 		if lastResolvedPriceSet != nil && lastResolvedPriceSet.PriceCount == 2 {
 			break
 		}
@@ -1365,12 +1521,31 @@ func TestProductVariant_UpdateWithInvalidOptionLeavesSpecUnchanged(t *testing.T)
 	}
 
 	// The admitted variant is untouched.
-	v2 := queryVariant(t, ns, variantName)
+	var v2 *variantQueryResult
+	deadline2 := time.Now().Add(5 * time.Second)
+	for {
+		v2 = queryVariant(t, ns, variantName)
+		if v2 != nil && v2.Status != nil && v2.Status.ObservedGeneration >= v2.Metadata.Generation {
+			if oa := findVariantCondition(v2.Status.Conditions, "OptionsAccepted"); oa != nil && oa.Status == "TRUE" {
+				break
+			}
+		}
+		if time.Now().After(deadline2) {
+			break
+		}
+		time.Sleep(min(200*time.Millisecond, time.Until(deadline2)))
+	}
 	if v2 == nil || v2.Status == nil {
 		t.Fatal("variant not found after the rejected update")
 	}
+	if v2.Status.ObservedGeneration < v2.Metadata.Generation {
+		t.Errorf("status did not catch up after rejected update: observedGeneration=%d generation=%d", v2.Status.ObservedGeneration, v2.Metadata.Generation)
+	}
 	if v2.Status.ObservedGeneration != v1.Status.ObservedGeneration {
 		t.Errorf("generation changed by a rejected update: before=%d after=%d", v1.Status.ObservedGeneration, v2.Status.ObservedGeneration)
+	}
+	if len(v2.Spec.SelectedOptions) != 1 || v2.Spec.SelectedOptions[0].OptionKey != "size" || v2.Spec.SelectedOptions[0].ValueKey != "m" {
+		t.Errorf("selected options changed after a rejected update: got %+v, want size=m", v2.Spec.SelectedOptions)
 	}
 	if oa2 := findVariantCondition(v2.Status.Conditions, "OptionsAccepted"); oa2 == nil || oa2.Status != "TRUE" {
 		t.Errorf("OptionsAccepted after a rejected update: %+v, want TRUE", oa2)

@@ -7,12 +7,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gocql/gocql"
+	"github.com/google/uuid"
 )
 
 const namespaceCatalogFencesTable = "namespace_catalog_fences_by_uid"
+
+const namespaceCatalogOrdinaryOwnerPrefix = "catalog:"
+
+func isNamespaceCatalogOrdinaryOwner(owner string) bool {
+	raw, ok := strings.CutPrefix(owner, namespaceCatalogOrdinaryOwnerPrefix)
+	if !ok {
+		return false
+	}
+	id, err := uuid.Parse(raw)
+	return err == nil && id != uuid.Nil && id.String() == raw
+}
 
 type namespaceCatalogFence struct {
 	Epoch          int64   `db:"epoch"`
@@ -53,10 +67,16 @@ func (s *scyllaDatastore) readNamespaceCatalogFence(ctx context.Context, uid goc
 		return namespaceCatalogFence{}, fmt.Errorf("%w: namespace catalog fence %s has invalid state", datastore.ErrRepairRequired, uid)
 	}
 	if row.OwnerOperation != nil {
-		owner, err := decodeNamespaceCatalogOwner(*row.OwnerOperation)
-		if err != nil || (*row.Pending == 0) != (owner.Phase == datastore.ProductVariantNamespaceClosed) ||
-			owner.Epoch != *row.Epoch || owner.Source.NamespaceUID != uid.String() {
-			return namespaceCatalogFence{}, fmt.Errorf("%w: namespace catalog fence %s has invalid ownership", datastore.ErrRepairRequired, uid)
+		if isNamespaceCatalogOrdinaryOwner(*row.OwnerOperation) {
+			if *row.Pending != 1 {
+				return namespaceCatalogFence{}, fmt.Errorf("%w: namespace catalog fence %s has invalid ownership", datastore.ErrRepairRequired, uid)
+			}
+		} else {
+			owner, err := decodeNamespaceCatalogOwner(*row.OwnerOperation)
+			if err != nil || (*row.Pending == 0) != (owner.Phase == datastore.ProductVariantNamespaceClosed) ||
+				owner.Epoch != *row.Epoch || owner.Source.NamespaceUID != uid.String() {
+				return namespaceCatalogFence{}, fmt.Errorf("%w: namespace catalog fence %s has invalid ownership", datastore.ErrRepairRequired, uid)
+			}
 		}
 	}
 	return namespaceCatalogFence{Epoch: *row.Epoch, Pending: *row.Pending, OwnerOperation: row.OwnerOperation, Variants: *row.Variants}, nil
@@ -77,23 +97,57 @@ func (s *scyllaDatastore) checkNamespaceVariantChildren(ctx context.Context, nam
 }
 
 func (s *scyllaDatastore) releaseNamespaceCatalog(ctx context.Context, namespaceUID string, epoch int64) error {
-	// A retry could hide an applied release behind a later not-applied result.
-	applied, err := s.session.Query(
-		"UPDATE "+namespaceCatalogFencesTable+" SET pending=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil,
-	).WithContext(ctx).Idempotent(false).RetryPolicy(&gocql.SimpleRetryPolicy{}).
-		Bind(int64(0), mustParseUUID(namespaceUID), epoch, int64(1), nil).ExecCASRelease()
-	if err != nil {
-		return fmt.Errorf("scylla: release namespace catalog reservation: %w", err)
+	return s.releaseOwnedNamespaceCatalog(ctx, namespaceUID, epoch, nil)
+}
+
+func (s *scyllaDatastore) releaseOwnedNamespaceCatalog(ctx context.Context, namespaceUID string, epoch int64, owner *string) error {
+	uid := mustParseUUID(namespaceUID)
+	return settleNamespaceCatalogRelease(ctx, epoch, owner, func() (bool, error) {
+		return s.session.Query(
+			"UPDATE "+namespaceCatalogFencesTable+" SET pending=?,owner_operation=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil,
+		).WithContext(ctx).Idempotent(false).RetryPolicy(&gocql.SimpleRetryPolicy{}).
+			Bind(int64(0), nil, uid, epoch, int64(1), owner).ExecCASRelease()
+	}, func() (namespaceCatalogFence, error) {
+		return s.readNamespaceCatalogFence(ctx, uid)
+	})
+}
+
+func settleNamespaceCatalogRelease(ctx context.Context, epoch int64, owner *string, release func() (bool, error),
+	read func() (namespaceCatalogFence, error),
+) error {
+	var releaseErr error
+	for {
+		applied, err := release()
+		if err == nil && applied {
+			return nil
+		}
+		if err != nil {
+			releaseErr = fmt.Errorf("scylla: release namespace catalog reservation: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return errors.Join(releaseErr, err)
+		}
+		current, err := read()
+		if err != nil {
+			return errors.Join(releaseErr, fmt.Errorf("scylla: confirm namespace catalog release: %w", err))
+		}
+		if current.Epoch > epoch || (current.Epoch == epoch && current.Pending == 0) {
+			return nil
+		}
+		if current.Epoch != epoch || current.Pending != 1 || !sameNamespaceCatalogOwner(current.OwnerOperation, owner) {
+			return errors.Join(releaseErr, fmt.Errorf("scylla: namespace catalog release did not match epoch %d: %w", epoch, datastore.ErrConflict))
+		}
+
+		timer := time.NewTimer(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errors.Join(releaseErr, ctx.Err())
+		case <-timer.C:
+		}
 	}
-	if applied {
-		return nil
-	}
-	current, err := s.readNamespaceCatalogFence(ctx, mustParseUUID(namespaceUID))
-	if err != nil {
-		return fmt.Errorf("scylla: confirm namespace catalog release: %w", err)
-	}
-	if current.Epoch > epoch || (current.Epoch == epoch && current.Pending == 0) {
-		return nil
-	}
-	return fmt.Errorf("scylla: namespace catalog release did not match epoch %d: %w", epoch, datastore.ErrConflict)
+}
+
+func sameNamespaceCatalogOwner(left, right *string) bool {
+	return left == nil && right == nil || left != nil && right != nil && *left == *right
 }
