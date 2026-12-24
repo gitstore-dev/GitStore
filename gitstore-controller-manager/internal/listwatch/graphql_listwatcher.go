@@ -388,7 +388,7 @@ type namespacesListResponse struct {
 
 const productFields = `
   id
-  metadata { uid name namespace resourceVersion generation revision finalizers deletionTimestamp }
+  metadata { uid name namespace resourceVersion generation revision finalizers deletionTimestamp labels }
   spec { categoryRef { name } }
   status {
     observedGeneration
@@ -436,6 +436,8 @@ type productMetadataJSON struct {
 	Generation        int64      `json:"generation"`
 	Finalizers        []string   `json:"finalizers"`
 	DeletionTimestamp *time.Time `json:"deletionTimestamp"`
+	// Labels feed Collection selector evaluation; the API emits string values.
+	Labels map[string]string `json:"labels"`
 }
 
 type productSpecJSON struct {
@@ -479,6 +481,7 @@ func (n productNodeJSON) toProduct() categorytaxonomy.Product {
 		Revision:          n.Metadata.Revision,
 		Finalizers:        n.Metadata.Finalizers,
 		DeletionTimestamp: n.Metadata.DeletionTimestamp,
+		Labels:            n.Metadata.Labels,
 	}
 	if n.Spec.CategoryRef != nil {
 		p.CategoryRefName = n.Spec.CategoryRef.Name
