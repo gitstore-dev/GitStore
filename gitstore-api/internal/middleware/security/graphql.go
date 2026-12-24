@@ -347,6 +347,7 @@ func (a *Authorize) GraphQLFieldAuthorizer(ctx context.Context, next graphql.Res
 		switch fc.Field.Name {
 		case "createProduct", "updateProduct", "deleteProduct",
 			"createProductVariant", "updateProductVariant", "deleteProductVariant",
+			"createCollection", "updateCollection",
 			"createCategory", "updateCategory", "deleteCategory",
 			"createRepository", "updateRepository", "deleteRepository",
 			"createNamespace", "updateNamespace", "deleteNamespace":
@@ -408,6 +409,8 @@ func (a *Authorize) GraphQLFieldAuthorizer(ctx context.Context, next graphql.Res
 			kind = "Product"
 		case "createProductVariant", "updateProductVariant":
 			kind = "ProductVariant"
+		case "createCollection", "updateCollection":
+			kind = "Collection"
 		case "createCategory", "updateCategory":
 			kind = "CategoryTaxonomy"
 		case "createRepository", "updateRepository":
@@ -529,6 +532,23 @@ func (a *Authorize) GraphQLFieldAuthorizer(ctx context.Context, next graphql.Res
 			return nil, admission.NewError(admission.CodeBadUserInput, "INVALID_GLOBAL_ID", "invalid ProductVariant ID").ToGQLError()
 		}
 		if err := a.authorizeStoredProductVariantAction(ctx, authz, principal, auth.ActionProductVariantDelete, "", "", uid); err != nil {
+			return nil, err
+		}
+	case "createCollection":
+		namespace, _ := nestedStringPath(fc.Args, "input", "metadata", "namespace")
+		name, _ := nestedStringPath(fc.Args, "input", "metadata", "name")
+		owner, err := a.namespaceOwnerFact(ctx, namespace)
+		if err != nil {
+			return nil, err
+		}
+		if err := authorizeCategoryAction(ctx, authz, principal, auth.ActionCollectionCreate,
+			auth.ResourceContext{Kind: "collection", Name: name, OwnerSub: owner, Attrs: map[string]any{"namespace": namespace}}); err != nil {
+			return nil, err
+		}
+	case "updateCollection":
+		namespace, _ := nestedStringPath(fc.Args, "input", "metadata", "namespace")
+		name, _ := nestedStringPath(fc.Args, "input", "metadata", "name")
+		if err := a.authorizeStoredCollectionAction(ctx, authz, principal, auth.ActionCollectionUpdate, namespace, name); err != nil {
 			return nil, err
 		}
 	case "createProduct":
@@ -1813,6 +1833,29 @@ func (a *Authorize) authorizeStoredProductVariantAction(ctx context.Context, aut
 	}
 	return authorizeCategoryAction(ctx, authz, principal, action, auth.ResourceContext{
 		Kind: "productVariant", Name: source.Name, OwnerSub: source.EffectiveOwnerSub(),
+		Attrs: map[string]any{"namespace": source.Namespace},
+	})
+}
+
+func (a *Authorize) authorizeStoredCollectionAction(ctx context.Context, authz auth.AuthZProvider, principal *auth.Principal, action, namespace, name string) error {
+	store, ok := a.store.(interface {
+		GetCollectionByName(context.Context, string, string) (*datastore.Collection, error)
+	})
+	if !ok {
+		return authorizationGraphQLError(datastore.ErrProjectionNotReady)
+	}
+	source, err := store.GetCollectionByName(ctx, namespace, name)
+	if errors.Is(err, datastore.ErrNotFound) {
+		return admission.ResourceNotFound("Collection", "Collection not found")
+	}
+	if err != nil {
+		return authorizationGraphQLError(err)
+	}
+	if source == nil || source.Name != name || source.Namespace != namespace {
+		return authorizationGraphQLError(datastore.ErrRepairRequired)
+	}
+	return authorizeCategoryAction(ctx, authz, principal, action, auth.ResourceContext{
+		Kind: "collection", Name: source.Name, OwnerSub: source.EffectiveOwnerSub(),
 		Attrs: map[string]any{"namespace": source.Namespace},
 	})
 }

@@ -19,6 +19,22 @@ extend type Query {
   ): CollectionConnection!
 }
 
+extend type Mutation {
+  """
+  Create a Collection by committing its manifest to the namespace's
+  gitstore-system repository. Returns only this request's own admitted
+  revision; it does not wait for membership evaluation.
+  """
+  createCollection(input: CreateCollectionInput!): CreateCollectionPayload!
+
+  """
+  Update a Collection at its admitted source repository and path. An omitted
+  body preserves the current Markdown body; an empty string clears it.
+  metadata.resourceVersion is an optional precondition.
+  """
+  updateCollection(input: UpdateCollectionInput!): UpdateCollectionPayload!
+}
+
 extend type Subscription {
   """
   Durable Collection changes, resumable across API replicas within journal
@@ -41,7 +57,7 @@ type CollectionWatchEvent {
 
 """
 A Collection is a namespace-scoped catalog resource that groups products via
-a declarative label selector. Defined by git push; mutations are not supported.
+a declarative label selector. Authored through git push or the create/update mutations.
 """
 type Collection implements Node {
   """
@@ -106,9 +122,67 @@ type CollectionSpec {
   selector: LabelSelector
 
   """
+  The resource type the selector applies to. Product is the only supported
+  type and is implied when this is absent. It identifies no individual
+  resource and never creates explicit membership.
+  """
+  targetRef: CollectionTargetType
+
+  """
   Media slots referencing File resources.
   """
   media: [MediaDefinition!]!
+}
+
+"""
+A resource type descriptor: an API version and kind, never an object reference.
+"""
+type CollectionTargetType {
+  """
+  Optional. When present, must be catalog.gitstore.dev/v1beta1.
+  """
+  apiVersion: String
+
+  """
+  Required. Only Product is supported.
+  """
+  kind: String!
+}
+
+input CollectionTargetTypeInput {
+  apiVersion: String
+  kind: String!
+}
+
+input CollectionSpecInput {
+  title: String!
+  selector: LabelSelectorInput
+  targetRef: CollectionTargetTypeInput
+  media: [MediaDefinitionInput!]
+}
+
+input CreateCollectionInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "Collection"
+  metadata: ObjectMetaInput!
+  spec: CollectionSpecInput!
+  body: String
+}
+
+input UpdateCollectionInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "Collection"
+  metadata: ObjectMetaInput!
+  spec: CollectionSpecInput!
+  body: String
+}
+
+type CreateCollectionPayload {
+  collection: Collection
+}
+
+type UpdateCollectionPayload {
+  collection: Collection
 }
 
 """

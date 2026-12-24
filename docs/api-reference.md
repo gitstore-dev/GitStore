@@ -2,7 +2,7 @@
 
 This reference documents the current GraphQL contract exposed by `gitstore-api`.
 
-Catalogue reads are GraphQL-first. Catalogue writes are Git-driven today: author Markdown/frontmatter resources, commit them, and push through Git Smart HTTP. Category GraphQL mutations (`createCategory`, `updateCategory`, `deleteCategory`) commit to Git on the caller's behalf. Product, collection, and variant GraphQL write operations are intentionally not documented as supported catalogue write APIs while Git-backed CRUD over GraphQL is being finalized.
+Catalogue reads are GraphQL-first. Catalogue writes are Git-driven today: author Markdown/frontmatter resources, commit them, and push through Git Smart HTTP. Product (`createProduct`, `updateProduct`, `deleteProduct`), ProductVariant (`createProductVariant`, `updateProductVariant`, `deleteProductVariant`), Category (`createCategory`, `updateCategory`, `deleteCategory`) and Collection (`createCollection`, `updateCollection`) GraphQL mutations commit to Git on the caller's behalf and return only their own admitted revision. Collection deletion is not yet available over GraphQL.
 
 ## Translations
 
@@ -263,7 +263,12 @@ avoid a validation error.
 | `createProduct(input: CreateProductInput!)`                   | Commit a new Product manifest to the namespace's `gitstore-system` repository |
 | `updateProduct(input: UpdateProductInput!)`                   | Commit a Product update at its admitted source repository/path |
 | `deleteProduct(input: DeleteProductInput!)`                   | Start guarded foreground Product termination |
+| `createProductVariant(input: CreateProductVariantInput!)`     | Commit a new ProductVariant manifest to the namespace's `gitstore-system` repository |
+| `updateProductVariant(input: UpdateProductVariantInput!)`     | Commit a ProductVariant update at its admitted source repository/path |
+| `deleteProductVariant(input: DeleteProductVariantInput!)`     | Start guarded foreground ProductVariant termination |
 | `completeProductDeletion(input: CompleteProductDeletionInput!)` | Controller-only completion of Product termination |
+| `createCollection(input: CreateCollectionInput!)`             | Commit a new Collection manifest to the namespace's `gitstore-system` repository; returns this request's own admitted revision without waiting for membership evaluation |
+| `updateCollection(input: UpdateCollectionInput!)`             | Commit a Collection update at its admitted source repository/path. Omitted `body` preserves the Markdown body, an empty string clears it; `metadata.resourceVersion` is an optional precondition, and concurrent writers are retried or reported as `CONFLICT` |
 | `createCategory(input: CreateCategoryInput!)`                 | Create a category by committing its manifest to the namespace's `gitstore-system` repository                                                                                         |
 | `updateCategory(input: UpdateCategoryInput!)`                 | Update a category by committing to the repository and path it was admitted from                                                                                                      |
 | `deleteCategory(input: DeleteCategoryInput!)`                 | Start foreground deletion of a category by removing its manifest from Git                                                                                                            |
