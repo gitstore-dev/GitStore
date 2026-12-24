@@ -310,9 +310,10 @@ type ComplexityRoot struct {
 	}
 
 	CollectionSpec struct {
-		Media    func(childComplexity int) int
-		Selector func(childComplexity int) int
-		Title    func(childComplexity int) int
+		Media     func(childComplexity int) int
+		Selector  func(childComplexity int) int
+		TargetRef func(childComplexity int) int
+		Title     func(childComplexity int) int
 	}
 
 	CollectionStatus struct {
@@ -320,6 +321,11 @@ type ComplexityRoot struct {
 		LastAppliedRevision func(childComplexity int) int
 		ObservedGeneration  func(childComplexity int) int
 		Resolved            func(childComplexity int) int
+	}
+
+	CollectionTargetType struct {
+		APIVersion func(childComplexity int) int
+		Kind       func(childComplexity int) int
 	}
 
 	CollectionWatchEvent struct {
@@ -390,6 +396,10 @@ type ComplexityRoot struct {
 
 	CreateClusterRolePayload struct {
 		ClusterRole func(childComplexity int) int
+	}
+
+	CreateCollectionPayload struct {
+		Collection func(childComplexity int) int
 	}
 
 	CreateNamespacePayload struct {
@@ -637,6 +647,7 @@ type ComplexityRoot struct {
 		CreateCategory                     func(childComplexity int, input model.CreateCategoryInput) int
 		CreateClusterRole                  func(childComplexity int, input model.CreateClusterRoleInput) int
 		CreateClusterRoleBinding           func(childComplexity int, input model.CreateClusterRoleBindingInput) int
+		CreateCollection                   func(childComplexity int, input model.CreateCollectionInput) int
 		CreateNamespace                    func(childComplexity int, input model.CreateNamespaceInput) int
 		CreateProduct                      func(childComplexity int, input model.CreateProductInput) int
 		CreateProductVariant               func(childComplexity int, input model.CreateProductVariantInput) int
@@ -675,6 +686,7 @@ type ComplexityRoot struct {
 		UpdateCategoryStatus               func(childComplexity int, input model.UpdateCategoryStatusInput) int
 		UpdateClusterRole                  func(childComplexity int, input model.UpdateClusterRoleInput) int
 		UpdateClusterRoleBinding           func(childComplexity int, input model.UpdateClusterRoleBindingInput) int
+		UpdateCollection                   func(childComplexity int, input model.UpdateCollectionInput) int
 		UpdateNamespace                    func(childComplexity int, input model.UpdateNamespaceInput) int
 		UpdateNamespaceStatus              func(childComplexity int, input model.UpdateNamespaceStatusInput) int
 		UpdateProduct                      func(childComplexity int, input model.UpdateProductInput) int
@@ -1515,6 +1527,10 @@ type ComplexityRoot struct {
 
 	UpdateClusterRolePayload struct {
 		ClusterRole func(childComplexity int) int
+	}
+
+	UpdateCollectionPayload struct {
+		Collection func(childComplexity int) int
 	}
 
 	UpdateNamespacePayload struct {
@@ -2673,6 +2689,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.CollectionSpec.Selector(childComplexity), true
 
+	case "CollectionSpec.targetRef":
+		if e.ComplexityRoot.CollectionSpec.TargetRef == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionSpec.TargetRef(childComplexity), true
+
 	case "CollectionSpec.title":
 		if e.ComplexityRoot.CollectionSpec.Title == nil {
 			break
@@ -2707,6 +2730,20 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.CollectionStatus.Resolved(childComplexity), true
+
+	case "CollectionTargetType.apiVersion":
+		if e.ComplexityRoot.CollectionTargetType.APIVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionTargetType.APIVersion(childComplexity), true
+
+	case "CollectionTargetType.kind":
+		if e.ComplexityRoot.CollectionTargetType.Kind == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionTargetType.Kind(childComplexity), true
 
 	case "CollectionWatchEvent.collection":
 		if e.ComplexityRoot.CollectionWatchEvent.Collection == nil {
@@ -2882,6 +2919,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.CreateClusterRolePayload.ClusterRole(childComplexity), true
+
+	case "CreateCollectionPayload.collection":
+		if e.ComplexityRoot.CreateCollectionPayload.Collection == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CreateCollectionPayload.Collection(childComplexity), true
 
 	case "CreateNamespacePayload.namespace":
 		if e.ComplexityRoot.CreateNamespacePayload.Namespace == nil {
@@ -3737,6 +3781,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.Mutation.CreateClusterRoleBinding(childComplexity, args["input"].(model.CreateClusterRoleBindingInput)), true
 
+	case "Mutation.createCollection":
+		if e.ComplexityRoot.Mutation.CreateCollection == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_createCollection_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.CreateCollection(childComplexity, args["input"].(model.CreateCollectionInput)), true
+
 	case "Mutation.createNamespace":
 		if e.ComplexityRoot.Mutation.CreateNamespace == nil {
 			break
@@ -4187,6 +4243,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.UpdateClusterRoleBinding(childComplexity, args["input"].(model.UpdateClusterRoleBindingInput)), true
+
+	case "Mutation.updateCollection":
+		if e.ComplexityRoot.Mutation.UpdateCollection == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_updateCollection_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.UpdateCollection(childComplexity, args["input"].(model.UpdateCollectionInput)), true
 
 	case "Mutation.updateNamespace":
 		if e.ComplexityRoot.Mutation.UpdateNamespace == nil {
@@ -7873,6 +7941,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.UpdateClusterRolePayload.ClusterRole(childComplexity), true
 
+	case "UpdateCollectionPayload.collection":
+		if e.ComplexityRoot.UpdateCollectionPayload.Collection == nil {
+			break
+		}
+
+		return e.ComplexityRoot.UpdateCollectionPayload.Collection(childComplexity), true
+
 	case "UpdateNamespacePayload.namespace":
 		if e.ComplexityRoot.UpdateNamespacePayload.Namespace == nil {
 			break
@@ -8053,6 +8128,8 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputClusterRoleSpecInput,
 		ec.unmarshalInputCollectionBy,
 		ec.unmarshalInputCollectionNamespacePath,
+		ec.unmarshalInputCollectionSpecInput,
+		ec.unmarshalInputCollectionTargetTypeInput,
 		ec.unmarshalInputCompleteCategoryDeletionInput,
 		ec.unmarshalInputCompleteClusterRoleBindingDeletionInput,
 		ec.unmarshalInputCompleteClusterRoleDeletionInput,
@@ -8066,6 +8143,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputCreateCategoryInput,
 		ec.unmarshalInputCreateClusterRoleBindingInput,
 		ec.unmarshalInputCreateClusterRoleInput,
+		ec.unmarshalInputCreateCollectionInput,
 		ec.unmarshalInputCreateNamespaceInput,
 		ec.unmarshalInputCreateProductInput,
 		ec.unmarshalInputCreateProductVariantInput,
@@ -8162,6 +8240,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputUpdateCategoryStatusInput,
 		ec.unmarshalInputUpdateClusterRoleBindingInput,
 		ec.unmarshalInputUpdateClusterRoleInput,
+		ec.unmarshalInputUpdateCollectionInput,
 		ec.unmarshalInputUpdateNamespaceInput,
 		ec.unmarshalInputUpdateNamespaceStatusInput,
 		ec.unmarshalInputUpdateProductInput,
@@ -8964,6 +9043,22 @@ extend type Query {
   ): CollectionConnection!
 }
 
+extend type Mutation {
+  """
+  Create a Collection by committing its manifest to the namespace's
+  gitstore-system repository. Returns only this request's own admitted
+  revision; it does not wait for membership evaluation.
+  """
+  createCollection(input: CreateCollectionInput!): CreateCollectionPayload!
+
+  """
+  Update a Collection at its admitted source repository and path. An omitted
+  body preserves the current Markdown body; an empty string clears it.
+  metadata.resourceVersion is an optional precondition.
+  """
+  updateCollection(input: UpdateCollectionInput!): UpdateCollectionPayload!
+}
+
 extend type Subscription {
   """
   Durable Collection changes, resumable across API replicas within journal
@@ -8986,7 +9081,7 @@ type CollectionWatchEvent {
 
 """
 A Collection is a namespace-scoped catalog resource that groups products via
-a declarative label selector. Defined by git push; mutations are not supported.
+a declarative label selector. Authored through git push or the create/update mutations.
 """
 type Collection implements Node {
   """
@@ -9051,9 +9146,67 @@ type CollectionSpec {
   selector: LabelSelector
 
   """
+  The resource type the selector applies to. Product is the only supported
+  type and is implied when this is absent. It identifies no individual
+  resource and never creates explicit membership.
+  """
+  targetRef: CollectionTargetType
+
+  """
   Media slots referencing File resources.
   """
   media: [MediaDefinition!]!
+}
+
+"""
+A resource type descriptor: an API version and kind, never an object reference.
+"""
+type CollectionTargetType {
+  """
+  Optional. When present, must be catalog.gitstore.dev/v1beta1.
+  """
+  apiVersion: String
+
+  """
+  Required. Only Product is supported.
+  """
+  kind: String!
+}
+
+input CollectionTargetTypeInput {
+  apiVersion: String
+  kind: String!
+}
+
+input CollectionSpecInput {
+  title: String!
+  selector: LabelSelectorInput
+  targetRef: CollectionTargetTypeInput
+  media: [MediaDefinitionInput!]
+}
+
+input CreateCollectionInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "Collection"
+  metadata: ObjectMetaInput!
+  spec: CollectionSpecInput!
+  body: String
+}
+
+input UpdateCollectionInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "Collection"
+  metadata: ObjectMetaInput!
+  spec: CollectionSpecInput!
+  body: String
+}
+
+type CreateCollectionPayload {
+  collection: Collection
+}
+
+type UpdateCollectionPayload {
+  collection: Collection
 }
 
 """
@@ -13126,6 +13279,8 @@ func (ec *executionContext) childFields_CollectionSpec(ctx context.Context, fiel
 		return ec.fieldContext_CollectionSpec_title(ctx, field)
 	case "selector":
 		return ec.fieldContext_CollectionSpec_selector(ctx, field)
+	case "targetRef":
+		return ec.fieldContext_CollectionSpec_targetRef(ctx, field)
 	case "media":
 		return ec.fieldContext_CollectionSpec_media(ctx, field)
 	}
@@ -13144,6 +13299,16 @@ func (ec *executionContext) childFields_CollectionStatus(ctx context.Context, fi
 		return ec.fieldContext_CollectionStatus_resolved(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type CollectionStatus", field.Name)
+}
+
+func (ec *executionContext) childFields_CollectionTargetType(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "apiVersion":
+		return ec.fieldContext_CollectionTargetType_apiVersion(ctx, field)
+	case "kind":
+		return ec.fieldContext_CollectionTargetType_kind(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type CollectionTargetType", field.Name)
 }
 
 func (ec *executionContext) childFields_CollectionWatchEvent(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -13284,6 +13449,14 @@ func (ec *executionContext) childFields_CreateClusterRolePayload(ctx context.Con
 		return ec.fieldContext_CreateClusterRolePayload_clusterRole(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type CreateClusterRolePayload", field.Name)
+}
+
+func (ec *executionContext) childFields_CreateCollectionPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "collection":
+		return ec.fieldContext_CreateCollectionPayload_collection(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type CreateCollectionPayload", field.Name)
 }
 
 func (ec *executionContext) childFields_CreateNamespacePayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -15256,6 +15429,14 @@ func (ec *executionContext) childFields_UpdateClusterRolePayload(ctx context.Con
 		return ec.fieldContext_UpdateClusterRolePayload_clusterRole(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type UpdateClusterRolePayload", field.Name)
+}
+
+func (ec *executionContext) childFields_UpdateCollectionPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "collection":
+		return ec.fieldContext_UpdateCollectionPayload_collection(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type UpdateCollectionPayload", field.Name)
 }
 
 func (ec *executionContext) childFields_UpdateNamespacePayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {

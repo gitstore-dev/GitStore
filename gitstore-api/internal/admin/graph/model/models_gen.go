@@ -481,7 +481,7 @@ type ClusterRoleWatchEvent struct {
 }
 
 // A Collection is a namespace-scoped catalog resource that groups products via
-// a declarative label selector. Defined by git push; mutations are not supported.
+// a declarative label selector. Authored through git push or the create/update mutations.
 type Collection struct {
 	// Globally unique Relay ID (encodes the collection UID).
 	ID string `json:"id"`
@@ -539,8 +539,19 @@ type CollectionSpec struct {
 	// Label selector that determines collection membership.
 	// An absent or empty selector yields zero members.
 	Selector *LabelSelector `json:"selector,omitempty"`
+	// The resource type the selector applies to. Product is the only supported
+	// type and is implied when this is absent. It identifies no individual
+	// resource and never creates explicit membership.
+	TargetRef *CollectionTargetType `json:"targetRef,omitempty"`
 	// Media slots referencing File resources.
 	Media []*MediaDefinition `json:"media"`
+}
+
+type CollectionSpecInput struct {
+	Title     string                     `json:"title"`
+	Selector  *LabelSelectorInput        `json:"selector,omitempty"`
+	TargetRef *CollectionTargetTypeInput `json:"targetRef,omitempty"`
+	Media     []*MediaDefinitionInput    `json:"media,omitempty"`
 }
 
 // System-computed status for a Collection resource.
@@ -553,6 +564,19 @@ type CollectionStatus struct {
 	Conditions []*Condition `json:"conditions"`
 	// Resolved membership snapshot (cached hint; collection.products is authoritative).
 	Resolved *ResolvedCollectionDefinition `json:"resolved,omitempty"`
+}
+
+// A resource type descriptor: an API version and kind, never an object reference.
+type CollectionTargetType struct {
+	// Optional. When present, must be catalog.gitstore.dev/v1beta1.
+	APIVersion *string `json:"apiVersion,omitempty"`
+	// Required. Only Product is supported.
+	Kind string `json:"kind"`
+}
+
+type CollectionTargetTypeInput struct {
+	APIVersion *string `json:"apiVersion,omitempty"`
+	Kind       string  `json:"kind"`
 }
 
 type CollectionWatchEvent struct {
@@ -728,6 +752,18 @@ type CreateClusterRoleInput struct {
 
 type CreateClusterRolePayload struct {
 	ClusterRole *ClusterRole `json:"clusterRole,omitempty"`
+}
+
+type CreateCollectionInput struct {
+	APIVersion string               `json:"apiVersion"`
+	Kind       string               `json:"kind"`
+	Metadata   *ObjectMetaInput     `json:"metadata"`
+	Spec       *CollectionSpecInput `json:"spec"`
+	Body       *string              `json:"body,omitempty"`
+}
+
+type CreateCollectionPayload struct {
+	Collection *Collection `json:"collection,omitempty"`
 }
 
 // Declarative resource envelope for creating a namespace.
@@ -2763,6 +2799,18 @@ type UpdateClusterRoleInput struct {
 
 type UpdateClusterRolePayload struct {
 	ClusterRole *ClusterRole `json:"clusterRole,omitempty"`
+}
+
+type UpdateCollectionInput struct {
+	APIVersion string               `json:"apiVersion"`
+	Kind       string               `json:"kind"`
+	Metadata   *ObjectMetaInput     `json:"metadata"`
+	Spec       *CollectionSpecInput `json:"spec"`
+	Body       *string              `json:"body,omitempty"`
+}
+
+type UpdateCollectionPayload struct {
+	Collection *Collection `json:"collection,omitempty"`
 }
 
 // Declarative resource envelope for updating a namespace.

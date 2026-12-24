@@ -633,41 +633,6 @@ func (s *Service) DeleteProduct(ctx context.Context, uid string) error {
 	return nil
 }
 
-// CreateCollection creates a new collection in the datastore.
-// This is a transitional method; collection admission via git push is the primary path.
-func (s *Service) CreateCollection(ctx context.Context, input map[string]interface{}) (*datastore.Collection, error) {
-	c := &datastore.Collection{
-		UID:  s.ids.NewID(),
-		Name: getStringOrEmpty(input, "name"),
-		Body: getStringOrEmpty(input, "body"),
-	}
-	if err := s.store.CreateCollection(ctx, c); err != nil {
-		return nil, fmt.Errorf("failed to create collection: %w", err)
-	}
-	return c, nil
-}
-
-// UpdateCollection updates an existing collection.
-func (s *Service) UpdateCollection(ctx context.Context, uid string, input map[string]interface{}) (*datastore.Collection, error) {
-	existing, err := s.store.GetCollection(ctx, uid)
-	if err != nil {
-		return nil, fmt.Errorf("collection not found: %s", uid)
-	}
-	c := *existing
-	if name, ok := input["name"].(string); ok {
-		c.Name = name
-	}
-	if body, ok := input["body"].(string); ok {
-		c.Body = body
-	}
-	datastore.AdvanceCollectionSystemVersion(&c)
-	c.Generation++
-	if err := s.store.UpdateCollection(ctx, &c, existing.ResourceVersion); err != nil {
-		return nil, fmt.Errorf("failed to update collection: %w", err)
-	}
-	return &c, nil
-}
-
 // ── Namespace ─────────────────────────────────────────────────────────────────
 
 // CreateNamespace validates and commits a Namespace manifest, then applies the
@@ -2085,12 +2050,4 @@ func (s *Service) GetProductVariantsByProductUID(ctx context.Context, namespace,
 		return nil, fmt.Errorf("%w: backend does not support ProductVariant pages", datastore.ErrProjectionNotReady)
 	}
 	return store.ListProductVariantsByProductUID(ctx, namespace, productUID, params)
-}
-
-// Helper functions
-func getStringOrEmpty(m map[string]interface{}, key string) string {
-	if v, ok := m[key].(string); ok {
-		return v
-	}
-	return ""
 }

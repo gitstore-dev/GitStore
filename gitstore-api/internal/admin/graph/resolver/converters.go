@@ -777,6 +777,10 @@ func collectionSpecFromJSON(raw json.RawMessage) *model.CollectionSpec {
 				Values   []string `json:"values"`
 			} `json:"matchExpressions"`
 		} `json:"selector"`
+		TargetRef *struct {
+			APIVersion string `json:"apiVersion"`
+			Kind       string `json:"kind"`
+		} `json:"targetRef"`
 		Media []struct {
 			FileRef *struct {
 				Name     string `json:"name"`
@@ -790,6 +794,12 @@ func collectionSpecFromJSON(raw json.RawMessage) *model.CollectionSpec {
 		return empty
 	}
 	spec := &model.CollectionSpec{Title: rs.Title, Media: []*model.MediaDefinition{}}
+	if rs.TargetRef != nil {
+		spec.TargetRef = &model.CollectionTargetType{Kind: rs.TargetRef.Kind}
+		if rs.TargetRef.APIVersion != "" {
+			spec.TargetRef.APIVersion = &rs.TargetRef.APIVersion
+		}
+	}
 	if rs.Selector != nil {
 		sel := &model.LabelSelector{MatchLabels: map[string]any{}, MatchExpressions: []*model.LabelSelectorRequirement{}}
 		for k, v := range rs.Selector.MatchLabels {

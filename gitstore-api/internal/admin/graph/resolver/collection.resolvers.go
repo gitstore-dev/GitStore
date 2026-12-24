@@ -52,6 +52,28 @@ func (r *collectionResolver) Products(ctx context.Context, obj *model.Collection
 	}, nil
 }
 
+// CreateCollection is the resolver for the createCollection field.
+func (r *mutationResolver) CreateCollection(ctx context.Context, input model.CreateCollectionInput) (*model.CreateCollectionPayload, error) {
+	collection, err := r.service.commitCollectionManifest(ctx, collectionManifestInput{
+		APIVersion: input.APIVersion, Kind: input.Kind, Metadata: input.Metadata, Spec: input.Spec, Body: input.Body,
+	}, callerUsernameOrAnon(ctx, r), true)
+	if err != nil {
+		return nil, admissionMutationGraphQLError(err)
+	}
+	return &model.CreateCollectionPayload{Collection: DatastoreCollectionToGraphQL(collection)}, nil
+}
+
+// UpdateCollection is the resolver for the updateCollection field.
+func (r *mutationResolver) UpdateCollection(ctx context.Context, input model.UpdateCollectionInput) (*model.UpdateCollectionPayload, error) {
+	collection, err := r.service.commitCollectionManifest(ctx, collectionManifestInput{
+		APIVersion: input.APIVersion, Kind: input.Kind, Metadata: input.Metadata, Spec: input.Spec, Body: input.Body,
+	}, callerUsernameOrAnon(ctx, r), false)
+	if err != nil {
+		return nil, admissionMutationGraphQLError(err)
+	}
+	return &model.UpdateCollectionPayload{Collection: DatastoreCollectionToGraphQL(collection)}, nil
+}
+
 // Collection is the resolver for the collection field.
 func (r *queryResolver) Collection(ctx context.Context, by model.CollectionBy) (*model.Collection, error) {
 	if by.ID != nil {
