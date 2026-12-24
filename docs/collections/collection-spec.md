@@ -170,7 +170,7 @@ Successful admission records `AdmissionAccepted=True` with reason
 The controller-manager's Collection reconciler then evaluates the selector
 against its durable Product observation and publishes `MembersResolved`,
 `Ready` (true only once admission has accepted the revision) and
-`status.resolved.memberCount` through the guarded `updateResourceStatus` write.
+`status.resolved.memberCount` through the guarded `updateCollectionStatus` mutation.
 A Product label or termination change, or a Product appearing or disappearing,
 re-evaluates every Collection in the namespace through durable, bounded
 fan-out; no operator repair step is involved. An unchanged result does not
