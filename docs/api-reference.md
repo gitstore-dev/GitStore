@@ -273,12 +273,13 @@ avoid a validation error.
 | `updateCategory(input: UpdateCategoryInput!)`                 | Update a category by committing to the repository and path it was admitted from                                                                                                      |
 | `deleteCategory(input: DeleteCategoryInput!)`                 | Start foreground deletion of a category by removing its manifest from Git                                                                                                            |
 | `completeCategoryDeletion(input: CompleteCategoryDeletionInput!)` | Controller-only completion of a terminating category's deletion                                                                                                                  |
+| `updateCollectionStatus(input: UpdateCollectionStatusInput!)` | Controller-only guarded write of a Collection's `MembersResolved`/`Ready` conditions and `resolved.memberCount`. Requires `collection.status.write` and a current `resourceVersion` (stale writes return `CONFLICT`); admission-owned conditions and all other fields are preserved, spec and generation are never touched, and an unchanged result does not advance `resourceVersion` |
 | `updateCategoryStatus(input: UpdateCategoryStatusInput!)`     | Controller-only partial-merge write to a CategoryTaxonomy's `.status` sub-resource                                                                                                   |
 | `updateNamespaceStatus(input: UpdateNamespaceStatusInput!)`   | Controller-only partial-merge write to a Namespace's `.status` sub-resource                                                                                                          |
 | `updateProductStatus(input: UpdateProductStatusInput!)`       | Controller-only partial-merge write to a Product's `.status` sub-resource, including `resolved.category` (`{name, uid}`) and its declarative `CategoryTaxonomy` owner-reference sync |
 | `updateProductVariantStatus(input: UpdateProductVariantStatusInput!)` | Guarded Variant status and API-owned pricing revalidation; available with the in-memory backend |
 | `updateRepositoryStatus(input: UpdateRepositoryStatusInput!)` | Controller-only partial-merge write to a Repository's `.status` sub-resource                                                                                                         |
-| `updateResourceStatus(input: UpdateResourceStatusInput!)`     | Generic status write for registered supported kinds; not a dynamic custom-resource runtime |
+| `updateResourceStatus(input: UpdateResourceStatusInput!)`     | Generic status write reserved for custom resources and the legacy kinds that predate dedicated status mutations; core resources use their own typed mutation. Not a dynamic custom-resource runtime |
 
 ### Subscriptions
 

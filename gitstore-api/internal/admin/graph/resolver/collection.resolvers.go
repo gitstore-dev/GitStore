@@ -7,10 +7,15 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/generated"
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
+	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/vektah/gqlparser/v2/gqlerror"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	"go.uber.org/zap"
 )
 
@@ -72,6 +77,70 @@ func (r *mutationResolver) UpdateCollection(ctx context.Context, input model.Upd
 		return nil, admissionMutationGraphQLError(err)
 	}
 	return &model.UpdateCollectionPayload{Collection: DatastoreCollectionToGraphQL(collection)}, nil
+}
+
+// UpdateCollectionStatus is the resolver for the updateCollectionStatus field.
+func (r *mutationResolver) UpdateCollectionStatus(ctx context.Context, input model.UpdateCollectionStatusInput) (*model.UpdateCollectionStatusPayload, error) {
+	badInput := func(format string, args ...any) error {
+		return &gqlerror.Error{Message: fmt.Sprintf(format, args...), Extensions: map[string]any{"code": "BAD_USER_INPUT"}}
+	}
+	notFound := &gqlerror.Error{
+		Message:    fmt.Sprintf("Collection %s/%s not found", input.Namespace, input.Name),
+		Extensions: map[string]any{"code": "NOT_FOUND"},
+	}
+	patch := datastore.CollectionStatusPatch{ResourceVersion: input.ResourceVersion, LastAppliedRevision: input.LastAppliedRevision}
+	if input.ObservedGeneration != nil {
+		generation := int64(*input.ObservedGeneration)
+		patch.ObservedGeneration = &generation
+	}
+	if input.Conditions != nil {
+		patch.Conditions = toConditions(input.Conditions)
+	}
+	if input.Resolved != nil {
+		patch.Resolved = &datastore.CollectionResolvedStatus{MemberCount: int64(input.Resolved.MemberCount)}
+	}
+
+	collection, err := r.store.GetCollectionByName(ctx, input.Namespace, input.Name)
+	if err != nil {
+		if errors.Is(err, datastore.ErrNotFound) {
+			return nil, notFound
+		}
+		return nil, gqlerror.Errorf("retrieve Collection status: %v", err)
+	}
+	conflict := func() error {
+		StatusWriteConflictsTotal.Add(context.Background(), 1, metric.WithAttributes(attribute.String("kind", "Collection")))
+		current, getErr := r.store.GetCollectionByName(ctx, input.Namespace, input.Name)
+		if getErr != nil {
+			return gqlerror.Errorf("status update conflict, and could not re-fetch current version: %v", getErr)
+		}
+		return statusConflictError("Collection", input.Namespace, input.Name, current.ResourceVersion)
+	}
+	// The merge preserves every other status field and never touches spec or
+	// generation; the guarded UpdateCollection CAS keeps a concurrent admission
+	// or deletion from being overwritten. An unchanged result is returned
+	// without advancing the resource version.
+	changed, err := datastore.ApplyCollectionStatusPatch(collection, patch)
+	if err != nil {
+		switch {
+		case errors.Is(err, datastore.ErrConflict):
+			return nil, statusConflictError("Collection", input.Namespace, input.Name, collection.ResourceVersion)
+		case errors.Is(err, datastore.ErrInvalidArgument):
+			return nil, badInput("%v", err)
+		}
+		return nil, gqlerror.Errorf("update Collection status: %v", err)
+	}
+	if changed {
+		if err := r.store.UpdateCollection(ctx, collection, input.ResourceVersion); err != nil {
+			switch {
+			case errors.Is(err, datastore.ErrConflict):
+				return nil, conflict()
+			case errors.Is(err, datastore.ErrNotFound):
+				return nil, notFound
+			}
+			return nil, gqlerror.Errorf("update Collection status: %v", err)
+		}
+	}
+	return &model.UpdateCollectionStatusPayload{Collection: DatastoreCollectionToGraphQL(collection)}, nil
 }
 
 // Collection is the resolver for the collection field.

@@ -687,6 +687,7 @@ type ComplexityRoot struct {
 		UpdateClusterRole                  func(childComplexity int, input model.UpdateClusterRoleInput) int
 		UpdateClusterRoleBinding           func(childComplexity int, input model.UpdateClusterRoleBindingInput) int
 		UpdateCollection                   func(childComplexity int, input model.UpdateCollectionInput) int
+		UpdateCollectionStatus             func(childComplexity int, input model.UpdateCollectionStatusInput) int
 		UpdateNamespace                    func(childComplexity int, input model.UpdateNamespaceInput) int
 		UpdateNamespaceStatus              func(childComplexity int, input model.UpdateNamespaceStatusInput) int
 		UpdateProduct                      func(childComplexity int, input model.UpdateProductInput) int
@@ -1530,6 +1531,10 @@ type ComplexityRoot struct {
 	}
 
 	UpdateCollectionPayload struct {
+		Collection func(childComplexity int) int
+	}
+
+	UpdateCollectionStatusPayload struct {
 		Collection func(childComplexity int) int
 	}
 
@@ -4255,6 +4260,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.UpdateCollection(childComplexity, args["input"].(model.UpdateCollectionInput)), true
+
+	case "Mutation.updateCollectionStatus":
+		if e.ComplexityRoot.Mutation.UpdateCollectionStatus == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_updateCollectionStatus_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.UpdateCollectionStatus(childComplexity, args["input"].(model.UpdateCollectionStatusInput)), true
 
 	case "Mutation.updateNamespace":
 		if e.ComplexityRoot.Mutation.UpdateNamespace == nil {
@@ -7948,6 +7965,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.UpdateCollectionPayload.Collection(childComplexity), true
 
+	case "UpdateCollectionStatusPayload.collection":
+		if e.ComplexityRoot.UpdateCollectionStatusPayload.Collection == nil {
+			break
+		}
+
+		return e.ComplexityRoot.UpdateCollectionStatusPayload.Collection(childComplexity), true
+
 	case "UpdateNamespacePayload.namespace":
 		if e.ComplexityRoot.UpdateNamespacePayload.Namespace == nil {
 			break
@@ -8212,6 +8236,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputResendStaffInvitationInput,
 		ec.unmarshalInputResolvedCategoryRefInput,
 		ec.unmarshalInputResolvedCategoryTaxonomyInput,
+		ec.unmarshalInputResolvedCollectionStatusInput,
 		ec.unmarshalInputResolvedProductStatusInput,
 		ec.unmarshalInputResolvedProductVariantStatusInput,
 		ec.unmarshalInputResolvedTranslationInput,
@@ -8241,6 +8266,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputUpdateClusterRoleBindingInput,
 		ec.unmarshalInputUpdateClusterRoleInput,
 		ec.unmarshalInputUpdateCollectionInput,
+		ec.unmarshalInputUpdateCollectionStatusInput,
 		ec.unmarshalInputUpdateNamespaceInput,
 		ec.unmarshalInputUpdateNamespaceStatusInput,
 		ec.unmarshalInputUpdateProductInput,
@@ -9057,6 +9083,14 @@ extend type Mutation {
   metadata.resourceVersion is an optional precondition.
   """
   updateCollection(input: UpdateCollectionInput!): UpdateCollectionPayload!
+
+  """
+  Write controller-owned Collection status (MembersResolved, Ready and the
+  resolved member count) with optimistic concurrency. Controller-only: it never
+  touches the Git-authored spec, and an unchanged result does not advance
+  metadata.resourceVersion.
+  """
+  updateCollectionStatus(input: UpdateCollectionStatusInput!): UpdateCollectionStatusPayload!
 }
 
 extend type Subscription {
@@ -9191,6 +9225,33 @@ input CreateCollectionInput {
   metadata: ObjectMetaInput!
   spec: CollectionSpecInput!
   body: String
+}
+
+input UpdateCollectionStatusInput {
+  name: String!
+  namespace: String!
+  resourceVersion: String!
+
+  """Null = unchanged. Set on every successful reconcile."""
+  observedGeneration: Int
+
+  """Null = unchanged, e.g. "main@sha1:a1b2c3d"."""
+  lastAppliedRevision: String
+
+  """Only the controller-owned MembersResolved and Ready conditions are accepted."""
+  conditions: [ConditionInput!]
+
+  """Null = unchanged."""
+  resolved: ResolvedCollectionStatusInput
+}
+
+"""Controller-only resolved-status payload accepted by updateCollectionStatus."""
+input ResolvedCollectionStatusInput {
+  memberCount: Int!
+}
+
+type UpdateCollectionStatusPayload {
+  collection: Collection
 }
 
 input UpdateCollectionInput {
@@ -9700,7 +9761,7 @@ input UpdateNamespaceStatusInput {
 }
 
 type UpdateNamespaceStatusPayload {
-  namespace: Namespace!
+  namespace: Namespace
 }
 
 """
@@ -11675,7 +11736,7 @@ input RepositoryResolvedStatusInput {
 }
 
 type UpdateRepositoryStatusPayload {
-  repository: Repository!
+  repository: Repository
 }
 
 input DeleteRepositoryInput {
@@ -15437,6 +15498,14 @@ func (ec *executionContext) childFields_UpdateCollectionPayload(ctx context.Cont
 		return ec.fieldContext_UpdateCollectionPayload_collection(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type UpdateCollectionPayload", field.Name)
+}
+
+func (ec *executionContext) childFields_UpdateCollectionStatusPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "collection":
+		return ec.fieldContext_UpdateCollectionStatusPayload_collection(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type UpdateCollectionStatusPayload", field.Name)
 }
 
 func (ec *executionContext) childFields_UpdateNamespacePayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
