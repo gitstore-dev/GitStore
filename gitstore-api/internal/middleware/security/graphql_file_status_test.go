@@ -322,7 +322,7 @@ func TestCanonicalWatchAndStatusBoundaryMatrix(t *testing.T) {
 }
 
 func TestGenericStatusRejectsUnknownAndUnimplementedKindsBeforeAuthorizer(t *testing.T) {
-	for _, kind := range []string{"Unknown", "ServiceAccount", "Collection", "ProductVariant", "Product", "category", ""} {
+	for _, kind := range []string{"Unknown", "ServiceAccount", "ProductVariant", "Product", "category", ""} {
 		t.Run(kind, func(t *testing.T) {
 			recorder := testutil.NewAllowAllAuthZ()
 			mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, recorder, nil), &testutil.StubStore{}, zap.NewNop())
@@ -334,6 +334,50 @@ func TestGenericStatusRejectsUnknownAndUnimplementedKindsBeforeAuthorizer(t *tes
 			var gqlErr *gqlerror.Error
 			require.ErrorAs(t, err, &gqlErr)
 			require.Equal(t, "UNSUPPORTED_KIND", gqlErr.Extensions["code"])
+		})
+	}
+}
+
+// Collection status writes use the registered collection.status.write action,
+// so a controller needs that grant and the generic mutation is not open to
+// every authenticated caller.
+func TestGraphQLFieldAuthorizerUpdateResourceStatusCollectionUsesCollectionStatusWriteAction(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		authz *testutil.RecordingAuthZ
+		deny  bool
+	}{{name: "allow"}, {name: "deny", deny: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var provider auth.AuthZProvider
+			var allow *testutil.RecordingAuthZ
+			if tc.deny {
+				provider = testutil.NewDenyAllAuthZ(t)
+			} else {
+				allow = testutil.NewAllowAllAuthZ()
+				provider = allow
+			}
+			mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, provider, nil), &testutil.StubStore{}, zap.NewNop())
+			ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "controller-manager", AuthMethod: "static-users"})
+			ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
+				Object: "Mutation",
+				Field:  graphql.CollectedField{Field: &ast.Field{Name: "updateResourceStatus"}},
+				Args: map[string]any{"input": model.UpdateResourceStatusInput{
+					Kind: "Collection", Name: "summer", Namespace: "acme", ResourceVersion: "1",
+				}},
+			})
+			called := false
+			_, err := mw.GraphQLFieldAuthorizer(ctx, func(context.Context) (any, error) { called = true; return "ok", nil })
+			if tc.deny {
+				var structured *gqlerror.Error
+				require.ErrorAs(t, err, &structured)
+				assert.Equal(t, "FORBIDDEN", structured.Extensions["code"])
+				assert.False(t, called)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, called)
+			assert.Equal(t, "collection.status.write", allow.Action)
+			assert.Equal(t, "collection", allow.Resource.Kind)
 		})
 	}
 }

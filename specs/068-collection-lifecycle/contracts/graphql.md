@@ -195,5 +195,10 @@ GraphQL input/output must agree.
    default an omitted declaration.
 2. Confirm payload nullability and the exact stable error-code/diagnostic
    mapping against neighboring resource mutations.
-3. Confirm whether controller status and finalizer completion use typed
-   Collection mutations or the existing generic controller write surface.
+3. ~~Confirm whether controller status and finalizer completion use typed
+   Collection mutations or the existing generic controller write surface.~~
+   Resolved for status: the existing generic `updateResourceStatus` with
+   `kind: "Collection"` (action `collection.status.write`, `MembersResolved`/
+   `Ready` conditions and `resolved.memberCount` only, CAS on resource
+   version, unchanged results do not advance it). Finalizer completion is
+   decided with the foreground-deletion slice (H2).

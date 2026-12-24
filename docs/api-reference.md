@@ -1395,6 +1395,13 @@ typed. This endpoint does not provide a custom-resource definition runtime;
 unsupported kinds fail closed. Dedicated per-kind mutations retain their
 typed partial-merge, precondition and authorization contracts.
 
+`kind: "Collection"` is the controller write path for Collection status. It
+requires `collection.status.write` and a current `resourceVersion` (stale
+writes return `CONFLICT`). Only the `MembersResolved` and `Ready` conditions
+and `resolved: { memberCount }` are writable; admission-owned conditions and
+every other status field are preserved, and spec, generation and finalizers are
+never touched. An unchanged result does not advance `resourceVersion`.
+
 ```graphql
 mutation UpdateResourceStatus($input: UpdateResourceStatusInput!) {
   updateResourceStatus(input: $input) {

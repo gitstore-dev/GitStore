@@ -859,7 +859,7 @@ func (a *Authorize) GraphQLFieldAuthorizer(ctx context.Context, next graphql.Res
 		kind, _ := nestedStringArg(fc.Args, "input", "kind")
 		// Match the concrete generic status backends. Catalog membership alone
 		// does not expose an operation (Product has only a typed status mutation).
-		if kind != "Namespace" && kind != "Repository" && kind != "CategoryTaxonomy" && kind != "File" && kind != "Translation" &&
+		if kind != "Namespace" && kind != "Repository" && kind != "CategoryTaxonomy" && kind != "File" && kind != "Translation" && kind != "Collection" &&
 			kind != "Role" && kind != "ClusterRole" && kind != "RoleBinding" && kind != "ClusterRoleBinding" {
 			return nil, &gqlerror.Error{Message: "unsupported status kind", Extensions: map[string]any{"code": "UNSUPPORTED_KIND"}}
 		}

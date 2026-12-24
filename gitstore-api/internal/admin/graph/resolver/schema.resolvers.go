@@ -40,6 +40,8 @@ func (r *mutationResolver) UpdateResourceStatus(ctx context.Context, input model
 		return r.updateFileStatusGeneric(ctx, input)
 	case "Translation":
 		return r.updateTranslationStatusGeneric(ctx, input)
+	case "Collection":
+		return r.updateCollectionStatusGeneric(ctx, input)
 	default:
 		// No generic CRD-kind datastore backend exists yet (research.md
 		// R7 scopes CRD-shape genericity at the datastore layer out of

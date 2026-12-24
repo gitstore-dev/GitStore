@@ -4,6 +4,7 @@
 package resolver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -192,6 +193,101 @@ func (r *mutationResolver) updateRepositoryStatusGeneric(ctx context.Context, in
 		return nil, gqlerror.Errorf("update resource status: %v", err)
 	}
 	return &model.UpdateResourceStatusPayload{Object: repositoryToJSONMap(repository)}, nil
+}
+
+// updateCollectionStatusGeneric backs updateResourceStatus for kind "Collection".
+// The controller owns only MembersResolved/Ready and the resolved member count;
+// the merge preserves every other status field, never touches spec or
+// generation, and writes through the guarded UpdateCollection CAS so a
+// concurrent admission or deletion cannot be overwritten. An unchanged result
+// is returned without advancing the resource version.
+func (r *mutationResolver) updateCollectionStatusGeneric(ctx context.Context, input model.UpdateResourceStatusInput) (*model.UpdateResourceStatusPayload, error) {
+	badInput := func(format string, args ...any) error {
+		return &gqlerror.Error{Message: fmt.Sprintf(format, args...), Extensions: map[string]any{"code": "BAD_USER_INPUT"}}
+	}
+	patch := datastore.CollectionStatusPatch{ResourceVersion: input.ResourceVersion, LastAppliedRevision: input.LastAppliedRevision}
+	if input.ObservedGeneration != nil {
+		generation := int64(*input.ObservedGeneration)
+		patch.ObservedGeneration = &generation
+	}
+	if input.Conditions != nil {
+		patch.Conditions = toConditions(input.Conditions)
+	}
+	if input.Resolved != nil {
+		raw, err := json.Marshal(input.Resolved)
+		if err != nil {
+			return nil, badInput("invalid resolved Collection status: %v", err)
+		}
+		var resolved datastore.CollectionResolvedStatus
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&resolved); err != nil {
+			return nil, badInput("invalid resolved Collection status: %v", err)
+		}
+		patch.Resolved = &resolved
+	}
+
+	collection, err := r.store.GetCollectionByName(ctx, input.Namespace, input.Name)
+	if err != nil {
+		if errors.Is(err, datastore.ErrNotFound) {
+			return nil, &gqlerror.Error{
+				Message:    fmt.Sprintf("Collection %s/%s not found", input.Namespace, input.Name),
+				Extensions: map[string]any{"code": "NOT_FOUND"},
+			}
+		}
+		return nil, gqlerror.Errorf("update resource status: %v", err)
+	}
+	conflict := func() error {
+		StatusWriteConflictsTotal.Add(context.Background(), 1, metric.WithAttributes(attribute.String("kind", input.Kind)))
+		current, getErr := r.store.GetCollectionByName(ctx, input.Namespace, input.Name)
+		if getErr != nil {
+			return gqlerror.Errorf("status update conflict, and could not re-fetch current version: %v", getErr)
+		}
+		return statusConflictError(input.Kind, input.Namespace, input.Name, current.ResourceVersion)
+	}
+	changed, err := datastore.ApplyCollectionStatusPatch(collection, patch)
+	if err != nil {
+		switch {
+		case errors.Is(err, datastore.ErrConflict):
+			return nil, statusConflictError(input.Kind, input.Namespace, input.Name, collection.ResourceVersion)
+		case errors.Is(err, datastore.ErrInvalidArgument):
+			return nil, badInput("%v", err)
+		}
+		return nil, gqlerror.Errorf("update resource status: %v", err)
+	}
+	if changed {
+		if err := r.store.UpdateCollection(ctx, collection, input.ResourceVersion); err != nil {
+			if errors.Is(err, datastore.ErrConflict) {
+				return nil, conflict()
+			}
+			if errors.Is(err, datastore.ErrNotFound) {
+				return nil, &gqlerror.Error{
+					Message:    fmt.Sprintf("Collection %s/%s not found", input.Namespace, input.Name),
+					Extensions: map[string]any{"code": "NOT_FOUND"},
+				}
+			}
+			return nil, gqlerror.Errorf("update resource status: %v", err)
+		}
+	}
+	object, err := collectionToJSONMap(collection)
+	if err != nil {
+		return nil, gqlerror.Errorf("update resource status: %v", err)
+	}
+	return &model.UpdateResourceStatusPayload{Object: object}, nil
+}
+
+// collectionToJSONMap passes through the Collection GraphQL converter so the
+// generic payload keeps the same public identity boundary as typed results.
+func collectionToJSONMap(collection *datastore.Collection) (map[string]any, error) {
+	data, err := json.Marshal(DatastoreCollectionToGraphQL(collection))
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *mutationResolver) updateFileStatusGeneric(ctx context.Context, input model.UpdateResourceStatusInput) (*model.UpdateResourceStatusPayload, error) {
