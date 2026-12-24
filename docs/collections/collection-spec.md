@@ -42,7 +42,7 @@ GitStore identifies a collection by `apiVersion`, `kind`, resolved namespace, an
 |------------------|--------|----------|-------------------------------------------------------------|
 | `spec.title`     | string | **yes**  | Non-empty string; human-readable display name               |
 | `spec.selector`  | object | no       | `LabelSelector`; when absent, collection has zero members   |
-| `spec.targetRef` | object | no       | `ObjectReference`; when present, `kind` must be `"Product"` |
+| `spec.targetRef` | object | no       | Resource type descriptor: `kind` (must be `"Product"`) and optional `apiVersion`; no other fields |
 | `spec.media`     | array  | no       | List of `MediaDefinition` entries                           |
 
 ---
@@ -120,15 +120,24 @@ selector:
 
 ## targetRef
 
-An optional reference that constrains which resource kind can be a member of the collection. Only `kind: Product` is currently supported.
+An optional Resource type descriptor: it declares the type of resource the `selector` applies to. It identifies no individual resource and never creates explicit membership; `selector` remains the only membership rule, and the two may coexist. Only `kind: Product` is supported.
 
 ```yaml
 spec:
   targetRef:
+    apiVersion: catalog.gitstore.dev/v1beta1
     kind: Product
+  selector:
+    matchLabels:
+      gitstore.dev/tier: gold
 ```
 
-When omitted, `kind: Product` is the implied default.
+| Field        | Required | Constraint                                                       |
+|--------------|----------|------------------------------------------------------------------|
+| `kind`       | yes      | Must be `Product` (case-sensitive)                               |
+| `apiVersion` | no       | When present, must be `catalog.gitstore.dev/v1beta1`             |
+
+Instance-reference fields (`name`, `namespace`, `uid`, `resourceVersion`, `fieldPath`) are rejected. When `targetRef` is omitted, Product is implied and the omission is preserved as authored.
 
 ---
 
@@ -180,7 +189,10 @@ the push; inspect API diagnostics if an expected Collection is not projected.
 | Unrecognized `kind`           | `validate: kind %q is not a recognized catalog resource type`                                         |
 | Missing `metadata.name`       | `validate: metadata.name is required`                                                                 |
 | Missing `spec.title`          | `validate: spec.title is required`                                                                    |
-| Invalid `targetRef.kind`      | `validate: spec.targetRef.kind must be "Product", got "<value>"`                                      |
+| Invalid `targetRef.kind`      | `validate: spec.targetref.kind must be "Product", got "<value>"`                                      |
+| Invalid `targetRef.apiVersion` | `validate: spec.targetref.apiversion must be "catalog.gitstore.dev/v1beta1", got "<value>"`          |
+| Missing `targetRef.kind`      | `validate: spec.targetref.kind is required`                                                           |
+| Instance field in `targetRef` | `validate: unknown spec.targetRef field "<field>": targetRef declares a resource type and identifies no individual resource` |
 | `In`/`NotIn` with no values   | `validate: spec.selector.matchExpressions[N]: operator "In" requires at least one value`              |
 | Invalid operator              | `validate: spec.selector.matchExpressions[N].operator must be one of In, NotIn, Exists, DoesNotExist` |
 | `status` key present          | `validate: "status" is a system-managed field and must not be set by the author`                      |
