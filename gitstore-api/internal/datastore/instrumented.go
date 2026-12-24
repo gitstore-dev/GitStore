@@ -71,6 +71,16 @@ func (d *InstrumentedDatastore) observe(op string, start time.Time, err error) {
 				d.metrics.compensationFailures.Add(context.Background(), 1, metric.WithAttributes(attribute.String("operation", operation), attribute.String("backend", d.backend), attribute.String("resource_kind", kind), attribute.String("projection", projection)))
 			}
 		}
+		if repair == nil && errors.Is(err, ErrConflict) {
+			// Optimistic-concurrency conflicts are expected and retried by callers.
+			d.log.Debug("datastore operation conflicted",
+				zap.String("operation", op),
+				zap.String("backend", d.backend),
+				zap.Error(err),
+				zap.Int64("duration_ms", elapsed.Milliseconds()),
+			)
+			return
+		}
 		d.log.Error("datastore operation failed",
 			zap.String("operation", op),
 			zap.String("backend", d.backend),

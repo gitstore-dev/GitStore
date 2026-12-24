@@ -6,6 +6,7 @@ package datastore_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -978,6 +979,29 @@ func TestInstrumentedDatastore_ZapErrorLogOnFailure(t *testing.T) {
 	}
 	assert.Equal(t, "GetProduct", fields["operation"])
 	assert.Equal(t, "test-backend", fields["backend"])
+}
+
+func TestInstrumentedDatastore_ConflictLoggedAtDebugButCounted(t *testing.T) {
+	stub := &stubDatastore{getProductErr: fmt.Errorf("lost race: %w", datastore.ErrConflict)}
+	inst, logs, reg := newTestInstrumented(t, stub)
+
+	inst.GetProduct(context.Background(), "x") //nolint:errcheck
+
+	require.Equal(t, 1, logs.Len())
+	assert.Equal(t, zap.DebugLevel, logs.All()[0].Level)
+	assert.Equal(t, float64(1), counterValue(t, reg, "GetProduct", "test-backend"))
+}
+
+func TestInstrumentedDatastore_RepairRequiredConflictStaysError(t *testing.T) {
+	repair := datastore.NewRepairRequiredError(datastore.MutationStep{Operation: "create", ResourceKind: "ProductVariant"},
+		datastore.ErrConflict, errors.New("compensation failed"))
+	stub := &stubDatastore{getProductErr: repair}
+	inst, logs, _ := newTestInstrumented(t, stub)
+
+	inst.GetProduct(context.Background(), "x") //nolint:errcheck
+
+	require.Equal(t, 1, logs.Len())
+	assert.Equal(t, zap.ErrorLevel, logs.All()[0].Level)
 }
 
 func TestInstrumentedDatastore_NoLogOnErrNotFound(t *testing.T) {
