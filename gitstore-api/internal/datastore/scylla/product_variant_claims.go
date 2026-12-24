@@ -1043,7 +1043,7 @@ func (s *scyllaDatastore) readProductVariantNamespaceSavedSourceImage(ctx contex
 		return nil, nil, err
 	}
 	if fence.Epoch != operation.Epoch || fence.Pending != 1 || fence.OwnerOperation == nil || *fence.OwnerOperation != raw {
-		return nil, nil, datastore.ErrConflict
+		return nil, nil, fmt.Errorf("DBG4: %w", datastore.ErrConflict)
 	}
 	permission := operation.Source
 	row, err := s.readProductVariantSourceAuthority(ctx, permission.Identity.Namespace, permission.CreationTimestamp, permission.Identity.UID)
@@ -1061,7 +1061,7 @@ func (s *scyllaDatastore) readProductVariantNamespaceSavedSourceImage(ctx contex
 	}
 	if source.Name != permission.Identity.Name || !source.CreationTimestamp.Equal(permission.CreationTimestamp) ||
 		source.ResourceVersion != version || source.TranslationTargetSource.NamespaceUID != permission.NamespaceUID {
-		return nil, nil, datastore.ErrConflict
+		return nil, nil, fmt.Errorf("DBG5: %w", datastore.ErrConflict)
 	}
 	return row, source, nil
 }
