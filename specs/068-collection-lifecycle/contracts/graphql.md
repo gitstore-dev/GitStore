@@ -189,8 +189,10 @@ GraphQL input/output must agree.
 
 ## Review points retained
 
-1. Confirm the supported Product API version/defaulting for the type-only
-   `targetRef` consistently across the authored schema, validator, and GraphQL.
+1. Resolved by the authored contract: `targetRef.apiVersion` is optional and,
+   when present, must be `catalog.gitstore.dev/v1beta1`; `kind` is required and
+   must be `Product`. GraphQL input/output follows the same shape and does not
+   default an omitted declaration.
 2. Confirm payload nullability and the exact stable error-code/diagnostic
    mapping against neighboring resource mutations.
 3. Confirm whether controller status and finalizer completion use typed

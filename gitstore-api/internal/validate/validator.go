@@ -326,9 +326,6 @@ func validateCategorySpec(name string, spec catalog.CategoryTaxonomySpec) error 
 
 // validateCollectionSpec enforces spec-level rules for Collection.
 func validateCollectionSpec(spec catalog.CollectionSpec) error {
-	if spec.TargetRef != nil && spec.TargetRef.Kind != "Product" {
-		return fmt.Errorf("validate: spec.targetRef.kind must be %q, got %q", "Product", spec.TargetRef.Kind)
-	}
 	if spec.Selector != nil {
 		for i, expr := range spec.Selector.MatchExpressions {
 			if (expr.Operator == "In" || expr.Operator == "NotIn") && len(expr.Values) == 0 {
@@ -380,6 +377,24 @@ func preParseChecks(fmRaw []byte, repositoryNamespace string) error {
 		}
 		if err := validatePricingSourceFields(spec); err != nil {
 			return err
+		}
+	}
+	if raw["kind"] == "Collection" {
+		// targetRef is a type descriptor; typed binding would silently drop
+		// object-reference fields, so reject them from the raw document.
+		spec, _ := raw["spec"].(map[string]any)
+		if target, present := spec["targetRef"]; present {
+			fields, ok := target.(map[string]any)
+			if !ok {
+				return fmt.Errorf("validate: spec.targetRef must be an object with apiVersion and kind")
+			}
+			for field := range fields {
+				switch field {
+				case "apiVersion", "kind":
+				default:
+					return fmt.Errorf("validate: unknown spec.targetRef field %q: targetRef declares a resource type and identifies no individual resource", field)
+				}
+			}
 		}
 	}
 	if raw["kind"] == "File" {

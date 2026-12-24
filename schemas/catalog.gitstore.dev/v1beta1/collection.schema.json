@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.gitstore.dev/catalog.gitstore.dev/v1beta1/collection.schema.json",
   "title": "GitStore Collection",
-  "description": "YAML frontmatter for a GitStore Collection resource. A Collection resource is a Markdown file: this schema validates only the frontmatter object between the opening and closing '---' delimiters. The remaining Markdown content is the free-form collection description body and is not covered by this schema. A Collection groups Products either dynamically (spec.selector, matched by label) or manually (spec.targetRef, a single explicit Product). See docs/collections/collection-spec.md for the full authoring contract.",
+  "description": "YAML frontmatter for a GitStore Collection resource. A Collection resource is a Markdown file: this schema validates only the frontmatter object between the opening and closing '---' delimiters. The remaining Markdown content is the free-form collection description body and is not covered by this schema. A Collection groups Products by label selector (spec.selector); spec.targetRef optionally declares the Product resource type. See docs/collections/collection-spec.md for the full authoring contract.",
   "type": "object",
   "additionalProperties": false,
   "required": ["apiVersion", "kind", "metadata", "spec"],
@@ -57,19 +57,20 @@
         }
       }
     },
-    "ObjectReference": {
+    "CollectionTargetType": {
       "type": "object",
-      "description": "A pointer to another catalogue resource.",
+      "description": "A Resource type descriptor: the type of resource the selector applies to. It identifies no individual resource and never creates explicit membership.",
       "additionalProperties": false,
-      "required": ["name"],
+      "required": ["kind"],
       "properties": {
-        "apiVersion": { "type": "string" },
-        "kind": { "type": "string" },
-        "name": { "type": "string", "minLength": 1, "description": "Required. Name of the referenced resource." },
-        "namespace": { "type": "string" },
-        "uid": { "type": "string" },
-        "resourceVersion": { "type": "string" },
-        "fieldPath": { "type": "string" }
+        "apiVersion": {
+          "const": "catalog.gitstore.dev/v1beta1",
+          "description": "Optional. Must be \"catalog.gitstore.dev/v1beta1\", the supported Product API version."
+        },
+        "kind": {
+          "const": "Product",
+          "description": "Required. Only \"Product\" is supported."
+        }
       }
     },
     "FileReference": {
@@ -128,7 +129,7 @@
     },
     "CollectionSpec": {
       "type": "object",
-      "description": "Author-controlled declarative specification for a collection. Use exactly one of selector (dynamic) or targetRef (manual, single Product) — using both or neither may be rejected depending on the collection's intended semantics.",
+      "description": "Author-controlled declarative specification for a collection. Membership is defined only by selector; an absent or empty selector matches nothing. targetRef is an optional type declaration that may coexist with selector.",
       "additionalProperties": false,
       "required": ["title"],
       "properties": {
@@ -140,11 +141,11 @@
         },
         "selector": {
           "$ref": "#/$defs/LabelSelector",
-          "description": "Dynamic membership: Products matching this label selector belong to the collection."
+          "description": "Membership rule: resources of the target type matching this label selector belong to the collection."
         },
         "targetRef": {
-          "allOf": [{ "$ref": "#/$defs/ObjectReference" }],
-          "description": "Manual membership: a single explicit reference. kind must be \"Product\" when present."
+          "$ref": "#/$defs/CollectionTargetType",
+          "description": "Optional resource type the selector applies to. Only apiVersion and kind are allowed; Product is the only supported type and is implied when omitted. Never creates explicit single-resource membership."
         },
         "media": {
           "type": "array",

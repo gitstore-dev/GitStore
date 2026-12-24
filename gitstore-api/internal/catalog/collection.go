@@ -14,10 +14,19 @@ type CollectionResource struct {
 
 // CollectionSpec is the author-controlled declarative specification for a collection.
 type CollectionSpec struct {
-	Title     string            `yaml:"title"     validate:"required"`
-	Selector  *LabelSelector    `yaml:"selector"`
-	TargetRef *ObjectReference  `yaml:"targetRef"`
-	Media     []MediaDefinition `yaml:"media"     validate:"omitempty,dive"`
+	Title     string                `yaml:"title"     validate:"required"`
+	Selector  *LabelSelector        `yaml:"selector"`
+	TargetRef *CollectionTargetType `yaml:"targetRef,omitempty"`
+	Media     []MediaDefinition     `yaml:"media"     validate:"omitempty,dive"`
+}
+
+// CollectionTargetType declares the resource type a Collection's selector
+// applies to. It identifies no individual resource and never creates explicit
+// membership. Product is the only supported type; omitting the declaration
+// implies Product.
+type CollectionTargetType struct {
+	APIVersion string `yaml:"apiVersion,omitempty" json:"apiVersion,omitempty" validate:"omitempty,eq=catalog.gitstore.dev/v1beta1"`
+	Kind       string `yaml:"kind"                 json:"kind"                 validate:"required,eq=Product"`
 }
 
 // LabelSelector selects resources by label constraints.
