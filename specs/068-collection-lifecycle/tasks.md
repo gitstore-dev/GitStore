@@ -11,16 +11,22 @@
 
 | PR slice | Tasks | Scope |
 |---|---:|---|
-| A. Target type and authoring contract | T002–T007 | Rewrite the incorrect frontmatter contract; define a type-only Product target; align documentation and Go validation. |
-| B. GraphQL read/create/update | T008–T011 | Typed Collection contract, round-trip conversion, and Git-backed create/update admission. |
-| C. Durable observation | T012–T015 | Collection watch source and Product label observations using existing durable watch infrastructure. |
-| D. Evaluation and status | T016–T021 | Bounded asynchronous reconciliation, durable scheduling, complete count/status, and recovery. |
-| E. Evidence gate | T022–T025 | Compare all candidates on the same workload and record a reviewed storage decision before production storage changes. |
+| A. Target type and authoring contract | T002, T004–T007 | Rewrite the incorrect frontmatter contract; define a type-only Product target; align documentation and Go validation. |
+| B. GraphQL read/create/update | T003, T008–T011 | Typed Collection contract (T003 moves here: it cannot pass before T009), round-trip conversion, and Git-backed create/update admission. |
+| C1. Collection watch source | T012–T014 | Collection watch source on the existing durable journal, with memdb parity. |
+| C2. Product label observation | T015 | Typed Product label observation in the controller. |
+| D1. Status and count contract | T016, T019, T020 | Guarded controller status update and the complete-evaluation/count contract. |
+| D2. Collection reconciler | T017, T018, T021 | Bounded asynchronous reconciliation, durable scheduling, and recovery. |
+| E1. Capacity tooling | T022, T023 | Collection profile in the existing capacity family and the independent verifier. |
+| E2. Evidence decision | T024, T025 | Compare all candidates on the same workload and record a reviewed storage decision before production storage changes. |
 | F. Selected membership storage | T026 | Implement only the evidence-selected storage design, including retained-data and automatic-repair behavior. Split this further if it crosses independent access patterns. |
-| G. Pinned traversal | T027–T032 | Evaluation-bound pages, cursors, authorization, expiry, and invalidation. |
-| H. Foreground deletion | T033–T037 | GraphQL termination outcome, finalizer cleanup, and a shared attachment/removal fence. |
+| G1. Pinned page access and cursors | T027–T029 | Evaluation-pinned page access and cursor encoding. |
+| G2. `Collection.products` connection | T030–T032 | Connection type, authorization before count/page selection, expiry, and invalidation. |
+| H1. Attachment/removal fence | T036 | Shared conditional fence reusing existing owner-reference structures. |
+| H2. Foreground deletion | T033–T035, T037 | GraphQL termination outcome and finalizer cleanup. |
 | I. Authorization closure | T038–T041 | Verify and close authorization gaps across the completed Collection surfaces; authorization checks are also required in each earlier PR. |
-| J. Docs and qualification | T042–T051 | User/operator guidance, ADR reconciliation at implementation time, ordinary PR readiness, and separately tracked production qualification. |
+| J. Docs and readiness | T042–T044 | User/operator guidance, ADR reconciliation at implementation time, and ordinary PR readiness. |
+| Q. Qualification | T045–T051 | Separately tracked production qualification evidence; not code PRs. |
 
 These are delivery boundaries, not a requirement to use one long-lived feature branch. Merge each slice before beginning work that depends on it.
 
@@ -28,7 +34,7 @@ These are delivery boundaries, not a requirement to use one long-lived feature b
 
 **Purpose**: Make the focused delivery sequence executable without adding new infrastructure.
 
-- [ ] T001 Update `specs/068-collection-lifecycle/quickstart.md` with the PR boundaries above, prerequisites between slices, and the focused verification commands for each slice.
+- [x] T001 Update `specs/068-collection-lifecycle/quickstart.md` with the PR boundaries above, prerequisites between slices, and the focused verification commands for each slice.
 
 ## Phase 2: Foundational
 
@@ -141,10 +147,10 @@ These are delivery boundaries, not a requirement to use one long-lived feature b
 ## Dependencies and execution order
 
 - T001 is planning setup and has no code prerequisites.
-- PR A precedes PR B. PR B establishes admitted Collection state; PR C establishes durable Product/Collection input for reconciliation.
-- PR D depends on PR B and PR C. Complete evaluation and count tests before storage comparison.
-- PR E depends on PR D. The decision in T025 is a hard gate: do not make production storage changes or implement production pinned traversal before evidence is reviewed.
-- PR F depends on PR E. PR G depends on PR F. PR H depends on PR D and PR F and must remove the selected design's derived state safely.
+- PR A precedes PR B. PR B establishes admitted Collection state; PR C1/C2 establish durable Product/Collection input for reconciliation.
+- PR D1 depends on PR B and C1; PR D2 depends on C2 and D1. Complete evaluation and count tests before storage comparison.
+- PR E1 depends on PR D2; E2 depends on E1. The decision in T025 is a hard gate: do not make production storage changes or implement production pinned traversal before evidence is reviewed.
+- PR F depends on PR E2. PR G1 depends on PR F and G2 on G1. PR H1 depends on PR D2 and PR F; H2 on H1 and must remove the selected design's derived state safely.
 - PR I closes the cross-surface authorization matrix; authorization checks and focused tests remain required in every earlier PR, not deferred to this phase.
 - PR J documentation/ADR changes accompany the implementation that makes them accurate. Production qualification in T045–T051 follows implementation and is separate from ordinary PR readiness.
 - The evidence gate (US7) appears before US3 despite its P2 label because FR-027–FR-029 prohibit selecting or shipping a production traversal layout without that evidence.
