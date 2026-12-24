@@ -819,15 +819,7 @@ func resolveEndpointByteLimits(v *viper.Viper) error {
 			if bytes <= 0 {
 				return fmt.Errorf("invalid %s: must be greater than zero", key)
 			}
-			if field == "document_size" {
-				const maxInt = int64(1<<(strconv.IntSize-1) - 1)
-				if bytes > maxInt {
-					return fmt.Errorf("invalid %s: value exceeds the platform integer range", key)
-				}
-				v.Set(key, int(bytes))
-			} else {
-				v.Set(key, bytes)
-			}
+			v.Set(key, bytes)
 		}
 	}
 	return nil
