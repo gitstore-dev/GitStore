@@ -322,7 +322,7 @@ func TestCanonicalWatchAndStatusBoundaryMatrix(t *testing.T) {
 }
 
 func TestGenericStatusRejectsUnknownAndUnimplementedKindsBeforeAuthorizer(t *testing.T) {
-	for _, kind := range []string{"Unknown", "ServiceAccount", "ProductVariant", "Product", "category", ""} {
+	for _, kind := range []string{"Unknown", "ServiceAccount", "Collection", "ProductVariant", "Product", "category", ""} {
 		t.Run(kind, func(t *testing.T) {
 			recorder := testutil.NewAllowAllAuthZ()
 			mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, recorder, nil), &testutil.StubStore{}, zap.NewNop())
@@ -339,13 +339,12 @@ func TestGenericStatusRejectsUnknownAndUnimplementedKindsBeforeAuthorizer(t *tes
 }
 
 // Collection status writes use the registered collection.status.write action,
-// so a controller needs that grant and the generic mutation is not open to
+// so a controller needs that grant and the dedicated mutation is not open to
 // every authenticated caller.
-func TestGraphQLFieldAuthorizerUpdateResourceStatusCollectionUsesCollectionStatusWriteAction(t *testing.T) {
+func TestGraphQLFieldAuthorizerUpdateCollectionStatusUsesCollectionStatusWriteAction(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		authz *testutil.RecordingAuthZ
-		deny  bool
+		name string
+		deny bool
 	}{{name: "allow"}, {name: "deny", deny: true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var provider auth.AuthZProvider
@@ -360,9 +359,9 @@ func TestGraphQLFieldAuthorizerUpdateResourceStatusCollectionUsesCollectionStatu
 			ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "controller-manager", AuthMethod: "static-users"})
 			ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
 				Object: "Mutation",
-				Field:  graphql.CollectedField{Field: &ast.Field{Name: "updateResourceStatus"}},
-				Args: map[string]any{"input": model.UpdateResourceStatusInput{
-					Kind: "Collection", Name: "summer", Namespace: "acme", ResourceVersion: "1",
+				Field:  graphql.CollectedField{Field: &ast.Field{Name: "updateCollectionStatus"}},
+				Args: map[string]any{"input": model.UpdateCollectionStatusInput{
+					Name: "summer", Namespace: "acme", ResourceVersion: "1",
 				}},
 			})
 			called := false
