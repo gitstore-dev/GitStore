@@ -12,6 +12,7 @@ import (
 	"math"
 	"reflect"
 	"strconv"
+	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
@@ -721,6 +722,12 @@ func productVariantNamespaceCommittedRelationImage(operation datastore.ProductVa
 }
 
 func (s *scyllaDatastore) qualifyProductVariantNamespaceBoundInitial(ctx context.Context, operation datastore.ProductVariantNamespaceOperation, source *datastore.ProductVariant) error {
+	return retryProductVariantQualification(ctx, func() error {
+		return s.qualifyProductVariantNamespaceBoundInitialOnce(ctx, operation, source)
+	})
+}
+
+func (s *scyllaDatastore) qualifyProductVariantNamespaceBoundInitialOnce(ctx context.Context, operation datastore.ProductVariantNamespaceOperation, source *datastore.ProductVariant) error {
 	if operation.RelationPermission == nil || operation.MutationPermission == nil {
 		return datastore.ErrProjectionNotReady
 	}
@@ -757,10 +764,15 @@ func (s *scyllaDatastore) qualifyProductVariantNamespaceBoundInitial(ctx context
 	if err != nil {
 		return err
 	}
-	if !sameProductVariantRelationHead(head, expected) && !sameProductVariantRelationHead(head, completed) {
+	// A parent status or update writer may settle after this create closes its
+	// relation grant. The parent then legitimately differs from the frozen
+	// image, so only the create's own committed state is qualified.
+	advanced := !sameProductVariantRelationHead(head, expected) && !sameProductVariantRelationHead(head, completed) &&
+		productVariantNamespaceAdvancedInitialHead(operation, source, head, completed)
+	if !advanced && !sameProductVariantRelationHead(head, expected) && !sameProductVariantRelationHead(head, completed) {
 		return datastore.ErrConflict
 	}
-	if sameProductVariantRelationHead(head, completed) {
+	if advanced || sameProductVariantRelationHead(head, completed) {
 		if source.WriteFence != operation.Source.RevocationFence || operation.SourceClockPermission == nil {
 			return datastore.ErrConflict
 		}
@@ -772,32 +784,34 @@ func (s *scyllaDatastore) qualifyProductVariantNamespaceBoundInitial(ctx context
 			return datastore.ErrConflict
 		}
 	}
-	parent, err := s.readProductVariantRelationParentOptions(ctx, source.Namespace, source.ProductRefName,
-		expected.Key, operation.RelationPermission.ResourceVersion)
-	if err != nil {
-		return err
-	}
-	if ownerRepository == "" {
-		ownerRepository = source.RepositoryID
-	}
-	if ownerRepository != parent.Parent.RepositoryID {
-		return datastore.ErrConflict
-	}
-	selected, err := catalog.DecodeProductVariantOptionKeyPairs(source.Spec)
-	if err != nil {
-		return datastore.ErrRepairRequired
-	}
-	combination, _, err := catalog.ResolveProductVariantOptionKeys(parent.Options, selected)
-	if permission := operation.CombinationClaimPermission; permission == nil {
-		// Selections that resolve to a combination require its claim.
-		if err == nil && combination != nil {
+	if !advanced {
+		parent, err := s.readProductVariantRelationParentOptions(ctx, source.Namespace, source.ProductRefName,
+			expected.Key, operation.RelationPermission.ResourceVersion)
+		if err != nil {
+			return err
+		}
+		if ownerRepository == "" {
+			ownerRepository = source.RepositoryID
+		}
+		if ownerRepository != parent.Parent.RepositoryID {
 			return datastore.ErrConflict
 		}
-	} else {
-		if err != nil || combination == nil || combination.Hash != permission.Hash ||
+		selected, err := catalog.DecodeProductVariantOptionKeyPairs(source.Spec)
+		if err != nil {
+			return datastore.ErrRepairRequired
+		}
+		combination, _, err := catalog.ResolveProductVariantOptionKeys(parent.Options, selected)
+		if permission := operation.CombinationClaimPermission; permission == nil {
+			// Selections that resolve to a combination require its claim.
+			if err == nil && combination != nil {
+				return datastore.ErrConflict
+			}
+		} else if err != nil || combination == nil || combination.Hash != permission.Hash ||
 			!bytes.Equal(combination.Bytes, permission.CanonicalBytes) {
 			return datastore.ErrConflict
 		}
+	}
+	if permission := operation.CombinationClaimPermission; permission != nil {
 		claim, err := s.readProductVariantCombinationSlot(ctx, permission.NamespaceUID, permission.ProductUID, permission.Hash)
 		if err != nil {
 			return err
@@ -843,13 +857,37 @@ func (s *scyllaDatastore) closeProductVariantNamespaceInitialRelation(ctx contex
 		}
 		completed.BlockingCount++
 	}
-	for range 2 {
+	settle := time.Now().Add(namespaceCatalogFenceRetryWindow)
+	for attempts := 0; attempts < 2; {
 		current, _, err := s.readProductVariantRelationHead(ctx, before.Key)
 		if err != nil {
 			return err
 		}
+		if foreignInflight := current.OperationID != "" && current.Epoch > before.Epoch &&
+			!sameProductVariantRelationHead(current, bound) && !sameProductVariantRelationHead(current, &completed); foreignInflight {
+			// A parent status writer holds the head for milliseconds; wait it out
+			// instead of failing the compensation of this grant.
+			if !time.Now().Before(settle) {
+				return datastore.ErrConflict
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(10 * time.Millisecond):
+			}
+			continue
+		}
+		attempts++
 		if sameProductVariantRelationHead(current, &completed) ||
 			(!committed && sameProductVariantRelationHead(current, &unstarted)) {
+			return nil
+		}
+		// A settled parent writer may have advanced the head past this grant. The
+		// grant is then already fenced by epoch (a reserve compares the exact
+		// head image), and a committed create's own count is already included.
+		if committed && productVariantNamespaceAdvancedRelationHead(current, &completed) ||
+			!committed && current.Epoch > unstarted.Epoch && current.OperationID == "" && len(current.Intent) == 0 &&
+				!sameProductVariantRelationHead(current, bound) {
 			return nil
 		}
 		var next *datastore.ProductVariantRelationHead

@@ -37,7 +37,10 @@ Eventual consistency is a primary tenet (see the root `AGENTS.md`): writers and 
   within `repairFeedMaxLag`, matching generation, no pending changes. Never use
   lease holder/fence/future expiry as liveness evidence; a delayed renewal can
   revive an expired lease at the same fence. Bounded repair/CDC continue;
-  memdb and unrelated repair families are unaffected. Prove liveness changes
+  memdb and unrelated repair families are unaffected. `ApplyRepairChange` verifies the key inline: a verified change never
+  invalidates coverage or resets the scan, bookkeeping-only CDC frames
+  (buckets, `write_fence`, `mutation_intent`) are ignored, and only a contended
+  change is recorded pending, invalidates and is drained by the feed. Prove liveness changes
   with real crash/takeover tests, never empty-family startup or graceful
   shutdown alone. Retain conflicts and require resource-level
   UID/version/claim fences.

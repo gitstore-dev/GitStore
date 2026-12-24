@@ -893,8 +893,14 @@ func (s *scyllaDatastore) validateProductVariantSourceStatusCompletion(ctx conte
 		return nil
 	}
 	var status catalog.ProductVariantStatus
-	if json.Unmarshal(source.Status, &status) != nil || status.ParentEvidence == nil {
+	if json.Unmarshal(source.Status, &status) != nil {
 		return datastore.ErrRepairRequired
+	}
+	// A parent-qualified write always stores its evidence. A status without it
+	// came from a non-parent patch (admission or pricing conditions), which no
+	// parent proof covers; the candidate digest already bound its content.
+	if status.ParentEvidence == nil {
+		return nil
 	}
 	patch, err := s.qualifyProductVariantSourceParentStatus(ctx, row, source, mutation, datastore.ProductVariantStatusPatch{
 		ResourceVersion: source.ResourceVersion,

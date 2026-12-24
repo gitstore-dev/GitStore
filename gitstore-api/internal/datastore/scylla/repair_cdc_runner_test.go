@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/repair"
 	"github.com/gocql/gocql"
 	scyllacdc "github.com/scylladb/scylla-cdc-go"
@@ -208,14 +209,11 @@ func TestRepairCDCCaughtUpPollingObservesInvalidationEventsAndFailure(t *testing
 		cp.Coverage.InvalidReason != "new verification cycle" {
 		t.Fatalf("reset was skipped or coverage restored: %+v saves=%d %v", cp, after-before, err)
 	}
-	effectErr := errors.New("effect failed")
+	shortenRepairCDCConflictWindow(t)
+	effectErr := error(datastore.ErrConflict)
 	effects := 0
 	sink.apply = func(context.Context, string, time.Time, string) error {
 		effects++
-		current, err := store.Load(ctx, repairCDCFamily)
-		if err != nil || len(current.Sources[repairCDCSourceKey].Pending) != 1 {
-			t.Fatalf("effect without durable pending work: %+v %v", current, err)
-		}
 		return effectErr
 	}
 	change := RepairCDCChange{
@@ -223,8 +221,8 @@ func TestRepairCDCCaughtUpPollingObservesInvalidationEventsAndFailure(t *testing
 		CreationTimestamp: now.Add(-time.Hour), Generation: generation,
 		Position: gocql.MinTimeUUID(now.Add(2 * time.Millisecond)), StreamID: consumer.stream,
 	}
-	if err := consumer.apply(ctx, change.Position, []RepairCDCChange{change}); !errors.Is(err, effectErr) {
-		t.Fatalf("failed effect acknowledged: %v", err)
+	if err := consumer.apply(ctx, change.Position, []RepairCDCChange{change}); err != nil {
+		t.Fatalf("contended effect stopped the reader: %v", err)
 	}
 	cp, _ = store.Load(ctx, repairCDCFamily)
 	if cp.Sources[repairCDCSourceKey].CaughtUp || len(cp.Sources[repairCDCSourceKey].Pending) != 1 {
@@ -239,7 +237,7 @@ func TestRepairCDCCaughtUpPollingObservesInvalidationEventsAndFailure(t *testing
 		t.Fatal(err)
 	}
 	cp, _ = store.Load(ctx, repairCDCFamily)
-	if effects != 2 || len(cp.Sources[repairCDCSourceKey].Pending) != 0 ||
+	if effects < 2 || len(cp.Sources[repairCDCSourceKey].Pending) != 0 ||
 		!cp.Sources[repairCDCSourceKey].CaughtUp || cp.Coverage.InvalidReason == "" {
 		t.Fatalf("recovery/proof weakened: %+v effects=%d", cp, effects)
 	}
@@ -404,19 +402,26 @@ func TestRepairCDCGenerationPrunesPrivateCursorsWithoutErasingRootInventory(t *t
 	}
 }
 
-func TestRepairCDCFeedPersistsPendingBeforeEffectsAndResumes(t *testing.T) {
+func shortenRepairCDCConflictWindow(t *testing.T) {
+	t.Helper()
+	previous := repairCDCConflictRetryWindow
+	repairCDCConflictRetryWindow = 20 * time.Millisecond
+	t.Cleanup(func() { repairCDCConflictRetryWindow = previous })
+}
+
+// A change that verifies inline records nothing and leaves coverage and the scan
+// alone; only a contended or failed one blocks readiness.
+func TestRepairCDCFeedVerifiedChangeKeepsCoverageAndContendedChangeStaysPending(t *testing.T) {
+	shortenRepairCDCConflictWindow(t)
 	ctx := context.Background()
 	store := repair.NewMemoryCheckpointStore()
-	effectErr := errors.New("effect unavailable")
+	invalidations := 0
+	effectErr := error(nil)
 	calls := 0
 	sink := &repairCDCEngineSink{
-		store: store, invalidate: func(context.Context, string, string) error { return nil },
+		store: store, invalidate: func(context.Context, string, string) error { invalidations++; return nil },
 		apply: func(context.Context, string, time.Time, string) error {
 			calls++
-			cp, err := store.Load(ctx, repairCDCFamily)
-			if err != nil || len(cp.Sources[repairCDCSourceKey].Pending) != 1 {
-				t.Fatalf("effect preceded durable pending: %+v %v", cp, err)
-			}
 			return effectErr
 		},
 	}
@@ -425,23 +430,60 @@ func TestRepairCDCFeedPersistsPendingBeforeEffectsAndResumes(t *testing.T) {
 		CreationTimestamp: time.Now().Add(-time.Hour), Generation: time.Now().Add(-time.Minute),
 		Position: gocql.TimeUUID(), StreamID: "stream",
 	}
+	if err := sink.ApplyRepairChange(ctx, change); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load(ctx, repairCDCFamily); !errors.Is(err, repair.ErrCheckpointNotFound) || invalidations != 0 {
+		t.Fatalf("a verified change touched coverage: invalidations=%d %v", invalidations, err)
+	}
+	effectErr = errors.New("effect unavailable")
+	if err := sink.ApplyRepairChange(ctx, change); !errors.Is(err, effectErr) {
+		t.Fatalf("a failed effect must stop the reader for redelivery: %v", err)
+	}
+	if _, err := store.Load(ctx, repairCDCFamily); !errors.Is(err, repair.ErrCheckpointNotFound) {
+		t.Fatalf("a failed effect was recorded as pending work: %v", err)
+	}
+	effectErr = datastore.ErrConflict
 	for range 2 {
-		if err := sink.ApplyRepairChange(ctx, change); !errors.Is(err, effectErr) {
-			t.Fatalf("apply: %v", err)
+		if err := sink.ApplyRepairChange(ctx, change); err != nil {
+			t.Fatalf("a contended change must not stop the reader: %v", err)
 		}
 	}
 	cp, err := store.Load(ctx, repairCDCFamily)
-	if err != nil || len(cp.Sources[repairCDCSourceKey].Pending) != 1 || cp.Coverage.InvalidReason == "" {
-		t.Fatalf("pending deduplication/readiness: %+v %v", cp, err)
+	if err != nil || len(cp.Sources[repairCDCSourceKey].Pending) != 1 || cp.Coverage.InvalidReason == "" || invalidations != 2 {
+		t.Fatalf("pending deduplication/readiness: %+v invalidations=%d %v", cp, invalidations, err)
+	}
+	if err := sink.drainPending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cp, _ = store.Load(ctx, repairCDCFamily)
+	if len(cp.Sources[repairCDCSourceKey].Pending) != 1 {
+		t.Fatalf("a still-contended change was acknowledged: %+v", cp)
 	}
 	effectErr = nil
+	callsBefore := calls
 	restarted := &repairCDCEngineSink{store: store, invalidate: sink.invalidate, apply: sink.apply}
 	if err := restarted.resume(ctx); err != nil {
 		t.Fatal(err)
 	}
 	cp, err = store.Load(ctx, repairCDCFamily)
-	if err != nil || len(cp.Sources[repairCDCSourceKey].Pending) != 0 || calls != 3 {
+	if err != nil || len(cp.Sources[repairCDCSourceKey].Pending) != 0 || calls != callsBefore+1 {
 		t.Fatalf("resume: %+v calls=%d %v", cp, calls, err)
+	}
+	// Drain acknowledges a settled change without restarting the scan.
+	effectErr = datastore.ErrConflict
+	change.Position = gocql.TimeUUID()
+	if err := sink.ApplyRepairChange(ctx, change); err != nil {
+		t.Fatal(err)
+	}
+	effectErr = nil
+	invalidations = 0
+	if err := sink.drainPending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cp, _ = store.Load(ctx, repairCDCFamily)
+	if len(cp.Sources[repairCDCSourceKey].Pending) != 0 || invalidations != 0 {
+		t.Fatalf("drain: %+v invalidations=%d", cp, invalidations)
 	}
 }
 
@@ -508,5 +550,43 @@ func TestRepairCDCStaleSinkCannotMutateFamily(t *testing.T) {
 	}
 	if _, err := store.Load(ctx, repairCDCFamily); !errors.Is(err, repair.ErrCheckpointNotFound) {
 		t.Fatalf("stale owner created checkpoint: %v", err)
+	}
+}
+
+func TestRepairCDCFeedKeepsReaderAliveOnContendedApply(t *testing.T) {
+	shortenRepairCDCConflictWindow(t)
+	ctx := context.Background()
+	store := repair.NewMemoryCheckpointStore()
+	conflicts := 1 << 30
+	sink := &repairCDCEngineSink{
+		store: store, invalidate: func(context.Context, string, string) error { return nil },
+		apply: func(context.Context, string, time.Time, string) error {
+			if conflicts > 0 {
+				conflicts--
+				return datastore.ErrConflict
+			}
+			return nil
+		},
+	}
+	change := RepairCDCChange{
+		Family: repairCDCFamily, Table: "ks." + repairCDCTable, Namespace: "ns", UID: "uid",
+		CreationTimestamp: time.Now().Add(-time.Hour), Generation: time.Now().Add(-time.Minute),
+		Position: gocql.TimeUUID(), StreamID: "stream",
+	}
+	if err := sink.ApplyRepairChange(ctx, change); err != nil {
+		t.Fatalf("a persistent conflict must not stop the reader: %v", err)
+	}
+	cp, err := store.Load(ctx, repairCDCFamily)
+	if err != nil || len(cp.Sources[repairCDCSourceKey].Pending) != 1 {
+		t.Fatalf("contended change must stay pending: %+v %v", cp, err)
+	}
+	conflicts = 2
+	change.Position = gocql.TimeUUID()
+	if err := sink.ApplyRepairChange(ctx, change); err != nil {
+		t.Fatal(err)
+	}
+	cp, err = store.Load(ctx, repairCDCFamily)
+	if err != nil || len(cp.Sources[repairCDCSourceKey].Pending) != 1 {
+		t.Fatalf("a settled conflict must acknowledge only its own change: %+v %v", cp, err)
 	}
 }

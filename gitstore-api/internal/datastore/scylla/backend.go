@@ -2011,6 +2011,7 @@ func (s *scyllaDatastore) CreateProductVariant(ctx context.Context, v *datastore
 	}
 	// Scylla stores milliseconds; the frozen candidate must match the stored birth.
 	v.CreationTimestamp = v.CreationTimestamp.UTC().Truncate(time.Millisecond)
+	v.UpdateTimestamp = v.UpdateTimestamp.UTC().Truncate(time.Millisecond)
 	// Reject missing or retiring parents before the owned operation can commit.
 	if err := s.catalogParentsActive(ctx, v.Namespace, v.RepositoryID); err != nil {
 		return err

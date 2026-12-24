@@ -305,7 +305,7 @@ func (p *RepairCDCProgress) SaveProgress(ctx context.Context, gen time.Time, tab
 		return errors.New("invalid repair CDC stream progress")
 	}
 	newTime := progress.LastProcessedRecordTime.Time()
-	if newTime.After(p.now().Add(30 * time.Second)) {
+	if newTime.After(p.now().Add(repairCDCClockSkew)) {
 		return errors.New("future repair CDC stream progress")
 	}
 	if err := p.checkRetention(ctx, state, newTime); err != nil {

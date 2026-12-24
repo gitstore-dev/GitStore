@@ -515,7 +515,7 @@ func decodeProductVariantClaimProjectionObservation(raw, keyspace string, family
 	}
 	if proof := observation.Parent; proof != nil {
 		if proof.SourceAbsent && !proof.Retired || proof.Source.UID != observation.Work.Claim.ProductUID ||
-			proof.Name == "" || len(proof.Name) > 253 || !utf8.ValidString(proof.Name) || strings.ContainsRune(proof.Name, 0) ||
+			proof.Name == "" && !proof.SourceAbsent || len(proof.Name) > 253 || !utf8.ValidString(proof.Name) || strings.ContainsRune(proof.Name, 0) ||
 			proof.ResourceVersion == "" || len(proof.ResourceVersion) > 256 || !validProductVariantProjectionDigest(proof.MetadataDigest) {
 			return nil, datastore.ErrRepairRequired
 		}
@@ -1215,7 +1215,7 @@ func (s *scyllaDatastore) readProductVariantProjectionClosedParent(ctx context.C
 	head *datastore.ProductVariantRelationHead) (*productVariantProjectionParent, string, error) {
 	closed, err := decodeProductVariantParentRetirement(head)
 	if err != nil {
-		return nil, "PARENT_MISSING", nil
+		return s.readProductVariantProjectionDirectlyRetiredParent(ctx, head)
 	}
 	intent := closed.Removal
 	var namespace string
@@ -1252,6 +1252,65 @@ func (s *scyllaDatastore) readProductVariantProjectionClosedParent(ctx context.C
 		},
 		Name: intent.Name, ResourceVersion: intent.ExpectedVersion, MetadataDigest: digest,
 		Retired: true, SourceAbsent: true,
+	}, "PARENT_MATCH", nil
+}
+
+// readProductVariantProjectionDirectlyRetiredParent proves a Product gone when
+// its head was closed by retireProductVariantRelationHead, which records no
+// removal intent: a REMOVED, idle, unblocked, serving head, a retired tombstone
+// and no Product row. Nothing can bind to the head or start a parent status, so
+// the claim is a stale owner of a deleted parent. The Product name is no longer
+// recoverable, hence the proof carries none.
+func (s *scyllaDatastore) readProductVariantProjectionDirectlyRetiredParent(ctx context.Context,
+	head *datastore.ProductVariantRelationHead) (*productVariantProjectionParent, string, error) {
+	coverage, err := uuid.Parse(head.CoverageEpoch)
+	if head.Phase != datastore.ProductVariantRelationRemoved || head.OperationID != "" || len(head.Intent) != 0 ||
+		head.BlockingCount != 0 || head.CoveragePhase != datastore.ProductVariantRelationServing ||
+		err != nil || coverage == uuid.Nil || coverage.String() != head.CoverageEpoch || head.ResourceVersion == "" {
+		return nil, "PARENT_MISSING", nil
+	}
+	productUID := mustParseUUID(head.Key.ProductUID)
+	var namespace string
+	var birth time.Time
+	var retired *bool
+	err = s.session.Session.Query(`SELECT namespace,creation_timestamp,retired FROM translation_target_tombstones_by_uid
+		WHERE kind='Product' AND uid=?`, productUID).
+		WithContext(ctx).Consistency(gocql.Serial).Scan(&namespace, &birth, &retired)
+	if errors.Is(err, gocql.ErrNotFound) {
+		return nil, "PARENT_UNVERIFIED", nil
+	}
+	if err != nil {
+		return nil, "READ_FAILED", err
+	}
+	if retired == nil || !*retired || namespace == "" || len(namespace) > 253 || !utf8.ValidString(namespace) ||
+		strings.ContainsRune(namespace, 0) || birth.IsZero() {
+		return nil, "PARENT_UNVERIFIED", nil
+	}
+	var uid gocql.UUID
+	err = s.session.Session.Query(`SELECT uid FROM products_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?`,
+		namespace, birth, productUID).WithContext(ctx).Consistency(gocql.Serial).Scan(&uid)
+	if err == nil {
+		return nil, "PARENT_UNVERIFIED", nil
+	}
+	if !errors.Is(err, gocql.ErrNotFound) {
+		return nil, "READ_FAILED", err
+	}
+	digest, err := productVariantProjectionOwnerDigest(struct {
+		Key             datastore.ProductVariantRelationKey
+		Epoch           int64
+		ResourceVersion string
+		CoverageEpoch   string
+		Namespace       string
+		Birth           time.Time
+	}{head.Key, int64(head.Epoch), head.ResourceVersion, head.CoverageEpoch, namespace, birth})
+	if err != nil {
+		return nil, "READ_FAILED", err
+	}
+	return &productVariantProjectionParent{
+		Source: productVariantProjectionCandidate{
+			Namespace: namespace, CreationTimestamp: birth, UID: head.Key.ProductUID,
+		},
+		ResourceVersion: head.ResourceVersion, MetadataDigest: digest, Retired: true, SourceAbsent: true,
 	}, "PARENT_MATCH", nil
 }
 

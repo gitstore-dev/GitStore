@@ -394,7 +394,7 @@ const productFields = `
     observedGeneration
     lastAppliedRevision
     conditions { type status observedGeneration lastTransitionTime reason message }
-    resolved { category { name uid } }
+    resolved { category { name uid path } }
   }
 `
 
@@ -445,9 +445,12 @@ type productSpecJSON struct {
 }
 
 type productResolvedJSON struct {
+	// The cached payload must round-trip the reconciler's patch byte for byte,
+	// or IsNoOp never settles and every resolved Product is rewritten forever.
 	Category *struct {
-		Name string `json:"name"`
-		UID  string `json:"uid"`
+		Name string   `json:"name"`
+		UID  string   `json:"uid"`
+		Path []string `json:"path,omitempty"`
 	} `json:"category"`
 }
 

@@ -206,11 +206,6 @@ func (s *scyllaDatastore) runProductVariantOwnedMutation(ctx context.Context, cu
 	if err != nil {
 		return step("reserve-source", err)
 	}
-	if firstSKU {
-		if err := s.ReserveProductVariantNamespaceSKUClaim(ctx, *owner); err != nil {
-			return step("reserve-sku-claim", err)
-		}
-	}
 	if permission := owner.RelationPermission; permission != nil {
 		// Bind the parent intent to this source fence, after re-qualifying the
 		// parent at the frozen head version. A terminating parent still admits
@@ -222,6 +217,12 @@ func (s *scyllaDatastore) runProductVariantOwnedMutation(ctx context.Context, cu
 		}
 		if err := s.bindProductVariantRelationSource(ctx, permission.Key, owner.MutationPermission.ParentEpoch, owner.OperationID); err != nil {
 			return step("bind-relation", err)
+		}
+	}
+	// A parent-bound claim is only valid against the head bound to this source.
+	if firstSKU {
+		if err := s.ReserveProductVariantNamespaceSKUClaim(ctx, *owner); err != nil {
+			return step("reserve-sku-claim", err)
 		}
 	}
 	// The combination claim binds to the reserved source and its bound head.

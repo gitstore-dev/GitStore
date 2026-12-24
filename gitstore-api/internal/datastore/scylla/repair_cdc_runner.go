@@ -12,17 +12,37 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/repair"
 	"github.com/gocql/gocql"
 	scyllacdc "github.com/scylladb/scylla-cdc-go"
 )
 
+// repairCDCConflictRetryWindow is how long a racing write gets to settle before
+// a change is left pending; tests shorten it.
+var repairCDCConflictRetryWindow = time.Second
+
 const (
-	repairCDCLeaseFamily = "repair-cdc:ProductVariant"
-	repairCDCSourceKey   = "repair-cdc"
-	repairCDCStreamKey   = "repair-cdc/stream/"
-	repairCDCLeaseTTL    = 30 * time.Second
-	repairCDCMaxStreams  = 4096
+	repairCDCDrainInterval = time.Second
+	repairCDCLeaseFamily   = "repair-cdc:ProductVariant"
+	repairCDCSourceKey     = "repair-cdc"
+	repairCDCStreamKey     = "repair-cdc/stream/"
+	repairCDCMaxStreams    = 4096
+
+	// repairCDCLeaseTTL bounds how long a crashed holder blocks takeover;
+	// the holder renews well inside it.
+	repairCDCLeaseTTL   = 10 * time.Second
+	repairCDCLeaseRenew = 3 * time.Second
+
+	// repairCDCConfidenceWindow is the minimum age of a CDC row before the
+	// private reader consumes it. Replication to the CDC log is milliseconds;
+	// the library's 30 s default only delays readiness.
+	repairCDCConfidenceWindow = 2 * time.Second
+	// repairCDCQueryWindow caps the span of one CDC log query.
+	repairCDCQueryWindow = 5 * time.Second
+	// repairCDCClockSkew bounds how far a replica clock may trail the CDC
+	// frontier it observes; beyond it the feed fails closed as unproven.
+	repairCDCClockSkew = 5 * time.Second
 )
 
 type productVariantRepairFeed struct{ datastore *scyllaDatastore }
@@ -62,7 +82,7 @@ func (f *productVariantRepairFeed) RunRepairCDC(ctx context.Context, invalidate 
 	renewed := make(chan struct{})
 	go func() {
 		defer close(renewed)
-		ticker := time.NewTicker(5 * time.Second)
+		ticker := time.NewTicker(repairCDCLeaseRenew)
 		defer ticker.Stop()
 		for {
 			select {
@@ -117,7 +137,31 @@ func (f *productVariantRepairFeed) run(ctx context.Context, state *repairCDCLeas
 	if err != nil {
 		return err
 	}
-	err = f.datastore.RunRepairCDC(ctx, sink, progress)
+	drainCtx, cancelDrain := context.WithCancelCause(ctx)
+	defer cancelDrain(nil)
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		ticker := time.NewTicker(repairCDCDrainInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-drainCtx.Done():
+				return
+			case <-ticker.C:
+				if err := sink.drainPending(drainCtx); err != nil && drainCtx.Err() == nil {
+					cancelDrain(err)
+					return
+				}
+			}
+		}
+	}()
+	err = f.datastore.RunRepairCDC(drainCtx, sink, progress)
+	cancelDrain(nil)
+	<-drained
+	if cause := context.Cause(drainCtx); cause != nil && !errors.Is(cause, context.Canceled) {
+		err = errors.Join(err, cause)
+	}
 	if err != nil && ctx.Err() == nil {
 		// Missing generation metadata can be detected by the reader before it
 		// reaches a stream cursor. Persist the private reset requirement too.
@@ -322,9 +366,19 @@ func (s *repairCDCEngineSink) InvalidateRepairCoverage(ctx context.Context, fami
 	return s.invalidate(ctx, family, reason)
 }
 
+// ApplyRepairChange verifies the changed key inline. A change that verifies
+// leaves coverage and the scan alone: the reader cursor advances only after this
+// returns, so a crash redelivers it, and the periodic full verification still
+// bounds anything the key check cannot see. Only a change that stays contended
+// is recorded durably, invalidates coverage and restarts the scan; the feed
+// drains it once the writer settles.
 func (s *repairCDCEngineSink) ApplyRepairChange(ctx context.Context, change RepairCDCChange) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	err := s.applyRetryingConflict(ctx, change)
+	if !errors.Is(err, datastore.ErrConflict) {
+		return err
+	}
 	raw, err := json.Marshal(change)
 	if err != nil {
 		return err
@@ -355,13 +409,26 @@ func (s *repairCDCEngineSink) ApplyRepairChange(ctx context.Context, change Repa
 	}); err != nil {
 		return err
 	}
-	if err := s.invalidate(ctx, repairCDCFamily, "authoritative change requires verification"); err != nil {
-		return err
+	// A concurrent writer owns the resource right now; stopping the reader would
+	// only lose its continuity. The pending change blocks coverage until drained.
+	return s.invalidate(ctx, repairCDCFamily, "authoritative change requires verification")
+}
+
+// applyRetryingConflict gives a racing status or authoring write a short
+// bounded chance to settle before the change is left to the engine.
+func (s *repairCDCEngineSink) applyRetryingConflict(ctx context.Context, change RepairCDCChange) error {
+	deadline := time.Now().Add(repairCDCConflictRetryWindow)
+	for {
+		err := s.apply(ctx, change.Namespace, change.CreationTimestamp, change.UID)
+		if !errors.Is(err, datastore.ErrConflict) || !time.Now().Before(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
-	if err := s.apply(ctx, change.Namespace, change.CreationTimestamp, change.UID); err != nil {
-		return err
-	}
-	return s.acknowledge(ctx, key)
 }
 
 func (s *repairCDCEngineSink) acknowledge(ctx context.Context, key string) error {
@@ -380,7 +447,11 @@ func (s *repairCDCEngineSink) acknowledge(ctx context.Context, key string) error
 	})
 }
 
+// resume re-verifies changes left pending by a previous process or a contended
+// writer. It never blocks the reader: a still-contended key stays pending.
 func (s *repairCDCEngineSink) resume(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	cp, err := s.store.Load(ctx, repairCDCFamily)
 	if errors.Is(err, repair.ErrCheckpointNotFound) {
 		return nil
@@ -388,10 +459,32 @@ func (s *repairCDCEngineSink) resume(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, pending := range cp.Sources[repairCDCSourceKey].Pending {
-		if err := s.invalidate(ctx, repairCDCFamily, "resuming pending authoritative change"); err != nil {
-			return err
-		}
+	pendingChanges := cp.Sources[repairCDCSourceKey].Pending
+	if len(pendingChanges) == 0 {
+		return nil
+	}
+	if err := s.invalidate(ctx, repairCDCFamily, "resuming pending authoritative change"); err != nil {
+		return err
+	}
+	return s.drain(ctx, pendingChanges)
+}
+
+// drainPending retries the durable pending changes once each.
+func (s *repairCDCEngineSink) drainPending(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp, err := s.store.Load(ctx, repairCDCFamily)
+	if errors.Is(err, repair.ErrCheckpointNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.drain(ctx, cp.Sources[repairCDCSourceKey].Pending)
+}
+
+func (s *repairCDCEngineSink) drain(ctx context.Context, pendingChanges []repair.Candidate) error {
+	for _, pending := range pendingChanges {
 		var change RepairCDCChange
 		if err := json.Unmarshal(pending.Payload, &change); err != nil {
 			return fmt.Errorf("decode pending repair CDC change: %w", err)
@@ -399,7 +492,9 @@ func (s *repairCDCEngineSink) resume(ctx context.Context) error {
 		if change.Family != repairCDCFamily || change.Namespace == "" || change.UID == "" || change.CreationTimestamp.IsZero() {
 			return errors.New("invalid pending repair CDC identity")
 		}
-		if err := s.apply(ctx, change.Namespace, change.CreationTimestamp, change.UID); err != nil {
+		if err := s.apply(ctx, change.Namespace, change.CreationTimestamp, change.UID); errors.Is(err, datastore.ErrConflict) {
+			continue
+		} else if err != nil {
 			return err
 		}
 		if err := s.acknowledge(ctx, pending.Key); err != nil {
@@ -423,7 +518,7 @@ func (s *repairCDCEngineSink) OnRepairCDCGeneration(ctx context.Context, generat
 		}
 		source := cp.Sources[repairCDCSourceKey]
 		source.Generation = generation.Format(time.RFC3339Nano)
-		raw, err := json.Marshal(repairCDCCatchupState{Boundary: time.Now().Add(-30 * time.Second)})
+		raw, err := json.Marshal(repairCDCCatchupState{Boundary: time.Now().Add(-repairCDCConfidenceWindow)})
 		if err != nil {
 			return err
 		}

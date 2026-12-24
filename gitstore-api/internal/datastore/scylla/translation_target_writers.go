@@ -181,6 +181,12 @@ func (s *scyllaDatastore) CloseProductVariantUnstartedSourceClock(ctx context.Co
 	if current.Epoch == permission.RevocationEpoch && current.Owner == "" && current.CoverageEpoch == permission.CoverageEpoch {
 		return nil
 	}
+	// Clock epochs are fresh UUIDs, so once another writer (for example a
+	// parent status write) moved the clock the frozen epoch can never recur and
+	// this unstarted grant can no longer be reserved: it is already revoked.
+	if current.Epoch != permission.Epoch {
+		return nil
+	}
 	return datastore.ErrConflict
 }
 
@@ -230,7 +236,7 @@ func decodeTranslationTargetMutation(namespace, raw string) (translationTargetMu
 		if err != nil || id == uuid.Nil || id.String() != operation ||
 			mutation.Kind != "Product" || mutation.Creating || (mutation.Retiring && mutation.ParentStatusOperation == "") || mutation.NamespaceUID == "" ||
 			mutation.Name == "" || len(mutation.Name) > 253 || mutation.NextIdentity == "" ||
-			mutation.PreviousIdentity == nil || mutation.CancellationToken != "" ||
+			mutation.PreviousIdentity == nil || (mutation.CancellationToken != "" && mutation.ParentUpdateOperation == "") ||
 			(mutation.ParentStatusOperation != "" && (mutation.ParentUpdateOperation != "" || *mutation.PreviousIdentity != mutation.NextIdentity)) ||
 			(mutation.ParentUpdateOperation != "" && *mutation.PreviousIdentity == mutation.NextIdentity) {
 			return mutation, datastore.ErrRepairRequired

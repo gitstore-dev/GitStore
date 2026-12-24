@@ -512,7 +512,7 @@ type repairCDCSourceColumnsRow struct {
 
 func (r repairCDCSourceColumnsRow) GetRawMapData() map[string]interface{} { return r.values }
 
-func TestRepairCDCSourceIgnoresOnlyDiscoveryBucketToggles(t *testing.T) {
+func TestRepairCDCSourceIgnoresOnlyBookkeepingToggles(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	uid, err := gocql.RandomUUID()
 	require.NoError(t, err)
@@ -539,6 +539,12 @@ func TestRepairCDCSourceIgnoresOnlyDiscoveryBucketToggles(t *testing.T) {
 		{"all buckets", []repairCDCRow{delta(scyllacdc.Update, map[string]interface{}{
 			"namespace_bucket": &bucket, "global_bucket": &bucket, "parent_name_bucket": &bucket,
 			"parent_uid_bucket": &bucket, "pending_bucket": (*string)(nil), "cdc$deleted_pending_bucket": &yes})}, true},
+		{"reserve", []repairCDCRow{delta(scyllacdc.Update, map[string]interface{}{
+			"write_fence": &bucket, "mutation_intent": &bucket, "pending_bucket": &bucket})}, true},
+		{"settle", []repairCDCRow{delta(scyllacdc.Update, map[string]interface{}{
+			"write_fence": &bucket, "cdc$deleted_mutation_intent": &yes, "cdc$deleted_pending_bucket": &yes})}, true},
+		{"fence and status", []repairCDCRow{delta(scyllacdc.Update, map[string]interface{}{
+			"write_fence": &bucket, "status": &bucket})}, false},
 		{"bucket and version", []repairCDCRow{delta(scyllacdc.Update, map[string]interface{}{
 			"namespace_bucket": &bucket, "resource_version": &bucket})}, false},
 		{"other column nulled", []repairCDCRow{delta(scyllacdc.Update, map[string]interface{}{
@@ -554,7 +560,7 @@ func TestRepairCDCSourceIgnoresOnlyDiscoveryBucketToggles(t *testing.T) {
 		{"no delta", nil, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			require.Equal(t, test.ignore, repairCDCBucketOnlyDelta(test.rows))
+			require.Equal(t, test.ignore, repairCDCBookkeepingOnlyDelta(test.rows))
 		})
 	}
 }

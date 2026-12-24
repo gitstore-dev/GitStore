@@ -1289,3 +1289,22 @@ func TestProductVariantNativeReserveRetriesBusyFence(t *testing.T) {
 	_, err = first.(datastore.ProductVariantNamespaceStore).ReserveProductVariantNamespaceOperation(t.Context(), request())
 	require.ErrorIs(t, err, datastore.ErrConflict)
 }
+
+// Admission stamps UpdateTimestamp at nanosecond precision and sends empty
+// label and annotation maps, while Scylla keeps milliseconds and stores empty
+// maps as null; the frozen create candidate must still match the stored source.
+func TestProductVariantNativeCreateWithAdmissionStamps(t *testing.T) {
+	first, _, session := newIsolatedTestStores(t)
+	namespace := &datastore.Namespace{UID: uuid.NewString(), Name: "submilli-" + uuid.NewString(), ResourceVersion: "1"}
+	require.NoError(t, first.CreateNamespace(t.Context(), namespace))
+	require.Eventually(t, func() bool {
+		ready, err := scylla.AdvanceProductVariantProjectionGenerationForTest(t.Context(), first)
+		return err == nil && ready
+	}, 45*time.Second, 200*time.Millisecond)
+	variant := newProductVariant(namespace.Name, "stamped", "", "")
+	variant.Generation, variant.ResourceVersion = 1, "1"
+	variant.UpdateTimestamp = time.Date(2026, 12, 24, 0, 54, 34, 179622469, time.UTC)
+	variant.Labels, variant.Annotations = map[string]string{}, map[string]string{}
+	require.NoError(t, first.CreateProductVariant(t.Context(), variant))
+	requireProductVariantNamespaceReleased(t, first, session, namespace.UID)
+}

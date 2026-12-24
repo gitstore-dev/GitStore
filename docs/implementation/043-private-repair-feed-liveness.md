@@ -12,7 +12,7 @@ before trusting coverage-dependent reads and readiness
 
 Replicas prove feed liveness from the **durable CDC frontier**, not from lease state. The feed is
 live only when every stream of the current generation has a saved cursor no older than
-`now − repairFeedMaxLag` (2 minutes). A cursor value comes from the CDC data, not from when its
+`now − repairFeedMaxLag` (30 seconds). A cursor value comes from the CDC data, not from when its
 write committed. A delayed or revived write can therefore only make the feed look staler, which
 removes the lease-resurrection hazard without changing the lease, the schema or the write path.
 
@@ -60,7 +60,7 @@ goroutine can stay healthy while the consumer is hung.
 2. The private reader state decodes and its generation equals the root generation.
 3. `F` = the minimum cursor time across every inventoried stream. A missing cursor uses
    `max(state.Start, generation)`, the same rule as `GetProgress`.
-4. `now − F ≤ repairFeedMaxLag` and `F ≤ now + 30s`, the same future tolerance `SaveProgress` uses.
+4. `now − F ≤ repairFeedMaxLag` and `F ≤ now + repairFeedFutureTolerance` (5 seconds), the same clock-skew tolerance `SaveProgress` uses.
 
 Otherwise it returns a wrapped `ErrFeedLivenessUnproven`. The check never reads the lease holder
 or expiry. Other families are unaffected.
@@ -72,15 +72,24 @@ or expiry. Other families are unaffected.
 - **Fenced.** Only the current fence holder's `Save` applies. A replaced holder's writes are
   rejected, and a delayed write from the current holder carries an older value.
 - **Monotone.** `SaveProgress` rejects backwards progress.
-- **Effects before cursor.** `ApplyRepairChange` durably records the change as pending and
-  invalidates coverage before the window completes and the cursor advances.
+- **Effects before cursor.** `ApplyRepairChange` verifies the changed key inline before the window
+  completes and the cursor advances. A change that verifies leaves coverage and the scan alone; a
+  crash redelivers it because the cursor has not moved. A change that stays contended past a short
+  window is recorded as pending, invalidates coverage and restarts the scan; the feed retries it
+  every second and acknowledges it once the writer settles. A failed effect stops the reader,
+  which invalidates coverage. Anything the key check cannot see, such as a stale artifact of a
+  previous state, is caught by the next full verification (at most `MaxCoverageAge`).
+- **Bookkeeping frames are not changes.** Frames that touch only the discovery buckets and the
+  `write_fence`/`mutation_intent` columns, including the reserve and settle of an aborted write,
+  carry no projection content and do not invalidate coverage. Any other column, an insert or a
+  delete is still a change.
 
 ### Bounded staleness
 
 Readiness means that every authoritative change older than `now − repairFeedMaxLag` has been seen.
-A read can miss changes newer than that, which is inherent to an asynchronous feed. The 2-minute
-bound covers the lease TTL (30 seconds), the default CDC confidence window (30 seconds), stream
-batch rotation and clock skew. It is a fixed constant, not configuration. Native tests record the
+A read can miss changes newer than that, which is inherent to an asynchronous feed. The 30-second
+bound covers the lease TTL (10 seconds), the private reader's CDC confidence window (2 seconds)
+and query window (5 seconds), stream batch rotation and clock skew. It is a fixed constant, not configuration. Native tests record the
 observed lag to confirm it.
 
 The rule assumes NTP-bounded skew between API replicas and Scylla coordinators. A replica whose

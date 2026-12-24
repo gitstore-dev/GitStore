@@ -51,6 +51,12 @@ func TestProductVariantNativeRelationHeadFollowsProductLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "2", head.ResourceVersion, "a Product update advances its head")
 	require.Empty(t, head.OperationID)
+	target := datastore.TranslationTargetKey{
+		NamespaceUID: namespace.UID, APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", Name: parent.Name,
+	}
+	evidence, err := store.(datastore.TranslationTargetFenceStore).ReadTargetEvidence(ctx, target)
+	require.NoError(t, err, "a head-coordinated update rolls the translation target fence forward")
+	require.Equal(t, "2", evidence.ResourceVersion)
 
 	variant.ResourceVersion, variant.Body = "2", "edited"
 	require.NoError(t, store.UpdateProductVariant(ctx, variant, "1"), "a bound update qualifies the current Product")

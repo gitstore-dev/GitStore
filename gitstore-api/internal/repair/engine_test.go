@@ -174,6 +174,30 @@ func TestBoundedFairScheduling(t *testing.T) {
 	}
 }
 
+// Lanes that are blocked behind another lane's pending work must not make the
+// scheduler skip the lane that holds it.
+func TestPendingLaneIsReachedWhenOtherLanesAreBlocked(t *testing.T) {
+	s := newTestStore()
+	reconciled := 0
+	a := &testAdapter{name: "a", dirs: []string{"x", "y", "z"}}
+	a.reconcile = func(Candidate) (Outcome, error) { reconciled++; return OutcomeApplied, nil }
+	s.data["a"] = Checkpoint{Version: 1, CycleID: "cycle", Lanes: map[string]LaneProgress{
+		"x": {}, "y": {}, "z": {Pending: []Candidate{{Key: "k", Payload: []byte(`{}`)}}},
+	}}
+	for start := 0; start < 3; start++ {
+		e := testEngine(t, s, testConfig(), a)
+		e.laneNext["a"] = start
+		cp, _ := s.Load(context.Background(), "a")
+		cp.Lanes["z"] = LaneProgress{Pending: []Candidate{{Key: "k", Payload: []byte(`{}`)}}}
+		s.data["a"] = cp
+		before := reconciled
+		run(t, e)
+		if reconciled != before+1 {
+			t.Fatalf("start lane %d: pending lane was not reconciled", start)
+		}
+	}
+}
+
 func TestPendingBeforeCursorAndRestart(t *testing.T) {
 	s := newTestStore()
 	a := &testAdapter{name: "a", dirs: []string{"d"}}
