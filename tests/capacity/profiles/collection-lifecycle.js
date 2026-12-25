@@ -21,7 +21,7 @@
 // dataset, not durability, repair or distributed behavior. A diagnostic run on
 // a small dataset is not qualification.
 import http from 'k6/http';
-import { check } from 'k6';
+import { check, sleep } from 'k6';
 import { Counter, Trend } from 'k6/metrics';
 import { env, integer } from '../lib/config.js';
 import { graphql } from '../lib/graphql.js';
@@ -165,10 +165,12 @@ function searchRequest(method, path, body) {
 
 function waitForSearchTask(response) {
   const taskUid = response.json().taskUid;
-  for (let i = 0; i < 600; i++) {
+  // Poll every 50 ms for up to five minutes; indexing time grows with dataset size.
+  for (let i = 0; i < 6000; i++) {
     const task = searchRequest('GET', `/tasks/${taskUid}`).json();
     if (task.status === 'succeeded') return true;
     if (task.status === 'failed' || task.status === 'canceled') return false;
+    sleep(0.05);
   }
   return false;
 }
@@ -208,7 +210,11 @@ export default function () {
     const made = searchRequest('POST', '/indexes', { uid: searchIndex, primaryKey: 'id' });
     const ready = check(made, { 'Collection lifecycle search index is created': (res) => res.status === 202 && waitForSearchTask(res) });
     if (ready) {
-      const settings = searchRequest('PATCH', `/indexes/${searchIndex}/settings`, { filterableAttributes: ['labels'] });
+      const settings = searchRequest('PATCH', `/indexes/${searchIndex}/settings`, {
+        filterableAttributes: ['labels'],
+        // totalHits is capped by maxTotalHits (default 1000); raise it above the dataset.
+        pagination: { maxTotalHits: Math.max(products, 1000) * 10 },
+      });
       check(settings, { 'Collection lifecycle search filters are configured': (res) => res.status === 202 && waitForSearchTask(res) });
       for (let at = 0; at < products; at += 500) {
         const docs = productNames.slice(at, at + 500).map((name, j) => ({ id: name, labels: productLabels[at + j] }));
@@ -242,6 +248,7 @@ export default function () {
     let converged = false;
     while ((Date.now() - started) / 1000 < convergenceSeconds) {
       if (projectionCount(name) === expected) { converged = true; break; }
+      sleep(0.1);
     }
     if (converged) {
       projectionConverged.add(1);
