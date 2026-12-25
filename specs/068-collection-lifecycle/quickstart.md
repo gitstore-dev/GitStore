@@ -44,8 +44,10 @@ surface.
 | D2. Collection reconciler | T017, T018, T021 | C2, D1 | `go test ./internal/collection/...` from `gitstore-controller-manager/` |
 | E1. Capacity tooling | T022, T023 | D2 | `make capacity TARGET=collection PROFILE=lifecycle MODE=diagnostic` |
 | E2. Evidence decision | T024, T025 | E1 | review of `storage-decision.md`; no production storage change before it |
-| F. Selected membership storage | T026 | E2 | scoped by the E2 decision; may split further |
-| G1. Pinned page access and cursors | T027–T029 | F | `go test ./internal/datastore/... ./internal/admin/...` |
+| F1. Membership table and datastore | T026 | E2 | controller-owned versioned membership table (research.md) |
+| F2. Controller-only membership write | T026a | F1 | bounded authorized mutation |
+| F3. Controller membership maintenance | T026b | F2 | convergence and label-key fan-out |
+| G1. Pinned page access and cursors | T027–T029 | F1 | `go test ./internal/datastore/... ./internal/admin/...` |
 | G2. `Collection.products` connection | T030–T032 | G1 | `go test ./internal/admin/...` |
 | H1. Attachment/removal fence | T036 | D2, F | `go test ./internal/datastore/...` |
 | H2. Foreground deletion | T033–T035, T037 | H1 | `go test ./internal/admin/...` and `./internal/collection/...` from the controller module |

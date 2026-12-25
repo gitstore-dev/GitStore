@@ -11,17 +11,19 @@ controller reconciliation, durable observation, and foreground deletion.
 Materialize selector membership and counts asynchronously, and serve authorized
 evaluation-pinned traversals. Reuse existing API, controller, watch-journal,
 checkpoint, and projection infrastructure where its contract fits. The
-production membership access pattern is **not selected in this plan**: first
-build a bounded working diagnostic controller, compare all four specified
-design alternatives on the same workload, record the result, then implement the
-selected production design. Protect retained data and applied migration history
-through an explicit conversion or approved fresh-keyspace activation.
+production membership access pattern is a **controller-owned versioned
+membership table** (selected after the evidence review recorded in
+[storage-decision.md](storage-decision.md); see research.md): the Collection
+reconciler derives membership and writes it through a bounded controller-only
+API mutation, bucketed pages are pinned to published evaluation numbers, and
+the table converges automatically with no operator repair. Protect applied
+migration history; the derived table starts empty and is backfilled.
 
 ## Technical Context
 
 - **Language/Version**: Go 1.27.2 for API and controller manager; Rust 1.99.1 for the existing Git service admission hook.
 - **Primary Dependencies**: Existing gqlgen, datastore backends, shared durable watch journal, generic controller/list-watch/checkpoint machinery, and pinned worker/retry libraries. No new runtime service or dependency is selected before the evidence gate.
-- **Storage**: Git remains the canonical authored source. ScyllaDB is the production datastore; memdb remains a development/contract backend. Membership evaluation and pinned traversal are logical contracts; the physical access pattern remains open pending #359 evidence.
+- **Storage**: Git remains the canonical authored source. ScyllaDB is the production datastore; memdb remains a development/contract backend. Membership evaluation and pinned traversal are logical contracts; the physical access pattern is the controller-owned versioned membership table selected in research.md (evidence: #359, storage-decision.md).
 - **Storage Access/Recovery**: Keep authoritative resources, identity/owner claims, lifecycle fences, and rebuildable membership projections distinct. Counts and routine pages must not run live selector scans. Require bounded durable evaluation, automatic startup/resume/drift convergence, and independently verified membership/counts. Record the actual tested ScyllaDB build/configuration. Use retained-data conversion or an explicitly approved fresh keyspace; do not rewrite applied migration history or reset retained data implicitly.
 - **Testing**: Go unit, contract, integration, and focused concurrency/recovery tests; GraphQL generation and schema checks; existing Rust admission tests only if Git-hook behavior changes. Run the full default `make pr-ready` before implementation delivery. Capacity/soak and chaos are separate opt-in production qualification.
 - **Target Platform**: Existing Linux API/controller/Git-service deployments and native development environments.
@@ -59,8 +61,10 @@ exception or new service is presumed.
 
 **Post-design gate: PASS with a required evidence gate.** Lifecycle outcomes,
 interfaces, migration safeguards, and qualification boundaries are defined.
-The physical membership design remains intentionally unselected until
-comparable evidence exists; no production storage change may bypass that gate.
+The physical membership design was selected after the comparable evidence was
+reviewed (research.md, storage-decision.md). Its unmeasured costs (write
+amplification, TTL tombstones, bulk catch-up) stay explicit delivery and
+qualification items.
 
 ### Verification Scope
 
