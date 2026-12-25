@@ -1289,7 +1289,7 @@ func (s *scyllaDatastore) holdNamespaceProductVariantTarget(ctx context.Context,
 	if err != nil {
 		return err
 	}
-	if fence.Pending == 0 || fence.OwnerOperation == nil {
+	if fence.Pending == 0 || fence.OwnerOperation == nil || isNamespaceCatalogOrdinaryOwner(*fence.OwnerOperation) {
 		return nil
 	}
 	owner, err := decodeNamespaceCatalogOwner(*fence.OwnerOperation)
@@ -1512,6 +1512,17 @@ func (s *scyllaDatastore) validateProductVariantNamespaceTargetCleanup(ctx conte
 	}
 	if operation.TargetWritePermission.Intent.SourceProof != string(proof) {
 		return datastore.ErrConflict
+	}
+	owner, err := encodeProductVariantNamespaceSourceClock(operation, row)
+	if err != nil {
+		return err
+	}
+	clock, err := s.loadTranslationTargetMutationClock(ctx, operation.Source.Identity.Namespace, false)
+	if err != nil {
+		return err
+	}
+	if productVariantNamespaceSourceClockSuperseded(clock, owner, *operation.SourceClockPermission, operation) {
+		return nil
 	}
 	return s.qualifyProductVariantNamespaceTargetClock(ctx, operation, row)
 }
@@ -1972,6 +1983,9 @@ func (s *scyllaDatastore) prepareProductVariantNamespaceSourceClock(ctx context.
 	permission, epoch := *operation.SourceClockPermission, operation.ReservationWriteFence
 	return func() error {
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.mutations.injector.Inject("reserve-owned-variant-source-clock", failureBefore); err != nil {
 			return err
 		}
 		applied, err := s.translationIndexCAS(ctx,
@@ -2745,6 +2759,7 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceSourceClock(ctx context.Co
 	defer cancel()
 	var row *productVariantSourceRow
 	var source *datastore.ProductVariant
+	var committed bool
 	if operation.Kind == datastore.ProductVariantMutationCreate {
 		if _, err := encodeNamespaceCatalogOwner(operation); err != nil {
 			return err
@@ -2764,7 +2779,7 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceSourceClock(ctx context.Co
 		}
 	} else {
 		var err error
-		row, source, _, err = s.readProductVariantNamespaceSettlementSource(ctx, operation)
+		row, source, committed, err = s.readProductVariantNamespaceSettlementSource(ctx, operation)
 		if err != nil {
 			return err
 		}
@@ -2787,7 +2802,8 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceSourceClock(ctx context.Co
 	if current.Epoch == permission.Epoch && current.Owner == "" && current.CoverageEpoch == permission.CoverageEpoch {
 		return s.CloseProductVariantUnstartedSourceClock(ctx, permission)
 	}
-	if operation.Kind == datastore.ProductVariantMutationCreate && source == nil &&
+	if (operation.Kind == datastore.ProductVariantMutationCreate && source == nil ||
+		operation.Kind != datastore.ProductVariantMutationCreate && !committed) &&
 		productVariantNamespaceSourceClockSuperseded(current, owner, permission, operation) {
 		return nil
 	}
@@ -2821,7 +2837,7 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceSourceClock(ctx context.Co
 
 // productVariantNamespaceSourceClockSuperseded reports a clock that another
 // writer (for example a parent status write) moved off the frozen epoch before
-// this uncommitted create reserved it. Epochs are fresh UUIDs, so the frozen
+// this uncommitted mutation reserved it. Epochs are fresh UUIDs, so the frozen
 // grant can never be reserved afterwards and needs no revocation.
 func productVariantNamespaceSourceClockSuperseded(clock translationTargetMutationClock, owned string,
 	permission datastore.ProductVariantSourceClockPermission, operation datastore.ProductVariantNamespaceOperation) bool {
@@ -2966,6 +2982,9 @@ func (s *scyllaDatastore) reserveProductVariantNamespaceOperation(ctx context.Co
 	}
 	if fence.Pending != 0 {
 		if fence.OwnerOperation != nil {
+			if isNamespaceCatalogOrdinaryOwner(*fence.OwnerOperation) {
+				return nil, errNamespaceCatalogFenceBusy
+			}
 			owner, err := decodeNamespaceCatalogOwner(*fence.OwnerOperation)
 			if err != nil {
 				return nil, err

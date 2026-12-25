@@ -2556,6 +2556,51 @@ func TestScylla_CatalogMutationsDoNotWriteNamespaceCDC(t *testing.T) {
 	t.Logf("Namespace CDC rows before/after catalog lifecycle: %d/%d", before, count())
 }
 
+func TestScylla_CanceledCatalogReservationFencesLateCAS(t *testing.T) {
+	ctx := t.Context()
+	cfg := testScyllaConfig(t)
+	store, err := scylla.New(cfg, zap.NewNop())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	raw, err := openRootSession(scyllaAddr)
+	require.NoError(t, err)
+	t.Cleanup(raw.Close)
+
+	uid := newID()
+	table := cfg.Keyspace + ".namespace_catalog_fences_by_uid"
+	require.NoError(t, raw.Query("INSERT INTO "+table+" (uid,epoch,pending,variants) VALUES (?,?,?,?)", uid, 0, 0, 0).Exec())
+	acquire := func(epoch int64, owner string) bool {
+		applied, err := raw.Query("UPDATE "+table+" SET epoch=?,pending=?,owner_operation=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?",
+			epoch+1, 1, owner, uid, epoch, 0, nil).WithContext(ctx).MapScanCAS(map[string]any{})
+		require.NoError(t, err)
+		return applied
+	}
+	check := func(wantEpoch, wantPending int64, wantOwner *string) {
+		var epoch, pending int64
+		var owner *string
+		require.NoError(t, raw.Query("SELECT epoch,pending,owner_operation FROM "+table+" WHERE uid=?", uid).
+			Consistency(gocql.Serial).Scan(&epoch, &pending, &owner))
+		require.Equal(t, wantEpoch, epoch)
+		require.Equal(t, wantPending, pending)
+		require.Equal(t, wantOwner, owner)
+	}
+
+	delayed := scylla.NamespaceCatalogOwnerForTest()
+	require.NoError(t, scylla.CancelNamespaceCatalogReservationForTest(ctx, store, uid, 0, delayed))
+	require.False(t, acquire(0, delayed), "a delayed acquisition must not resurrect its reservation")
+	check(1, 0, nil)
+
+	winner := scylla.NamespaceCatalogOwnerForTest()
+	require.True(t, acquire(1, winner))
+	require.NoError(t, scylla.CancelNamespaceCatalogReservationForTest(ctx, store, uid, 1, winner))
+	check(2, 0, nil)
+
+	other := scylla.NamespaceCatalogOwnerForTest()
+	require.True(t, acquire(2, other))
+	require.NoError(t, scylla.CancelNamespaceCatalogReservationForTest(ctx, store, uid, 2, scylla.NamespaceCatalogOwnerForTest()))
+	check(3, 1, &other)
+}
+
 func TestScylla_CatalogFenceRepairSurvivesReopenAndRejectsStaleOwners(t *testing.T) {
 	cfg := testScyllaConfig(t)
 	cfg.Keyspace += "_catalog_repair"

@@ -123,3 +123,61 @@ func TestProductVariantNativeCreateConvergesUnderParentStatusWrites(t *testing.T
 }
 
 func isConflict(err error) bool { return errors.Is(err, datastore.ErrConflict) }
+
+func TestProductVariantNativeStatusRecoveryAfterClockAdvance(t *testing.T) {
+	first, second, session := newIsolatedTestStores(t)
+	namespace := &datastore.Namespace{UID: uuid.NewString(), Name: "status-clock-" + uuid.NewString(), ResourceVersion: "1"}
+	require.NoError(t, first.CreateNamespace(t.Context(), namespace))
+	parent := &datastore.Product{
+		UID: uuid.NewString(), Namespace: namespace.Name, Name: "parent", ResourceVersion: "1",
+		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", Generation: 1,
+		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
+		Spec:              json.RawMessage(`{"title":"Parent"}`),
+	}
+	require.NoError(t, first.CreateProduct(t.Context(), parent))
+	head := &datastore.ProductVariantRelationHead{
+		Key:   datastore.ProductVariantRelationKey{NamespaceUID: namespace.UID, ProductUID: parent.UID},
+		Epoch: 1, Phase: datastore.ProductVariantRelationStable, ResourceVersion: parent.ResourceVersion,
+	}
+	require.NoError(t, scylla.CompareProductVariantRelationHeadForTest(t.Context(), first, nil, head))
+	variant := newProductVariant(namespace.Name, "variant", "", "missing-parent")
+	variant.Generation, variant.ResourceVersion = 1, "1"
+	require.NoError(t, first.CreateProductVariant(t.Context(), variant))
+
+	called := false
+	var delayedGrant func() error
+	restore := scylla.RunMutationBeforeForTest(first, "reserve-owned-variant-source-clock", func() {
+		called = true
+		owner, err := second.(datastore.ProductVariantNamespaceDiscoveryStore).GetProductVariantNamespaceOperation(t.Context(), namespace.UID)
+		require.NoError(t, err)
+		require.NotNil(t, owner)
+		delayedGrant, err = scylla.PrepareProductVariantNamespaceSourceClockForTest(t.Context(), second, *owner)
+		require.NoError(t, err)
+		_, err = second.UpdateProductStatus(t.Context(), namespace.Name, parent.Name, datastore.ProductStatusPatch{
+			ResourceVersion: parent.ResourceVersion,
+			Conditions: []catalog.Condition{{Type: catalog.ConditionReady, Status: catalog.ConditionFalse,
+				ObservedGeneration: 1, Reason: "Revalidating"}},
+		})
+		require.NoError(t, err)
+	})
+	observed := int64(1)
+	_, err := first.(datastore.ProductVariantLifecycleStore).UpdateProductVariantStatus(
+		t.Context(), namespace.Name, variant.Name, variant.UID,
+		datastore.ProductVariantStatusPatch{ResourceVersion: variant.ResourceVersion, ObservedGeneration: &observed})
+	restore()
+	require.True(t, called)
+	require.ErrorIs(t, err, datastore.ErrConflict)
+	require.NotErrorIs(t, err, datastore.ErrRepairRequired)
+	requireProductVariantNamespaceReleased(t, first, session, namespace.UID)
+	require.ErrorIs(t, delayedGrant(), datastore.ErrConflict)
+	got, err := second.GetProductVariant(t.Context(), variant.UID)
+	require.NoError(t, err)
+	require.Equal(t, variant.ResourceVersion, got.ResourceVersion)
+	require.Empty(t, got.MutationIntent)
+	updated, err := second.(datastore.ProductVariantLifecycleStore).UpdateProductVariantStatus(
+		t.Context(), namespace.Name, variant.Name, variant.UID,
+		datastore.ProductVariantStatusPatch{ResourceVersion: got.ResourceVersion, ObservedGeneration: &observed})
+	require.NoError(t, err)
+	require.NotEqual(t, got.ResourceVersion, updated.ResourceVersion)
+	requireProductVariantNamespaceReleased(t, second, session, namespace.UID)
+}

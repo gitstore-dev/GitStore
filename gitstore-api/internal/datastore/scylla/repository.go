@@ -173,9 +173,9 @@ func (s *scyllaDatastore) completeNamespaceRepositoryRepair(
 	uid := mustParseUUID(repair.UID)
 	if repair.Catalog {
 		applied, err := s.session.Query(
-			"UPDATE "+namespaceCatalogFencesTable+" SET pending=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil,
+			"UPDATE "+namespaceCatalogFencesTable+" SET pending=?,owner_operation=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil,
 		).WithContext(ctx).Idempotent(false).RetryPolicy(&gocql.SimpleRetryPolicy{}).
-			Bind(int64(0), uid, repair.RepositoryCreationEpoch, repair.PendingRepositoryCreations, nil).ExecCASRelease()
+			Bind(int64(0), nil, uid, repair.RepositoryCreationEpoch, repair.PendingRepositoryCreations, repair.CatalogOwnerOperation).ExecCASRelease()
 		if err != nil {
 			return fmt.Errorf("scylla: complete namespace catalog repair: %w", err)
 		}
@@ -258,9 +258,7 @@ func (s *scyllaDatastore) reserveNamespaceRepository(ctx context.Context, namesp
 	return datastore.ErrConflict
 }
 
-// Coordination is separate from watched Namespace rows. No expiry can release
-// an in-flight writer: ambiguous outcomes retain the fence for offline repair.
-func (s *scyllaDatastore) reserveNamespaceCatalog(ctx context.Context, namespaceUID string, allowTerminating bool) (int64, error) {
+func (s *scyllaDatastore) reserveNamespaceCatalog(ctx context.Context, namespaceUID string, allowTerminating bool) (int64, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, namespaceCatalogReservationTimeout)
 	defer cancel()
 	uid := mustParseUUID(namespaceUID)
@@ -268,21 +266,28 @@ func (s *scyllaDatastore) reserveNamespaceCatalog(ctx context.Context, namespace
 	for {
 		fence, err := s.loadNamespaceCatalogFence(ctx, uid)
 		if err != nil {
-			return 0, err
+			return 0, "", err
 		}
 		if fence.Pending == 0 {
 			if fence.Epoch == math.MaxInt64 {
-				return 0, datastore.ErrRepairRequired
+				return 0, "", datastore.ErrRepairRequired
 			}
+			owner := namespaceCatalogOrdinaryOwnerPrefix + uuid.NewString()
 			applied, err := s.session.Query(
 				"UPDATE "+namespaceCatalogFencesTable+" SET epoch=?,pending=?,owner_operation=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil,
 			).WithContext(ctx).Idempotent(false).RetryPolicy(&gocql.SimpleRetryPolicy{}).
-				Bind(fence.Epoch+1, int64(1), nil, uid, fence.Epoch, int64(0), fence.OwnerOperation).ExecCASRelease()
+				Bind(fence.Epoch+1, int64(1), owner, uid, fence.Epoch, int64(0), fence.OwnerOperation).ExecCASRelease()
 			if err != nil {
-				return 0, datastore.NewRepairRequiredError(datastore.MutationStep{
+				cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), namespaceRepositoryReleaseTimeout)
+				cleanupErr := s.cancelNamespaceCatalogReservation(cleanupCtx, uid, fence, owner)
+				cleanupCancel()
+				if cleanupErr == nil {
+					return 0, "", err
+				}
+				return 0, "", datastore.NewRepairRequiredError(datastore.MutationStep{
 					Operation: "catalog_lifecycle", ResourceKind: "Namespace", ResourceUID: namespaceUID,
 					Projection: namespaceCatalogFencesTable, Action: "reserve",
-				}, err, nil)
+				}, err, cleanupErr)
 			}
 			if applied {
 				parent, parentErr := s.loadNamespaceRepositoryFence(ctx, namespaceUID)
@@ -293,19 +298,19 @@ func (s *scyllaDatastore) reserveNamespaceCatalog(ctx context.Context, namespace
 					parentErr = datastore.ErrNamespaceNotActive
 				}
 				if parentErr == nil && parent.pending() == 0 {
-					return fence.Epoch + 1, nil
+					return fence.Epoch + 1, owner, nil
 				}
 				releaseCtx, releaseCancel := context.WithTimeout(context.WithoutCancel(ctx), namespaceRepositoryReleaseTimeout)
-				releaseErr := s.releaseNamespaceCatalog(releaseCtx, namespaceUID, fence.Epoch+1)
+				releaseErr := s.releaseOwnedNamespaceCatalog(releaseCtx, namespaceUID, fence.Epoch+1, &owner)
 				releaseCancel()
 				if releaseErr != nil {
-					return 0, datastore.NewRepairRequiredError(datastore.MutationStep{
+					return 0, "", datastore.NewRepairRequiredError(datastore.MutationStep{
 						Operation: "catalog_lifecycle", ResourceKind: "Namespace", ResourceUID: namespaceUID,
 						Projection: namespaceCatalogFencesTable, Action: "release_reservation",
 					}, parentErr, releaseErr)
 				}
 				if parentErr != nil {
-					return 0, parentErr
+					return 0, "", parentErr
 				}
 			}
 		}
@@ -313,11 +318,48 @@ func (s *scyllaDatastore) reserveNamespaceCatalog(ctx context.Context, namespace
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return 0, ctx.Err()
+			return 0, "", ctx.Err()
 		case <-timer.C:
 		}
 		if delay < 100*time.Millisecond {
 			delay = min(2*delay, 100*time.Millisecond)
+		}
+	}
+}
+
+// A failed acquisition never enters the mutation. Advancing its old epoch
+// fences a delayed CAS; a matching owner identifies an acquisition that won.
+func (s *scyllaDatastore) cancelNamespaceCatalogReservation(ctx context.Context, uid gocql.UUID, before namespaceCatalogFence, owner string) error {
+	for {
+		applied, err := s.session.Query(
+			"UPDATE "+namespaceCatalogFencesTable+" SET epoch=?,pending=?,owner_operation=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil,
+		).WithContext(ctx).Idempotent(false).RetryPolicy(&gocql.SimpleRetryPolicy{}).
+			Bind(before.Epoch+1, int64(0), nil, uid, before.Epoch, int64(0), before.OwnerOperation).ExecCASRelease()
+		if err == nil && applied {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return errors.Join(err, ctx.Err())
+		}
+		current, readErr := s.readNamespaceCatalogFence(ctx, uid)
+		if readErr != nil {
+			return errors.Join(err, fmt.Errorf("scylla: confirm canceled namespace reservation: %w", readErr))
+		}
+		if current.Epoch > before.Epoch {
+			if current.Epoch == before.Epoch+1 && current.Pending == 1 && sameNamespaceCatalogOwner(current.OwnerOperation, &owner) {
+				return s.releaseOwnedNamespaceCatalog(ctx, uid.String(), current.Epoch, &owner)
+			}
+			return nil
+		}
+		if current.Epoch != before.Epoch || current.Pending != 0 || !sameNamespaceCatalogOwner(current.OwnerOperation, before.OwnerOperation) {
+			return errors.Join(err, datastore.ErrConflict)
+		}
+		timer := time.NewTimer(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errors.Join(err, ctx.Err())
+		case <-timer.C:
 		}
 	}
 }
@@ -338,14 +380,15 @@ func (s *scyllaDatastore) withNamespaceCatalogFence(ctx context.Context, namespa
 		return err
 	}
 	var epoch int64
+	var owner string
 	return executeNamespaceRepositoryReservation(ctx,
 		func() error {
 			var err error
-			epoch, err = s.reserveNamespaceCatalog(ctx, uid.String(), allowTerminating)
+			epoch, owner, err = s.reserveNamespaceCatalog(ctx, uid.String(), allowTerminating)
 			return err
 		},
 		func(releaseCtx context.Context) error {
-			return s.releaseNamespaceCatalog(releaseCtx, uid.String(), epoch)
+			return s.releaseOwnedNamespaceCatalog(releaseCtx, uid.String(), epoch, &owner)
 		},
 		operation,
 		datastore.MutationStep{Operation: "catalog_lifecycle", ResourceKind: "Namespace", ResourceUID: uid.String(), Projection: namespaceCatalogFencesTable, LookupKey: namespace},
@@ -430,6 +473,14 @@ func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperationOnce(
 		}
 		if verified, err := verify(recoveryCtx, *frozen); err == nil && verified != nil {
 			*variant, result = *verified, nil
+			return
+		}
+		if progress.published && errors.Is(result, datastore.ErrConflict) {
+			if err := s.validateProductVariantNamespaceInitialSeal(recoveryCtx, *frozen); err != nil {
+				result = errors.Join(result, fmt.Errorf("scylla: prove aborted ProductVariant create: %w", err))
+			} else {
+				progress.published = false
+			}
 		}
 	}()
 	owner, err = s.FreezeProductVariantNamespaceInitialClaims(ctx, *owner, variant)

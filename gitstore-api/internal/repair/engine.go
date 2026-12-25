@@ -106,6 +106,7 @@ type Engine struct {
 	items map[string]registeredAdapter
 
 	mu        sync.Mutex
+	stateMu   sync.RWMutex
 	next      int
 	laneNext  map[string]int
 	failures  map[string]error
@@ -150,10 +151,6 @@ type Status struct {
 }
 
 func (e *Engine) Status(ctx context.Context, family string) (Status, error) {
-	if !lockContext(ctx, &e.mu) {
-		return Status{Reason: ErrNotReady.Error()}, ctx.Err()
-	}
-	defer e.mu.Unlock()
 	return e.status(ctx, family)
 }
 
@@ -163,7 +160,6 @@ func (e *Engine) status(ctx context.Context, family string) (Status, error) {
 		return Status{}, fmt.Errorf("repair: unknown family %q", family)
 	}
 	if err := ctx.Err(); err != nil {
-		e.failures[family] = err
 		return Status{Reason: err.Error()}, err
 	}
 	cp, err := e.store.Load(ctx, family)
@@ -171,7 +167,6 @@ func (e *Engine) status(ctx context.Context, family string) (Status, error) {
 		return Status{Reason: "no checkpoint"}, nil
 	}
 	if err != nil {
-		e.failures[family] = err
 		return Status{Reason: err.Error()}, err
 	}
 	s := Status{Checkpoint: cloneCheckpoint(cp)}
@@ -190,11 +185,14 @@ func (e *Engine) status(ctx context.Context, family string) (Status, error) {
 		s.ProgressAge = time.Since(cp.UpdatedAt)
 	}
 	feedErr := e.store.CheckFeedLiveness(ctx, family)
+	e.stateMu.RLock()
+	feedFailure, failure, validated := e.feedFails[family], e.failures[family], e.validated[family]
+	e.stateMu.RUnlock()
 	switch {
-	case e.feedFails[family] != nil:
-		s.Reason = e.feedFails[family].Error()
-	case e.failures[family] != nil:
-		s.Reason = e.failures[family].Error()
+	case feedFailure != nil:
+		s.Reason = feedFailure.Error()
+	case failure != nil:
+		s.Reason = failure.Error()
 	case feedErr != nil:
 		s.Reason = feedErr.Error()
 		s.cause = feedErr
@@ -202,7 +200,7 @@ func (e *Engine) status(ctx context.Context, family string) (Status, error) {
 		s.Reason = cp.Coverage.InvalidReason
 	case !validCoverageState(cp.Coverage):
 		s.Reason = "missing coverage evidence"
-	case e.validated[family] != checkpointCoverageToken(cp):
+	case validated != checkpointCoverageToken(cp):
 		s.Reason = "coverage has not been revalidated on this replica"
 	case cp.Coverage.VerifiedAt.After(time.Now()) || time.Since(cp.Coverage.VerifiedAt) > e.cfg.MaxCoverageAge:
 		s.Reason = "stale coverage evidence"
@@ -254,13 +252,6 @@ func (e *Engine) CheckCoverage(ctx context.Context, family string, token Coverag
 }
 
 func (e *Engine) CheckReady(ctx context.Context) error {
-	if !lockContext(ctx, &e.mu) {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return ErrNotReady
-	}
-	defer e.mu.Unlock()
 	for _, name := range e.names {
 		s, err := e.status(ctx, name)
 		if err != nil {
@@ -279,8 +270,6 @@ func (e *Engine) CheckReady(ctx context.Context) error {
 // FeedFailed fails readiness immediately when an asynchronous feed exits
 // before it can durably invalidate its family.
 func (e *Engine) FeedFailed(family string, err error) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	if _, ok := e.items[family]; !ok {
 		return fmt.Errorf("repair: unknown family %q", family)
 	}
@@ -291,16 +280,47 @@ func (e *Engine) FeedFailed(family string, err error) error {
 	if len(reason) > maxFieldBytes {
 		reason = reason[:maxFieldBytes]
 	}
+	e.stateMu.Lock()
 	e.feedFails[family] = errors.New(reason)
+	e.stateMu.Unlock()
 	return nil
 }
 
 // FeedFailurePersisted clears a process-local feed failure after the same
 // family has been durably invalidated.
 func (e *Engine) FeedFailurePersisted(family string) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
 	delete(e.feedFails, family)
+}
+
+func (e *Engine) setFailure(family string, err error) {
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	if err == nil {
+		delete(e.failures, family)
+	} else {
+		e.failures[family] = err
+	}
+}
+
+func (e *Engine) coverageValidation(family string) (CoverageToken, bool) {
+	e.stateMu.RLock()
+	defer e.stateMu.RUnlock()
+	token, ok := e.validated[family]
+	return token, ok
+}
+
+func (e *Engine) setCoverageValidation(family string, token CoverageToken) {
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	e.validated[family] = token
+}
+
+func (e *Engine) clearCoverageValidation(family string) {
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	delete(e.validated, family)
 }
 
 // Families returns a stable, bounded list suitable for telemetry labels.
@@ -395,13 +415,13 @@ func (e *Engine) Invalidate(ctx context.Context, family, reason string) error {
 	if _, ok := e.items[family]; !ok || strings.TrimSpace(reason) == "" || len(reason) > maxFieldBytes {
 		return errors.New("repair: invalid invalidation")
 	}
-	delete(e.validated, family)
+	e.clearCoverageValidation(family)
 	for attempt := 0; attempt < 4; attempt++ {
 		cp, err := e.store.Load(ctx, family)
 		if errors.Is(err, ErrCheckpointNotFound) {
 			cp = Checkpoint{}
 		} else if err != nil {
-			e.failures[family] = err
+			e.setFailure(family, err)
 			return err
 		}
 		cp = cloneCheckpoint(cp)
@@ -417,15 +437,15 @@ func (e *Engine) Invalidate(ctx context.Context, family, reason string) error {
 		cp.CycleID = fmt.Sprintf("%s-%d", reason, time.Now().UnixNano())
 		cp.UpdatedAt = time.Now()
 		if _, err = e.store.CompareAndSwap(ctx, family, cp.Version, cp); err == nil {
-			delete(e.failures, family)
-			delete(e.validated, family)
+			e.setFailure(family, nil)
+			e.clearCoverageValidation(family)
 			return nil
 		} else if !errors.Is(err, ErrCheckpointConflict) {
-			e.failures[family] = err
+			e.setFailure(family, err)
 			return err
 		}
 	}
-	e.failures[family] = ErrCheckpointConflict
+	e.setFailure(family, ErrCheckpointConflict)
 	return ErrCheckpointConflict
 }
 
@@ -451,10 +471,10 @@ func (e *Engine) RunOnce(ctx context.Context) error {
 			err = ctx.Err()
 		}
 		if err != nil {
-			e.failures[name] = err
+			e.setFailure(name, err)
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		} else {
-			delete(e.failures, name)
+			e.setFailure(name, nil)
 		}
 		if used {
 			operations++
@@ -485,7 +505,7 @@ func (e *Engine) Run(ctx context.Context, reportError func(error)) error {
 func (e *Engine) step(ctx context.Context, name string) (used bool, result error) {
 	now := time.Now()
 	item := e.items[name]
-	if token, validated := e.validated[name]; validated {
+	if token, validated := e.coverageValidation(name); validated {
 		current, err := e.store.Load(ctx, name)
 		if err != nil && !errors.Is(err, ErrCheckpointNotFound) {
 			return false, err
@@ -496,7 +516,7 @@ func (e *Engine) step(ctx context.Context, name string) (used bool, result error
 			now.Sub(current.Coverage.VerifiedAt) <= e.cfg.MaxCoverageAge {
 			return false, nil
 		}
-		delete(e.validated, name)
+		e.clearCoverageValidation(name)
 	}
 	lease, ok, err := e.store.Acquire(ctx, name, e.cfg.Holder, now, e.cfg.LeaseDuration)
 	if err != nil {
@@ -557,7 +577,8 @@ func (e *Engine) step(ctx context.Context, name string) (used bool, result error
 			cp.CycleID = fmt.Sprintf("%d-%d", now.UnixNano(), cp.Version+1)
 			return true, save()
 		}
-		if complete(cp, item.directions) && e.validated[name] == checkpointCoverageToken(cp) && cp.Coverage.InvalidReason == "" &&
+		validated, _ := e.coverageValidation(name)
+		if complete(cp, item.directions) && validated == checkpointCoverageToken(cp) && cp.Coverage.InvalidReason == "" &&
 			validCoverageState(cp.Coverage) && !cp.Coverage.VerifiedAt.After(now) &&
 			now.Sub(cp.Coverage.VerifiedAt) <= e.cfg.MaxCoverageAge {
 			return false, nil
@@ -583,7 +604,7 @@ func (e *Engine) step(ctx context.Context, name string) (used bool, result error
 			}
 			cp.Coverage = CoverageState{InvalidReason: "authority generation changed; full verification required"}
 			cp.CycleID = fmt.Sprintf("%d-%d", time.Now().UnixNano(), cp.Version+1)
-			delete(e.validated, name)
+			e.clearCoverageValidation(name)
 			if saveErr := save(); saveErr != nil {
 				return true, saveErr
 			}
@@ -595,7 +616,7 @@ func (e *Engine) step(ctx context.Context, name string) (used bool, result error
 				reason = reason[:maxFieldBytes]
 			}
 			cp.Coverage = CoverageState{InvalidReason: reason}
-			delete(e.validated, name)
+			e.clearCoverageValidation(name)
 			lane := cp.Lanes[item.directions[0]]
 			e.retry(&lane, time.Now())
 			cp.Lanes[item.directions[0]] = lane
@@ -610,20 +631,20 @@ func (e *Engine) step(ctx context.Context, name string) (used bool, result error
 			// state so concurrent invalidation cannot become local readiness.
 			current, err := e.store.Load(ctx, name)
 			if err != nil {
-				delete(e.validated, name)
+				e.clearCoverageValidation(name)
 				return true, err
 			}
 			if checkpointCoverageToken(current) != checkpointCoverageToken(cp) ||
 				current.Coverage.InvalidReason != "" || !complete(current, item.directions) ||
 				time.Since(current.Coverage.VerifiedAt) > e.cfg.MaxCoverageAge {
-				delete(e.validated, name)
+				e.clearCoverageValidation(name)
 				return true, ErrCheckpointConflict
 			}
 			if err := ctx.Err(); err != nil {
-				delete(e.validated, name)
+				e.clearCoverageValidation(name)
 				return true, err
 			}
-			e.validated[name] = checkpointCoverageToken(current)
+			e.setCoverageValidation(name, checkpointCoverageToken(current))
 			return true, nil
 		}
 		for _, dir := range item.directions {
@@ -634,10 +655,10 @@ func (e *Engine) step(ctx context.Context, name string) (used bool, result error
 		cp.Coverage = CoverageState{Epoch: evidence.Epoch, VerifiedAt: evidence.VerifiedAt,
 			Proof: append(json.RawMessage(nil), evidence.Proof...)}
 		if err := save(); err != nil {
-			delete(e.validated, name)
+			e.clearCoverageValidation(name)
 			return true, err
 		}
-		e.validated[name] = checkpointCoverageToken(cp)
+		e.setCoverageValidation(name, checkpointCoverageToken(cp))
 		return true, nil
 	}
 	first := e.laneNext[name]

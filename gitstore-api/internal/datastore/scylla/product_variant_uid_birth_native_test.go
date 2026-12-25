@@ -174,10 +174,11 @@ func TestProductVariantNativeUIDBirthReceipt(t *testing.T) {
 	t.Run("concurrent recovery before publication", func(t *testing.T) {
 		v := newProductVariant(namespace.Name, "delayed", "", "")
 		v.Generation, v.ResourceVersion = 1, "1"
+		abortedUID := v.UID
 		ops := second.(datastore.ProductVariantNamespaceStore)
 		discovery := second.(datastore.ProductVariantNamespaceDiscoveryStore)
 		// Another replica recovers the in-flight operation before the writer
-		// publishes; the writer's source CAS then loses and nothing commits.
+		// publishes; the sealed attempt is retried with a new incarnation.
 		restore := scylla.RunMutationBeforeForTest(first, "publish-owned-variant-initial-source", func() {
 			owner, err := discovery.GetProductVariantNamespaceOperation(t.Context(), namespace.UID)
 			require.NoError(t, err)
@@ -186,19 +187,15 @@ func TestProductVariantNativeUIDBirthReceipt(t *testing.T) {
 		})
 		err := first.CreateProductVariant(t.Context(), v)
 		restore()
-		require.Error(t, err)
-		require.NotErrorIs(t, err, datastore.ErrRepairRequired)
-		_, err = second.GetProductVariant(t.Context(), v.UID)
+		require.NoError(t, err)
+		require.NotEqual(t, abortedUID, v.UID)
+		_, err = second.GetProductVariant(t.Context(), abortedUID)
 		require.ErrorIs(t, err, datastore.ErrNotFound)
 		requireProductVariantNamespaceReleased(t, second, session, namespace.UID)
-		replacement := *v
-		replacement.UID = newID()
-		replacement.CreationTimestamp = time.Now().UTC().Truncate(time.Millisecond)
-		require.NoError(t, second.CreateProductVariant(t.Context(), &replacement))
-		checkReceipt(&replacement, false)
+		checkReceipt(v, false)
 		got, err := second.GetProductVariantByName(t.Context(), namespace.Name, v.Name)
 		require.NoError(t, err)
-		require.Equal(t, replacement.UID, got.UID)
+		require.Equal(t, v.UID, got.UID)
 	})
 }
 
@@ -220,12 +217,17 @@ func TestProductVariantNativeCrashRecoveryClosesOwnedOperation(t *testing.T) {
 			err = store.CreateProductVariant(t.Context(), &v)
 		case "update":
 			err = store.UpdateProductVariant(t.Context(), &v, "1")
+		case "status":
+			observed := int64(1)
+			_, err = store.(datastore.ProductVariantLifecycleStore).UpdateProductVariantStatus(
+				t.Context(), v.Namespace, v.Name, v.UID,
+				datastore.ProductVariantStatusPatch{ResourceVersion: "1", ObservedGeneration: &observed})
 		case "remove":
 			err = store.DeleteProductVariant(t.Context(), v.UID)
 		}
 		t.Fatalf("%s returned before crash hook: %v", op, err)
 	}
-	for _, op := range []string{"create", "update", "remove"} {
+	for _, op := range []string{"create", "update", "status", "remove"} {
 		t.Run(op, func(t *testing.T) {
 			first := newTestStore(t)
 			session := newRawSession(t)
@@ -283,6 +285,12 @@ func TestProductVariantNativeCrashRecoveryClosesOwnedOperation(t *testing.T) {
 				require.Equal(t, "2", got.ResourceVersion)
 				require.Empty(t, got.MutationIntent)
 				require.NoError(t, second.DeleteProductVariant(t.Context(), v.UID))
+			case "status":
+				got, err := second.GetProductVariant(t.Context(), v.UID)
+				require.NoError(t, err)
+				require.Equal(t, "2", got.ResourceVersion)
+				require.Empty(t, got.MutationIntent)
+				require.NoError(t, second.DeleteProductVariant(t.Context(), v.UID))
 			case "remove":
 				_, err := second.GetProductVariant(t.Context(), v.UID)
 				require.ErrorIs(t, err, datastore.ErrNotFound)
@@ -298,6 +306,7 @@ func TestProductVariantNativeCrashRecoveryClosesOwnedOperation(t *testing.T) {
 var productVariantCrashPoints = map[string]string{
 	"create": "publish-owned-variant-initial-source",
 	"update": "publish-owned-variant-source",
+	"status": "publish-owned-variant-source",
 	"remove": "publish-owned-variant-retirement",
 }
 

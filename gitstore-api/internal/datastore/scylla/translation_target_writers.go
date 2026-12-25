@@ -504,7 +504,7 @@ func (s *scyllaDatastore) recoverTranslationTargetMutationKind(ctx context.Conte
 			if err != nil && !errors.Is(err, gocql.ErrNotFound) {
 				return err
 			}
-			if fence.OwnerOperation != nil {
+			if fence.OwnerOperation != nil && !isNamespaceCatalogOrdinaryOwner(*fence.OwnerOperation) {
 				owner, err := decodeNamespaceCatalogOwner(*fence.OwnerOperation)
 				if err != nil {
 					return err

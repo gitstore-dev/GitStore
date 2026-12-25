@@ -174,6 +174,63 @@ func TestBoundedFairScheduling(t *testing.T) {
 	}
 }
 
+func TestCoverageAndFeedFailureDoNotWaitForAnotherFamilyRepair(t *testing.T) {
+	s := newTestStore()
+	a := &testAdapter{name: "a", dirs: []string{"d"}}
+	b := &testAdapter{name: "b", dirs: []string{"d"}}
+	cfg := testConfig()
+	cfg.MaxDuration = 10 * time.Second
+	e := testEngine(t, s, cfg, a, b)
+	for range 8 {
+		run(t, e)
+	}
+	if !e.Ready(context.Background()) {
+		t.Fatal("expected initial coverage")
+	}
+	if err := e.Invalidate(context.Background(), "b", "test"); err != nil {
+		t.Fatal(err)
+	}
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	b.discover = func(string, string, int) (Page, error) {
+		close(started)
+		<-release
+		return Page{Done: true}, nil
+	}
+	go func() { done <- e.RunOnce(context.Background()) }()
+	<-started
+	defer func() {
+		close(release)
+		<-done
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := e.CaptureCoverage(ctx, "a"); err != nil {
+		t.Fatalf("healthy coverage blocked by another family: %v", err)
+	}
+	canceled, stop := context.WithCancel(context.Background())
+	stop()
+	if _, err := e.CaptureCoverage(canceled, "a"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled coverage read returned %v", err)
+	}
+	if _, err := e.CaptureCoverage(ctx, "a"); err != nil {
+		t.Fatalf("canceled read affected healthy coverage: %v", err)
+	}
+	failed := make(chan error, 1)
+	go func() { failed <- e.FeedFailed("a", errors.New("feed stopped")) }()
+	select {
+	case err := <-failed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("feed failure blocked by another family")
+	}
+	if _, err := e.CaptureCoverage(ctx, "a"); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("feed failure did not revoke coverage: %v", err)
+	}
+}
+
 // Lanes that are blocked behind another lane's pending work must not make the
 // scheduler skip the lane that holds it.
 func TestPendingLaneIsReachedWhenOtherLanesAreBlocked(t *testing.T) {
