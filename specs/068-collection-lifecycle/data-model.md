@@ -99,6 +99,20 @@ Traversal cursor ── pins ── one Evaluation and authorized ordering
 Collection termination ── fences ── blocking dependent attachment/removal
 ```
 
+## Membership read model (selected design)
+
+Derived by the Collection reconciler, never authority; rebuilt automatically.
+
+| Field | Meaning |
+| --- | --- |
+| `collection_uid`, `bucket`, `product_uid` | Row key; `bucket` is a fixed 256-way prefix of the Product UID, so partitions are bounded and `(bucket, product_uid)` is the traversal order. |
+| `since`, `until` | Evaluation numbers. A traversal pinned to published evaluation E sees rows with `since <= E` and `until` unset or `> E`. |
+| TTL | Set when `until` is written (cursor retention plus margin); removed rows expire without a sweep. |
+
+Evaluation numbers are allocated by status CAS and published with the count by
+the guarded status write; unpublished attempts are invisible and are converged
+by the next attempt, which diffs against the latest table state.
+
 ## State transitions
 
 1. **Committed**: A Git revision exists. Its admission callback may still be

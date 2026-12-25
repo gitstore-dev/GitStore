@@ -69,24 +69,85 @@ durability machinery. Copying Category's index wholesale would assume a
 bounded hierarchy relationship where selector matches may fan out across many
 Collections.
 
-### Keep the physical membership design evidence-gated
+### Serve membership from a controller-owned versioned membership table
 
-**Decision**: Compare the live-scan baseline, inverted/secondary label index,
-controller-maintained membership projection, and external search on the same
-dataset, offered workload, topology, and correctness verifier before selecting
-the production design. Record a documented selection and implement the selected
-design within this feature. Live scanning is a comparison baseline only unless
-it independently satisfies all required bounded evaluation and traversal
-contracts.
+**Decision** (selected after review of [storage-decision.md](storage-decision.md)):
+the Collection reconciler owns a derived, versioned membership read model in
+Scylla; `status.resolved.memberCount` stays the count. Routine counts and pages
+never run live selector scans. Live scan is the rejected baseline; an in-memory
+inverted index and external search were not selected.
 
-**Rationale**: The constitution and FR-027–FR-029 require query-first
-mechanism-neutral design and same-objective evidence. No current evidence
-justifies a physical table, index, view, cursor encoding, or external service.
+- **Access patterns**: (1) count: `status.resolved.memberCount` at the published
+  evaluation; (2) forward/backward pages of at most 250 Products for one
+  Collection pinned to one published evaluation, ordered by Product UID
+  (identity). No reverse "Collections containing Product X" lookup is needed
+  (no Product ownership through membership).
+- **Shape**: rows keyed `(collection_uid, bucket, product_uid)` where `bucket`
+  is a fixed prefix of the Product UID (256 buckets), so partitions stay
+  bounded (about members/256) and traversal order is `(bucket, uid)`. Each row
+  carries `since` and `until` evaluation numbers; a traversal pinned to
+  evaluation E reads rows with `since <= E` and `until` unset or `> E`.
+  Removed rows are rewritten with `until` and a TTL equal to the cursor
+  retention window plus margin, so retention needs no sweep.
+- **Derivation owner**: only the Collection reconciler derives membership, from
+  the controller's durable Product projection. It writes batches through a
+  bounded controller-only API mutation (the controller never opens Scylla), then
+  publishes the evaluation number and count with the guarded status write. The
+  API never derives and resolvers never scan.
+- **Publication and interruption**: evaluation numbers are allocated by status
+  CAS and rows carry that number, so rows of an unpublished attempt are
+  invisible to readers (they pin only published numbers). The next attempt
+  diffs the expected set against the latest table state, not the published
+  state, so an aborted attempt is converged and overwritten.
+- **Boundedness**: bucketed partitions; bounded batch size and work per
+  reconcile; removed rows expire by TTL; the existing durable checkpointed
+  scheduling is reused. Fan-out from a Product label change must target only
+  Collections whose selector mentions an affected label key (a controller-local
+  label-key index) instead of every Collection in the namespace.
+- **Authorization**: complete-membership authorization is checked before count
+  or page selection (the existing T031 rule); rows hold UIDs only and carry no
+  visibility, so a cursor binds the evaluation, ordering position and
+  authorized scope and fails closed on change.
+- **Automatic drift recovery**: the table is derived, never authority. Startup,
+  resume, detected drift and a recurring bounded sweep recompute expected
+  membership and converge the table. Loss of the table is rebuilt from
+  evaluation 1. There is no `gitctl` audit or repair obligation and no
+  operator step.
+- **Migration/activation**: one new incremental migration adds the table; no
+  applied migration is edited. No retained authoritative data is converted:
+  membership is derived, so the table starts empty and the reconciler backfills
+  it automatically. Activation uses the alpha coordinated maintenance window
+  and fix-forward recovery; no rolling-compatibility claim.
 
-**Alternatives considered**: Prescribing a design from #480 or historical
-design 035 would substitute analogy for measurements. Choosing by table count,
-assumed database behavior, or a short diagnostic run would not meet the
-evidence gate.
+**Rationale**: the evidence shows the live scan is quadratic (58.6 s average per
+5,000-Product traversal) and cannot satisfy bounded evaluation or pinned
+traversal, while a stored, versioned membership gives indexed bounded pages and
+pinned continuations with count and pages from one evaluation. The controller
+already owns asynchronous derivation and per-mutation freshness was 1.5-4 s.
+This design needs no second consistency plane and applies the caller's
+authorization in the API.
+
+**Not selected**: the in-memory inverted index (not durable, no recovery);
+external search (fast, but adds a second consistency/authorization plane and an
+operational dependency, with consistency lag unmeasured). External search is
+to be revisited if GitStore later needs product search, query syntax or
+recommendations, which could share the index (noted on #471, #601, #37, #284,
+#272 and #29).
+
+**Known risks carried into delivery**: write amplification, TTL tombstones,
+storage growth and bulk-load catch-up (201-351 s at 5,000 Products) were not
+measured at scale; F must report rows written per Product mutation and per
+evaluation, and the Q slice must qualify them. Ordering by Product UID narrows
+the contract's "creation-time/identity ordering" to identity; time-bucketed
+partitions would be unbounded under bulk import, so G1 updates that wording.
+This adds one Scylla table, which must stay self-converging (#605/#683: no
+repair-dependent table and no `gitctl` obligation) and must not touch the
+Collection locator tables.
+
+**Alternatives considered**: live scan (disqualified); inverted index durable
+table (per-label-pair postings: higher write amplification per Product
+mutation, joins at read time); Scylla secondary index on label maps (not
+evidenced); external search (deferred).
 
 ### Preserve state and automatic repair across migration
 
