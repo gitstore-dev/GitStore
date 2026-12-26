@@ -341,9 +341,15 @@ Resolved membership information cached at last admission.
 """
 type ResolvedCollectionDefinition {
   """
-  Cached count of matching products at last admission.
+  Count of matching products at `evaluation`.
   """
   memberCount: Int!
+
+  """
+  The membership evaluation memberCount and `Collection.products` traversals
+  started now refer to. Null until the first evaluation is published.
+  """
+  evaluation: Int
 }
 
 """

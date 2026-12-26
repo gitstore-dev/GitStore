@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gocql/gocql"
@@ -143,6 +144,54 @@ func (s *scyllaDatastore) ListCollectionMembership(ctx context.Context, collecti
 	if len(members) > limit {
 		page.ProductUIDs = members[:limit]
 		page.Next = members[limit-1]
+	}
+	return page, nil
+}
+
+// ListCollectionMembershipBefore reads backwards: buckets descend from the
+// cursor's bucket and each partition is read in reverse clustering order, so a
+// page costs the same bounded partition reads as a forward page.
+func (s *scyllaDatastore) ListCollectionMembershipBefore(ctx context.Context, collectionUID string, evaluation int64, before string, limit int) (datastore.CollectionMembershipPage, error) {
+	if err := datastore.ValidateCollectionMembershipRead(collectionUID, evaluation, limit); err != nil {
+		return datastore.CollectionMembershipPage{}, err
+	}
+	first := datastore.CollectionMembershipBuckets - 1
+	if before != "" {
+		first = datastore.CollectionMembershipBucket(before)
+	}
+	var members []string // descending while collecting
+	for bucket := first; bucket >= 0 && len(members) <= limit; bucket-- {
+		statement := "SELECT product_uid, since, until FROM " + collectionMembersTable + " WHERE collection_uid=? AND bucket=?"
+		args := []any{collectionUID, int16(bucket)}
+		if bucket == first && before != "" {
+			statement += " AND product_uid<?"
+			args = append(args, before)
+		}
+		statement += " ORDER BY product_uid DESC, since DESC"
+		iter := s.session.Query(statement, nil).WithContext(ctx).Consistency(gocql.Quorum).PageSize(limit + 1).Bind(args...).Iter()
+		var row collectionMemberRow
+		var lastAdded string
+		for iter.Scan(&row.ProductUID, &row.Since, &row.Until) {
+			if row.version().Visible(evaluation) && row.ProductUID != lastAdded {
+				members = append(members, row.ProductUID)
+				lastAdded = row.ProductUID
+				if len(members) > limit {
+					break
+				}
+			}
+		}
+		if err := iter.Close(); err != nil && !errors.Is(err, gocql.ErrNotFound) {
+			return datastore.CollectionMembershipPage{}, fmt.Errorf("scylla: list collection members backwards: %w", err)
+		}
+	}
+	hasEarlier := len(members) > limit
+	if hasEarlier {
+		members = members[:limit]
+	}
+	slices.Reverse(members)
+	page := datastore.CollectionMembershipPage{ProductUIDs: members}
+	if hasEarlier {
+		page.Next = members[0]
 	}
 	return page, nil
 }
