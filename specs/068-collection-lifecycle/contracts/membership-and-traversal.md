@@ -8,6 +8,10 @@
   Collection UID/generation and Product observation boundary.
 - Evaluation tolerates duplicate, reordered, replayed, and concurrent inputs;
   stale work cannot regress a newer completed result.
+- An attempt that aborts before publication leaves rows above the published
+  evaluation. They are never visible (readers pin published numbers) and are
+  rolled back server-side by the next attempt's batches before it can publish;
+  the controller reads only published members and runs no repair.
 - Pending, lagging, failed, stale, and complete states are distinguishable.
   Until the first successful evaluation, resolved count is absent; partial
   results are never marked complete.

@@ -97,8 +97,10 @@ inverted index and external search were not selected.
 - **Publication and interruption**: evaluation numbers are allocated by status
   CAS and rows carry that number, so rows of an unpublished attempt are
   invisible to readers (they pin only published numbers). The next attempt
-  diffs the expected set against the latest table state, not the published
-  state, so an aborted attempt is converged and overwritten.
+  starts from the published state: `applyCollectionMembership` rolls back the
+  rows of unpublished earlier attempts (delete `since`, reopen `until`, both
+  strictly between the published evaluation and the new attempt) in bounded
+  steps, and publication is refused until the rollback is complete.
 - **Boundedness**: bucketed partitions; bounded batch size and work per
   reconcile; removed rows expire by TTL; the existing durable checkpointed
   scheduling is reused. Fan-out from a Product label change must target only

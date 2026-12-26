@@ -27,6 +27,34 @@ func RunCollectionMembershipContract(t *testing.T, ds datastore.Datastore) {
 		t.Cleanup(func() { _ = store.DeleteCollectionMembership(ctx, uid) })
 		return uid
 	}
+	applyAfter := func(t *testing.T, collection string, published, evaluation int64, add, remove []string) int {
+		t.Helper()
+		written, err := store.ApplyCollectionMembership(ctx, datastore.CollectionMembershipBatch{
+			CollectionUID: collection, Evaluation: evaluation, Published: published, Add: add, Remove: remove,
+		})
+		require.NoError(t, err)
+		return written
+	}
+	// rollBackAll runs rollback steps until Done and returns the rows changed
+	// and the number of steps, asserting every step stays within the bounds.
+	rollBackAll := func(t *testing.T, collection string, published, attempt int64) (changed, steps int) {
+		t.Helper()
+		after := ""
+		for range 10000 {
+			step, err := store.RollbackCollectionMembership(ctx, collection, published, attempt, after)
+			require.NoError(t, err)
+			steps++
+			changed += step.RowsChanged
+			require.LessOrEqual(t, step.RowsChanged, datastore.CollectionMembershipRollbackScanMax+10, "a step changes a bounded number of rows")
+			if step.Done {
+				return changed, steps
+			}
+			require.NotEqual(t, after, step.Next, "an unfinished step advances the cursor")
+			after = step.Next
+		}
+		t.Fatal("rollback did not terminate")
+		return 0, 0
+	}
 	products := func(n int) []string {
 		out := make([]string, n)
 		for i := range out {
@@ -34,13 +62,11 @@ func RunCollectionMembershipContract(t *testing.T, ds datastore.Datastore) {
 		}
 		return out
 	}
+	// apply writes a batch of attempt evaluation as if the previous attempt
+	// were published, so no rollback runs.
 	apply := func(t *testing.T, collection string, evaluation int64, add, remove []string) int {
 		t.Helper()
-		written, err := store.ApplyCollectionMembership(ctx, datastore.CollectionMembershipBatch{
-			CollectionUID: collection, Evaluation: evaluation, Add: add, Remove: remove,
-		})
-		require.NoError(t, err)
-		return written
+		return applyAfter(t, collection, evaluation-1, evaluation, add, remove)
 	}
 	// traverse reads every page pinned to evaluation, asserting page bounds.
 	traverse := func(t *testing.T, collection string, evaluation int64, limit int) []string {
@@ -136,6 +162,86 @@ func RunCollectionMembershipContract(t *testing.T, ds datastore.Datastore) {
 		apply(t, collection, 3, p[:1], nil)
 		assert.Zero(t, apply(t, collection, 1, nil, p[:1]), "a removal of an older attempt skips a newer row")
 		assert.ElementsMatch(t, p, traverse(t, collection, datastore.CollectionMembershipLatest, 10))
+	})
+
+	t.Run("rollback removes abandoned adds, reopens abandoned removals and keeps published rows", func(t *testing.T) {
+		collection := newCollection(t)
+		p := products(7)
+		apply(t, collection, 1, p[:4], nil)    // published at 1
+		apply(t, collection, 2, nil, p[3:4])   // published at 2: p[3] leaves
+		apply(t, collection, 3, p[4:6], p[:1]) // abandoned: adds p[4], p[5], removes p[0]
+		apply(t, collection, 4, p[6:], p[1:2]) // abandoned too: adds p[6], removes p[1]
+		published := []string{p[0], p[1], p[2]}
+		assert.ElementsMatch(t, published, traverse(t, collection, 2, 10), "abandoned attempts are invisible to the published pin")
+
+		changed, _ := rollBackAll(t, collection, 2, 5)
+		assert.Equal(t, 5, changed, "three adds deleted and two removals reopened")
+		assert.ElementsMatch(t, published, traverse(t, collection, datastore.CollectionMembershipLatest, 10))
+		assert.ElementsMatch(t, published, traverse(t, collection, 5, 10), "the next attempt starts from the published state")
+		assert.ElementsMatch(t, p[:4], traverse(t, collection, 1, 10), "rows at or below the published evaluation keep their history")
+		assert.ElementsMatch(t, published, traverse(t, collection, 2, 10))
+
+		again, _ := rollBackAll(t, collection, 2, 5)
+		assert.Zero(t, again, "replaying the rollback changes nothing")
+		assert.Zero(t, apply(t, collection, 5, nil, nil))
+	})
+
+	t.Run("rollback never touches rows at the new attempt or beyond", func(t *testing.T) {
+		collection := newCollection(t)
+		p := products(4)
+		apply(t, collection, 1, p[:2], nil)  // published
+		apply(t, collection, 2, p[2:3], nil) // abandoned
+		// Attempt 4 adds p[3] and removes p[0] before and during its rollback.
+		assert.Equal(t, 2, applyAfter(t, collection, 1, 4, p[3:], p[:1]))
+		changed, _ := rollBackAll(t, collection, 1, 4)
+		assert.Equal(t, 1, changed, "only the abandoned add of attempt 2 is rolled back")
+		assert.ElementsMatch(t, []string{p[1], p[3]}, traverse(t, collection, 4, 10), "attempt 4's own rows survive")
+		assert.ElementsMatch(t, p[:2], traverse(t, collection, 1, 10))
+		// A row of a later attempt is outside (published, attempt) too.
+		apply(t, collection, 6, p[2:3], nil)
+		changed, _ = rollBackAll(t, collection, 1, 4)
+		assert.Zero(t, changed)
+		assert.ElementsMatch(t, []string{p[1], p[2], p[3]}, traverse(t, collection, 6, 10))
+	})
+
+	t.Run("a batch rolls back the Products it touches before planning", func(t *testing.T) {
+		collection := newCollection(t)
+		p := products(3)
+		apply(t, collection, 1, p, nil)     // published
+		apply(t, collection, 2, nil, p[:1]) // abandoned removal of p[0]
+		apply(t, collection, 2, products(1), nil)
+		// Attempt 3 wants p[0] to stay and p[1] removed: the abandoned
+		// removal is reopened (one row), the removal is written (one row),
+		// and the add of p[0] finds an open member and writes nothing more.
+		assert.Equal(t, 2, applyAfter(t, collection, 1, 3, p[:1], p[1:2]))
+		rollBackAll(t, collection, 1, 3)
+		assert.ElementsMatch(t, []string{p[0], p[2]}, traverse(t, collection, 3, 10))
+		assert.ElementsMatch(t, p, traverse(t, collection, 1, 10))
+	})
+
+	t.Run("rollback is bounded per step and continues from its cursor", func(t *testing.T) {
+		collection := newCollection(t)
+		kept := products(3)
+		apply(t, collection, 1, kept, nil)
+		abandoned := products(3 * datastore.CollectionMembershipPageMax)
+		for start := 0; start < len(abandoned); start += datastore.CollectionMembershipPageMax {
+			apply(t, collection, 2, abandoned[start:start+datastore.CollectionMembershipPageMax], nil)
+		}
+		changed, steps := rollBackAll(t, collection, 1, 3)
+		assert.Equal(t, len(abandoned), changed)
+		assert.Greater(t, steps, 2, "the scan is spread over several bounded steps")
+		assert.ElementsMatch(t, kept, traverse(t, collection, datastore.CollectionMembershipLatest, 50))
+	})
+
+	t.Run("rollback rejects an attempt that does not follow the published evaluation", func(t *testing.T) {
+		collection := newCollection(t)
+		_, err := store.RollbackCollectionMembership(ctx, collection, 3, 3, "")
+		assert.ErrorIs(t, err, datastore.ErrInvalidArgument)
+		_, err = store.RollbackCollectionMembership(ctx, "", 0, 3, "")
+		assert.ErrorIs(t, err, datastore.ErrInvalidArgument)
+		step, err := store.RollbackCollectionMembership(ctx, collection, 0, 3, "")
+		require.NoError(t, err)
+		assert.True(t, step.Done, "an empty Collection has nothing to roll back")
 	})
 
 	t.Run("collections are isolated and cleanup is idempotent", func(t *testing.T) {
