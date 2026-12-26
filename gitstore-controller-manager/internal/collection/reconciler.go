@@ -46,12 +46,14 @@ type Reconciler struct {
 	lookup   cache.LookupFunc[Resource]
 	products ProductSource
 	status   status.StatusClient
+	// completion finalizes a terminating Collection; see CompletionClient.
+	completion CompletionClient
 }
 
 var _ types.Reconciler = (*Reconciler)(nil)
 
-func NewReconcilerWithLookup(lookup cache.LookupFunc[Resource], products ProductSource, statusClient status.StatusClient) *Reconciler {
-	return &Reconciler{lookup: lookup, products: products, status: statusClient}
+func NewReconcilerWithLookup(lookup cache.LookupFunc[Resource], products ProductSource, statusClient status.StatusClient, completion CompletionClient) *Reconciler {
+	return &Reconciler{lookup: lookup, products: products, status: statusClient, completion: completion}
 }
 
 type resolvedStatus struct {
@@ -66,8 +68,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, key types.WorkItemKey) types
 	if !ok {
 		return types.ResultOK()
 	}
-	// Termination and cleanup belong to the deletion lifecycle, and a stale
-	// evaluation must not touch a Collection that is going away.
+	// A stale evaluation must not touch a Collection that is going away:
+	// termination only runs the deletion lifecycle.
+	if isTerminating(current.Metadata) {
+		return r.reconcileTerminating(ctx, key, current)
+	}
 	if current.Metadata.DeletionTimestamp != nil || slices.Contains(current.Metadata.Finalizers, foregroundDeletionFinalizer) {
 		return types.ResultOK()
 	}

@@ -32,7 +32,7 @@ System-managed metadata fields (`uid`, `resourceVersion`, `generation`, `creatio
 
 ## Lifecycle
 
-GitStore identifies a collection by `apiVersion`, `kind`, resolved namespace, and `metadata.name`; the file path is provenance only. Moving a collection file preserves `metadata.uid`. Changing `spec` or the Markdown body increments `metadata.generation` and `metadata.resourceVersion`. Path-only moves and label/annotation-only edits preserve `generation` and increment `resourceVersion`. Deleting the file removes the collection from GraphQL reads after post-receive admission; adding the same identity again later creates a new UID.
+GitStore identifies a collection by `apiVersion`, `kind`, resolved namespace, and `metadata.name`; the file path is provenance only. Moving a collection file preserves `metadata.uid`. Changing `spec` or the Markdown body increments `metadata.generation` and `metadata.resourceVersion`. Path-only moves and label/annotation-only edits preserve `generation` and increment `resourceVersion`. Deleting the file starts foreground termination (`metadata.deletionTimestamp` and the `gitstore.dev/foreground-deletion` finalizer); the Collection controller then finishes removal through a fenced completion once no blocking dependents remain, and the record disappears from GraphQL reads; adding the same identity again later creates a new UID.
 
 ---
 

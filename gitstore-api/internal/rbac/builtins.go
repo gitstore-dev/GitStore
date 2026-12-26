@@ -72,7 +72,7 @@ func ReleaseBuiltins() (*BuiltinSet, error) {
 		"admin": {
 			rule(core, []string{"create", "read", "list", "watch", "update", "delete", "transfer"}),
 			rule([]string{"translation"}, write),
-			rule([]string{"repository", "categoryTaxonomy", "product", "productVariant"}, []string{"purge"}), management,
+			rule([]string{"repository", "categoryTaxonomy", "product", "productVariant", "collection"}, []string{"purge"}), management,
 			rule([]string{"role", "roleBinding"}, write),
 			rule([]string{"role/access-review"}, []string{"create"}),
 		},
@@ -89,7 +89,7 @@ func ReleaseBuiltins() (*BuiltinSet, error) {
 		"controller": {
 			rule([]string{"namespace", "repository", "categoryTaxonomy", "product", "productVariant", "collection", "file", "translation"}, read),
 			rule([]string{"namespace/status", "repository/status", "categoryTaxonomy/status", "product/status", "productVariant/status", "collection/status", "collection/membership", "file/status", "translation/status"}, []string{"write"}),
-			rule([]string{"namespace", "repository", "categoryTaxonomy", "product", "productVariant"}, []string{"purge"}),
+			rule([]string{"namespace", "repository", "categoryTaxonomy", "product", "productVariant", "collection"}, []string{"purge"}),
 			rule([]string{"namespace/system-repository"}, []string{"provision"}),
 			rule([]string{"repository"}, []string{"create"}),
 			rule([]string{"product/management"}, []string{"read", "list"}),

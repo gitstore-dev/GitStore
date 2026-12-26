@@ -84,6 +84,7 @@ func (e *mutationExecutor) executeUpdate(
 	authoritativeAfterErr := e.injector.Inject(authoritative.Step.Action, failureAfter)
 
 	var unresolved []error
+	var fenceRejected error
 	var firstStep datastore.MutationStep
 	for _, action := range projections {
 		if action.Apply == nil {
@@ -104,9 +105,18 @@ func (e *mutationExecutor) executeUpdate(
 					err = e.injector.Inject(action.Step.Action, failureAfter)
 				}
 			}
-			if err == nil {
+			if err == nil || errors.Is(err, datastore.ErrOwnerFenceClosed) {
 				break
 			}
+		}
+		if errors.Is(err, datastore.ErrOwnerFenceClosed) {
+			// A closed owner fence is a definitive rejection of a new blocking
+			// attachment, not a projection to roll forward: retrying it can
+			// never succeed and would hold the namespace catalog operation
+			// open. The owner index never records the dependent, which is
+			// what the final blocker check reads.
+			fenceRejected = err
+			continue
 		}
 		if err != nil {
 			if firstStep.Action == "" {
@@ -116,7 +126,7 @@ func (e *mutationExecutor) executeUpdate(
 		}
 	}
 	if len(unresolved) == 0 {
-		return authoritativeAfterErr
+		return errors.Join(authoritativeAfterErr, fenceRejected)
 	}
 	primary := errors.Join(unresolved...)
 	if authoritativeAfterErr != nil {

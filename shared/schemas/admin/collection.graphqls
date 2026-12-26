@@ -50,6 +50,23 @@ extend type Mutation {
   A replayed batch writes nothing.
   """
   applyCollectionMembership(input: ApplyCollectionMembershipInput!): ApplyCollectionMembershipPayload!
+
+  """
+  Start or observe foreground Collection termination by removing the
+  Collection's manifest from Git. Returns TERMINATION_STARTED or
+  ALREADY_TERMINATING without waiting for final removal, which the controller
+  completes asynchronously. Never deletes or mutates Products.
+  """
+  deleteCollection(input: DeleteCollectionInput!): DeleteCollectionPayload!
+
+  """
+  Controller-only completion of a terminating Collection's foreground
+  deletion. Closes the Collection's blocking-dependent fence, repeats the
+  blocker check, removes only the controller's own finalizer and, once no
+  other finalizer remains, removes the Collection with its membership rows.
+  A replay for a removed or recreated Collection is idempotent.
+  """
+  completeCollectionDeletion(input: CompleteCollectionDeletionInput!): CompleteCollectionDeletionPayload!
 }
 
 extend type Subscription {
@@ -246,6 +263,32 @@ input ApplyCollectionMembershipInput {
 type ApplyCollectionMembershipPayload {
   """Rows written; 0 for a replayed batch."""
   rowsWritten: Int!
+}
+
+input DeleteCollectionInput {
+  """Relay Node ID of the Collection to delete."""
+  id: ID!
+}
+
+type DeleteCollectionPayload {
+  """The Collection, now terminating."""
+  collection: Collection
+  outcome: ResourceDeletionOutcome!
+}
+
+input CompleteCollectionDeletionInput {
+  """Relay Node ID of the exact Collection incarnation being finalized."""
+  id: ID!
+  namespace: String!
+  name: String!
+
+  """Must equal the Collection's current metadata.resourceVersion."""
+  resourceVersion: String!
+}
+
+type CompleteCollectionDeletionPayload {
+  """ID of the removed Collection, absent when it was already removed."""
+  id: ID
 }
 
 input UpdateCollectionInput {
