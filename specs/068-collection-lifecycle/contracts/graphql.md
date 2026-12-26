@@ -210,3 +210,11 @@ GraphQL input/output must agree.
    publish status for any existing Collection, including one in a terminating
    Namespace or Repository. Finalizer completion is decided with the
    foreground-deletion slice (H2).
+   Membership rows use a second dedicated mutation, `applyCollectionMembership`
+   (action `collection.membership.write`, resource `collection/membership`,
+   granted to the controller role only). The evaluation number is allocated by
+   `updateCollectionStatus` (`membershipAttempt`, strictly increasing under the
+   resource-version CAS), the batch must name that exact attempt and the
+   Collection UID (`CONFLICT` / `NOT_FOUND` otherwise) and holds at most 250
+   changes, and the count and `evaluation` are published together later through
+   `resolved`. Reading rows is not part of this mutation.

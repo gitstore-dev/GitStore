@@ -98,6 +98,13 @@ func (r *mutationResolver) UpdateCollectionStatus(ctx context.Context, input mod
 	}
 	if input.Resolved != nil {
 		patch.Resolved = &datastore.CollectionResolvedStatus{MemberCount: int64(input.Resolved.MemberCount)}
+		if input.Resolved.Evaluation != nil {
+			patch.Resolved.Evaluation = int64(*input.Resolved.Evaluation)
+		}
+	}
+	if input.MembershipAttempt != nil {
+		attempt := int64(*input.MembershipAttempt)
+		patch.MembershipAttempt = &attempt
 	}
 
 	// The datastore merges the patch into status only (author-owned fields and
@@ -122,6 +129,53 @@ func (r *mutationResolver) UpdateCollectionStatus(ctx context.Context, input mod
 		return nil, gqlerror.Errorf("update Collection status: %v", err)
 	}
 	return &model.UpdateCollectionStatusPayload{Collection: DatastoreCollectionToGraphQL(collection)}, nil
+}
+
+// ApplyCollectionMembership is the resolver for the applyCollectionMembership field.
+func (r *mutationResolver) ApplyCollectionMembership(ctx context.Context, input model.ApplyCollectionMembershipInput) (*model.ApplyCollectionMembershipPayload, error) {
+	badInput := func(format string, args ...any) error {
+		return &gqlerror.Error{Message: fmt.Sprintf(format, args...), Extensions: map[string]any{"code": "BAD_USER_INPUT"}}
+	}
+	notFound := &gqlerror.Error{
+		Message:    fmt.Sprintf("Collection %s/%s with uid %s not found", input.Namespace, input.Name, input.UID),
+		Extensions: map[string]any{"code": "NOT_FOUND"},
+	}
+	capable, ok := r.store.(datastore.CollectionMembershipCapable)
+	if !ok || capable.CollectionMembership() == nil {
+		return nil, &gqlerror.Error{Message: "collection membership storage is unavailable", Extensions: map[string]any{"code": "SERVICE_UNAVAILABLE"}}
+	}
+	// One keyed read per batch resolves the Collection and its allocated
+	// attempt; the table itself does not know either. A recreated Collection
+	// has a new UID, so a stale controller cannot write rows for it.
+	collection, err := r.store.GetCollectionByName(ctx, input.Namespace, input.Name)
+	if err != nil {
+		if errors.Is(err, datastore.ErrNotFound) {
+			return nil, notFound
+		}
+		return nil, gqlerror.Errorf("get Collection: %v", err)
+	}
+	if collection.UID != input.UID {
+		return nil, notFound
+	}
+	if input.Evaluation < 1 {
+		return nil, badInput("evaluation must be at least 1")
+	}
+	if allocated := datastore.CollectionMembershipAttempt(collection); int64(input.Evaluation) != allocated {
+		return nil, &gqlerror.Error{
+			Message:    fmt.Sprintf("evaluation %d is not the allocated membership attempt %d of Collection %s/%s", input.Evaluation, allocated, input.Namespace, input.Name),
+			Extensions: map[string]any{"code": "CONFLICT", "allocatedAttempt": allocated},
+		}
+	}
+	rows, err := capable.CollectionMembership().ApplyCollectionMembership(ctx, datastore.CollectionMembershipBatch{
+		CollectionUID: collection.UID, Evaluation: int64(input.Evaluation), Add: input.Add, Remove: input.Remove,
+	})
+	if err != nil {
+		if errors.Is(err, datastore.ErrInvalidArgument) {
+			return nil, badInput("%v", err)
+		}
+		return nil, gqlerror.Errorf("apply Collection membership: %v", err)
+	}
+	return &model.ApplyCollectionMembershipPayload{RowsWritten: int32(rows)}, nil
 }
 
 // Collection is the resolver for the collection field.

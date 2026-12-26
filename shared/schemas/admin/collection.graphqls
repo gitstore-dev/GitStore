@@ -41,6 +41,15 @@ extend type Mutation {
   metadata.resourceVersion.
   """
   updateCollectionStatus(input: UpdateCollectionStatusInput!): UpdateCollectionStatusPayload!
+
+  """
+  Apply one bounded batch (at most 250 changes) of membership table rows for
+  the evaluation attempt allocated through updateCollectionStatus.
+  Controller-only: rows are derived state, so a batch for any other attempt, or
+  for a Collection whose UID no longer matches, is rejected before it writes.
+  A replayed batch writes nothing.
+  """
+  applyCollectionMembership(input: ApplyCollectionMembershipInput!): ApplyCollectionMembershipPayload!
 }
 
 extend type Subscription {
@@ -193,15 +202,50 @@ input UpdateCollectionStatusInput {
 
   """Null = unchanged."""
   resolved: ResolvedCollectionStatusInput
+
+  """
+  Allocates the next membership evaluation number. It must exceed the number
+  allocated before; the resourceVersion precondition makes the allocation
+  exclusive. Null = unchanged.
+  """
+  membershipAttempt: Int
 }
 
 """Controller-only resolved-status payload accepted by updateCollectionStatus."""
 input ResolvedCollectionStatusInput {
   memberCount: Int!
+
+  """
+  The evaluation number memberCount and traversals refer to; it must be an
+  allocated membership attempt and never regresses.
+  """
+  evaluation: Int
 }
 
 type UpdateCollectionStatusPayload {
   collection: Collection
+}
+
+input ApplyCollectionMembershipInput {
+  namespace: String!
+  name: String!
+
+  """The Collection UID the controller derived membership for."""
+  uid: ID!
+
+  """Must equal the attempt allocated in the Collection's status."""
+  evaluation: Int!
+
+  """Product UIDs that are members from this evaluation on."""
+  add: [ID!]! = []
+
+  """Product UIDs whose membership ends at this evaluation."""
+  remove: [ID!]! = []
+}
+
+type ApplyCollectionMembershipPayload {
+  """Rows written; 0 for a replayed batch."""
+  rowsWritten: Int!
 }
 
 input UpdateCollectionInput {
