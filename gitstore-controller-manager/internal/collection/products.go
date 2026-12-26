@@ -47,7 +47,7 @@ type DiskProducts struct {
 
 var _ ProductSource = DiskProducts{}
 
-func (d DiskProducts) VisitProducts(ctx context.Context, namespace string, visit func(map[string]string, bool) error) error {
+func (d DiskProducts) VisitProducts(ctx context.Context, namespace string, visit func(string, map[string]string, bool) error) error {
 	ready := func() bool { return d.Synced() && !d.Recovering() }
 	if !ready() {
 		return checkpoint.ErrSnapshotInProgress
@@ -70,7 +70,7 @@ func (d DiskProducts) VisitProducts(ctx context.Context, namespace string, visit
 			if err := json.Unmarshal(item.Value, &product); err != nil {
 				return fmt.Errorf("collection: decode Product projection: %w", err)
 			}
-			if err := visit(product.Labels, productTerminating(product)); err != nil {
+			if err := visit(product.UID, product.Labels, productTerminating(product)); err != nil {
 				return err
 			}
 		}

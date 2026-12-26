@@ -49,7 +49,7 @@ func terminatingResource(finalizers ...string) Resource {
 func TestTerminatingCollectionCompletesExactIncarnationWithoutTouchingProducts(t *testing.T) {
 	products := &fakeProducts{items: []product{{labels: map[string]string{"a": "b"}}}}
 	client, completion := &fakeStatus{}, &fakeCompletion{}
-	r := NewReconcilerWithLookup(lookupOf(terminatingResource(foregroundDeletionFinalizer, "example.com/keep"), true), products, client, completion)
+	r := NewReconcilerWithLookup(lookupOf(terminatingResource(foregroundDeletionFinalizer, "example.com/keep"), true), products, client, nil, completion)
 
 	require.IsType(t, types.Success{}, r.Reconcile(t.Context(), key))
 	assert.Equal(t, []completionCall{{"acme", "summer", "4", "Q29sbGVjdGlvbjp1MQ"}}, completion.calls)
@@ -59,7 +59,7 @@ func TestTerminatingCollectionCompletesExactIncarnationWithoutTouchingProducts(t
 
 func TestTerminatingCollectionWithoutOwnFinalizerIsLeftAlone(t *testing.T) {
 	completion := &fakeCompletion{}
-	r := NewReconcilerWithLookup(lookupOf(terminatingResource("example.com/keep"), true), &fakeProducts{}, &fakeStatus{}, completion)
+	r := NewReconcilerWithLookup(lookupOf(terminatingResource("example.com/keep"), true), &fakeProducts{}, &fakeStatus{}, nil, completion)
 
 	require.IsType(t, types.Success{}, r.Reconcile(t.Context(), key))
 	assert.Empty(t, completion.calls, "unrelated finalizers belong to their owners")
@@ -67,12 +67,12 @@ func TestTerminatingCollectionWithoutOwnFinalizerIsLeftAlone(t *testing.T) {
 
 func TestCompletionIsReplayedAfterTransientFailureAndRestart(t *testing.T) {
 	completion := &fakeCompletion{results: []error{errors.New("api unavailable")}}
-	r := NewReconcilerWithLookup(lookupOf(terminatingResource(foregroundDeletionFinalizer), true), &fakeProducts{}, &fakeStatus{}, completion)
+	r := NewReconcilerWithLookup(lookupOf(terminatingResource(foregroundDeletionFinalizer), true), &fakeProducts{}, &fakeStatus{}, nil, completion)
 
 	assert.IsType(t, types.TransientFailure{}, r.Reconcile(t.Context(), key))
 	// A restarted controller rebuilds the reconciler from the durable
 	// observation and replays the same idempotent completion.
-	restarted := NewReconcilerWithLookup(lookupOf(terminatingResource(foregroundDeletionFinalizer), true), &fakeProducts{}, &fakeStatus{}, completion)
+	restarted := NewReconcilerWithLookup(lookupOf(terminatingResource(foregroundDeletionFinalizer), true), &fakeProducts{}, &fakeStatus{}, nil, completion)
 	assert.IsType(t, types.Success{}, restarted.Reconcile(t.Context(), key))
 	require.Len(t, completion.calls, 2)
 	assert.Equal(t, completion.calls[0], completion.calls[1])
@@ -80,7 +80,7 @@ func TestCompletionIsReplayedAfterTransientFailureAndRestart(t *testing.T) {
 
 func TestStaleIncarnationConflictRequeuesQuickly(t *testing.T) {
 	completion := &fakeCompletion{results: []error{types.ErrConflict}}
-	r := NewReconcilerWithLookup(lookupOf(terminatingResource(foregroundDeletionFinalizer), true), &fakeProducts{}, &fakeStatus{}, completion)
+	r := NewReconcilerWithLookup(lookupOf(terminatingResource(foregroundDeletionFinalizer), true), &fakeProducts{}, &fakeStatus{}, nil, completion)
 
 	assert.Equal(t, types.RequeueAfter{After: conflictRequeueDelay}, r.Reconcile(t.Context(), key))
 }
@@ -89,7 +89,7 @@ func TestBlockedDeletionIsRecordedInStatusAndRetriedWithShortBoundedDelay(t *tes
 	completion := &fakeCompletion{results: []error{ErrDeletionBlocked, ErrDeletionBlocked}}
 	client := &fakeStatus{}
 	current := terminatingResource(foregroundDeletionFinalizer)
-	r := NewReconcilerWithLookup(func(context.Context, types.WorkItemKey) (Resource, bool, error) { return current, true, nil }, &fakeProducts{}, client, completion)
+	r := NewReconcilerWithLookup(func(context.Context, types.WorkItemKey) (Resource, bool, error) { return current, true, nil }, &fakeProducts{}, client, nil, completion)
 
 	assert.Equal(t, types.RequeueAfter{After: deletionBlockedRequeueDelay}, r.Reconcile(t.Context(), key))
 	require.Len(t, client.calls, 1)
@@ -111,7 +111,7 @@ func TestBlockedDeletionIsRecordedInStatusAndRetriedWithShortBoundedDelay(t *tes
 
 func TestBlockedDeletionCompletesOnceDependentsAreGone(t *testing.T) {
 	completion := &fakeCompletion{results: []error{ErrDeletionBlocked}}
-	r := NewReconcilerWithLookup(lookupOf(terminatingResource(foregroundDeletionFinalizer), true), &fakeProducts{}, &fakeStatus{}, completion)
+	r := NewReconcilerWithLookup(lookupOf(terminatingResource(foregroundDeletionFinalizer), true), &fakeProducts{}, &fakeStatus{}, nil, completion)
 
 	assert.IsType(t, types.RequeueAfter{}, r.Reconcile(t.Context(), key))
 	assert.IsType(t, types.Success{}, r.Reconcile(t.Context(), key))
@@ -119,7 +119,7 @@ func TestBlockedDeletionCompletesOnceDependentsAreGone(t *testing.T) {
 
 func TestBlockedDeletionStatusConflictRequeues(t *testing.T) {
 	completion := &fakeCompletion{results: []error{ErrDeletionBlocked}}
-	r := NewReconcilerWithLookup(lookupOf(terminatingResource(foregroundDeletionFinalizer), true), &fakeProducts{}, &fakeStatus{err: types.ErrConflict}, completion)
+	r := NewReconcilerWithLookup(lookupOf(terminatingResource(foregroundDeletionFinalizer), true), &fakeProducts{}, &fakeStatus{err: types.ErrConflict}, nil, completion)
 
 	assert.Equal(t, types.RequeueAfter{After: conflictRequeueDelay}, r.Reconcile(t.Context(), key))
 }

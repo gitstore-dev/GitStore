@@ -13,6 +13,11 @@ import (
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/types"
 )
 
+// ErrMembershipRollbackPending reports that publishing an evaluation waits for
+// the server-side rollback of an abandoned earlier attempt; applying another
+// (possibly empty) membership batch of the same attempt continues it.
+var ErrMembershipRollbackPending = errors.New("membership rollback of abandoned attempts is pending")
+
 const graphQLDateTimeLayout = "2006-01-02T15:04:05.000Z07:00"
 
 const updateCategoryStatusMutation = `
@@ -67,6 +72,8 @@ func statusMutationError(clientName, operation string, err error) error {
 		switch {
 		case gqlErr.Extensions["code"] == "NOT_FOUND":
 			return fmt.Errorf("%s: %w: %w", clientName, types.ErrNotFound, err)
+		case gqlErr.Extensions["code"] == "FAILED_PRECONDITION" && gqlErr.Extensions["reason"] == "MEMBERSHIP_ROLLBACK_PENDING":
+			return fmt.Errorf("%s: %w: %w", clientName, ErrMembershipRollbackPending, err)
 		case graphqlclient.IsConflictCode(gqlErr.Extensions["code"]):
 			return fmt.Errorf("%s: %w: current resourceVersion %q: %w", clientName, types.ErrConflict, conflictResourceVersion(gqlErr.Extensions), err)
 		}

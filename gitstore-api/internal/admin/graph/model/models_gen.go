@@ -608,6 +608,10 @@ type CollectionStatus struct {
 	Conditions []*Condition `json:"conditions"`
 	// Resolved membership snapshot: the count and evaluation the controller published.
 	Resolved *ResolvedCollectionDefinition `json:"resolved,omitempty"`
+	// The highest membership evaluation number allocated so far, published or not.
+	// A controller allocates the next evaluation above it. Null before the first
+	// allocation.
+	MembershipAttempt *int32 `json:"membershipAttempt,omitempty"`
 }
 
 // A resource type descriptor: an API version and kind, never an object reference.

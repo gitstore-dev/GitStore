@@ -29,6 +29,14 @@ var (
 			return nil
 		})))
 
+	CollectionMembershipRowsPerMutation = observability.MustInstrument(otel.Meter("gitstore/health").Float64Histogram("gitstore_collection_membership_rows_written_per_mutation",
+		metric.WithDescription("Membership rows written by one applyCollectionMembership call (0 for a replayed batch)."),
+		metric.WithExplicitBucketBoundaries(0, 1, 10, 50, 100, 250, 500, 1000)))
+
+	CollectionMembershipRowsPerEvaluation = observability.MustInstrument(otel.Meter("gitstore/health").Float64Histogram("gitstore_collection_membership_rows_written_per_evaluation",
+		metric.WithDescription("Membership rows written while converging one Collection evaluation, including rows the API rolled back."),
+		metric.WithExplicitBucketBoundaries(0, 1, 10, 100, 1000, 10000, 100000, 1000000, 10000000)))
+
 	QueueDepth = observability.MustInstrument(otel.Meter("gitstore/health").Float64Gauge("gitstore_controller_queue_depth", metric.WithDescription("Number of items waiting in the work queue per kind.")))
 
 	OldestPendingTimestamp = observability.MustInstrument(otel.Meter("gitstore/health").Float64Gauge("gitstore_controller_oldest_pending_timestamp_seconds", metric.WithDescription("Oldest timestamped unfinished disk obligation, including delayed and quarantined work; zero when none is timestamped. Complete oldest-age evidence requires pending_without_timestamp to be zero."), metric.WithUnit("s")))

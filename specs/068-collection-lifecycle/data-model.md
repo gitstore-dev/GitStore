@@ -111,7 +111,12 @@ Derived by the Collection reconciler, never authority; rebuilt automatically.
 
 Evaluation numbers are allocated by status CAS and published with the count by
 the guarded status write; unpublished attempts are invisible and are converged
-by the next attempt, which diffs against the latest table state.
+by the next attempt, which diffs against the published members read through
+`Collection.products`. The controller allocates an attempt (`status.membershipAttempt`,
+readable) only when rows will be written or for the first publication, holds
+the expected set in memory at 16 bytes per member, and cannot list members whose
+Product was deleted (not served by readers), so such rows stay until the
+Collection is deleted.
 
 ## State transitions
 

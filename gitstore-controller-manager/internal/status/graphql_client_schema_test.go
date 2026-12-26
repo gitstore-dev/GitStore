@@ -16,6 +16,9 @@ func TestGraphQLOperationsMatchSchema(t *testing.T) {
 	schemavalidate.Validate(t, []schemavalidate.Operation{
 		{Name: "updateCategoryStatusMutation", Query: updateCategoryStatusMutation},
 		{Name: "updateCollectionStatusMutation", Query: updateCollectionStatusMutation},
+		{Name: "applyMembershipMutation", Query: applyMembershipMutation},
+		{Name: "membersQuery", Query: membersQuery},
+		{Name: "currentVersionQuery", Query: currentVersionQuery},
 		{Name: "updateProductStatusMutation", Query: updateProductStatusMutation},
 		{Name: "updateProductVariantStatusMutation", Query: updateProductVariantStatusMutation},
 		{Name: "completeProductVariantDeletionMutation", Query: completeProductVariantDeletionMutation},

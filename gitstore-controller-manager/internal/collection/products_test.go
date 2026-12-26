@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/categorytaxonomy"
@@ -24,7 +25,7 @@ func productItem(t *testing.T, p categorytaxonomy.Product) checkpoint.DiskItem {
 	return checkpoint.DiskItem{
 		Key: types.WorkItemKey{Kind: "Product", Namespace: p.Namespace, Name: p.Name}, Version: p.ResourceVersion, Value: data,
 		Indexes:        []string{NamespaceIndex(p.Namespace)},
-		Related:        []types.WorkItemKey{{Kind: RelatedKind, Namespace: p.Namespace, Name: p.Namespace}},
+		Related:        ProductRelatedKeys(p),
 		RelatedVersion: ProductRelatedVersion(p),
 	}
 }
@@ -45,8 +46,11 @@ func openProducts(t *testing.T, dir string, products ...categorytaxonomy.Product
 	return store
 }
 
+// testUID is a stable UUID per name; Product UIDs are UUIDs.
+func testUID(name string) string { return uuid.NewSHA1(uuid.NameSpaceOID, []byte(name)).String() }
+
 func testProduct(namespace, name string, labels map[string]string) categorytaxonomy.Product {
-	return categorytaxonomy.Product{UID: "uid-" + name, Namespace: namespace, Name: name, ResourceVersion: "1", Labels: labels}
+	return categorytaxonomy.Product{UID: testUID(name), Namespace: namespace, Name: name, ResourceVersion: "1", Labels: labels}
 }
 
 func synced() bool        { return true }
@@ -66,7 +70,7 @@ func TestDiskProductsVisitsOnlyTheNamespaceAcrossPages(t *testing.T) {
 	source := DiskProducts{Store: openProducts(t, t.TempDir(), products...), Synced: synced, Recovering: notRecovering}
 	selector := &Selector{MatchLabels: map[string]string{"tier": "gold"}}
 	var matched, terminatingSeen int
-	require.NoError(t, source.VisitProducts(t.Context(), "shop", func(labels map[string]string, term bool) error {
+	require.NoError(t, source.VisitProducts(t.Context(), "shop", func(_ string, labels map[string]string, term bool) error {
 		if term {
 			terminatingSeen++
 		} else if selector.Matches(labels) {
@@ -80,7 +84,7 @@ func TestDiskProductsVisitsOnlyTheNamespaceAcrossPages(t *testing.T) {
 
 func TestDiskProductsRefusesPartialObservation(t *testing.T) {
 	store := openProducts(t, t.TempDir(), testProduct("shop", "a", nil))
-	visit := func(map[string]string, bool) error { return nil }
+	visit := func(string, map[string]string, bool) error { return nil }
 
 	err := DiskProducts{Store: store, Synced: func() bool { return false }, Recovering: notRecovering}.VisitProducts(t.Context(), "shop", visit)
 	require.ErrorIs(t, err, checkpoint.ErrSnapshotInProgress)
@@ -127,11 +131,12 @@ func TestProductChangeLeavesDurableInvalidationAcrossRestart(t *testing.T) {
 	store := openProducts(t, dir, product)
 	pending, err := store.RelatedPending(t.Context(), "", 10)
 	require.NoError(t, err)
-	require.Len(t, pending, 1)
-	require.Equal(t, types.WorkItemKey{Kind: RelatedKind, Namespace: "shop", Name: "shop"}, pending[0].Key)
-	ok, err := store.AcknowledgeRelated(t.Context(), pending[0].Key, pending[0].Token)
-	require.NoError(t, err)
-	require.True(t, ok)
+	require.Len(t, pending, 2, "one related key per label key plus the negative-selector key")
+	for _, work := range pending {
+		ok, err := store.AcknowledgeRelated(t.Context(), work.Key, work.Token)
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
 
 	unrelated := product
 	unrelated.ResourceVersion = "2"
@@ -150,7 +155,7 @@ func TestProductChangeLeavesDurableInvalidationAcrossRestart(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	pending, err = store.RelatedPending(t.Context(), "", 10)
 	require.NoError(t, err)
-	require.Len(t, pending, 1, "invalidation must survive restart")
+	require.Len(t, pending, 2, "invalidation must survive restart")
 }
 
 // Deleting a Product must invalidate the Collections of its namespace too.
@@ -166,7 +171,7 @@ func TestProductDeleteInvalidatesCollections(t *testing.T) {
 	require.NoError(t, store.Apply(t.Context(), productItem(t, product), true, true, "rwv1:test:2"))
 	pending, err = store.RelatedPending(t.Context(), "", 10)
 	require.NoError(t, err)
-	require.Len(t, pending, 1)
+	require.Len(t, pending, 2)
 }
 
 // A namespace fan-out is bounded per page, durable, and requeues every
@@ -222,7 +227,7 @@ func TestNamespaceFanoutQueuesEveryCollectionAfterInterruption(t *testing.T) {
 
 func collectionItem(t *testing.T, namespace, name string) checkpoint.DiskItem {
 	t.Helper()
-	resource := Resource{Kind: APIKind, Metadata: Metadata{UID: "uid-" + name, Namespace: namespace, Name: name, ResourceVersion: "1", Generation: 1}}
+	resource := Resource{Kind: APIKind, Metadata: Metadata{UID: testUID(name), Namespace: namespace, Name: name, ResourceVersion: "1", Generation: 1}}
 	data, err := json.Marshal(resource)
 	require.NoError(t, err)
 	return checkpoint.DiskItem{Key: resource.Key(), Version: "1", Value: data, Indexes: []string{NamespaceIndex(namespace)}}
