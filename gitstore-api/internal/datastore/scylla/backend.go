@@ -1954,9 +1954,21 @@ func (s *scyllaDatastore) DeleteCollectionWithResourceVersion(ctx context.Contex
 }
 
 func (s *scyllaDatastore) deleteCollectionWithResourceVersion(ctx context.Context, c *datastore.Collection, expectedResourceVersion string) error {
-	return s.catalogMutation(ctx, "Collection", c.Namespace, c.RepositoryID, c.UID, true, func() error {
+	err := s.catalogMutation(ctx, "Collection", c.Namespace, c.RepositoryID, c.UID, true, func() error {
 		return s.deleteCollectionFenced(ctx, c, expectedResourceVersion)
 	})
+	if err != nil {
+		return err
+	}
+	// The membership rows are derived and keyed by a UID that no longer
+	// resolves, so no reader or writer reaches them once the Collection is
+	// gone. Drop them after the delete (never before: a conflicted delete must
+	// not lose rows the unchanged status still publishes). A failure here only
+	// leaves unreachable rows and must not fail a delete that already happened.
+	if err := s.DeleteCollectionMembership(ctx, c.UID); err != nil {
+		s.log.Warn("scylla: drop membership rows of a deleted Collection", zap.String("collection_uid", c.UID), zap.Error(err))
+	}
+	return nil
 }
 
 func (s *scyllaDatastore) deleteCollectionFenced(ctx context.Context, c *datastore.Collection, expectedResourceVersion string) error {

@@ -136,10 +136,7 @@ func (r *mutationResolver) ApplyCollectionMembership(ctx context.Context, input 
 	badInput := func(format string, args ...any) error {
 		return &gqlerror.Error{Message: fmt.Sprintf(format, args...), Extensions: map[string]any{"code": "BAD_USER_INPUT"}}
 	}
-	notFound := &gqlerror.Error{
-		Message:    fmt.Sprintf("Collection %s/%s with uid %s not found", input.Namespace, input.Name, input.UID),
-		Extensions: map[string]any{"code": "NOT_FOUND"},
-	}
+	notFound := collectionMembershipNotFound(input.Namespace, input.Name, input.UID)
 	capable, ok := r.store.(datastore.CollectionMembershipCapable)
 	if !ok || capable.CollectionMembership() == nil {
 		return nil, &gqlerror.Error{Message: "collection membership storage is unavailable", Extensions: map[string]any{"code": "SERVICE_UNAVAILABLE"}}
@@ -209,6 +206,43 @@ func (r *queryResolver) Collections(ctx context.Context, namespace string, first
 		return nil, fmt.Errorf("failed to get collections: %w", err)
 	}
 	return BuildCollectionConnection(result), nil
+}
+
+// CollectionMembershipLatest is the resolver for the collectionMembershipLatest field.
+func (r *queryResolver) CollectionMembershipLatest(ctx context.Context, namespace string, name string, uid string, after *string, first int32) (*model.CollectionMembershipLatestPage, error) {
+	capable, ok := r.store.(datastore.CollectionMembershipCapable)
+	if !ok || capable.CollectionMembership() == nil {
+		return nil, &gqlerror.Error{Message: "collection membership storage is unavailable", Extensions: map[string]any{"code": "SERVICE_UNAVAILABLE"}}
+	}
+	collection, err := r.store.GetCollectionByName(ctx, namespace, name)
+	if err != nil {
+		if errors.Is(err, datastore.ErrNotFound) {
+			return nil, collectionMembershipNotFound(namespace, name, uid)
+		}
+		return nil, gqlerror.Errorf("get Collection: %v", err)
+	}
+	if collection.UID != uid {
+		return nil, collectionMembershipNotFound(namespace, name, uid)
+	}
+	var cursor string
+	if after != nil {
+		cursor = *after
+	}
+	page, err := capable.CollectionMembership().ListCollectionMembership(ctx, collection.UID, datastore.CollectionMembershipLatest, cursor, int(first))
+	if err != nil {
+		if errors.Is(err, datastore.ErrInvalidArgument) {
+			return nil, &gqlerror.Error{Message: err.Error(), Extensions: map[string]any{"code": "BAD_USER_INPUT"}}
+		}
+		return nil, gqlerror.Errorf("list Collection membership: %v", err)
+	}
+	result := &model.CollectionMembershipLatestPage{ProductUIDs: page.ProductUIDs}
+	if result.ProductUIDs == nil {
+		result.ProductUIDs = []string{}
+	}
+	if page.Next != "" {
+		result.EndCursor = &page.Next
+	}
+	return result, nil
 }
 
 // WatchCollections is the resolver for the watchCollections field.

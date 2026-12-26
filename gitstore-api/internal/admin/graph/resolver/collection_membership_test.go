@@ -132,3 +132,48 @@ func TestApplyCollectionMembershipFailsClosedWithoutTheTable(t *testing.T) {
 
 // noMembershipTable hides the optional capability of the wrapped store.
 type noMembershipTable struct{ datastore.Datastore }
+
+// The reconciler diffs against the newest table state, which includes rows an
+// unpublished attempt wrote, and walks it page by page.
+func TestCollectionMembershipLatestPagesTheNewestStateIncludingUnpublishedRows(t *testing.T) {
+	r, store, collection := collectionStatusFixture(t)
+	allocateAttempt(t, r, store, collection, 1)
+	var want []string
+	for range 7 {
+		want = append(want, uuid.NewString())
+	}
+	_, err := r.Mutation().ApplyCollectionMembership(t.Context(), applyInput(collection, 1, want, nil))
+	require.NoError(t, err)
+
+	var got []string
+	var after *string
+	for pages := 0; ; pages++ {
+		require.Less(t, pages, 10)
+		page, err := r.Query().CollectionMembershipLatest(t.Context(), "acme", "summer", collection.UID, after, 3)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, len(page.ProductUIDs), 3)
+		got = append(got, page.ProductUIDs...)
+		if page.EndCursor == nil {
+			break
+		}
+		after = page.EndCursor
+	}
+	assert.ElementsMatch(t, want, got, "unpublished rows are part of the newest state")
+	assert.Len(t, got, len(want), "no row is repeated across pages")
+}
+
+func TestCollectionMembershipLatestRejectsUnknownCollectionsAndBadPageSizes(t *testing.T) {
+	r, _, collection := collectionStatusFixture(t)
+
+	page, err := r.Query().CollectionMembershipLatest(t.Context(), "acme", "summer", collection.UID, nil, 250)
+	require.NoError(t, err)
+	assert.Empty(t, page.ProductUIDs)
+	assert.Nil(t, page.EndCursor)
+
+	_, err = r.Query().CollectionMembershipLatest(t.Context(), "acme", "summer", uuid.NewString(), nil, 250)
+	assert.Equal(t, "NOT_FOUND", gqlCode(t, err), "a recreated Collection has another UID")
+	_, err = r.Query().CollectionMembershipLatest(t.Context(), "acme", "missing", collection.UID, nil, 250)
+	assert.Equal(t, "NOT_FOUND", gqlCode(t, err))
+	_, err = r.Query().CollectionMembershipLatest(t.Context(), "acme", "summer", collection.UID, nil, 251)
+	assert.Equal(t, "BAD_USER_INPUT", gqlCode(t, err))
+}

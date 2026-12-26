@@ -399,7 +399,7 @@ func (a *Authorize) GraphQLFieldAuthorizer(ctx context.Context, next graphql.Res
 			}
 		}
 	}
-	if fc.Object != "Mutation" && fc.Object != "Subscription" && !isAdmissionReportQueryField(fc) && !isTranslationQueryField(fc) && !isActorReadField(fc) && !isAdditionalCatalogField(fc) && !isNamespaceQueryField(fc) && !isRepositoryQueryField(fc) && !isProductQueryField(fc) && !isCategoryProductsField(fc) && !isFileQueryField(fc) && !isCategoryQueryField(fc) {
+	if fc.Object != "Mutation" && fc.Object != "Subscription" && !isAdmissionReportQueryField(fc) && !isTranslationQueryField(fc) && !isActorReadField(fc) && !isAdditionalCatalogField(fc) && !isNamespaceQueryField(fc) && !isRepositoryQueryField(fc) && !isProductQueryField(fc) && !isCategoryProductsField(fc) && !isFileQueryField(fc) && !isCategoryQueryField(fc) && !isCollectionMembershipQueryField(fc) {
 		return next(ctx)
 	}
 	if fc.Object == "Mutation" {
@@ -463,6 +463,10 @@ func (a *Authorize) GraphQLFieldAuthorizer(ctx context.Context, next graphql.Res
 		}
 	} else if isCategoryQueryField(fc) {
 		if err := a.authorizeCategoryQueryField(ctx, fc, principal, authz); err != nil {
+			return nil, err
+		}
+	} else if isCollectionMembershipQueryField(fc) {
+		if err := a.authorizeCollectionMembershipRead(ctx, fc, principal, authz); err != nil {
 			return nil, err
 		}
 	} else {
@@ -1481,6 +1485,30 @@ func (a *Authorize) authorizeNamespaceField(ctx context.Context, fc *graphql.Fie
 	return nil
 }
 
+func isCollectionMembershipQueryField(fc *graphql.FieldContext) bool {
+	return fc != nil && fc.Object == "Query" && fc.Field.Name == "collectionMembershipLatest"
+}
+
+// The newest membership table state is controller-only: it includes rows of
+// an unpublished attempt, which readers must never see.
+func (a *Authorize) authorizeCollectionMembershipRead(ctx context.Context, fc *graphql.FieldContext, principal *auth.Principal, authz auth.AuthZProvider) error {
+	if authz == nil {
+		return gqlerror.Errorf("authorization service unavailable")
+	}
+	namespace, _ := fc.Args["namespace"].(string)
+	name, _ := fc.Args["name"].(string)
+	decision, err := authz.Authorize(ctx, principal, auth.ActionCollectionMembershipRead, auth.ResourceContext{
+		Kind: "collection", Name: name, Attrs: map[string]any{"namespace": namespace},
+	})
+	if err != nil {
+		return authorizationGraphQLError(err)
+	}
+	if decision.Outcome != auth.OutcomeAllow {
+		return &gqlerror.Error{Message: fmt.Sprintf("permission denied: %s", decision.Reason), Extensions: map[string]any{"code": "FORBIDDEN"}}
+	}
+	return nil
+}
+
 func isRepositoryQueryField(fc *graphql.FieldContext) bool {
 	return fc != nil && fc.Object == "Query" && (fc.Field.Name == "repository" || fc.Field.Name == "repositories" || fc.Field.Name == "node" || fc.Field.Name == "nodes")
 }
@@ -1820,7 +1848,7 @@ func graphqlFieldRequiresAuthorization(fc *graphql.FieldContext) bool {
 	}
 	switch fc.Object {
 	case "Query":
-		return isAdmissionReportQueryField(fc) || isTranslationQueryField(fc) || isActorReadField(fc) || isNamespaceQueryField(fc) || isProductQueryField(fc) || isFileQueryField(fc) || isCategoryQueryField(fc) || isRepositoryQueryField(fc)
+		return isAdmissionReportQueryField(fc) || isTranslationQueryField(fc) || isActorReadField(fc) || isNamespaceQueryField(fc) || isProductQueryField(fc) || isFileQueryField(fc) || isCategoryQueryField(fc) || isRepositoryQueryField(fc) || isCollectionMembershipQueryField(fc)
 	case "Mutation":
 		switch fc.Field.Name {
 		case "createProduct", "updateProduct", "deleteProduct", "completeProductDeletion", "createRepository", "deleteRepository", "deleteNamespace", "completeNamespaceDeletion", "provisionNamespaceSystemRepository", "completeRepositoryDeletion", "provisionRepositoryStorage", "updateCategoryStatus", "updateProductStatus", "updateNamespaceStatus", "createCategory", "updateCategory", "deleteCategory", "completeCategoryDeletion", "updateResourceStatus", "issueServiceAccountToken", "createServiceAccount", "rotateServiceAccountKey", "deleteServiceAccount":

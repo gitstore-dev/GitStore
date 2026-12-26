@@ -423,3 +423,44 @@ func TestGraphQLFieldAuthorizerApplyCollectionMembershipUsesCollectionMembership
 		})
 	}
 }
+
+// The newest table state includes rows of unpublished attempts, so the query
+// needs its own collection.membership.read grant instead of Collection read.
+func TestGraphQLFieldAuthorizerCollectionMembershipLatestUsesCollectionMembershipReadAction(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		deny bool
+	}{{name: "allow"}, {name: "deny", deny: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var provider auth.AuthZProvider
+			var allow *testutil.RecordingAuthZ
+			if tc.deny {
+				provider = testutil.NewDenyAllAuthZ(t)
+			} else {
+				allow = testutil.NewAllowAllAuthZ()
+				provider = allow
+			}
+			mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, provider, nil), &testutil.StubStore{}, zap.NewNop())
+			ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "controller-manager", AuthMethod: "static-users"})
+			ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
+				Object: "Query",
+				Field:  graphql.CollectedField{Field: &ast.Field{Name: "collectionMembershipLatest"}},
+				Args:   map[string]any{"namespace": "acme", "name": "summer", "uid": "c1"},
+			})
+			called := false
+			_, err := mw.GraphQLFieldAuthorizer(ctx, func(context.Context) (any, error) { called = true; return "ok", nil })
+			if tc.deny {
+				var structured *gqlerror.Error
+				require.ErrorAs(t, err, &structured)
+				assert.Equal(t, "FORBIDDEN", structured.Extensions["code"])
+				assert.False(t, called)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, called)
+			assert.Equal(t, "collection.membership.read", allow.Action)
+			assert.Equal(t, "collection", allow.Resource.Kind)
+			assert.Equal(t, "summer", allow.Resource.Name)
+		})
+	}
+}

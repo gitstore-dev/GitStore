@@ -544,6 +544,13 @@ type CollectionEdge struct {
 	Node   *Collection `json:"node"`
 }
 
+type CollectionMembershipLatestPage struct {
+	// Product UIDs that are open members, at most 250 per page.
+	ProductUIDs []string `json:"productUIDs"`
+	// Pass as `after` for the next page; null on the last page.
+	EndCursor *string `json:"endCursor,omitempty"`
+}
+
 // Composite selector: namespace identifier + collection name.
 type CollectionNamespacePath struct {
 	Namespace string `json:"namespace"`
