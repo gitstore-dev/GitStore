@@ -152,6 +152,49 @@ topology before activation: an RF=3 keyspace needs nodes in three racks.
 - Data on a cluster that was single-rack before the change moves to the new
   racks through tablet rebalancing; finish that before taking a backup.
 
+## Collection membership
+
+Collection membership is evaluated and published by the controller-manager.
+Recovery is automatic: interrupted evaluations are rolled back and redone,
+drift is corrected on restart and on the periodic resync, and no audit or
+repair command exists or is needed. Do not edit membership rows.
+
+If `Collection.products` is `PENDING` or `STALE` for longer than a Product
+edit takes to propagate:
+
+1. Query the Collection's `metadata.generation`, `status.observedGeneration`,
+   `status.membershipAttempt`, `status.resolved { evaluation memberCount }` and
+   its `conditions`. `observedGeneration` behind `generation` means the new
+   selector has not been evaluated yet.
+2. Check controller health and logs (commands above). A running controller
+   retries conflicts after 100 ms and other failures with backoff, and keeps
+   serving the last published members meanwhile.
+3. Watch `gitstore_collection_membership_rows_written_per_mutation` and
+   `gitstore_collection_membership_rows_written_per_evaluation`. Evaluations
+   write only the difference, in batches of at most 250 rows, so a sustained
+   high value means the Collection's membership is genuinely changing, not that
+   work is repeating.
+
+Expected behaviour that is not an incident:
+
+- `membershipAttempt` above `resolved.evaluation`: an evaluation is running or
+  was abandoned; readers only see the published one.
+- A cursor fails with `CURSOR_EXPIRED` after 15 minutes. Removed members stay
+  readable for 30 minutes so a traversal pinned to an older evaluation can
+  finish; the rows then expire by themselves.
+- A deleted Product's row stays until its Collection is deleted and is never
+  served.
+- The controller holds a Collection's expected member set in memory, about
+  16 bytes per member (roughly 80 MB at 5 million members, plus the same again
+  for a very large difference). Size the controller-manager for the largest
+  Collection, not the average one.
+- A Product with more than 30 labels, or any Product change right after the
+  controller starts, re-evaluates every Collection in its namespace. Results are
+  unchanged; evaluation load is higher until the controller's label index is
+  ready.
+- A Product whose UID is not a UUID fails the evaluation of every Collection
+  that would include it, with retries; correct the Product.
+
 ## Rollout and rollback
 
 For Product durable watches:
