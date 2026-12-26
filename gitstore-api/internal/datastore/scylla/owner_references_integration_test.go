@@ -15,6 +15,7 @@ import (
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -277,4 +278,16 @@ func TestCategoryTaxonomyCompletion_ScyllaFencesSameNameReplacement(t *testing.T
 	require.ErrorIs(t, err, datastore.ErrConflict)
 	_, err = lifecycle.CompleteCategoryTaxonomyDeletion(ctx, namespace, current.Name, current.ResourceVersion, current.UID)
 	require.NoError(t, err)
+}
+
+func TestOwnerReferenceFenceContract(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	namespace, repositoryID := "owner-fence-"+newID()[:8], newID()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	require.NoError(t, store.CreateNamespace(ctx, &datastore.Namespace{UID: newID(), Name: namespace, CreationTimestamp: now}))
+	require.NoError(t, store.CreateRepositoryInActiveNamespace(ctx, &datastore.Repository{
+		UID: repositoryID, Namespace: namespace, Name: "catalog", CreationTimestamp: now,
+	}))
+	testutil.RunOwnerReferenceFenceContract(t, store, datastore.OwnerReferenceScope{Namespace: namespace, RepositoryID: repositoryID})
 }

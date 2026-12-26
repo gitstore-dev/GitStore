@@ -167,6 +167,10 @@ they meet these requirements.
   `ResourceDeletionOutcome` (`TERMINATION_STARTED` or `ALREADY_TERMINATING`);
   it does not wait for permanent removal. Background/orphan deletion is not
   offered.
+- `completeCollectionDeletion(input: {id, namespace, name, resourceVersion})`
+  is controller-only (`collection.purge`). It returns the Collection `id`, or
+  null when it is already gone. Errors: `BLOCKING_DEPENDENTS_PRESENT`
+  (retryable), `CONFLICT` (UID/version mismatch), `COLLECTION_NOT_TERMINATING`.
 - Validation, authorization, conflict, committed-but-rejected admission, and
   cursor errors use the existing shared diagnostics/error convention. No
   success-shaped fallback or protected payload is returned on denial.

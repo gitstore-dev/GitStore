@@ -2322,8 +2322,17 @@ func (s *Server) deleteResource(ctx context.Context, id resourceIdentity, reposi
 		}
 		return nil
 	case *datastore.Collection:
-		uid = r.UID
-		deleteErr = s.store.DeleteCollectionWithResourceVersion(ctx, r.UID, r.ResourceVersion)
+		// Foreground deletion: the Collection stays visible and terminating
+		// until the controller removes its derived state and finalizer.
+		terminating := *r
+		expected, started := datastore.MarkCollectionTerminating(&terminating, s.clock.Now())
+		if !started {
+			return nil
+		}
+		if err := s.store.UpdateCollection(ctx, &terminating, expected); err != nil {
+			return fmt.Errorf("mark Collection deletion: %w", err)
+		}
+		return nil
 	case *datastore.ProductVariant:
 		if r.DeletionTimestamp != nil {
 			return nil
@@ -3382,6 +3391,12 @@ func (s *Server) admitCollection(
 	existing, _ := rawExisting.(*datastore.Collection)
 	var oldObject any
 	if existing != nil {
+		if existing.DeletionTimestamp != nil {
+			return admission.Rejected(admission.PhasePostReceive, admCtx.CommitSHA, []admission.Diagnostic{{
+				Reason: "RESOURCE_TERMINATING", Message: "Collection is terminating; wait for final removal before recreating or changing it",
+				Level: admission.LevelFailure, File: sourcePath, Field: "metadata.deletionTimestamp",
+			}})
+		}
 		oldObject = existing
 		if op == admission.OperationCreate {
 			op = admission.OperationUpdate

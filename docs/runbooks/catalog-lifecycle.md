@@ -102,6 +102,23 @@ Repeat the category query to verify final removal. For affected Products,
 inspect `CategoryResolved` with the Product query above; after decoupling it
 reports `FALSE` with reason `CategoryDeleted`.
 
+## Collection deletion
+
+Removing a Collection starts foreground termination; the Collection controller
+finishes removal automatically. If a Collection stays terminating:
+
+1. Read its `Ready` condition. Reason `DeletionBlocked` means a resource still
+   holds a blocking owner reference to it. Detach or delete that dependent; the
+   controller retries within seconds and completes removal without further
+   action.
+2. Verify the controller is running. Final removal is retried on every
+   reconcile, and repeating it is safe.
+3. If other finalizers remain after `gitstore.dev/foreground-deletion` is
+   gone, the Collection stays terminating until their owner removes them.
+
+Products are never modified by Collection deletion. Never remove the finalizer
+by hand.
+
 ## ProductVariant lifecycle
 
 Diagnose a variant that is not ready from its conditions:

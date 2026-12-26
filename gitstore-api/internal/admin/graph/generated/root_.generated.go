@@ -361,6 +361,10 @@ type ComplexityRoot struct {
 		ID func(childComplexity int) int
 	}
 
+	CompleteCollectionDeletionPayload struct {
+		ID func(childComplexity int) int
+	}
+
 	CompleteNamespaceDeletionPayload struct {
 		ID func(childComplexity int) int
 	}
@@ -485,6 +489,11 @@ type ComplexityRoot struct {
 	DeleteClusterRolePayload struct {
 		ClusterRole func(childComplexity int) int
 		Outcome     func(childComplexity int) int
+	}
+
+	DeleteCollectionPayload struct {
+		Collection func(childComplexity int) int
+		Outcome    func(childComplexity int) int
 	}
 
 	DeleteNamespacePayload struct {
@@ -652,6 +661,7 @@ type ComplexityRoot struct {
 		CompleteCategoryDeletion           func(childComplexity int, input model.CompleteCategoryDeletionInput) int
 		CompleteClusterRoleBindingDeletion func(childComplexity int, input model.CompleteClusterRoleBindingDeletionInput) int
 		CompleteClusterRoleDeletion        func(childComplexity int, input model.CompleteClusterRoleDeletionInput) int
+		CompleteCollectionDeletion         func(childComplexity int, input model.CompleteCollectionDeletionInput) int
 		CompleteNamespaceDeletion          func(childComplexity int, input model.CompleteNamespaceDeletionInput) int
 		CompleteProductDeletion            func(childComplexity int, input model.CompleteProductDeletionInput) int
 		CompleteProductVariantDeletion     func(childComplexity int, input model.CompleteProductVariantDeletionInput) int
@@ -674,6 +684,7 @@ type ComplexityRoot struct {
 		DeleteCategory                     func(childComplexity int, input model.DeleteCategoryInput) int
 		DeleteClusterRole                  func(childComplexity int, input model.DeleteClusterRoleInput) int
 		DeleteClusterRoleBinding           func(childComplexity int, input model.DeleteClusterRoleBindingInput) int
+		DeleteCollection                   func(childComplexity int, input model.DeleteCollectionInput) int
 		DeleteNamespace                    func(childComplexity int, input model.DeleteNamespaceInput) int
 		DeleteProduct                      func(childComplexity int, input model.DeleteProductInput) int
 		DeleteProductVariant               func(childComplexity int, input model.DeleteProductVariantInput) int
@@ -2870,6 +2881,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.CompleteClusterRoleDeletionPayload.ID(childComplexity), true
 
+	case "CompleteCollectionDeletionPayload.id":
+		if e.ComplexityRoot.CompleteCollectionDeletionPayload.ID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CompleteCollectionDeletionPayload.ID(childComplexity), true
+
 	case "CompleteNamespaceDeletionPayload.id":
 		if e.ComplexityRoot.CompleteNamespaceDeletionPayload.ID == nil {
 			break
@@ -3205,6 +3223,20 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.DeleteClusterRolePayload.Outcome(childComplexity), true
+
+	case "DeleteCollectionPayload.collection":
+		if e.ComplexityRoot.DeleteCollectionPayload.Collection == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeleteCollectionPayload.Collection(childComplexity), true
+
+	case "DeleteCollectionPayload.outcome":
+		if e.ComplexityRoot.DeleteCollectionPayload.Outcome == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeleteCollectionPayload.Outcome(childComplexity), true
 
 	case "DeleteNamespacePayload.namespace":
 		if e.ComplexityRoot.DeleteNamespacePayload.Namespace == nil {
@@ -3754,6 +3786,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.Mutation.CompleteClusterRoleDeletion(childComplexity, args["input"].(model.CompleteClusterRoleDeletionInput)), true
 
+	case "Mutation.completeCollectionDeletion":
+		if e.ComplexityRoot.Mutation.CompleteCollectionDeletion == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_completeCollectionDeletion_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.CompleteCollectionDeletion(childComplexity, args["input"].(model.CompleteCollectionDeletionInput)), true
+
 	case "Mutation.completeNamespaceDeletion":
 		if e.ComplexityRoot.Mutation.CompleteNamespaceDeletion == nil {
 			break
@@ -4017,6 +4061,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.DeleteClusterRoleBinding(childComplexity, args["input"].(model.DeleteClusterRoleBindingInput)), true
+
+	case "Mutation.deleteCollection":
+		if e.ComplexityRoot.Mutation.DeleteCollection == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_deleteCollection_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.DeleteCollection(childComplexity, args["input"].(model.DeleteCollectionInput)), true
 
 	case "Mutation.deleteNamespace":
 		if e.ComplexityRoot.Mutation.DeleteNamespace == nil {
@@ -8241,6 +8297,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputCompleteCategoryDeletionInput,
 		ec.unmarshalInputCompleteClusterRoleBindingDeletionInput,
 		ec.unmarshalInputCompleteClusterRoleDeletionInput,
+		ec.unmarshalInputCompleteCollectionDeletionInput,
 		ec.unmarshalInputCompleteNamespaceDeletionInput,
 		ec.unmarshalInputCompleteProductDeletionInput,
 		ec.unmarshalInputCompleteProductVariantDeletionInput,
@@ -8264,6 +8321,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputDeleteCategoryInput,
 		ec.unmarshalInputDeleteClusterRoleBindingInput,
 		ec.unmarshalInputDeleteClusterRoleInput,
+		ec.unmarshalInputDeleteCollectionInput,
 		ec.unmarshalInputDeleteNamespaceInput,
 		ec.unmarshalInputDeleteProductInput,
 		ec.unmarshalInputDeleteProductVariantInput,
@@ -9184,6 +9242,23 @@ extend type Mutation {
   A replayed batch writes nothing.
   """
   applyCollectionMembership(input: ApplyCollectionMembershipInput!): ApplyCollectionMembershipPayload!
+
+  """
+  Start or observe foreground Collection termination by removing the
+  Collection's manifest from Git. Returns TERMINATION_STARTED or
+  ALREADY_TERMINATING without waiting for final removal, which the controller
+  completes asynchronously. Never deletes or mutates Products.
+  """
+  deleteCollection(input: DeleteCollectionInput!): DeleteCollectionPayload!
+
+  """
+  Controller-only completion of a terminating Collection's foreground
+  deletion. Closes the Collection's blocking-dependent fence, repeats the
+  blocker check, removes only the controller's own finalizer and, once no
+  other finalizer remains, removes the Collection with its membership rows.
+  A replay for a removed or recreated Collection is idempotent.
+  """
+  completeCollectionDeletion(input: CompleteCollectionDeletionInput!): CompleteCollectionDeletionPayload!
 }
 
 extend type Subscription {
@@ -9387,6 +9462,32 @@ input ApplyCollectionMembershipInput {
 type ApplyCollectionMembershipPayload {
   """Rows written; 0 for a replayed batch."""
   rowsWritten: Int!
+}
+
+input DeleteCollectionInput {
+  """Relay Node ID of the Collection to delete."""
+  id: ID!
+}
+
+type DeleteCollectionPayload {
+  """The Collection, now terminating."""
+  collection: Collection
+  outcome: ResourceDeletionOutcome!
+}
+
+input CompleteCollectionDeletionInput {
+  """Relay Node ID of the exact Collection incarnation being finalized."""
+  id: ID!
+  namespace: String!
+  name: String!
+
+  """Must equal the Collection's current metadata.resourceVersion."""
+  resourceVersion: String!
+}
+
+type CompleteCollectionDeletionPayload {
+  """ID of the removed Collection, absent when it was already removed."""
+  id: ID
 }
 
 input UpdateCollectionInput {
@@ -13639,6 +13740,14 @@ func (ec *executionContext) childFields_CompleteClusterRoleDeletionPayload(ctx c
 	return nil, fmt.Errorf("no field named %q was found under type CompleteClusterRoleDeletionPayload", field.Name)
 }
 
+func (ec *executionContext) childFields_CompleteCollectionDeletionPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "id":
+		return ec.fieldContext_CompleteCollectionDeletionPayload_id(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type CompleteCollectionDeletionPayload", field.Name)
+}
+
 func (ec *executionContext) childFields_CompleteNamespaceDeletionPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "id":
@@ -13859,6 +13968,16 @@ func (ec *executionContext) childFields_DeleteClusterRolePayload(ctx context.Con
 		return ec.fieldContext_DeleteClusterRolePayload_outcome(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type DeleteClusterRolePayload", field.Name)
+}
+
+func (ec *executionContext) childFields_DeleteCollectionPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "collection":
+		return ec.fieldContext_DeleteCollectionPayload_collection(ctx, field)
+	case "outcome":
+		return ec.fieldContext_DeleteCollectionPayload_outcome(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type DeleteCollectionPayload", field.Name)
 }
 
 func (ec *executionContext) childFields_DeleteNamespacePayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {

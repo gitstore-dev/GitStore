@@ -665,6 +665,20 @@ type CompleteClusterRoleDeletionPayload struct {
 	ID string `json:"id"`
 }
 
+type CompleteCollectionDeletionInput struct {
+	// Relay Node ID of the exact Collection incarnation being finalized.
+	ID        string `json:"id"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	// Must equal the Collection's current metadata.resourceVersion.
+	ResourceVersion string `json:"resourceVersion"`
+}
+
+type CompleteCollectionDeletionPayload struct {
+	// ID of the removed Collection, absent when it was already removed.
+	ID *string `json:"id,omitempty"`
+}
+
 // Controller-only finalizer completion for a terminating namespace.
 type CompleteNamespaceDeletionInput struct {
 	// Relay Node ID of the exact namespace incarnation being finalized.
@@ -1014,6 +1028,17 @@ type DeleteClusterRoleInput struct {
 type DeleteClusterRolePayload struct {
 	ClusterRole *ClusterRole            `json:"clusterRole,omitempty"`
 	Outcome     ResourceDeletionOutcome `json:"outcome"`
+}
+
+type DeleteCollectionInput struct {
+	// Relay Node ID of the Collection to delete.
+	ID string `json:"id"`
+}
+
+type DeleteCollectionPayload struct {
+	// The Collection, now terminating.
+	Collection *Collection             `json:"collection,omitempty"`
+	Outcome    ResourceDeletionOutcome `json:"outcome"`
 }
 
 // Input for deleting a namespace.

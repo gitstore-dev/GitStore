@@ -361,6 +361,13 @@
       "verb": "delete"
     },
     {
+      "action": "collection.purge",
+      "kind": "collection",
+      "scope": "namespace",
+      "resource": "collection",
+      "verb": "purge"
+    },
+    {
       "action": "collection.status.write",
       "kind": "collection",
       "scope": "namespace",

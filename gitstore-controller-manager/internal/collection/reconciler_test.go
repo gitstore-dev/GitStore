@@ -126,7 +126,7 @@ func TestReconcilePublishesCompleteCountAndConditions(t *testing.T) {
 		{labels: map[string]string{"team": "other"}},
 	}}
 	client := &fakeStatus{}
-	r := NewReconcilerWithLookup(lookupOf(resource(&Selector{MatchLabels: map[string]string{"team": "catalog"}}), true), products, client)
+	r := NewReconcilerWithLookup(lookupOf(resource(&Selector{MatchLabels: map[string]string{"team": "catalog"}}), true), products, client, nil)
 
 	require.IsType(t, types.Success{}, r.Reconcile(t.Context(), key))
 	require.Len(t, client.calls, 1)
@@ -148,7 +148,7 @@ func TestReconcileZeroMemberResultIsCompleteNotAbsent(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			client := &fakeStatus{}
 			products := &fakeProducts{items: []product{{labels: map[string]string{"team": "catalog"}}}}
-			r := NewReconcilerWithLookup(lookupOf(resource(selector), true), products, client)
+			r := NewReconcilerWithLookup(lookupOf(resource(selector), true), products, client, nil)
 			require.IsType(t, types.Success{}, r.Reconcile(t.Context(), key))
 			require.Len(t, client.calls, 1)
 			assert.EqualValues(t, 0, memberCount(t, client.calls[0]))
@@ -161,7 +161,7 @@ func TestReconcileZeroMemberResultIsCompleteNotAbsent(t *testing.T) {
 func TestReconcileDoesNotPublishWhileProductObservationIsIncomplete(t *testing.T) {
 	client := &fakeStatus{}
 	products := &fakeProducts{err: checkpoint.ErrSnapshotInProgress}
-	r := NewReconcilerWithLookup(lookupOf(resource(&Selector{MatchLabels: map[string]string{"a": "b"}}), true), products, client)
+	r := NewReconcilerWithLookup(lookupOf(resource(&Selector{MatchLabels: map[string]string{"a": "b"}}), true), products, client, nil)
 	require.IsType(t, types.TransientFailure{}, r.Reconcile(t.Context(), key))
 	assert.Empty(t, client.calls)
 }
@@ -171,7 +171,7 @@ func TestReconcileIsIdempotentAndSkipsUnchangedStatus(t *testing.T) {
 	products := &fakeProducts{items: []product{{labels: map[string]string{"team": "catalog"}}}}
 	client := &fakeStatus{}
 	current := resource(selector)
-	r := NewReconcilerWithLookup(func(context.Context, types.WorkItemKey) (Resource, bool, error) { return current, true, nil }, products, client)
+	r := NewReconcilerWithLookup(func(context.Context, types.WorkItemKey) (Resource, bool, error) { return current, true, nil }, products, client, nil)
 	require.IsType(t, types.Success{}, r.Reconcile(t.Context(), key))
 	require.Len(t, client.calls, 1)
 
@@ -189,7 +189,7 @@ func TestReconcileIsIdempotentAndSkipsUnchangedStatus(t *testing.T) {
 
 func TestReconcileConflictRequeuesWithoutConsumingRetryBudget(t *testing.T) {
 	client := &fakeStatus{err: types.ErrConflict}
-	r := NewReconcilerWithLookup(lookupOf(resource(&Selector{MatchLabels: map[string]string{"a": "b"}}), true), &fakeProducts{}, client)
+	r := NewReconcilerWithLookup(lookupOf(resource(&Selector{MatchLabels: map[string]string{"a": "b"}}), true), &fakeProducts{}, client, nil)
 	assert.IsType(t, types.RequeueAfter{}, r.Reconcile(t.Context(), key))
 
 	client.err = errors.New("api down")
@@ -199,13 +199,13 @@ func TestReconcileConflictRequeuesWithoutConsumingRetryBudget(t *testing.T) {
 func TestReconcileLeavesMissingAndTerminatingCollectionsAlone(t *testing.T) {
 	client := &fakeStatus{}
 	products := &fakeProducts{}
-	r := NewReconcilerWithLookup(lookupOf(Resource{}, false), products, client)
+	r := NewReconcilerWithLookup(lookupOf(Resource{}, false), products, client, nil)
 	require.IsType(t, types.Success{}, r.Reconcile(t.Context(), key))
 
 	terminating := resource(&Selector{MatchLabels: map[string]string{"a": "b"}})
 	now := time.Now()
 	terminating.Metadata.DeletionTimestamp = &now
-	r = NewReconcilerWithLookup(lookupOf(terminating, true), products, client)
+	r = NewReconcilerWithLookup(lookupOf(terminating, true), products, client, nil)
 	require.IsType(t, types.Success{}, r.Reconcile(t.Context(), key))
 	assert.Empty(t, client.calls)
 	assert.Zero(t, products.calls, "a terminating Collection is not evaluated")
@@ -215,7 +215,7 @@ func TestReconcileReadyRequiresAdmission(t *testing.T) {
 	unadmitted := resource(&Selector{MatchLabels: map[string]string{"a": "b"}})
 	unadmitted.Status.Conditions = nil
 	client := &fakeStatus{}
-	r := NewReconcilerWithLookup(lookupOf(unadmitted, true), &fakeProducts{}, client)
+	r := NewReconcilerWithLookup(lookupOf(unadmitted, true), &fakeProducts{}, client, nil)
 	require.IsType(t, types.Success{}, r.Reconcile(t.Context(), key))
 	require.Len(t, client.calls, 1)
 	assert.Equal(t, "TRUE", conditionOf(client.calls[0], "MembersResolved").Status, "membership is independent of admission")
