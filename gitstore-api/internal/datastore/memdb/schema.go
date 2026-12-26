@@ -217,6 +217,16 @@ var schema = &memdb.DBSchema{
 				},
 			},
 		},
+		"owner_fence": {
+			Name: "owner_fence",
+			Indexes: map[string]*memdb.IndexSchema{
+				"id": {
+					Name:    "id",
+					Unique:  true,
+					Indexer: &memdb.StringFieldIndex{Field: "ID"},
+				},
+			},
+		},
 		"owner_reference": {
 			Name: "owner_reference",
 			Indexes: map[string]*memdb.IndexSchema{

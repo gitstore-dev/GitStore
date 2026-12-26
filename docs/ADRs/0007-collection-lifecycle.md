@@ -116,6 +116,25 @@ Collections are deliberately lightweight dependents: they depend on Products but
 Products do not depend on Collections. Deleting a collection does not affect any
 product.
 
+#### Attachment/removal fence
+
+Final removal of a Collection must not race a new blocking dependent. The
+datastore provides `OwnerReferenceFence` (`CloseOwner`, `ReleaseOwnerFence`) on
+the existing owner-reference reverse index, with no new table or lease:
+
+- A new blocking owner reference to a Collection is recorded by a conditional
+  write that applies only while the owner's fence is open. In Scylla this is a
+  single-partition conditional batch with a sentinel row in the owner's
+  blocking-dependent partition; in memdb it is the same write transaction.
+- `CloseOwner` closes the fence (idempotent, never reopened) and then reports
+  whether blocking dependents remain. An attachment that races it either
+  commits before the close and is seen by the check, or is rejected with
+  `ErrOwnerFenceClosed` and leaves no blocker.
+- Updates and detachment of an already attached dependent are never fenced, so
+  dependents can drain while the Collection terminates.
+- Final removal calls `ReleaseOwnerFence` after the Collection row is gone.
+  Other owner kinds keep their existing checks.
+
 ### Membership recomputation triggers
 
 The controller re-evaluates a collection's selector when:

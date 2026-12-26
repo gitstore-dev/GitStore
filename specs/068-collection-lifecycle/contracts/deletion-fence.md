@@ -14,3 +14,8 @@
 5. Cleanup is bounded, retryable, and safe under concurrent controllers. It
    does not delete or mutate Products. Stale work cannot resurrect the old UID
    or affect a new identity reusing the name.
+6. Datastore surface: `OwnerReferenceFence.CloseOwner` closes the owner's
+   fence and returns a fresh blocking-dependent check; a new blocking
+   attachment to a closed owner fails with `ErrOwnerFenceClosed`. Updates and
+   detachment of attached dependents are unfenced. `ReleaseOwnerFence` runs
+   after final removal.
