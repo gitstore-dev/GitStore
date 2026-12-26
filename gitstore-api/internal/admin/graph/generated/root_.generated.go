@@ -9306,16 +9306,16 @@ input ApplyCollectionMembershipInput {
   name: String!
 
   """The Collection UID the controller derived membership for."""
-  uid: String!
+  uid: ID!
 
   """Must equal the attempt allocated in the Collection's status."""
   evaluation: Int!
 
   """Product UIDs that are members from this evaluation on."""
-  add: [String!]! = []
+  add: [ID!]! = []
 
   """Product UIDs whose membership ends at this evaluation."""
-  remove: [String!]! = []
+  remove: [ID!]! = []
 }
 
 type ApplyCollectionMembershipPayload {
