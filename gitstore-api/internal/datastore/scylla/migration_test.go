@@ -604,10 +604,10 @@ func TestMigrationResumesUnrecordedAddColumn(t *testing.T) {
 		(namespace, creation_timestamp, uid, name, generation, resource_version, revision, body)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, namespace, created, uid, "retained-product", int64(3), "7", revision, body).Exec())
 
-	const name = "013_test_add_column.cql"
+	const name = "014_test_add_column.cql"
 	const statement = "ALTER TABLE products_by_key ADD rebaseline_test_retained boolean"
 	content := []byte(statement + ";")
-	bundle := migrationSetThrough(t, "012_admission_report.cql")
+	bundle := migrationSetThrough(t, "013_collection_membership.cql")
 	bundle[name] = &fstest.MapFile{Data: content, Mode: 0o444}
 	require.NoError(t, session.Query(statement).Exec())
 	require.NoError(t, session.AwaitSchemaAgreement(t.Context()))
@@ -616,11 +616,11 @@ func TestMigrationResumesUnrecordedAddColumn(t *testing.T) {
 		VALUES (?, ?, ?, ?)`, name, fmt.Sprintf("%x", md5.Sum(content)), 0, created).Exec())
 	require.ErrorContains(t, scylla.ValidateSchema(t.Context(), session), "incompatible schema")
 	partial := readHistory()
-	changed := migrationSetThrough(t, "012_admission_report.cql")
+	changed := migrationSetThrough(t, "013_collection_membership.cql")
 	changed[name] = &fstest.MapFile{Data: append(append([]byte(nil), content...), []byte("\n-- changed;\n")...), Mode: 0o444}
 	require.ErrorContains(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop(), changed), "checksum")
 	require.Equal(t, partial, readHistory(), "changed migration bytes cannot authorize progress recovery")
-	incompatible := migrationSetThrough(t, "012_admission_report.cql")
+	incompatible := migrationSetThrough(t, "013_collection_membership.cql")
 	incompatible[name] = &fstest.MapFile{Data: []byte(strings.Replace(string(content),
 		"ADD rebaseline_test_retained boolean", "ADD rebaseline_test_retained text", 1)), Mode: 0o444}
 	require.NoError(t, session.Query("UPDATE gocqlx_migrate SET checksum=? WHERE name=?",
@@ -631,7 +631,7 @@ func TestMigrationResumesUnrecordedAddColumn(t *testing.T) {
 	require.Equal(t, beforeIncompatible, readHistory(), "a matching checksum cannot authorize the wrong column type")
 	require.NoError(t, session.Query("UPDATE gocqlx_migrate SET checksum=? WHERE name=?",
 		fmt.Sprintf("%x", md5.Sum(content)), name).Exec())
-	inconsistent := migrationSetThrough(t, "012_admission_report.cql")
+	inconsistent := migrationSetThrough(t, "013_collection_membership.cql")
 	inconsistent[name] = bundle[name]
 	inconsistent["010_z_incompatible.cql"] = inconsistent["010_rbac.cql"]
 	delete(inconsistent, "010_rbac.cql")
@@ -665,10 +665,10 @@ func TestMigrationResumesPartialFileWithRecordedEndTime(t *testing.T) {
 	t.Cleanup(func() { dropKeyspace(scyllaAddr, keyspace) })
 	session := newRawSessionForKeyspace(t, keyspace)
 	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
-	const name = "013_test_partial.cql"
+	const name = "014_test_partial.cql"
 	const statement = "ALTER TABLE products_by_key ADD rebaseline_test_partial boolean"
 	content := []byte("-- First recorded statement;\n" + statement + ";")
-	bundle := migrationSetThrough(t, "012_admission_report.cql")
+	bundle := migrationSetThrough(t, "013_collection_membership.cql")
 	bundle[name] = &fstest.MapFile{Data: content, Mode: 0o444}
 	require.NoError(t, session.Query(statement).Exec())
 	require.NoError(t, session.AwaitSchemaAgreement(t.Context()))

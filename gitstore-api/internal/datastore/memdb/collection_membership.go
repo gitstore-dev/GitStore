@@ -5,101 +5,126 @@ package memdb
 
 import (
 	"context"
-	"fmt"
 	"sort"
+	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 )
 
-type collectionMembershipRecord struct {
-	evaluation datastore.CollectionMembershipEvaluation
-	products   []string // sorted, unique
+// collectionMembershipVersion is one row of the membership table. A zero
+// expires is permanent; a removed row expires like its TTL in Scylla.
+type collectionMembershipVersion struct {
+	datastore.CollectionMembershipVersion
+	expires time.Time
 }
+
+// collectionMembershipRows holds one Collection's rows by Product UID.
+type collectionMembershipRows map[string][]collectionMembershipVersion
 
 var _ datastore.CollectionMembershipStore = (*memdbDatastore)(nil)
 
-func (m *memdbDatastore) PublishCollectionMembership(_ context.Context, input datastore.CollectionMembershipInput) (datastore.CollectionMembershipEvaluation, error) {
-	if input.ID == "" || input.CollectionUID == "" || input.Generation < 0 {
-		return datastore.CollectionMembershipEvaluation{}, fmt.Errorf("%w: evaluation id, collection uid and generation are required", datastore.ErrInvalidArgument)
+func (m *memdbDatastore) membershipNowLocked() time.Time {
+	if m.membershipNow != nil {
+		return m.membershipNow()
 	}
-	// Serialise with Collection writes so a delete cannot interleave between
-	// the existence check and the publication.
-	m.targetWatchMutationMu.Lock()
-	defer m.targetWatchMutationMu.Unlock()
-	txn := m.db.Txn(false)
-	raw, _ := txn.First("collection", "id", input.CollectionUID)
-	txn.Abort()
-	if raw == nil {
-		return datastore.CollectionMembershipEvaluation{}, fmt.Errorf("%w: collection uid %s", datastore.ErrNotFound, input.CollectionUID)
-	}
-	if input.Generation > raw.(*datastore.Collection).Generation {
-		return datastore.CollectionMembershipEvaluation{}, fmt.Errorf("%w: evaluated generation %d is ahead of the collection", datastore.ErrInvalidArgument, input.Generation)
-	}
-	products := uniqueSorted(input.ProductUIDs)
+	return time.Now()
+}
 
+// live returns the unexpired versions of one Product, dropping expired rows
+// the way TTL removes them.
+func (m *memdbDatastore) liveMembershipVersions(rows collectionMembershipRows, productUID string, now time.Time) []collectionMembershipVersion {
+	kept := rows[productUID][:0]
+	for _, v := range rows[productUID] {
+		if v.expires.IsZero() || now.Before(v.expires) {
+			kept = append(kept, v)
+		}
+	}
+	if len(kept) == 0 {
+		delete(rows, productUID)
+		return nil
+	}
+	rows[productUID] = kept
+	return kept
+}
+
+func plainVersions(versions []collectionMembershipVersion) []datastore.CollectionMembershipVersion {
+	out := make([]datastore.CollectionMembershipVersion, len(versions))
+	for i, v := range versions {
+		out[i] = v.CollectionMembershipVersion
+	}
+	return out
+}
+
+func (m *memdbDatastore) ApplyCollectionMembership(_ context.Context, batch datastore.CollectionMembershipBatch) (int, error) {
+	add, remove, err := datastore.ValidateCollectionMembershipBatch(batch)
+	if err != nil {
+		return 0, err
+	}
 	m.collectionMembershipMu.Lock()
 	defer m.collectionMembershipMu.Unlock()
-	if current, ok := m.collectionMembership[input.CollectionUID]; ok {
-		published := current.evaluation
-		if published.ID == input.ID && published.Generation == input.Generation && published.ProductWatermark == input.ProductWatermark {
-			return published, nil
+	rows := m.collectionMembership[batch.CollectionUID]
+	if rows == nil {
+		rows = collectionMembershipRows{}
+		m.collectionMembership[batch.CollectionUID] = rows
+	}
+	now := m.membershipNowLocked()
+	written := 0
+	for _, uid := range add {
+		versions := m.liveMembershipVersions(rows, uid, now)
+		if datastore.PlanCollectionMembershipAdd(plainVersions(versions), batch.Evaluation) {
+			rows[uid] = append(rows[uid], collectionMembershipVersion{CollectionMembershipVersion: datastore.CollectionMembershipVersion{Since: batch.Evaluation}})
+			written++
 		}
-		if input.Generation < published.Generation ||
-			(input.Generation == published.Generation && input.ProductWatermark <= published.ProductWatermark) {
-			return datastore.CollectionMembershipEvaluation{}, fmt.Errorf("%w: have generation %d watermark %d", datastore.ErrStaleEvaluation, published.Generation, published.ProductWatermark)
+	}
+	for _, uid := range remove {
+		versions := m.liveMembershipVersions(rows, uid, now)
+		since, ok := datastore.PlanCollectionMembershipRemove(plainVersions(versions), batch.Evaluation)
+		if !ok {
+			continue
+		}
+		for i := range versions {
+			if versions[i].Since == since && versions[i].Until == 0 {
+				versions[i].Until = batch.Evaluation
+				versions[i].expires = now.Add(datastore.CollectionMembershipRetention)
+			}
+		}
+		written++
+	}
+	return written, nil
+}
+
+func (m *memdbDatastore) ListCollectionMembership(_ context.Context, collectionUID string, evaluation int64, after string, limit int) (datastore.CollectionMembershipPage, error) {
+	if err := datastore.ValidateCollectionMembershipRead(collectionUID, evaluation, limit); err != nil {
+		return datastore.CollectionMembershipPage{}, err
+	}
+	m.collectionMembershipMu.Lock()
+	defer m.collectionMembershipMu.Unlock()
+	rows := m.collectionMembership[collectionUID]
+	now := m.membershipNowLocked()
+	var members []string
+	for uid := range rows {
+		if after != "" && !datastore.CollectionMembershipBefore(after, uid) {
+			continue
+		}
+		for _, v := range m.liveMembershipVersions(rows, uid, now) {
+			if v.Visible(evaluation) {
+				members = append(members, uid)
+				break
+			}
 		}
 	}
-	evaluation := datastore.CollectionMembershipEvaluation{
-		ID: input.ID, CollectionUID: input.CollectionUID, Generation: input.Generation,
-		ProductWatermark: input.ProductWatermark, MemberCount: int64(len(products)), CompletedAt: input.CompletedAt,
+	sort.Slice(members, func(i, j int) bool { return datastore.CollectionMembershipBefore(members[i], members[j]) })
+	page := datastore.CollectionMembershipPage{ProductUIDs: members}
+	if len(members) > limit {
+		page.ProductUIDs = members[:limit]
+		page.Next = members[limit-1]
 	}
-	m.collectionMembership[input.CollectionUID] = collectionMembershipRecord{evaluation: evaluation, products: products}
-	return evaluation, nil
+	return page, nil
 }
 
-func (m *memdbDatastore) GetCollectionMembership(_ context.Context, collectionUID string) (*datastore.CollectionMembership, error) {
-	txn := m.db.Txn(false)
-	raw, _ := txn.First("collection", "id", collectionUID)
-	txn.Abort()
-	m.collectionMembershipMu.RLock()
-	record, ok := m.collectionMembership[collectionUID]
-	m.collectionMembershipMu.RUnlock()
-	if raw == nil || !ok {
-		return nil, fmt.Errorf("%w: collection membership %s", datastore.ErrNotFound, collectionUID)
-	}
-	freshness := datastore.CollectionMembershipCurrent
-	if record.evaluation.Generation != raw.(*datastore.Collection).Generation {
-		freshness = datastore.CollectionMembershipStale
-	}
-	return &datastore.CollectionMembership{Evaluation: record.evaluation, Freshness: freshness}, nil
-}
-
-func (m *memdbDatastore) ListCollectionMembershipProductUIDs(_ context.Context, collectionUID, evaluationID string) ([]string, error) {
-	m.collectionMembershipMu.RLock()
-	defer m.collectionMembershipMu.RUnlock()
-	record, ok := m.collectionMembership[collectionUID]
-	if !ok || record.evaluation.ID != evaluationID {
-		return nil, fmt.Errorf("%w: collection membership evaluation %s", datastore.ErrNotFound, evaluationID)
-	}
-	return append([]string(nil), record.products...), nil
-}
-
-func (m *memdbDatastore) dropCollectionMembership(collectionUID string) {
+func (m *memdbDatastore) DeleteCollectionMembership(_ context.Context, collectionUID string) error {
 	m.collectionMembershipMu.Lock()
 	delete(m.collectionMembership, collectionUID)
 	m.collectionMembershipMu.Unlock()
-}
-
-func uniqueSorted(values []string) []string {
-	seen := make(map[string]struct{}, len(values))
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		if _, dup := seen[value]; dup {
-			continue
-		}
-		seen[value] = struct{}{}
-		out = append(out, value)
-	}
-	sort.Strings(out)
-	return out
+	return nil
 }

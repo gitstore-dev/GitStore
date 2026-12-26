@@ -5,78 +5,174 @@ package datastore
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"hash/fnv"
+	"math"
 	"time"
 )
 
-// ErrStaleEvaluation rejects a membership evaluation that is not newer than the
-// one already published, so late or replayed work cannot regress a result.
-var ErrStaleEvaluation = errors.New("datastore: stale collection membership evaluation")
-
-// CollectionMembershipFreshness says whether a published evaluation matches the
-// Collection's current spec generation.
-type CollectionMembershipFreshness string
-
 const (
-	CollectionMembershipCurrent CollectionMembershipFreshness = "CURRENT"
-	CollectionMembershipStale   CollectionMembershipFreshness = "STALE"
+	// CollectionMembershipBuckets is the fixed fan-out of one Collection's
+	// membership rows. A Collection of N members has partitions of about
+	// N/CollectionMembershipBuckets rows, whatever N is.
+	CollectionMembershipBuckets = 256
+	// CollectionMembershipPageMax bounds one page read and one batch write.
+	CollectionMembershipPageMax = 250
+	// CollectionMembershipRetention is how long a removed row stays readable
+	// by traversals pinned to an evaluation that still contained it. It is the
+	// cursor validity window (at least 15 minutes) plus margin; expiry is a
+	// storage TTL, so no sweep or repair exists.
+	CollectionMembershipRetention = 30 * time.Minute
+	// CollectionMembershipLatest pins a read to the newest table state,
+	// published or not. A reconciler diffs against it so an interrupted attempt
+	// is converged by the next one.
+	CollectionMembershipLatest int64 = math.MaxInt64
 )
 
-// CollectionMembershipInput is one complete evaluation: every Product in the
-// Collection's namespace that matched the selector at the Product observation
-// boundary. An empty ProductUIDs is a valid, complete zero result.
-type CollectionMembershipInput struct {
-	// ID is an opaque, caller-chosen evaluation identity; replaying the same
-	// ID at the same boundary is idempotent.
-	ID            string
+// CollectionMembershipBucket is the stable bucket of a Product UID. Traversal
+// order is (bucket, product UID); every backend must use this function.
+func CollectionMembershipBucket(productUID string) int {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(productUID))
+	return int(h.Sum32() % CollectionMembershipBuckets)
+}
+
+// CollectionMembershipBefore reports whether a precedes b in traversal order.
+func CollectionMembershipBefore(a, b string) bool {
+	if ba, bb := CollectionMembershipBucket(a), CollectionMembershipBucket(b); ba != bb {
+		return ba < bb
+	}
+	return a < b
+}
+
+// CollectionMembershipBatch is one bounded set of row changes of evaluation
+// attempt Evaluation. Add makes a Product a member from Evaluation on; Remove
+// ends its membership at Evaluation. A batch is idempotent: replaying it
+// changes nothing, and a change is skipped when the row already reflects a
+// newer attempt.
+type CollectionMembershipBatch struct {
 	CollectionUID string
-	// Generation is the Collection spec generation that was evaluated.
-	Generation int64
-	// ProductWatermark is the Product observation boundary (a durable-journal
-	// sequence). Evaluations order by (Generation, ProductWatermark).
-	ProductWatermark uint64
-	CompletedAt      time.Time
-	ProductUIDs      []string
+	// Evaluation is the attempt number (>= 1) allocated for this derivation.
+	// It becomes visible to readers only when the controller publishes it.
+	Evaluation int64
+	Add        []string
+	Remove     []string
 }
 
-// CollectionMembershipEvaluation identifies a published evaluation. MemberCount
-// is derived from the published member set, never supplied separately.
-type CollectionMembershipEvaluation struct {
-	ID               string
-	CollectionUID    string
-	Generation       int64
-	ProductWatermark uint64
-	MemberCount      int64
-	CompletedAt      time.Time
+// CollectionMembershipPage is one pinned page of Product UIDs in traversal
+// order. Next is the UID to resume after; empty means the traversal ended.
+type CollectionMembershipPage struct {
+	ProductUIDs []string
+	Next        string
 }
 
-// CollectionMembership is the latest complete evaluation plus its freshness.
-type CollectionMembership struct {
-	Evaluation CollectionMembershipEvaluation
-	Freshness  CollectionMembershipFreshness
-}
-
-// CollectionMembershipStore is the backend-neutral complete-evaluation
-// contract. It is an optional capability, not part of Datastore: the physical
-// representation of membership in the production backend is chosen by the
-// storage evidence gate, and this contract fixes only the semantics every
-// backend must preserve.
+// CollectionMembershipStore is the controller-derived membership table. It is
+// an optional capability, never authority: its rows can be rebuilt from the
+// Product projection at any time.
 //
-// Semantics:
-//   - PublishCollectionMembership publishes the member set and its count as
-//     one unit, only if the evaluation is newer than the published one
-//     (ErrStaleEvaluation otherwise), the Collection UID exists (ErrNotFound),
-//     and the evaluated generation does not exceed the Collection's
-//     (ErrInvalidArgument). Replaying the published evaluation is a no-op.
-//   - GetCollectionMembership returns ErrNotFound until a first complete
-//     evaluation exists; partial results are never visible.
-//   - Removing a Collection drops its membership; a removed UID cannot be
-//     resurrected by late evaluations, and a reused name starts empty.
+// A member row is valid for evaluations in [since, until). A read pinned to
+// evaluation E sees the rows with since <= E and until unset or > E, so an
+// attempt that was never published is invisible to readers pinned to
+// published numbers, and a later attempt that diffs against
+// CollectionMembershipLatest repairs it. Writes to one Collection must be
+// serialised by the caller (the evaluation number is a status CAS). Rows are
+// keyed by Collection UID only: the store neither checks that the Collection
+// exists nor reads a published evaluation; a reader must pin only numbers the
+// controller published, and no older than CollectionMembershipRetention.
 type CollectionMembershipStore interface {
-	PublishCollectionMembership(ctx context.Context, input CollectionMembershipInput) (CollectionMembershipEvaluation, error)
-	GetCollectionMembership(ctx context.Context, collectionUID string) (*CollectionMembership, error)
-	// ListCollectionMembershipProductUIDs returns the member set of one
-	// published evaluation in ascending UID order. It returns ErrNotFound when
-	// that evaluation is no longer the published one.
-	ListCollectionMembershipProductUIDs(ctx context.Context, collectionUID, evaluationID string) ([]string, error)
+	// ApplyCollectionMembership applies one batch (at most
+	// CollectionMembershipPageMax changes; ErrInvalidArgument otherwise or for
+	// overlapping Add and Remove) and returns the number of rows written.
+	ApplyCollectionMembership(ctx context.Context, batch CollectionMembershipBatch) (rowsWritten int, err error)
+	// ListCollectionMembership returns up to limit (1..CollectionMembershipPageMax)
+	// members visible at evaluation after the cursor, in traversal order.
+	// Evaluation is a published number, or CollectionMembershipLatest.
+	ListCollectionMembership(ctx context.Context, collectionUID string, evaluation int64, after string, limit int) (CollectionMembershipPage, error)
+	// DeleteCollectionMembership drops every row of a Collection. It is
+	// idempotent so a terminating Collection's cleanup can be retried.
+	DeleteCollectionMembership(ctx context.Context, collectionUID string) error
+}
+
+// ValidateCollectionMembershipBatch checks the bounds every backend enforces
+// and returns the de-duplicated Add and Remove sets.
+func ValidateCollectionMembershipBatch(batch CollectionMembershipBatch) (add, remove []string, err error) {
+	if batch.CollectionUID == "" || batch.Evaluation < 1 || batch.Evaluation == CollectionMembershipLatest {
+		return nil, nil, fmt.Errorf("%w: collection uid and an evaluation of at least 1 are required", ErrInvalidArgument)
+	}
+	if len(batch.Add)+len(batch.Remove) > CollectionMembershipPageMax {
+		return nil, nil, fmt.Errorf("%w: a membership batch holds at most %d changes", ErrInvalidArgument, CollectionMembershipPageMax)
+	}
+	adding := make(map[string]struct{}, len(batch.Add))
+	for _, uid := range batch.Add {
+		if uid == "" {
+			return nil, nil, fmt.Errorf("%w: empty product uid", ErrInvalidArgument)
+		}
+		if _, dup := adding[uid]; !dup {
+			adding[uid] = struct{}{}
+			add = append(add, uid)
+		}
+	}
+	removing := make(map[string]struct{}, len(batch.Remove))
+	for _, uid := range batch.Remove {
+		if uid == "" {
+			return nil, nil, fmt.Errorf("%w: empty product uid", ErrInvalidArgument)
+		}
+		if _, both := adding[uid]; both {
+			return nil, nil, fmt.Errorf("%w: product %s is both added and removed", ErrInvalidArgument, uid)
+		}
+		if _, dup := removing[uid]; !dup {
+			removing[uid] = struct{}{}
+			remove = append(remove, uid)
+		}
+	}
+	return add, remove, nil
+}
+
+// ValidateCollectionMembershipRead checks a page request.
+func ValidateCollectionMembershipRead(collectionUID string, evaluation int64, limit int) error {
+	if collectionUID == "" || evaluation < 1 {
+		return fmt.Errorf("%w: collection uid and an evaluation of at least 1 are required", ErrInvalidArgument)
+	}
+	if limit < 1 || limit > CollectionMembershipPageMax {
+		return fmt.Errorf("%w: page size must be between 1 and %d", ErrInvalidArgument, CollectionMembershipPageMax)
+	}
+	return nil
+}
+
+// CollectionMembershipVersion is the validity window [Since, Until) of one row
+// of a Product in a Collection; Until == 0 is open-ended. A Product has at
+// most one open version and the windows never overlap.
+type CollectionMembershipVersion struct {
+	Since int64
+	Until int64
+}
+
+// Visible reports whether the version is a member at evaluation.
+func (v CollectionMembershipVersion) Visible(evaluation int64) bool {
+	return v.Since <= evaluation && (v.Until == 0 || v.Until > evaluation)
+}
+
+// PlanCollectionMembershipAdd reports whether attempt evaluation must write a
+// new open version for a Product with the given live versions. It does not when
+// the Product is already a member, or a newer attempt touched it, so replays
+// and late attempts change nothing.
+func PlanCollectionMembershipAdd(versions []CollectionMembershipVersion, evaluation int64) bool {
+	for _, v := range versions {
+		if v.Until == 0 || v.Since >= evaluation || v.Until > evaluation {
+			return false
+		}
+	}
+	return true
+}
+
+// PlanCollectionMembershipRemove returns the Since of the open version that
+// attempt evaluation must close, or false when there is none or it belongs to
+// a newer attempt.
+func PlanCollectionMembershipRemove(versions []CollectionMembershipVersion, evaluation int64) (since int64, ok bool) {
+	for _, v := range versions {
+		if v.Until == 0 && v.Since <= evaluation {
+			return v.Since, true
+		}
+	}
+	return 0, false
 }

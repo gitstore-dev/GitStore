@@ -105,9 +105,9 @@ Derived by the Collection reconciler, never authority; rebuilt automatically.
 
 | Field | Meaning |
 | --- | --- |
-| `collection_uid`, `bucket`, `product_uid` | Row key; `bucket` is a fixed 256-way prefix of the Product UID, so partitions are bounded and `(bucket, product_uid)` is the traversal order. |
-| `since`, `until` | Evaluation numbers. A traversal pinned to published evaluation E sees rows with `since <= E` and `until` unset or `> E`. |
-| TTL | Set when `until` is written (cursor retention plus margin); removed rows expire without a sweep. |
+| `collection_uid`, `bucket`, `product_uid`, `since` | Row key `((collection_uid, bucket), product_uid, since)`. `bucket` is a fixed 256-way FNV hash of the Product UID (UUIDv7 prefixes are time-ordered, so a prefix would skew), so partitions are bounded and `(bucket, product_uid)` is the traversal order. `since` is in the key so a Product removed and re-added keeps the older version for readers pinned before the removal. |
+| `until` | Evaluation number that ended the version, unset while open. A traversal pinned to published evaluation E sees rows with `since <= E` and `until` unset or `> E`. |
+| TTL | Set when `until` is written, by rewriting the whole row (an `until`-only update would leave the original row liveness and the row would read as open again). It is the 30 minute retention (cursor validity of at least 15 minutes plus margin); removed rows expire without a sweep. Readers must not pin an evaluation older than the retention. |
 
 Evaluation numbers are allocated by status CAS and published with the count by
 the guarded status write; unpublished attempts are invisible and are converged

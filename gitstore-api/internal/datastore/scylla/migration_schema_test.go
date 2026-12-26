@@ -350,3 +350,18 @@ func TestAdmissionReportDiscoveryUsesThinIndexesAndSummaryCDC(t *testing.T) {
 	require.NotContains(t, cql, "drop ")
 	require.NotContains(t, cql, "truncate")
 }
+
+func TestCollectionMembershipTableIsBucketedVersionedAndDerivedOnly(t *testing.T) {
+	const file = "013_collection_membership.cql"
+	table := strings.Join(strings.Fields(createStatement(t, file, "collection_members_by_collection")), " ")
+	assert.Contains(t, table, "primary key ((collection_uid, bucket), product_uid, since)",
+		"a bounded bucket partition holds every version of a member next to each other")
+	assert.Contains(t, table, "until bigint")
+	assert.NotContains(t, table, "cdc", "membership is derived state, not a watched resource")
+	assert.NotContains(t, table, "default_time_to_live", "only removed rows expire; open rows are permanent")
+	raw, err := migrations.Files.ReadFile(file)
+	require.NoError(t, err)
+	for _, locator := range []string{"collections_by_namespace", "collections_by_name", "collections_by_uid"} {
+		assert.NotContains(t, string(raw), locator, "the Collection locator tables are untouched")
+	}
+}

@@ -55,3 +55,7 @@ func TestProductVariantStatusMemdb(t *testing.T) {
 func TestProductVariantPagesMemdb(t *testing.T) {
 	RunProductVariantPagesContract(t, newMemdbDatastore(t))
 }
+
+func TestCollectionMembershipMemdb(t *testing.T) {
+	RunCollectionMembershipContract(t, newMemdbDatastore(t))
+}
