@@ -87,7 +87,7 @@ func SnapshotProductVariantLegacyDependentForTest(ctx context.Context, store dat
 			return native.deleteOwnerReferenceDependent(ctx, row.Namespace, row.RepositoryID, row.OwnerUID,
 				row.BlockOwnerDeletion, row.DependentKind, row.DependentUID)
 		}
-		return native.upsertOwnerReferenceDependent(ctx, row)
+		return native.upsertOwnerReferenceDependent(ctx, row, false)
 	}
 }
 

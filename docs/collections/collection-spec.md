@@ -32,7 +32,7 @@ System-managed metadata fields (`uid`, `resourceVersion`, `generation`, `creatio
 
 ## Lifecycle
 
-GitStore identifies a collection by `apiVersion`, `kind`, resolved namespace, and `metadata.name`; the file path is provenance only. Moving a collection file preserves `metadata.uid`. Changing `spec` or the Markdown body increments `metadata.generation` and `metadata.resourceVersion`. Path-only moves and label/annotation-only edits preserve `generation` and increment `resourceVersion`. Deleting the file removes the collection from GraphQL reads after post-receive admission; adding the same identity again later creates a new UID.
+GitStore identifies a collection by `apiVersion`, `kind`, resolved namespace, and `metadata.name`; the file path is provenance only. Moving a collection file preserves `metadata.uid`. Changing `spec` or the Markdown body increments `metadata.generation` and `metadata.resourceVersion`. Path-only moves and label/annotation-only edits preserve `generation` and increment `resourceVersion`. Deleting the file starts foreground termination (`metadata.deletionTimestamp` and the `gitstore.dev/foreground-deletion` finalizer); the Collection controller then finishes removal through a fenced completion once no blocking dependents remain, and the record disappears from GraphQL reads; adding the same identity again later creates a new UID.
 
 ---
 
@@ -214,7 +214,8 @@ The connection reports how far to trust what it returns:
 
 Pages hold at most 250 members, ordered by Product UID, with `first`/`after`
 and `last`/`before`. Reading requires `product.list` in the Collection's
-namespace, checked before any count or member is read. A Product deleted after
+namespace, checked on every page before any count or member is read; a caller
+whose access was revoked gets `FORBIDDEN` and no cursor, whatever cursor it holds. A Product deleted after
 the evaluation is left out of the page (the cursors still continue).
 
 Cursors fail with these error codes instead of silently restarting:
@@ -223,7 +224,7 @@ Cursors fail with these error codes instead of silently restarting:
 |------|-------|
 | `INVALID_CURSOR` | Malformed, or issued for another namespace. |
 | `CURSOR_EXPIRED` | The traversal started more than 15 minutes ago. Start again without a cursor. |
-| `CURSOR_INVALIDATED` | The Collection was deleted and recreated, or the caller's authorization changed. Start again without a cursor. |
+| `CURSOR_INVALIDATED` | The cursor belongs to another Collection, or the Collection was deleted and recreated. Start again without a cursor. |
 
 ---
 

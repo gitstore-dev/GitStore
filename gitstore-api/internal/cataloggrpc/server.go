@@ -2322,8 +2322,17 @@ func (s *Server) deleteResource(ctx context.Context, id resourceIdentity, reposi
 		}
 		return nil
 	case *datastore.Collection:
-		uid = r.UID
-		deleteErr = s.store.DeleteCollectionWithResourceVersion(ctx, r.UID, r.ResourceVersion)
+		// Foreground deletion: the Collection stays visible and terminating
+		// until the controller removes its derived state and finalizer.
+		terminating := *r
+		expected, started := datastore.MarkCollectionTerminating(&terminating, s.clock.Now())
+		if !started {
+			return nil
+		}
+		if err := s.store.UpdateCollection(ctx, &terminating, expected); err != nil {
+			return fmt.Errorf("mark Collection deletion: %w", err)
+		}
+		return nil
 	case *datastore.ProductVariant:
 		if r.DeletionTimestamp != nil {
 			return nil
@@ -3382,6 +3391,12 @@ func (s *Server) admitCollection(
 	existing, _ := rawExisting.(*datastore.Collection)
 	var oldObject any
 	if existing != nil {
+		if existing.DeletionTimestamp != nil {
+			return admission.Rejected(admission.PhasePostReceive, admCtx.CommitSHA, []admission.Diagnostic{{
+				Reason: "RESOURCE_TERMINATING", Message: "Collection is terminating; wait for final removal before recreating or changing it",
+				Level: admission.LevelFailure, File: sourcePath, Field: "metadata.deletionTimestamp",
+			}})
+		}
 		oldObject = existing
 		if op == admission.OperationCreate {
 			op = admission.OperationUpdate
@@ -3487,7 +3502,7 @@ func (s *Server) admitCollection(
 		existing.GitRef = admCtx.RefName
 		existing.Spec = specJSON
 		existing.Body = string(body)
-		existing.Status = admissionAcceptedStatus(gen, admCtx.Revision, admCtx.Now)
+		existing.Status = mergeCollectionAdmissionStatus(existing.Status, gen, admCtx.Revision, admCtx.Now)
 		if uerr := s.store.UpdateCollection(ctx, existing, expectedResourceVersion); uerr != nil {
 			s.log.Error("admit_resources: update collection failed",
 				zap.String("name", resource.Metadata.Name), zap.Error(uerr))
@@ -4155,6 +4170,54 @@ func mergeRepositoryAdmissionStatus(raw []byte, generation int64, revision strin
 		return admissionAcceptedStatus(generation, revision, now)
 	}
 	return b
+}
+
+// mergeCollectionAdmissionStatus records an authored write in a Collection's
+// status without touching what the controller owns. Admission owns only
+// lastAppliedRevision and the AdmissionAccepted condition; observedGeneration,
+// the other conditions, resolved, membershipAttempt and any other field stay as
+// the controller wrote them. Resetting them would regress the membership
+// attempt counter below evaluations already stored, drop the published
+// membership, and make a changed selector read as already observed instead of
+// stale.
+func mergeCollectionAdmissionStatus(raw []byte, generation int64, revision string, now time.Time) []byte {
+	fields := map[string]json.RawMessage{}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return admissionAcceptedStatus(generation, revision, now)
+		}
+	}
+	var conditions []catalog.Condition
+	if existing, ok := fields["conditions"]; ok {
+		if err := json.Unmarshal(existing, &conditions); err != nil {
+			return admissionAcceptedStatus(generation, revision, now)
+		}
+	}
+	accepted := catalog.Condition{
+		Type: catalog.ConditionAdmissionAccepted, Status: catalog.ConditionTrue, ObservedGeneration: generation,
+		LastTransitionTime: now, Reason: "AdmittedByHookPipeline", Message: "Resource admitted via the post-receive hook pipeline.",
+	}
+	merged := []catalog.Condition{accepted}
+	for _, condition := range conditions {
+		if condition.Type != catalog.ConditionAdmissionAccepted {
+			merged = append(merged, condition)
+		}
+	}
+	var err error
+	if fields["conditions"], err = json.Marshal(merged); err != nil {
+		return admissionAcceptedStatus(generation, revision, now)
+	}
+	if fields["lastAppliedRevision"], err = json.Marshal(revision); err != nil {
+		return admissionAcceptedStatus(generation, revision, now)
+	}
+	if _, ok := fields["observedGeneration"]; !ok {
+		fields["observedGeneration"], _ = json.Marshal(generation)
+	}
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return admissionAcceptedStatus(generation, revision, now)
+	}
+	return out
 }
 
 // variantAdmitResult carries the results of all admission checks for a ProductVariant.

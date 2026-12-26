@@ -53,6 +53,7 @@ func (s *scyllaDatastore) syncOwnerReferenceDependents(
 	if err != nil {
 		return err
 	}
+	attached := map[string]bool{}
 	for _, ref := range previousRefs {
 		if ref.UID == "" {
 			continue
@@ -61,6 +62,7 @@ func (s *scyllaDatastore) syncOwnerReferenceDependents(
 		if ownerRepositoryID == "" {
 			ownerRepositoryID = repositoryID
 		}
+		attached[ownerRepositoryID+"\x00"+ref.UID] = ref.BlockOwnerDeletion
 		if err := s.deleteOwnerReferenceDependent(ctx, namespace, ownerRepositoryID, ref.UID, ref.BlockOwnerDeletion, dependentKind, dependentUID); err != nil {
 			return err
 		}
@@ -73,25 +75,29 @@ func (s *scyllaDatastore) syncOwnerReferenceDependents(
 		if ownerRepositoryID == "" {
 			ownerRepositoryID = repositoryID
 		}
+		// Only a new blocking attachment is fenced; an already attached
+		// dependent keeps updating while its owner terminates.
+		was, wasAttached := attached[ownerRepositoryID+"\x00"+ref.UID]
+		fenced := datastore.OwnerReferenceFenced(ref) && !(wasAttached && was)
 		if err := s.upsertOwnerReferenceDependent(ctx, ownerReferenceDependentRow{
 			Namespace: namespace, RepositoryID: ownerRepositoryID, OwnerUID: ref.UID,
 			BlockOwnerDeletion: ref.BlockOwnerDeletion, DependentKind: dependentKind,
 			DependentUID: dependentUID, Name: name, ResourceVersion: resourceVersion,
-		}); err != nil {
+		}, fenced); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *scyllaDatastore) upsertOwnerReferenceDependent(ctx context.Context, row ownerReferenceDependentRow) error {
+func (s *scyllaDatastore) upsertOwnerReferenceDependent(ctx context.Context, row ownerReferenceDependentRow, fenced bool) error {
 	const stmt = `INSERT INTO owner_reference_dependents
 		(namespace, repository_id, owner_uid, block_owner_deletion, dependent_kind, dependent_uid, name, resource_version)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-	if err := s.writeLegacyOwnerReferenceDependent(ctx, row, stmt, []any{
+	if err := s.writeOwnerReferenceDependent(ctx, row, stmt, []any{
 		row.Namespace, row.RepositoryID, row.OwnerUID, row.BlockOwnerDeletion,
 		row.DependentKind, row.DependentUID, row.Name, row.ResourceVersion,
-	}); err != nil {
+	}, fenced); err != nil {
 		return fmt.Errorf("scylla: upsert owner reference dependent: %w", err)
 	}
 	return nil
@@ -110,30 +116,51 @@ func (s *scyllaDatastore) deleteOwnerReferenceDependent(
 		Namespace: namespace, RepositoryID: repositoryID, OwnerUID: ownerUID,
 		BlockOwnerDeletion: blockOwnerDeletion, DependentKind: dependentKind, DependentUID: dependentUID,
 	}
-	if err := s.writeLegacyOwnerReferenceDependent(ctx, row, stmt, []any{
+	if err := s.writeOwnerReferenceDependent(ctx, row, stmt, []any{
 		namespace, repositoryID, ownerUID, blockOwnerDeletion, dependentKind, dependentUID,
-	}); err != nil {
+	}, false); err != nil {
 		return fmt.Errorf("scylla: delete owner reference dependent: %w", err)
 	}
 	return nil
 }
 
-func (s *scyllaDatastore) writeLegacyOwnerReferenceDependent(ctx context.Context, row ownerReferenceDependentRow, statement string, args []any) error {
-	if row.DependentKind != "ProductVariant" {
-		return s.session.Query(statement, nil).WithContext(ctx).Bind(args...).ExecRelease()
-	}
-	guard := `UPDATE owner_reference_dependents SET translation_coordination_version=null
+// writeOwnerReferenceDependent applies one reverse-index write. A ProductVariant
+// write carries the translation coordination guard; a fenced attachment also
+// carries the owner-fence guard in the same partition, so it applies only while
+// the owner is open (see CloseOwner).
+func (s *scyllaDatastore) writeOwnerReferenceDependent(ctx context.Context, row ownerReferenceDependentRow, statement string, args []any, fenced bool) error {
+	var guards string
+	var values []any
+	if row.DependentKind == "ProductVariant" {
+		guards += `UPDATE owner_reference_dependents SET translation_coordination_version=null
 		WHERE namespace=? AND repository_id=? AND owner_uid=? AND block_owner_deletion=?
 		AND dependent_kind='' AND dependent_uid=?
-		IF translation_coordination_version=null AND translation_projection_retired=null`
-	values := []any{row.Namespace, row.RepositoryID, row.OwnerUID, row.BlockOwnerDeletion, "ProductVariant:" + row.DependentUID}
-	values = append(values, args...)
-	applied, err := s.session.Query("BEGIN BATCH "+guard+"; "+statement+"; APPLY BATCH", nil).
-		WithContext(ctx).Bind(values...).ExecCASRelease()
-	if err == nil && !applied {
-		return datastore.ErrConflict
+		IF translation_coordination_version=null AND translation_projection_retired=null; `
+		values = append(values, row.Namespace, row.RepositoryID, row.OwnerUID, row.BlockOwnerDeletion, "ProductVariant:"+row.DependentUID)
 	}
-	return err
+	if fenced {
+		guards += ownerFenceGuard + "; "
+		values = append(values, row.Namespace, row.RepositoryID, row.OwnerUID)
+	}
+	if guards == "" {
+		return s.session.Query(statement, nil).WithContext(ctx).Bind(args...).ExecRelease()
+	}
+	values = append(values, args...)
+	applied, err := s.session.Query("BEGIN BATCH "+guards+statement+"; APPLY BATCH", nil).
+		WithContext(ctx).Bind(values...).ExecCASRelease()
+	if err != nil || applied {
+		return err
+	}
+	if fenced {
+		closed, readErr := s.ownerFenceClosed(ctx, datastore.OwnerReferenceScope{Namespace: row.Namespace, RepositoryID: row.RepositoryID}, row.OwnerUID)
+		if readErr != nil {
+			return readErr
+		}
+		if closed {
+			return datastore.ErrOwnerFenceClosed
+		}
+	}
+	return datastore.ErrConflict
 }
 
 func (s *scyllaDatastore) HasBlockingOwnerDependents(ctx context.Context, scope datastore.OwnerReferenceScope, ownerUID string) (bool, error) {

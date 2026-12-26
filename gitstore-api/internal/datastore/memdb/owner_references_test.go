@@ -13,6 +13,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -267,4 +268,10 @@ func TestCollectionOwnerReferenceProjectionCreateUpdateAndDelete(t *testing.T) {
 	blocked, err = owners.HasBlockingOwnerDependents(ctx, scope, ownerUID)
 	require.NoError(t, err)
 	assert.False(t, blocked, "Collection delete must remove owner projections")
+}
+
+func TestOwnerReferenceFenceContract(t *testing.T) {
+	store, err := memdb.New()
+	require.NoError(t, err)
+	testutil.RunOwnerReferenceFenceContract(t, store, datastore.OwnerReferenceScope{Namespace: "acme", RepositoryID: "repo-1"})
 }

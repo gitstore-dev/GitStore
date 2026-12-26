@@ -62,6 +62,12 @@ Eventual consistency is a primary tenet (see the root `AGENTS.md`): writers and 
   zero routine operator projection work; existing manual-only paths are tracked
   gaps, not evidence of implemented self-healing. Do not assume an immutable
   pre-GA ScyllaDB version; record and verify the actual tested build/capabilities.
+- Blocking attachment to a Collection owner and its final removal share
+  `datastore.OwnerReferenceFence` (`CloseOwner`, `ReleaseOwnerFence`): new
+  blocking owner references to a closed owner fail with `ErrOwnerFenceClosed`;
+  updates and detachment are never fenced. Scylla uses a sentinel row in the
+  blocking partition of `owner_reference_dependents`; keep both backends on
+  `testutil.RunOwnerReferenceFenceContract`.
 - Materialize related-resource aggregates asynchronously in controller
   `status.resolved`; never add a live aggregate query to a GraphQL resolver.
 - Reuse `internal/admission` diagnostics/`RejectedError` and

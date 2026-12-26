@@ -118,11 +118,11 @@ These are delivery boundaries, not a requirement to use one long-lived feature b
 
 **Independent Test**: Delete a populated Collection through Git and GraphQL, interrupt cleanup, retry deletion, race dependent attachment against final removal, and verify Products and unrelated finalizers remain unchanged.
 
-- [ ] T033 [P] [US4] Add failing termination and attachment/removal race tests in `gitstore-api/internal/admin/graph/resolver/collection_deletion_test.go` and `gitstore-controller-manager/internal/collection/deletion_test.go`.
-- [ ] T034 [US4] Add `deleteCollection` and its shared `ResourceDeletionOutcome` payload to `shared/schemas/admin/collection.graphqls` and implement the Git-backed request in `gitstore-api/internal/admin/graph/resolver/collection.resolvers.go`, returning termination-started/already-terminating without waiting for final removal.
-- [ ] T035 [US4] Implement retryable Collection-owned membership/evaluation cleanup and finalizer completion in `gitstore-controller-manager/internal/collection/deletion.go`, preserving unrelated finalizers and rejecting updates while terminating.
-- [ ] T036 [US4] Implement a shared conditional attachment/removal fence for blocking dependents in `gitstore-api/internal/datastore/owner_reference_fence.go`, `gitstore-api/internal/datastore/scylla/owner_references.go`, `gitstore-api/internal/datastore/memdb/owner_reference_fence.go`, and `gitstore-controller-manager/internal/collection/deletion.go`; do not add a global lease framework.
-- [ ] T037 [US4] Verify restart/replay cleanup, fresh final blocker checks, repository/namespace owner protection, name reuse with a new UID, and no Product mutation in `gitstore-controller-manager/internal/collection/deletion_test.go` and `gitstore-api/internal/admin/graph/resolver/collection_deletion_test.go`.
+- [x] T033 [P] [US4] Add failing termination and attachment/removal race tests in `gitstore-api/internal/admin/graph/resolver/collection_deletion_test.go` and `gitstore-controller-manager/internal/collection/deletion_test.go`.
+- [x] T034 [US4] Add `deleteCollection` and its shared `ResourceDeletionOutcome` payload to `shared/schemas/admin/collection.graphqls` and implement the Git-backed request in `gitstore-api/internal/admin/graph/resolver/collection.resolvers.go`, returning termination-started/already-terminating without waiting for final removal.
+- [x] T035 [US4] Implement retryable Collection-owned membership/evaluation cleanup and finalizer completion in `gitstore-controller-manager/internal/collection/deletion.go`, preserving unrelated finalizers and rejecting updates while terminating.
+- [x] T036 [US4] Implement a shared conditional attachment/removal fence for blocking dependents in `gitstore-api/internal/datastore/owner_reference_fence.go`, `gitstore-api/internal/datastore/scylla/owner_references.go`, `gitstore-api/internal/datastore/memdb/owner_reference_fence.go`, and `gitstore-controller-manager/internal/collection/deletion.go`; do not add a global lease framework. H1 delivers the datastore primitive (`CloseOwner`, `ReleaseOwnerFence`, fenced attachment in the owner-reference sync) with Scylla and memdb parity; the controller consumer in `deletion.go` lands with H2 (T035).
+- [x] T037 [US4] Verify restart/replay cleanup, fresh final blocker checks, repository/namespace owner protection, name reuse with a new UID, and no Product mutation in `gitstore-controller-manager/internal/collection/deletion_test.go` and `gitstore-api/internal/admin/graph/resolver/collection_deletion_test.go`.
 
 ## Phase 9: User Story 6 — Teams receive least-privilege Collection access (Priority: P1)
 
@@ -130,10 +130,10 @@ These are delivery boundaries, not a requirement to use one long-lived feature b
 
 **Independent Test**: Exercise reader, author, controller, and denied identities across namespaces and repositories; denied requests disclose no payload/count/cursor and change no protected state.
 
-- [ ] T038 [P] [US6] Add the Collection authorization matrix in `gitstore-api/internal/admin/graph/resolver/collection_authorization_test.go` for lookup, list, watch, mutation, status, count, and membership-page access.
-- [ ] T039 [US6] Enforce distinct read/author/watch/controller/final-removal actions in `gitstore-api/internal/admin/graph/resolver/collection.resolvers.go` and `gitstore-api/internal/admin/graph/resolver/watch_authorization.go` using configured providers and existing authorization catalogs.
-- [ ] T040 [US6] Verify denied and revoked access yields no protected payload, count, cursor, or side effect in `gitstore-api/internal/admin/graph/resolver/collection_authorization_test.go`, including cursor continuation after revocation.
-- [ ] T041 [US6] Verify controller-only status/finalizer authority and status-field preservation in `gitstore-api/internal/admin/graph/resolver/collection_status_test.go` across memdb contract tests and the shared production write path.
+- [x] T038 [P] [US6] Add the Collection authorization matrix in `gitstore-api/internal/admin/graph/resolver/collection_authorization_test.go` for lookup, list, watch, mutation, status, count, and membership-page access.
+- [x] T039 [US6] Enforce distinct read/author/watch/controller/final-removal actions in `gitstore-api/internal/admin/graph/resolver/collection.resolvers.go` and `gitstore-api/internal/admin/graph/resolver/watch_authorization.go` using configured providers and existing authorization catalogs.
+- [x] T040 [US6] Verify denied and revoked access yields no protected payload, count, cursor, or side effect in `gitstore-api/internal/admin/graph/resolver/collection_authorization_test.go`, including cursor continuation after revocation.
+- [x] T041 [US6] Verify controller-only status/finalizer authority and status-field preservation in `gitstore-api/internal/admin/graph/resolver/collection_status_test.go` across memdb contract tests and the shared production write path.
 
 ## Phase 10: Polish and cross-cutting delivery
 

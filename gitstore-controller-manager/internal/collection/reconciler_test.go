@@ -226,6 +226,23 @@ func (f *fakeAPI) memberNames(t *testing.T) []string {
 	return names
 }
 
+// fakeStatus records the status patches of tests that never publish membership.
+type fakeStatus struct {
+	err   error
+	calls []*status.StatusPatch
+}
+
+func (f *fakeStatus) Apply(_ context.Context, _ types.WorkItemKey, patch *status.StatusPatch) error {
+	f.calls = append(f.calls, patch)
+	return f.err
+}
+
+func lookupOf(r Resource, found bool) func(context.Context, types.WorkItemKey) (Resource, bool, error) {
+	return func(context.Context, types.WorkItemKey) (Resource, bool, error) { return r, found, nil }
+}
+
+func resource(selector *Selector) Resource { return newFakeAPI().resource(selector) }
+
 var key = types.WorkItemKey{Kind: Kind, Namespace: "acme", Name: "summer"}
 
 var gold = &Selector{MatchLabels: map[string]string{"tier": "gold"}}
@@ -251,7 +268,7 @@ func newHarness(selector *Selector, items ...product) *harness {
 	h := &harness{api: newFakeAPI(), products: &fakeProducts{items: items}, selector: selector}
 	h.r = NewReconcilerWithLookup(func(context.Context, types.WorkItemKey) (Resource, bool, error) {
 		return h.api.resource(h.selector), true, nil
-	}, h.products, h.api, h.api)
+	}, h.products, h.api, h.api, nil)
 	return h
 }
 
@@ -454,7 +471,7 @@ func TestReconcileStaleProjectionRequeues(t *testing.T) {
 	h := newHarness(gold, goldProducts(1)...)
 	stale := h.api.resource(gold)
 	h.api.rv++
-	h.r = NewReconcilerWithLookup(func(context.Context, types.WorkItemKey) (Resource, bool, error) { return stale, true, nil }, h.products, h.api, h.api)
+	h.r = NewReconcilerWithLookup(func(context.Context, types.WorkItemKey) (Resource, bool, error) { return stale, true, nil }, h.products, h.api, h.api, nil)
 	assert.IsType(t, types.RequeueAfter{}, h.reconcile(t))
 	assert.Empty(t, h.api.batches)
 }
@@ -466,24 +483,19 @@ func TestReconcileRecreatedCollectionRequeues(t *testing.T) {
 	require.IsType(t, types.Success{}, h.reconcile(t))
 	stale := h.api.resource(gold)
 	stale.Metadata.UID = "22222222-2222-7222-8222-222222222222"
-	h.r = NewReconcilerWithLookup(func(context.Context, types.WorkItemKey) (Resource, bool, error) { return stale, true, nil }, h.products, h.api, h.api)
+	h.r = NewReconcilerWithLookup(func(context.Context, types.WorkItemKey) (Resource, bool, error) { return stale, true, nil }, h.products, h.api, h.api, nil)
 	assert.IsType(t, types.RequeueAfter{}, h.reconcile(t))
 }
 
 func TestReconcileLeavesMissingAndTerminatingCollectionsAlone(t *testing.T) {
 	h := newHarness(gold, goldProducts(1)...)
-	h.r = NewReconcilerWithLookup(func(context.Context, types.WorkItemKey) (Resource, bool, error) { return Resource{}, false, nil }, h.products, h.api, h.api)
+	h.r = NewReconcilerWithLookup(func(context.Context, types.WorkItemKey) (Resource, bool, error) { return Resource{}, false, nil }, h.products, h.api, h.api, nil)
 	require.IsType(t, types.Success{}, h.reconcile(t))
 
 	terminating := h.api.resource(gold)
 	now := time.Now()
-	terminating.Metadata.DeletionTimestamp = &now
-	h.r = NewReconcilerWithLookup(func(context.Context, types.WorkItemKey) (Resource, bool, error) { return terminating, true, nil }, h.products, h.api, h.api)
-	require.IsType(t, types.Success{}, h.reconcile(t))
-
-	foreground := h.api.resource(gold)
-	foreground.Metadata.Finalizers = []string{foregroundDeletionFinalizer}
-	h.r = NewReconcilerWithLookup(func(context.Context, types.WorkItemKey) (Resource, bool, error) { return foreground, true, nil }, h.products, h.api, h.api)
+	terminating.Metadata.DeletionTimestamp = &now // without our finalizer: not ours to complete
+	h.r = NewReconcilerWithLookup(func(context.Context, types.WorkItemKey) (Resource, bool, error) { return terminating, true, nil }, h.products, h.api, h.api, nil)
 	require.IsType(t, types.Success{}, h.reconcile(t))
 
 	assert.Empty(t, h.api.published)
@@ -507,7 +519,7 @@ func TestReconcileRejectsNonUUIDProductUIDs(t *testing.T) {
 	},
 		productSourceFunc(func(visit func(string, map[string]string, bool) error) error {
 			return visit("not-a-uuid", map[string]string{"tier": "gold"}, false)
-		}), h.api, h.api)
+		}), h.api, h.api, nil)
 	require.IsType(t, types.TransientFailure{}, h.reconcile(t))
 	assert.Empty(t, h.api.allocated)
 }
