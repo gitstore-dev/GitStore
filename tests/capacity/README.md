@@ -1566,9 +1566,13 @@ results can never be cited as a capacity pass.
 
 ## Collection lifecycle membership-storage evidence
 
-`collection/lifecycle` (spec 068) is the same-dataset workload behind the
-membership storage decision in
-`specs/068-collection-lifecycle/contracts/storage-evidence.md`. One k6 iteration
+Select it with `make capacity TARGET=collection PROFILE=lifecycle MODE=diagnostic|alpha|production`,
+the same `TARGET`/`PROFILE`/`MODE` selectors as every other capacity profile.
+`collection/lifecycle` is the same-dataset workload that compared the candidate
+membership storages before the controller-owned, versioned membership table was
+chosen (derived rows the controller maintains automatically; no repair
+tables or operator steps). It stays in the family so a storage or
+evaluation change can be re-measured on identical data. One k6 iteration
 seeds `COLLECTION_CAPACITY_PRODUCTS` labelled Products (default 24, diagnostic
 only; alpha and production runs must set it) and six Collections covering
 positive, hot-label, negative, `NOT_IN`, mixed and empty-result selectors in
@@ -1596,6 +1600,14 @@ dataset.
 ```bash
 make capacity TARGET=collection PROFILE=lifecycle MODE=diagnostic
 ```
+
+Run `MODE=production` only against a deployment you own, and only for a
+dataset sized for the claim (set `COLLECTION_CAPACITY_PRODUCTS` explicitly;
+the default is a wiring check). The profile measures selector evaluation,
+count convergence and the diagnostic candidates; it does not cover
+replica safety, multi-user authorization or fault recovery, which need their
+own runs (`make chaos` for fault recovery).
+Do not commit run identifiers or evidence paths to documentation.
 
 To measure the two prototypes, start them next to the stack (both are
 test-owned and diagnostic only; the index is a capacity-bounded in-memory
