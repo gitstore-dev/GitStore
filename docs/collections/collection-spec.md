@@ -191,12 +191,6 @@ operator action. Rows written are reported per write and per evaluation by the
 metrics `gitstore_collection_membership_rows_written_per_mutation` and
 `gitstore_collection_membership_rows_written_per_evaluation`.
 
-The expected member set is held in controller memory (about 16 bytes per member,
-roughly 80 MB at 5M members, plus the same again for a large difference); there
-is no spill to disk. A member whose Product was deleted is not served by
-`collection.products`, so the reconciler cannot list it for removal: its row
-stays until the Collection is deleted and is never visible to readers.
-
 `collection.products` serves the membership the controller published; it never
 scans Products or evaluates the selector when you read. Each page is read at
 one published evaluation. A traversal that starts without a cursor reads the
@@ -230,6 +224,59 @@ Cursors fail with these error codes instead of silently restarting:
 | `INVALID_CURSOR` | Malformed, or issued for another namespace. |
 | `CURSOR_EXPIRED` | The traversal started more than 15 minutes ago. Start again without a cursor. |
 | `CURSOR_INVALIDATED` | The Collection was deleted and recreated, or the caller's authorization changed. Start again without a cursor. |
+
+---
+
+## Freshness and recovery
+
+### Authoring
+
+Author a Collection by pushing the Markdown file or with `createCollection` and
+`updateCollection`; both return once their own revision is admitted and never
+wait for membership. Membership is never authored: set the labels on Products
+and the selector matches them. `spec.targetRef` is optional and only declares
+the Product type.
+
+### Judging a result
+
+Membership is published asynchronously, so check what you read:
+
+| Check | Meaning |
+|-------|---------|
+| `products.state` | Defined above. `STALE` means `metadata.generation` is ahead of `status.observedGeneration`; `PENDING` means no evaluation has been published; `FAILED` is reported only while `MembersResolved` is false. |
+| `products.totalCount` | Present only when the traversal reads the newest published evaluation (`products.evaluation` equals `status.resolved.evaluation`). A continuation pinned to an older evaluation has no count: do not substitute `status.resolved.memberCount`. |
+| `status.resolved.memberCount` | The count at `status.resolved.evaluation`. It lags Product edits until the next evaluation is published. |
+| `status.membershipAttempt` above `status.resolved.evaluation` | An evaluation is running or was interrupted. Readers are unaffected; it is not an error. |
+
+Nothing needs to be repaired when a Collection is stale or pending: the
+controller converges it. If it stays stale, check that the controller-manager is
+running.
+
+### Automatic recovery and bounds
+
+| Situation | Behaviour |
+|-----------|-----------|
+| Evaluation interrupted before it was published | Its rows are invisible. The next evaluation rolls them back in bounded steps of at most 250 rows and publishes only after the rollback is complete. |
+| Write conflict | Retried after 100 ms. Any other failure backs off and retries; the last published members stay served meanwhile. |
+| Member removed by a newer evaluation | The removed row stays readable for 30 minutes (a storage expiry, no sweep) so a traversal pinned to the older evaluation can finish. |
+| Traversal older than 15 minutes | `CURSOR_EXPIRED`; start again without a cursor. |
+
+### Known limits
+
+- A member whose Product was deleted is not served, and the controller cannot
+  list it for removal: its row stays until the Collection is deleted and is
+  never visible to readers.
+- The controller holds the expected member set in memory, about 16 bytes per
+  member (roughly 80 MB at 5 million members, plus the same again for a very
+  large difference). It is not spilled to disk.
+- Product UIDs must be UUIDs. A Product with a non-UUID UID fails the whole
+  evaluation as a transient error, so the Collection keeps its last published
+  members and the controller retries.
+- A Product change normally wakes only the Collections whose selector mentions
+  a label key the Product carries. A Product with more than 30 labels, or any
+  change before the controller's label index is ready after a start, wakes every
+  Collection in the namespace instead. The result is the same; it costs more
+  evaluations.
 
 ---
 

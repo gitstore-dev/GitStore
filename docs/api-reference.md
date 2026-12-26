@@ -1065,7 +1065,19 @@ query GetCollection {
         }
       }
     }
+    status {
+      observedGeneration
+      membershipAttempt
+      resolved {
+        memberCount
+        evaluation
+      }
+    }
     products(first: 10) {
+      state
+      evaluation
+      evaluatedGeneration
+      totalCount
       edges {
         node {
           metadata {
@@ -1073,10 +1085,39 @@ query GetCollection {
           }
         }
       }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
     }
   }
 }
 ```
+
+`Collection.products` serves the membership the controller published; it never
+evaluates the selector on read, so it is eventually consistent with Product
+edits.
+
+- `state` is `PENDING` (nothing published, no members), `COMPLETE`, `STALE`
+  (the selector changed after the published evaluation; the previous members are
+  served) or `FAILED` (`MembersResolved` is false; the last published members
+  are served).
+- Every page of a traversal reads one `evaluation`. `totalCount` is null when a
+  continuation is pinned to an evaluation older than `status.resolved.evaluation`;
+  `status.resolved.memberCount` is the count at `status.resolved.evaluation`.
+- Pages hold at most 250 members in Product UID order. Reading requires
+  `product.list` in the Collection's namespace, checked on every page. Cursors
+  fail with `INVALID_CURSOR`, `CURSOR_EXPIRED` (the traversal started more than
+  15 minutes ago) or `CURSOR_INVALIDATED`; start again without a cursor.
+- `status.membershipAttempt` is the highest evaluation number the controller has
+  allocated, published or not. It can exceed `status.resolved.evaluation` while
+  an evaluation runs or after an interrupted one.
+- `deleteCollection` starts foreground deletion and returns without waiting for
+  final removal; a terminating Collection stays readable with its deletion
+  timestamp until the controller completes removal.
+
+See the [Collection spec](collections/collection-spec.md) for freshness,
+recovery and limits.
 
 ### collections
 
@@ -1835,8 +1876,32 @@ type Collection implements Node {
   spec: CollectionSpec!
   status: CollectionStatus
   body: String
-  products(first: Int, after: String, last: Int, before: String): ProductConnection!
+  products(first: Int, after: String, last: Int, before: String): CollectionProductsConnection!
 }
+
+type CollectionStatus {
+  observedGeneration: Int!
+  lastAppliedRevision: String
+  conditions: [Condition!]!
+  resolved: ResolvedCollectionDefinition
+  membershipAttempt: Int
+}
+
+type ResolvedCollectionDefinition {
+  memberCount: Int!
+  evaluation: Int
+}
+
+type CollectionProductsConnection {
+  edges: [ProductEdge!]!
+  pageInfo: PageInfo!
+  state: CollectionMembershipState!
+  evaluation: Int
+  evaluatedGeneration: Int
+  totalCount: Int
+}
+
+enum CollectionMembershipState { PENDING COMPLETE STALE FAILED }
 ```
 
 ## Scalars

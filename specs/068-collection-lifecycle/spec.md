@@ -4,7 +4,7 @@
 
 **Created**: 2026-10-09
 
-**Status**: Draft
+**Status**: In progress (implementation slices A–J delivered once the open stacked PRs merge; production qualification T045–T051 tracked separately; not Closed until then)
 
 **Input**: User description: "Namespace, Repository, Product, CategoryTaxonomy all implement the full lifecycle with each implementation filling in implementation gaps that existed for previous Resource types. Each has Git push -> validate -> admit; GraphQL mutations that delegate to git -> validate -> admit; controller reconciliation; owner references and deletion safety via finalizers. It is now time for Collections. In scope is #359 and #468. Design doc 035 also deferred some decisions. The ADRs now provide some guidance."
 
