@@ -130,10 +130,10 @@ These are delivery boundaries, not a requirement to use one long-lived feature b
 
 **Independent Test**: Exercise reader, author, controller, and denied identities across namespaces and repositories; denied requests disclose no payload/count/cursor and change no protected state.
 
-- [ ] T038 [P] [US6] Add the Collection authorization matrix in `gitstore-api/internal/admin/graph/resolver/collection_authorization_test.go` for lookup, list, watch, mutation, status, count, and membership-page access.
-- [ ] T039 [US6] Enforce distinct read/author/watch/controller/final-removal actions in `gitstore-api/internal/admin/graph/resolver/collection.resolvers.go` and `gitstore-api/internal/admin/graph/resolver/watch_authorization.go` using configured providers and existing authorization catalogs.
-- [ ] T040 [US6] Verify denied and revoked access yields no protected payload, count, cursor, or side effect in `gitstore-api/internal/admin/graph/resolver/collection_authorization_test.go`, including cursor continuation after revocation.
-- [ ] T041 [US6] Verify controller-only status/finalizer authority and status-field preservation in `gitstore-api/internal/admin/graph/resolver/collection_status_test.go` across memdb contract tests and the shared production write path.
+- [x] T038 [P] [US6] Add the Collection authorization matrix in `gitstore-api/internal/admin/graph/resolver/collection_authorization_test.go` for lookup, list, watch, mutation, status, count, and membership-page access.
+- [x] T039 [US6] Enforce distinct read/author/watch/controller/final-removal actions in `gitstore-api/internal/admin/graph/resolver/collection.resolvers.go` and `gitstore-api/internal/admin/graph/resolver/watch_authorization.go` using configured providers and existing authorization catalogs.
+- [x] T040 [US6] Verify denied and revoked access yields no protected payload, count, cursor, or side effect in `gitstore-api/internal/admin/graph/resolver/collection_authorization_test.go`, including cursor continuation after revocation.
+- [x] T041 [US6] Verify controller-only status/finalizer authority and status-field preservation in `gitstore-api/internal/admin/graph/resolver/collection_status_test.go` across memdb contract tests and the shared production write path.
 
 ## Phase 10: Polish and cross-cutting delivery
 
