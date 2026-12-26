@@ -332,6 +332,7 @@ type ComplexityRoot struct {
 	CollectionStatus struct {
 		Conditions          func(childComplexity int) int
 		LastAppliedRevision func(childComplexity int) int
+		MembershipAttempt   func(childComplexity int) int
 		ObservedGeneration  func(childComplexity int) int
 		Resolved            func(childComplexity int) int
 	}
@@ -2785,6 +2786,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.CollectionStatus.LastAppliedRevision(childComplexity), true
+
+	case "CollectionStatus.membershipAttempt":
+		if e.ComplexityRoot.CollectionStatus.MembershipAttempt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionStatus.MembershipAttempt(childComplexity), true
 
 	case "CollectionStatus.observedGeneration":
 		if e.ComplexityRoot.CollectionStatus.ObservedGeneration == nil {
@@ -9475,6 +9483,13 @@ type CollectionStatus {
   Resolved membership snapshot: the count and evaluation the controller published.
   """
   resolved: ResolvedCollectionDefinition
+
+  """
+  The highest membership evaluation number allocated so far, published or not.
+  A controller allocates the next evaluation above it. Null before the first
+  allocation.
+  """
+  membershipAttempt: Int
 }
 
 """
@@ -13585,6 +13600,8 @@ func (ec *executionContext) childFields_CollectionStatus(ctx context.Context, fi
 		return ec.fieldContext_CollectionStatus_conditions(ctx, field)
 	case "resolved":
 		return ec.fieldContext_CollectionStatus_resolved(ctx, field)
+	case "membershipAttempt":
+		return ec.fieldContext_CollectionStatus_membershipAttempt(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type CollectionStatus", field.Name)
 }

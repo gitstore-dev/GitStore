@@ -34,6 +34,9 @@ type ResourceStatus struct {
 	// (JSON-encoded), for comparison in IsNoOp. nil means the currently
 	// observed resource has no resolved payload set.
 	Resolved json.RawMessage
+	// MembershipAttempt is the highest membership evaluation number allocated
+	// so far (Collection only; zero for other kinds).
+	MembershipAttempt int64
 }
 
 func (s *ResourceStatus) UnmarshalJSON(data []byte) error {

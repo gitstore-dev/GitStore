@@ -837,6 +837,7 @@ func collectionStatusFromJSON(raw json.RawMessage) *model.CollectionStatus {
 	var rs struct {
 		ObservedGeneration  int32          `json:"observedGeneration"`
 		LastAppliedRevision string         `json:"lastAppliedRevision"`
+		MembershipAttempt   int32          `json:"membershipAttempt"`
 		Conditions          []rawCondition `json:"conditions"`
 		Resolved            *struct {
 			MemberCount int32 `json:"memberCount"`
@@ -858,6 +859,10 @@ func collectionStatusFromJSON(raw json.RawMessage) *model.CollectionStatus {
 	if rs.LastAppliedRevision != "" {
 		s := rs.LastAppliedRevision
 		status.LastAppliedRevision = &s
+	}
+	if rs.MembershipAttempt > 0 {
+		attempt := rs.MembershipAttempt
+		status.MembershipAttempt = &attempt
 	}
 	if rs.Resolved != nil {
 		status.Resolved = &model.ResolvedCollectionDefinition{MemberCount: rs.Resolved.MemberCount}

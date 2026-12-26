@@ -160,6 +160,7 @@ Populated by the admission pipeline after a successful push. Never author-writab
 | `status.observedGeneration`   | int    | Generation of the spec this status reflects                                    |
 | `status.lastAppliedRevision`  | string | Git ref + SHA, e.g. `main@sha1:abc123`                                         |
 | `status.conditions`           | array  | See Condition Types below                                                      |
+| `status.membershipAttempt`    | int    | Highest membership evaluation number allocated so far, published or not; the controller allocates the next one above it |
 | `status.resolved.memberCount` | int    | Count of non-terminating Products matching the selector, published asynchronously by the Collection reconciler. The count at `status.resolved.evaluation`; it can lag Product edits |
 
 ### Admission and membership status
@@ -172,9 +173,29 @@ against its durable Product observation and publishes `MembersResolved`,
 `Ready` (true only once admission has accepted the revision) and
 `status.resolved.memberCount` through the guarded `updateCollectionStatus` mutation.
 A Product label or termination change, or a Product appearing or disappearing,
-re-evaluates every Collection in the namespace through durable, bounded
-fan-out; no operator repair step is involved. An unchanged result does not
-advance the resource version. Resolved media is not materialized.
+re-evaluates only the Collections of the namespace whose selector mentions a
+label key the Product carries (and selectors that can match a Product without a
+given label, such as `DoesNotExist`, which are re-evaluated on every Product
+appearance, removal or termination). The wake-up is durable and event driven;
+no operator repair step is involved. An unchanged result does not advance the
+resource version. Resolved media is not materialized.
+
+The reconciler diffs the expected members against the members published at
+`status.resolved.evaluation` and writes only the difference, in batches of at
+most 250 rows, to a newly allocated evaluation (`status.membershipAttempt`).
+It publishes the evaluation number and `memberCount` together. A Collection
+whose result did not change allocates nothing and writes nothing. The same
+reconciliation runs at startup, after interruption, on the periodic resync and
+whenever a Collection or a relevant Product changes, so drift heals without
+operator action. Rows written are reported per write and per evaluation by the
+metrics `gitstore_collection_membership_rows_written_per_mutation` and
+`gitstore_collection_membership_rows_written_per_evaluation`.
+
+The expected member set is held in controller memory (about 16 bytes per member,
+roughly 80 MB at 5M members, plus the same again for a large difference); there
+is no spill to disk. A member whose Product was deleted is not served by
+`collection.products`, so the reconciler cannot list it for removal: its row
+stays until the Collection is deleted and is never visible to readers.
 
 `collection.products` serves the membership the controller published; it never
 scans Products or evaluates the selector when you read. Each page is read at
