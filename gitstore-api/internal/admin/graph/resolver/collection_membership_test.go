@@ -39,10 +39,23 @@ func publishEvaluation(t *testing.T, r *Resolver, store datastore.Datastore, col
 	require.NoError(t, err)
 }
 
+// applyInput builds a mutation input from raw Product UIDs; clients only hold
+// Relay Node IDs, so they are encoded the way the API serves them.
 func applyInput(collection *datastore.Collection, evaluation int32, add, remove []string) model.ApplyCollectionMembershipInput {
 	return model.ApplyCollectionMembershipInput{
-		Namespace: "acme", Name: "summer", UID: collection.UID, Evaluation: evaluation, Add: add, Remove: remove,
+		Namespace: "acme", Name: "summer", UID: mustEncodeNodeID(nodeKindCollection, collection.UID), Evaluation: evaluation,
+		Add: encodeProductIDs(add), Remove: encodeProductIDs(remove),
 	}
+}
+
+func encodeProductIDs(uids []string) []string {
+	ids := make([]string, len(uids))
+	for i, uid := range uids {
+		if uid != "" {
+			ids[i] = mustEncodeNodeID(nodeKindProduct, uid)
+		}
+	}
+	return ids
 }
 
 func gqlCode(t *testing.T, err error) string {
@@ -115,7 +128,7 @@ func TestApplyCollectionMembershipRejectsUnknownReusedAndInvalidInput(t *testing
 	// A Collection recreated under the same name has a new UID; the old
 	// controller's batch must not write rows for it.
 	reused := applyInput(collection, 1, []string{uuid.NewString()}, nil)
-	reused.UID = uuid.NewString()
+	reused.UID = mustEncodeNodeID(nodeKindCollection, uuid.NewString())
 	_, err = r.Mutation().ApplyCollectionMembership(t.Context(), reused)
 	assert.Equal(t, "NOT_FOUND", gqlCode(t, err))
 
@@ -124,10 +137,13 @@ func TestApplyCollectionMembershipRejectsUnknownReusedAndInvalidInput(t *testing
 		oversized[i] = uuid.NewString()
 	}
 	for name, input := range map[string]model.ApplyCollectionMembershipInput{
-		"oversized batch":   applyInput(collection, 1, oversized, nil),
-		"overlap":           applyInput(collection, 1, oversized[:1], oversized[:1]),
-		"empty product uid": applyInput(collection, 1, []string{""}, nil),
-		"evaluation zero":   applyInput(collection, 0, oversized[:1], nil),
+		"oversized batch":    applyInput(collection, 1, oversized, nil),
+		"overlap":            applyInput(collection, 1, oversized[:1], oversized[:1]),
+		"empty product uid":  applyInput(collection, 1, []string{""}, nil),
+		"evaluation zero":    applyInput(collection, 0, oversized[:1], nil),
+		"raw product uid":    {Namespace: "acme", Name: "summer", UID: mustEncodeNodeID(nodeKindCollection, collection.UID), Evaluation: 1, Add: []string{uuid.NewString()}},
+		"raw collection uid": {Namespace: "acme", Name: "summer", UID: collection.UID, Evaluation: 1},
+		"wrong product kind": {Namespace: "acme", Name: "summer", UID: mustEncodeNodeID(nodeKindCollection, collection.UID), Evaluation: 1, Add: []string{mustEncodeNodeID(nodeKindCategory, uuid.NewString())}},
 	} {
 		_, err = r.Mutation().ApplyCollectionMembership(t.Context(), input)
 		assert.Equal(t, "BAD_USER_INPUT", gqlCode(t, err), name)

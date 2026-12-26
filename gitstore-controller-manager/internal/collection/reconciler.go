@@ -145,11 +145,7 @@ func (r *Reconciler) expectedMembers(ctx context.Context, current Resource) (*ex
 			if terminating || !current.Spec.Selector.Matches(labels) {
 				return nil
 			}
-			id, err := parseProductUID(uid)
-			if err != nil {
-				return err
-			}
-			expected.add(id)
+			expected.add(uid)
 			return nil
 		})
 		if err != nil {
@@ -163,19 +159,15 @@ func (r *Reconciler) expectedMembers(ctx context.Context, current Resource) (*ex
 // diff reads the members published at the evaluation and returns the Products
 // to add and to remove so the table matches the expected set. A Product that
 // no longer exists is not served by the API and cannot be listed here.
-func (r *Reconciler) diff(ctx context.Context, key types.WorkItemKey, current Resource, published int64, expected *expectedSet) (add, remove []productUID, err error) {
+func (r *Reconciler) diff(ctx context.Context, key types.WorkItemKey, current Resource, published int64, expected *expectedSet) (add, remove []string, err error) {
 	if published > 0 {
 		err = r.membership.VisitPublishedMembers(ctx, key, func(collectionUID string, uids []string) error {
 			if collectionUID != current.Metadata.UID {
 				return types.ErrConflict // the Collection was recreated; the next observation is fresh
 			}
 			for _, raw := range uids {
-				id, err := parseProductUID(raw)
-				if err != nil {
-					return err
-				}
-				if !expected.mark(id) {
-					remove = append(remove, id)
+				if !expected.mark(raw) {
+					remove = append(remove, raw)
 				}
 			}
 			return nil
@@ -189,15 +181,8 @@ func (r *Reconciler) diff(ctx context.Context, key types.WorkItemKey, current Re
 
 // writeRows applies the difference in batches of at most
 // status.CollectionMembershipPageSize changes and returns the rows written.
-func (r *Reconciler) writeRows(ctx context.Context, key types.WorkItemKey, uid string, evaluation int64, add, remove []productUID) (int, error) {
+func (r *Reconciler) writeRows(ctx context.Context, key types.WorkItemKey, uid string, evaluation int64, add, remove []string) (int, error) {
 	total := 0
-	strings := func(ids []productUID) []string {
-		out := make([]string, len(ids))
-		for i, id := range ids {
-			out[i] = id.String()
-		}
-		return out
-	}
 	apply := func(add, remove []string) error {
 		rows, err := r.membership.ApplyMembership(ctx, key, uid, evaluation, add, remove)
 		if err != nil {
@@ -210,14 +195,14 @@ func (r *Reconciler) writeRows(ctx context.Context, key types.WorkItemKey, uid s
 	const batch = status.CollectionMembershipPageSize
 	for len(remove) > 0 {
 		n := min(batch, len(remove))
-		if err := apply(nil, strings(remove[:n])); err != nil {
+		if err := apply(nil, remove[:n]); err != nil {
 			return total, err
 		}
 		remove = remove[n:]
 	}
 	for len(add) > 0 {
 		n := min(batch, len(add))
-		if err := apply(strings(add[:n]), nil); err != nil {
+		if err := apply(add[:n], nil); err != nil {
 			return total, err
 		}
 		add = add[n:]

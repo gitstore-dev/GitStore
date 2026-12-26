@@ -191,9 +191,11 @@ operator action. Rows written are reported per write and per evaluation by the
 metrics `gitstore_collection_membership_rows_written_per_mutation` and
 `gitstore_collection_membership_rows_written_per_evaluation`.
 
-The expected member set is held in controller memory (about 16 bytes per member,
-roughly 80 MB at 5M members, plus the same again for a large difference); there
-is no spill to disk. A member whose Product was deleted is not served by
+The controller treats Product and Collection IDs as opaque Relay global IDs: it
+compares and returns the `metadata.uid` values the API served, and the API
+alone decodes them. The expected member set is held in controller memory (about
+100 bytes per member, roughly 500 MB at 5M members, plus the same again for a
+large difference); there is no spill to disk. A member whose Product was deleted is not served by
 `collection.products`, so the reconciler cannot list it for removal: its row
 stays until the Collection is deleted and is never visible to readers.
 

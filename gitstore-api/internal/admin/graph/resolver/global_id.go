@@ -133,6 +133,17 @@ func decodeNodeIDAs(kind, id string) (string, error) {
 	return rawID, nil
 }
 
+func decodeNodeIDsAs(kind string, ids []string) ([]string, error) {
+	raw := make([]string, len(ids))
+	for i, id := range ids {
+		var err error
+		if raw[i], err = decodeNodeIDAs(kind, id); err != nil {
+			return nil, err
+		}
+	}
+	return raw, nil
+}
+
 func invalidGlobalIDError(err error) error {
 	var concealed *gqlerror.Error
 	if errors.As(err, &concealed) && concealed.Extensions["code"] == "NOT_FOUND" {

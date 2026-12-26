@@ -284,8 +284,8 @@ func collectionMatrixOperations() []collectionMatrixOperation {
 		})},
 		{name: "membership", allowed: []string{"controller"}, run: graphqlMutation(collectionMatrixMembershipMutation, func(f *collectionMatrixFixture) map[string]any {
 			return map[string]any{
-				"namespace": f.collection.Namespace, "name": f.collection.Name, "uid": f.collection.UID,
-				"evaluation": 2, "add": []any{f.extra.UID}, "remove": []any{},
+				"namespace": f.collection.Namespace, "name": f.collection.Name, "uid": mustEncodeNodeID(nodeKindCollection, f.collection.UID),
+				"evaluation": 2, "add": []any{mustEncodeNodeID(nodeKindProduct, f.extra.UID)}, "remove": []any{},
 			}
 		})},
 		{name: "complete deletion", terminating: true, allowed: []string{"controller", "admin"}, run: graphqlMutation(collectionCompleteMutation, func(f *collectionMatrixFixture) map[string]any {

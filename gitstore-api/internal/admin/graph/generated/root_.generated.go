@@ -9454,16 +9454,16 @@ input ApplyCollectionMembershipInput {
   namespace: String!
   name: String!
 
-  """The Collection UID the controller derived membership for."""
+  """Relay Node ID of the Collection the controller derived membership for."""
   uid: ID!
 
   """Must equal the attempt allocated in the Collection's status."""
   evaluation: Int!
 
-  """Product UIDs that are members from this evaluation on."""
+  """Relay Node IDs of the Products that are members from this evaluation on."""
   add: [ID!]! = []
 
-  """Product UIDs whose membership ends at this evaluation."""
+  """Relay Node IDs of the Products whose membership ends at this evaluation."""
   remove: [ID!]! = []
 }
 
