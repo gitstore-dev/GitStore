@@ -368,6 +368,13 @@
       "verb": "write"
     },
     {
+      "action": "collection.membership.write",
+      "kind": "collection",
+      "scope": "namespace",
+      "resource": "collection/membership",
+      "verb": "write"
+    },
+    {
       "action": "collection.transfer",
       "kind": "collection",
       "scope": "namespace",

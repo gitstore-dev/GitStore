@@ -93,6 +93,13 @@ type CollectionMembershipStore interface {
 	DeleteCollectionMembership(ctx context.Context, collectionUID string) error
 }
 
+// CollectionMembershipCapable exposes the optional membership table. Like the
+// other capabilities it is an accessor, so wrappers forward it explicitly and
+// a backend without the table fails closed instead of pretending.
+type CollectionMembershipCapable interface {
+	CollectionMembership() CollectionMembershipStore
+}
+
 // ValidateCollectionMembershipBatch checks the bounds every backend enforces
 // and returns the de-duplicated Add and Remove sets.
 func ValidateCollectionMembershipBatch(batch CollectionMembershipBatch) (add, remove []string, err error) {

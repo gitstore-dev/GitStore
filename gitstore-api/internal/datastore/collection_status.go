@@ -16,6 +16,10 @@ import (
 // valid zero result is published as 0, never omitted.
 type CollectionResolvedStatus struct {
 	MemberCount int64 `json:"memberCount"`
+	// Evaluation is the membership table evaluation number that MemberCount
+	// and a pinned traversal refer to. It is published together with the
+	// count and never exceeds the allocated membership attempt.
+	Evaluation int64 `json:"evaluation,omitempty"`
 }
 
 // CollectionStatusPatch is a partial merge into a Collection's status. Nil
@@ -26,6 +30,10 @@ type CollectionStatusPatch struct {
 	LastAppliedRevision *string
 	Conditions          []catalog.Condition
 	Resolved            *CollectionResolvedStatus
+	// MembershipAttempt allocates the next membership evaluation number. It
+	// must exceed the current one; the resourceVersion CAS makes the
+	// allocation exclusive, and only the allocated attempt may write rows.
+	MembershipAttempt *int64
 }
 
 // collectionControllerConditions are the only condition types the Collection
@@ -52,6 +60,18 @@ func ApplyCollectionStatusPatch(collection *Collection, patch CollectionStatusPa
 	}
 	if patch.Resolved != nil && patch.Resolved.MemberCount < 0 {
 		return false, fmt.Errorf("%w: memberCount must not be negative", ErrInvalidArgument)
+	}
+	attempt, published := CollectionMembershipAttempt(collection), collectionPublishedEvaluation(collection)
+	if patch.MembershipAttempt != nil {
+		if *patch.MembershipAttempt <= attempt {
+			return false, fmt.Errorf("%w: membership attempt %d does not exceed the allocated %d", ErrInvalidArgument, *patch.MembershipAttempt, attempt)
+		}
+		attempt = *patch.MembershipAttempt
+	}
+	if patch.Resolved != nil {
+		if evaluation := patch.Resolved.Evaluation; evaluation < published || evaluation > attempt {
+			return false, fmt.Errorf("%w: evaluation %d must be an allocated number of at least the published %d (allocated %d)", ErrInvalidArgument, evaluation, published, attempt)
+		}
 	}
 	fields := map[string]json.RawMessage{}
 	if len(collection.Status) > 0 {
@@ -88,6 +108,11 @@ func ApplyCollectionStatusPatch(collection *Collection, patch CollectionStatusPa
 			}
 		}
 		if err := set("conditions", mergeConditionsByType(existing, patch.Conditions)); err != nil {
+			return false, err
+		}
+	}
+	if patch.MembershipAttempt != nil {
+		if err := set("membershipAttempt", *patch.MembershipAttempt); err != nil {
 			return false, err
 		}
 	}
@@ -140,4 +165,24 @@ func statusEqual(a, b json.RawMessage) bool {
 	l, _ := json.Marshal(left)
 	r, _ := json.Marshal(right)
 	return bytes.Equal(l, r)
+}
+
+// CollectionMembershipAttempt returns the membership evaluation number last
+// allocated in the Collection's status, or 0 before the first allocation.
+func CollectionMembershipAttempt(collection *Collection) int64 {
+	var status struct {
+		MembershipAttempt int64 `json:"membershipAttempt"`
+	}
+	_ = json.Unmarshal(collection.Status, &status)
+	return status.MembershipAttempt
+}
+
+func collectionPublishedEvaluation(collection *Collection) int64 {
+	var status struct {
+		Resolved struct {
+			Evaluation int64 `json:"evaluation"`
+		} `json:"resolved"`
+	}
+	_ = json.Unmarshal(collection.Status, &status)
+	return status.Resolved.Evaluation
 }

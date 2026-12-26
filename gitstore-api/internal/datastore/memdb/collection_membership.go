@@ -22,6 +22,9 @@ type collectionMembershipVersion struct {
 type collectionMembershipRows map[string][]collectionMembershipVersion
 
 var _ datastore.CollectionMembershipStore = (*memdbDatastore)(nil)
+var _ datastore.CollectionMembershipCapable = (*memdbDatastore)(nil)
+
+func (m *memdbDatastore) CollectionMembership() datastore.CollectionMembershipStore { return m }
 
 func (m *memdbDatastore) membershipNowLocked() time.Time {
 	if m.membershipNow != nil {

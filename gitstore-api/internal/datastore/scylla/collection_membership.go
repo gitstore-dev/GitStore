@@ -22,6 +22,9 @@ const (
 )
 
 var _ datastore.CollectionMembershipStore = (*scyllaDatastore)(nil)
+var _ datastore.CollectionMembershipCapable = (*scyllaDatastore)(nil)
+
+func (s *scyllaDatastore) CollectionMembership() datastore.CollectionMembershipStore { return s }
 
 type collectionMemberRow struct {
 	ProductUID string `db:"product_uid"`

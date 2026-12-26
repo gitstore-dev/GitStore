@@ -88,7 +88,7 @@ func ReleaseBuiltins() (*BuiltinSet, error) {
 		}},
 		"controller": {
 			rule([]string{"namespace", "repository", "categoryTaxonomy", "product", "productVariant", "collection", "file", "translation"}, read),
-			rule([]string{"namespace/status", "repository/status", "categoryTaxonomy/status", "product/status", "productVariant/status", "collection/status", "file/status", "translation/status"}, []string{"write"}),
+			rule([]string{"namespace/status", "repository/status", "categoryTaxonomy/status", "product/status", "productVariant/status", "collection/status", "collection/membership", "file/status", "translation/status"}, []string{"write"}),
 			rule([]string{"namespace", "repository", "categoryTaxonomy", "product", "productVariant"}, []string{"purge"}),
 			rule([]string{"namespace/system-repository"}, []string{"provision"}),
 			rule([]string{"repository"}, []string{"create"}),

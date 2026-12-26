@@ -160,6 +160,10 @@ type ComplexityRoot struct {
 		Type            func(childComplexity int) int
 	}
 
+	ApplyCollectionMembershipPayload struct {
+		RowsWritten func(childComplexity int) int
+	}
+
 	AssignUserGroupPayload struct {
 		Actor func(childComplexity int) int
 	}
@@ -633,6 +637,7 @@ type ComplexityRoot struct {
 	}
 
 	Mutation struct {
+		ApplyCollectionMembership          func(childComplexity int, input model.ApplyCollectionMembershipInput) int
 		AssignUserGroup                    func(childComplexity int, input model.AssignUserGroupInput) int
 		BindTranslationTarget              func(childComplexity int, input model.BindTranslationTargetInput) int
 		CompleteCategoryDeletion           func(childComplexity int, input model.CompleteCategoryDeletionInput) int
@@ -2109,6 +2114,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.AdmissionReportWatchEvent.Type(childComplexity), true
+
+	case "ApplyCollectionMembershipPayload.rowsWritten":
+		if e.ComplexityRoot.ApplyCollectionMembershipPayload.RowsWritten == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ApplyCollectionMembershipPayload.RowsWritten(childComplexity), true
 
 	case "AssignUserGroupPayload.actor":
 		if e.ComplexityRoot.AssignUserGroupPayload.Actor == nil {
@@ -3617,6 +3629,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.MediaDefinition.FileRef(childComplexity), true
+
+	case "Mutation.applyCollectionMembership":
+		if e.ComplexityRoot.Mutation.ApplyCollectionMembership == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_applyCollectionMembership_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.ApplyCollectionMembership(childComplexity, args["input"].(model.ApplyCollectionMembershipInput)), true
 
 	case "Mutation.assignUserGroup":
 		if e.ComplexityRoot.Mutation.AssignUserGroup == nil {
@@ -8138,6 +8162,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputActorBy,
 		ec.unmarshalInputAdmissionReportBy,
 		ec.unmarshalInputAdmissionReportNamespacePath,
+		ec.unmarshalInputApplyCollectionMembershipInput,
 		ec.unmarshalInputAssignUserGroupInput,
 		ec.unmarshalInputBindTranslationTargetInput,
 		ec.unmarshalInputCatalogObjectReferenceInput,
@@ -9091,6 +9116,15 @@ extend type Mutation {
   metadata.resourceVersion.
   """
   updateCollectionStatus(input: UpdateCollectionStatusInput!): UpdateCollectionStatusPayload!
+
+  """
+  Apply one bounded batch (at most 250 changes) of membership table rows for
+  the evaluation attempt allocated through updateCollectionStatus.
+  Controller-only: rows are derived state, so a batch for any other attempt, or
+  for a Collection whose UID no longer matches, is rejected before it writes.
+  A replayed batch writes nothing.
+  """
+  applyCollectionMembership(input: ApplyCollectionMembershipInput!): ApplyCollectionMembershipPayload!
 }
 
 extend type Subscription {
@@ -9243,15 +9277,50 @@ input UpdateCollectionStatusInput {
 
   """Null = unchanged."""
   resolved: ResolvedCollectionStatusInput
+
+  """
+  Allocates the next membership evaluation number. It must exceed the number
+  allocated before; the resourceVersion precondition makes the allocation
+  exclusive. Null = unchanged.
+  """
+  membershipAttempt: Int
 }
 
 """Controller-only resolved-status payload accepted by updateCollectionStatus."""
 input ResolvedCollectionStatusInput {
   memberCount: Int!
+
+  """
+  The evaluation number memberCount and traversals refer to; it must be an
+  allocated membership attempt and never regresses.
+  """
+  evaluation: Int
 }
 
 type UpdateCollectionStatusPayload {
   collection: Collection
+}
+
+input ApplyCollectionMembershipInput {
+  namespace: String!
+  name: String!
+
+  """The Collection UID the controller derived membership for."""
+  uid: String!
+
+  """Must equal the attempt allocated in the Collection's status."""
+  evaluation: Int!
+
+  """Product UIDs that are members from this evaluation on."""
+  add: [String!]! = []
+
+  """Product UIDs whose membership ends at this evaluation."""
+  remove: [String!]! = []
+}
+
+type ApplyCollectionMembershipPayload {
+  """Rows written; 0 for a replayed batch."""
+  rowsWritten: Int!
 }
 
 input UpdateCollectionInput {
@@ -13034,6 +13103,14 @@ func (ec *executionContext) childFields_AdmissionReportWatchEvent(ctx context.Co
 		return ec.fieldContext_AdmissionReportWatchEvent_report(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportWatchEvent", field.Name)
+}
+
+func (ec *executionContext) childFields_ApplyCollectionMembershipPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "rowsWritten":
+		return ec.fieldContext_ApplyCollectionMembershipPayload_rowsWritten(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type ApplyCollectionMembershipPayload", field.Name)
 }
 
 func (ec *executionContext) childFields_AssignUserGroupPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {

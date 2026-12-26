@@ -46,6 +46,7 @@ const (
 	ActionCollectionCreate                   = "collection.create"
 	ActionCollectionDelete                   = "collection.delete"
 	ActionCollectionList                     = "collection.list"
+	ActionCollectionMembershipWrite          = "collection.membership.write"
 	ActionCollectionRead                     = "collection.read"
 	ActionCollectionStatusWrite              = "collection.status.write"
 	ActionCollectionTransfer                 = "collection.transfer"
@@ -186,6 +187,7 @@ var authorizationActions = [...]ActionDefinition{
 	{"collection.create", "collection", "namespace", "collection", "create", false},
 	{"collection.delete", "collection", "namespace", "collection", "delete", false},
 	{"collection.list", "collection", "namespace", "collection", "list", false},
+	{"collection.membership.write", "collection", "namespace", "collection/membership", "write", false},
 	{"collection.read", "collection", "namespace", "collection", "read", false},
 	{"collection.status.write", "collection", "namespace", "collection/status", "write", false},
 	{"collection.transfer", "collection", "namespace", "collection", "transfer", false},

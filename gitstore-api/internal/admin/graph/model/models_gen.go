@@ -221,6 +221,24 @@ type AdmissionReportWatchEvent struct {
 	Report          *AdmissionReport `json:"report,omitempty"`
 }
 
+type ApplyCollectionMembershipInput struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	// The Collection UID the controller derived membership for.
+	UID string `json:"uid"`
+	// Must equal the attempt allocated in the Collection's status.
+	Evaluation int32 `json:"evaluation"`
+	// Product UIDs that are members from this evaluation on.
+	Add []string `json:"add"`
+	// Product UIDs whose membership ends at this evaluation.
+	Remove []string `json:"remove"`
+}
+
+type ApplyCollectionMembershipPayload struct {
+	// Rows written; 0 for a replayed batch.
+	RowsWritten int32 `json:"rowsWritten"`
+}
+
 type AssignUserGroupInput struct {
 	ID    string `json:"id"`
 	Group string `json:"group"`
@@ -2080,6 +2098,9 @@ type ResolvedCollectionDefinition struct {
 // Controller-only resolved-status payload accepted by updateCollectionStatus.
 type ResolvedCollectionStatusInput struct {
 	MemberCount int32 `json:"memberCount"`
+	// The evaluation number memberCount and traversals refer to; it must be an
+	// allocated membership attempt and never regresses.
+	Evaluation *int32 `json:"evaluation,omitempty"`
 }
 
 type ResolvedFileDefinition struct {
@@ -2830,6 +2851,10 @@ type UpdateCollectionStatusInput struct {
 	Conditions []*ConditionInput `json:"conditions,omitempty"`
 	// Null = unchanged.
 	Resolved *ResolvedCollectionStatusInput `json:"resolved,omitempty"`
+	// Allocates the next membership evaluation number. It must exceed the number
+	// allocated before; the resourceVersion precondition makes the allocation
+	// exclusive. Null = unchanged.
+	MembershipAttempt *int32 `json:"membershipAttempt,omitempty"`
 }
 
 type UpdateCollectionStatusPayload struct {

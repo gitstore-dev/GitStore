@@ -105,3 +105,52 @@ func TestApplyCollectionStatusPatchUnchangedResultDoesNotAdvanceVersion(t *testi
 	assert.False(t, changed)
 	assert.Equal(t, "5", c.ResourceVersion)
 }
+
+// A membership attempt number is allocated by a status write guarded by the
+// resourceVersion CAS, so two derivations of one Collection cannot share a
+// number, and a published evaluation can only be one that was allocated.
+func TestApplyCollectionStatusPatchAllocatesAndPublishesEvaluationNumbers(t *testing.T) {
+	c := collectionWithStatus(t, `{"futureField":{"x":1}}`)
+	assert.EqualValues(t, 0, datastore.CollectionMembershipAttempt(c), "no attempt before the first allocation")
+
+	_, err := datastore.ApplyCollectionStatusPatch(c, datastore.CollectionStatusPatch{ResourceVersion: "4", MembershipAttempt: int64Ptr(1)})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, datastore.CollectionMembershipAttempt(c))
+
+	_, err = datastore.ApplyCollectionStatusPatch(c, datastore.CollectionStatusPatch{
+		ResourceVersion: c.ResourceVersion, Resolved: &datastore.CollectionResolvedStatus{MemberCount: 7, Evaluation: 1},
+	})
+	require.NoError(t, err)
+	var status map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(c.Status, &status))
+	assert.JSONEq(t, `{"memberCount":7,"evaluation":1}`, string(status["resolved"]), "count and evaluation are published together")
+	assert.JSONEq(t, `{"x":1}`, string(status["futureField"]))
+}
+
+func TestApplyCollectionStatusPatchRejectsRegressingOrUnallocatedEvaluations(t *testing.T) {
+	c := collectionWithStatus(t, `{"membershipAttempt":3,"resolved":{"memberCount":1,"evaluation":2}}`)
+	for name, patch := range map[string]datastore.CollectionStatusPatch{
+		"same attempt":           {MembershipAttempt: int64Ptr(3)},
+		"lower attempt":          {MembershipAttempt: int64Ptr(2)},
+		"zero attempt":           {MembershipAttempt: int64Ptr(0)},
+		"unallocated evaluation": {Resolved: &datastore.CollectionResolvedStatus{MemberCount: 1, Evaluation: 4}},
+		"regressing evaluation":  {Resolved: &datastore.CollectionResolvedStatus{MemberCount: 1, Evaluation: 1}},
+		"negative evaluation":    {Resolved: &datastore.CollectionResolvedStatus{MemberCount: 1, Evaluation: -1}},
+	} {
+		patch.ResourceVersion = "4"
+		_, err := datastore.ApplyCollectionStatusPatch(c, patch)
+		require.ErrorIs(t, err, datastore.ErrInvalidArgument, name)
+	}
+	assert.Equal(t, "4", c.ResourceVersion)
+
+	changed, err := datastore.ApplyCollectionStatusPatch(c, datastore.CollectionStatusPatch{
+		ResourceVersion: "4", Resolved: &datastore.CollectionResolvedStatus{MemberCount: 5, Evaluation: 3},
+	})
+	require.NoError(t, err)
+	assert.True(t, changed, "the allocated evaluation can be published")
+	changed, err = datastore.ApplyCollectionStatusPatch(c, datastore.CollectionStatusPatch{
+		ResourceVersion: c.ResourceVersion, Resolved: &datastore.CollectionResolvedStatus{MemberCount: 5, Evaluation: 3},
+	})
+	require.NoError(t, err)
+	assert.False(t, changed, "republishing the same evaluation is a no-op")
+}
