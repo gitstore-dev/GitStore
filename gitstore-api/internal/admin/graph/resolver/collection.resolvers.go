@@ -97,6 +97,11 @@ func (r *mutationResolver) UpdateCollectionStatus(ctx context.Context, input mod
 			return nil, statusConflictError("Collection", input.Namespace, input.Name, current.ResourceVersion)
 		case errors.Is(err, datastore.ErrNotFound):
 			return nil, notFound
+		case errors.Is(err, datastore.ErrMembershipRollbackPending):
+			return nil, &gqlerror.Error{
+				Message:    fmt.Sprintf("Collection %s/%s: abandoned membership attempts are not rolled back yet; apply a membership batch of the attempt to continue", input.Namespace, input.Name),
+				Extensions: map[string]any{"code": "FAILED_PRECONDITION", "reason": "MEMBERSHIP_ROLLBACK_PENDING"},
+			}
 		case errors.Is(err, datastore.ErrInvalidArgument):
 			return nil, badInput("%v", err)
 		}
@@ -140,8 +145,10 @@ func (r *mutationResolver) ApplyCollectionMembership(ctx context.Context, input 
 			Extensions: map[string]any{"code": "CONFLICT", "allocatedAttempt": allocated},
 		}
 	}
-	rows, err := capable.CollectionMembership().ApplyCollectionMembership(ctx, datastore.CollectionMembershipBatch{
-		CollectionUID: collection.UID, Evaluation: int64(input.Evaluation), Add: input.Add, Remove: input.Remove,
+	published := datastore.CollectionMembershipStatus(collection).Evaluation
+	store := capable.CollectionMembership()
+	rows, err := store.ApplyCollectionMembership(ctx, datastore.CollectionMembershipBatch{
+		CollectionUID: collection.UID, Evaluation: int64(input.Evaluation), Published: published, Add: input.Add, Remove: input.Remove,
 	})
 	if err != nil {
 		if errors.Is(err, datastore.ErrInvalidArgument) {
@@ -149,6 +156,11 @@ func (r *mutationResolver) ApplyCollectionMembership(ctx context.Context, input 
 		}
 		return nil, gqlerror.Errorf("apply Collection membership: %v", err)
 	}
+	rolledBack, err := r.continueMembershipRollback(ctx, store, collection, published)
+	if err != nil {
+		return nil, gqlerror.Errorf("roll back abandoned Collection membership: %v", err)
+	}
+	rows += rolledBack
 	return &model.ApplyCollectionMembershipPayload{RowsWritten: int32(rows)}, nil
 }
 

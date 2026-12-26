@@ -6,6 +6,7 @@ package datastore
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
@@ -34,6 +35,41 @@ type CollectionStatusPatch struct {
 	// must exceed the current one; the resourceVersion CAS makes the
 	// allocation exclusive, and only the allocated attempt may write rows.
 	MembershipAttempt *int64
+	// MembershipRollback records the progress of the abandoned-attempt rollback.
+	// Only the API writes it (it is not part of the updateCollectionStatus
+	// input), so a controller cannot declare the rollback complete.
+	MembershipRollback *CollectionMembershipRollbackProgress
+}
+
+// ErrMembershipRollbackPending rejects publishing an evaluation whose
+// abandoned predecessors have not been rolled back yet. Applying further
+// membership batches of the same attempt (an empty one suffices) continues the
+// rollback; publication then succeeds.
+var ErrMembershipRollbackPending = errors.New("datastore: membership rollback of abandoned attempts is not complete")
+
+// CollectionMembershipRollbackProgress is the durable cursor of the rollback
+// for one allocated attempt. A record for another attempt is ignored, so the
+// marker needs no reset and no cleanup.
+type CollectionMembershipRollbackProgress struct {
+	Attempt int64 `json:"attempt"`
+	// After is the last Product the rollback finished, in traversal order.
+	After string `json:"after,omitempty"`
+	// Done reports that the whole table was rolled back for Attempt.
+	Done bool `json:"done,omitempty"`
+}
+
+// CollectionMembershipRollback returns the rollback progress recorded for the
+// Collection's allocated attempt: a fresh record when none exists for it.
+func CollectionMembershipRollback(collection *Collection) CollectionMembershipRollbackProgress {
+	attempt := CollectionMembershipAttempt(collection)
+	var status struct {
+		Rollback CollectionMembershipRollbackProgress `json:"membershipRollback"`
+	}
+	_ = json.Unmarshal(collection.Status, &status)
+	if status.Rollback.Attempt != attempt {
+		return CollectionMembershipRollbackProgress{Attempt: attempt}
+	}
+	return status.Rollback
 }
 
 // collectionControllerConditions are the only condition types the Collection
@@ -71,6 +107,15 @@ func ApplyCollectionStatusPatch(collection *Collection, patch CollectionStatusPa
 	if patch.Resolved != nil {
 		if evaluation := patch.Resolved.Evaluation; evaluation < published || evaluation > attempt {
 			return false, fmt.Errorf("%w: evaluation %d must be an allocated number of at least the published %d (allocated %d)", ErrInvalidArgument, evaluation, published, attempt)
+		}
+	}
+	if patch.Resolved != nil && patch.Resolved.Evaluation > published && CollectionMembershipRollbackNeeded(published, attempt) {
+		// Abandoned attempts lie between the published evaluation and the
+		// attempt: only the attempt itself, rolled back completely, may be
+		// published.
+		rollback := CollectionMembershipRollback(collection)
+		if patch.Resolved.Evaluation != attempt || patch.MembershipAttempt != nil || !rollback.Done {
+			return false, ErrMembershipRollbackPending
 		}
 	}
 	fields := map[string]json.RawMessage{}
@@ -113,6 +158,11 @@ func ApplyCollectionStatusPatch(collection *Collection, patch CollectionStatusPa
 	}
 	if patch.MembershipAttempt != nil {
 		if err := set("membershipAttempt", *patch.MembershipAttempt); err != nil {
+			return false, err
+		}
+	}
+	if patch.MembershipRollback != nil {
+		if err := set("membershipRollback", patch.MembershipRollback); err != nil {
 			return false, err
 		}
 	}

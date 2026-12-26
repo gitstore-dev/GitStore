@@ -24,7 +24,7 @@ func TestCollectionMembershipRemovedRowsExpireWholeAndOpenRowsNever(t *testing.T
 	t.Cleanup(func() { _ = store.DeleteCollectionMembership(t.Context(), collection) })
 	_, err := store.ApplyCollectionMembership(t.Context(), datastore.CollectionMembershipBatch{CollectionUID: collection, Evaluation: 1, Add: []string{kept, removed}})
 	require.NoError(t, err)
-	_, err = store.ApplyCollectionMembership(t.Context(), datastore.CollectionMembershipBatch{CollectionUID: collection, Evaluation: 2, Remove: []string{removed}})
+	_, err = store.ApplyCollectionMembership(t.Context(), datastore.CollectionMembershipBatch{CollectionUID: collection, Evaluation: 2, Published: 1, Remove: []string{removed}})
 	require.NoError(t, err)
 
 	ttl := func(uid string) (until *int, count int) {

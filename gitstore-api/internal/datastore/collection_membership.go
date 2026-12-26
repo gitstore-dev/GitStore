@@ -18,6 +18,10 @@ const (
 	CollectionMembershipBuckets = 256
 	// CollectionMembershipPageMax bounds one page read and one batch write.
 	CollectionMembershipPageMax = 250
+	// CollectionMembershipRollbackScanMax bounds the rows one rollback step
+	// examines (whole Products, so a step may overshoot by one Product's few
+	// versions). It also bounds the rows a step changes.
+	CollectionMembershipRollbackScanMax = CollectionMembershipPageMax
 	// CollectionMembershipRetention is how long a removed row stays readable
 	// by traversals pinned to an evaluation that still contained it. It is the
 	// cursor validity window (at least 15 minutes) plus margin; expiry is a
@@ -55,8 +59,13 @@ type CollectionMembershipBatch struct {
 	// Evaluation is the attempt number (>= 1) allocated for this derivation.
 	// It becomes visible to readers only when the controller publishes it.
 	Evaluation int64
-	Add        []string
-	Remove     []string
+	// Published is the published evaluation (0 before the first publication).
+	// When Evaluation exceeds Published by more than one, earlier attempts were
+	// abandoned: before planning, the batch rolls back the rows of each Product
+	// it touches that those attempts left (see PlanCollectionMembershipRollback).
+	Published int64
+	Add       []string
+	Remove    []string
 }
 
 // CollectionMembershipPage is one pinned page of Product UIDs in traversal
@@ -94,9 +103,26 @@ type CollectionMembershipStore interface {
 	// page's first member when earlier members exist, to pass as the next
 	// cursor, and empty when the traversal has reached the start.
 	ListCollectionMembershipBefore(ctx context.Context, collectionUID string, evaluation int64, before string, limit int) (CollectionMembershipPage, error)
+	// RollbackCollectionMembership is one bounded step of the abandoned-attempt
+	// rollback: it examines up to CollectionMembershipRollbackScanMax rows of
+	// Products after the cursor (traversal order) and applies
+	// PlanCollectionMembershipRollback to each Product. The step is idempotent
+	// and touches only rows with since or until strictly between published
+	// and attempt. The caller persists the cursor and calls again until Done.
+	RollbackCollectionMembership(ctx context.Context, collectionUID string, published, attempt int64, after string) (CollectionMembershipRollbackStep, error)
 	// DeleteCollectionMembership drops every row of a Collection. It is
 	// idempotent so a terminating Collection's cleanup can be retried.
 	DeleteCollectionMembership(ctx context.Context, collectionUID string) error
+}
+
+// CollectionMembershipRollbackStep is the outcome of one rollback step.
+type CollectionMembershipRollbackStep struct {
+	// Next is the last Product the step finished, the cursor of the next step.
+	Next string
+	// Done reports that the traversal reached the end of the table.
+	Done bool
+	// RowsChanged counts the rows the step deleted or reopened.
+	RowsChanged int
 }
 
 // CollectionMembershipCapable exposes the optional membership table. Like the
@@ -111,6 +137,9 @@ type CollectionMembershipCapable interface {
 func ValidateCollectionMembershipBatch(batch CollectionMembershipBatch) (add, remove []string, err error) {
 	if batch.CollectionUID == "" || batch.Evaluation < 1 || batch.Evaluation == CollectionMembershipLatest {
 		return nil, nil, fmt.Errorf("%w: collection uid and an evaluation of at least 1 are required", ErrInvalidArgument)
+	}
+	if batch.Published < 0 {
+		return nil, nil, fmt.Errorf("%w: published evaluation must not be negative", ErrInvalidArgument)
 	}
 	if len(batch.Add)+len(batch.Remove) > CollectionMembershipPageMax {
 		return nil, nil, fmt.Errorf("%w: a membership batch holds at most %d changes", ErrInvalidArgument, CollectionMembershipPageMax)
@@ -188,4 +217,34 @@ func PlanCollectionMembershipRemove(versions []CollectionMembershipVersion, eval
 		}
 	}
 	return 0, false
+}
+
+// CollectionMembershipRollbackNeeded reports whether attempt leaves room for
+// an abandoned earlier attempt: attempts are allocated upward and published
+// ones are never skipped back, so with attempt == published+1 nothing lies
+// between them and no rollback runs.
+func CollectionMembershipRollbackNeeded(published, attempt int64) bool {
+	return attempt-published > 1
+}
+
+// PlanCollectionMembershipRollback returns the versions of one Product that
+// remain after rolling back abandoned attempts, with the Since of every
+// version to delete (it was added by an attempt in (published, attempt)) and
+// of every version to reopen (it was closed by such an attempt, so its Until
+// is cleared). Rows at or below published, and rows at or beyond attempt, are
+// never touched. Replaying the plan on its own output yields an empty plan.
+func PlanCollectionMembershipRollback(versions []CollectionMembershipVersion, published, attempt int64) (kept []CollectionMembershipVersion, drop, reopen []int64) {
+	abandoned := func(evaluation int64) bool { return evaluation > published && evaluation < attempt }
+	for _, v := range versions {
+		switch {
+		case abandoned(v.Since):
+			drop = append(drop, v.Since)
+		case v.Until != 0 && abandoned(v.Until):
+			reopen = append(reopen, v.Since)
+			kept = append(kept, CollectionMembershipVersion{Since: v.Since})
+		default:
+			kept = append(kept, v)
+		}
+	}
+	return kept, drop, reopen
 }

@@ -46,6 +46,13 @@ func (s *instrumentedCollectionMembership) ListCollectionMembershipBefore(ctx co
 	return page, err
 }
 
+func (s *instrumentedCollectionMembership) RollbackCollectionMembership(ctx context.Context, collectionUID string, published, attempt int64, after string) (CollectionMembershipRollbackStep, error) {
+	start := time.Now()
+	step, err := s.next.RollbackCollectionMembership(ctx, collectionUID, published, attempt, after)
+	s.parent.observe("RollbackCollectionMembership", start, err)
+	return step, err
+}
+
 func (s *instrumentedCollectionMembership) DeleteCollectionMembership(ctx context.Context, collectionUID string) error {
 	start := time.Now()
 	err := s.next.DeleteCollectionMembership(ctx, collectionUID)

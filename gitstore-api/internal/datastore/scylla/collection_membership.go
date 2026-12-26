@@ -18,8 +18,12 @@ const (
 	// A removed row is rewritten whole with a TTL: an UPDATE of until alone
 	// would leave the row liveness of the original INSERT, so the row would
 	// outlive its until cell and read as an open member again.
-	insertCollectionMemberOpenCQL   = "INSERT INTO " + collectionMembersTable + " (collection_uid,bucket,product_uid,since) VALUES (?,?,?,?)"
-	insertCollectionMemberClosedCQL = "INSERT INTO " + collectionMembersTable + " (collection_uid,bucket,product_uid,since,until) VALUES (?,?,?,?,?) USING TTL ?"
+	insertCollectionMemberOpenCQL = "INSERT INTO " + collectionMembersTable + " (collection_uid,bucket,product_uid,since) VALUES (?,?,?,?)"
+	// A reopened row is rewritten whole without a TTL; the null until is a
+	// tombstone that clears the closed row's until cell.
+	insertCollectionMemberReopenedCQL = "INSERT INTO " + collectionMembersTable + " (collection_uid,bucket,product_uid,since,until) VALUES (?,?,?,?,?)"
+	deleteCollectionMemberVersionCQL  = "DELETE FROM " + collectionMembersTable + " WHERE collection_uid=? AND bucket=? AND product_uid=? AND since=?"
+	insertCollectionMemberClosedCQL   = "INSERT INTO " + collectionMembersTable + " (collection_uid,bucket,product_uid,since,until) VALUES (?,?,?,?,?) USING TTL ?"
 )
 
 var _ datastore.CollectionMembershipStore = (*scyllaDatastore)(nil)
@@ -50,9 +54,22 @@ func (s *scyllaDatastore) ApplyCollectionMembership(ctx context.Context, batch d
 		return 0, err
 	}
 	written := 0
+	rollback := datastore.CollectionMembershipRollbackNeeded(batch.Published, batch.Evaluation)
+	// versions reads one Product's live versions and, after an abandoned
+	// attempt, first rolls back what that attempt left so the plan sees the
+	// published state.
+	versions := func(uid string, bucket int16) ([]collectionMemberRow, error) {
+		rows, err := s.collectionMemberVersions(ctx, batch.CollectionUID, bucket, uid)
+		if err != nil || !rollback {
+			return rows, err
+		}
+		rows, changed, err := s.rollbackCollectionMemberRows(ctx, batch.CollectionUID, bucket, uid, rows, batch.Published, batch.Evaluation)
+		written += changed
+		return rows, err
+	}
 	for _, uid := range add {
 		bucket := int16(datastore.CollectionMembershipBucket(uid))
-		rows, err := s.collectionMemberVersions(ctx, batch.CollectionUID, bucket, uid)
+		rows, err := versions(uid, bucket)
 		if err != nil {
 			return written, err
 		}
@@ -67,7 +84,7 @@ func (s *scyllaDatastore) ApplyCollectionMembership(ctx context.Context, batch d
 	}
 	for _, uid := range remove {
 		bucket := int16(datastore.CollectionMembershipBucket(uid))
-		rows, err := s.collectionMemberVersions(ctx, batch.CollectionUID, bucket, uid)
+		rows, err := versions(uid, bucket)
 		if err != nil {
 			return written, err
 		}
@@ -93,6 +110,122 @@ func (s *scyllaDatastore) collectionMemberVersions(ctx context.Context, collecti
 		return nil, fmt.Errorf("scylla: read collection member versions: %w", err)
 	}
 	return rows, nil
+}
+
+// rollbackCollectionMemberRows applies the shared rollback plan to one
+// Product's rows and returns the rows that remain and how many it changed.
+// Every statement is idempotent, so an interrupted rollback is finished by
+// replaying it.
+func (s *scyllaDatastore) rollbackCollectionMemberRows(ctx context.Context, collectionUID string, bucket int16, productUID string, rows []collectionMemberRow, published, attempt int64) ([]collectionMemberRow, int, error) {
+	_, drop, reopen := datastore.PlanCollectionMembershipRollback(plainMemberVersions(rows), published, attempt)
+	if len(drop)+len(reopen) == 0 {
+		return rows, 0, nil
+	}
+	for _, since := range drop {
+		if err := s.session.Query(deleteCollectionMemberVersionCQL, nil).WithContext(ctx).Consistency(gocql.Quorum).
+			Bind(collectionUID, bucket, productUID, since).ExecRelease(); err != nil {
+			return rows, 0, fmt.Errorf("scylla: roll back collection member: %w", err)
+		}
+	}
+	for _, since := range reopen {
+		if err := s.session.Query(insertCollectionMemberReopenedCQL, nil).WithContext(ctx).Consistency(gocql.Quorum).
+			Bind(collectionUID, bucket, productUID, since, (*int64)(nil)).ExecRelease(); err != nil {
+			return rows, 0, fmt.Errorf("scylla: reopen collection member: %w", err)
+		}
+	}
+	kept := make([]collectionMemberRow, 0, len(rows))
+	for _, row := range rows {
+		switch {
+		case slices.Contains(drop, row.Since):
+			continue
+		case slices.Contains(reopen, row.Since):
+			row.Until = nil
+		}
+		kept = append(kept, row)
+	}
+	return kept, len(drop) + len(reopen), nil
+}
+
+// RollbackCollectionMembership walks the buckets from the cursor in traversal
+// order and rolls back whole Products until it has examined the scan budget.
+// A bucket is read with the budget as page size and abandoned early, so one
+// step reads at most one bounded page per bucket it touches (at most 256
+// partitions for a sparse Collection).
+func (s *scyllaDatastore) RollbackCollectionMembership(ctx context.Context, collectionUID string, published, attempt int64, after string) (datastore.CollectionMembershipRollbackStep, error) {
+	if collectionUID == "" || published < 0 || attempt <= published {
+		return datastore.CollectionMembershipRollbackStep{}, fmt.Errorf("%w: collection uid and published < attempt are required", datastore.ErrInvalidArgument)
+	}
+	first := 0
+	if after != "" {
+		first = datastore.CollectionMembershipBucket(after)
+	}
+	var step datastore.CollectionMembershipRollbackStep
+	step.Next = after
+	examined := 0
+	for bucket := first; bucket < datastore.CollectionMembershipBuckets; bucket++ {
+		statement := "SELECT product_uid, since, until FROM " + collectionMembersTable + " WHERE collection_uid=? AND bucket=?"
+		args := []any{collectionUID, int16(bucket)}
+		if bucket == first && after != "" {
+			statement += " AND product_uid>?"
+			args = append(args, after)
+		}
+		iter := s.session.Query(statement, nil).WithContext(ctx).Consistency(gocql.Quorum).
+			PageSize(datastore.CollectionMembershipRollbackScanMax).Bind(args...).Iter()
+		var (
+			row     collectionMemberRow
+			current string
+			group   []collectionMemberRow
+			failed  error
+			stopped bool
+		)
+		flush := func() {
+			if len(group) == 0 || failed != nil {
+				return
+			}
+			_, changed, err := s.rollbackCollectionMemberRows(ctx, collectionUID, int16(bucket), current, group, published, attempt)
+			step.RowsChanged += changed
+			if err != nil {
+				failed = err
+				return
+			}
+			step.Next = current
+			group = nil
+		}
+		for iter.Scan(&row.ProductUID, &row.Since, &row.Until) {
+			if row.ProductUID != current {
+				flush()
+				if failed != nil || examined >= datastore.CollectionMembershipRollbackScanMax {
+					stopped = true
+					break
+				}
+				current = row.ProductUID
+			}
+			group = append(group, collectionMemberRow{ProductUID: row.ProductUID, Since: row.Since, Until: copyInt64(row.Until)})
+			examined++
+		}
+		if !stopped {
+			flush()
+		}
+		if err := iter.Close(); err != nil && !errors.Is(err, gocql.ErrNotFound) {
+			return step, fmt.Errorf("scylla: scan collection members for rollback: %w", err)
+		}
+		if failed != nil {
+			return step, failed
+		}
+		if stopped {
+			return step, nil
+		}
+	}
+	step.Done = true
+	return step, nil
+}
+
+func copyInt64(v *int64) *int64 {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
 }
 
 func plainMemberVersions(rows []collectionMemberRow) []datastore.CollectionMembershipVersion {
