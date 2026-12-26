@@ -97,6 +97,35 @@ func RunOwnerReferenceFenceContract(t *testing.T, store datastore.Datastore, sco
 		assert.False(t, blocked)
 	})
 
+	// An update that newly attaches is a new attachment. Whether the rejected
+	// dependent's own record keeps the reference differs by backend (Scylla
+	// writes the authoritative row before converging the owner index), but the
+	// index the final blocker check reads never records it.
+	t.Run("update that newly attaches to a closed owner is rejected and never indexed", func(t *testing.T) {
+		owner := uuid.NewString()
+		dependent := &datastore.Product{
+			UID: uuid.NewString(), Namespace: scope.Namespace, RepositoryID: scope.RepositoryID,
+			Name: "upd-" + uuid.NewString()[:8], ResourceVersion: "1", CreationTimestamp: time.Now().UTC(),
+		}
+		require.NoError(t, store.CreateProduct(ctx, dependent))
+		blocked, err := fence.CloseOwner(ctx, scope, owner)
+		require.NoError(t, err)
+		require.False(t, blocked)
+
+		current, err := store.GetProduct(ctx, dependent.UID)
+		require.NoError(t, err)
+		expected := current.ResourceVersion
+		current.OwnerReferences = refs(datastore.OwnerFenceKind, owner, true)
+		datastore.AdvanceProductSystemVersion(current)
+		require.Error(t, store.UpdateProduct(ctx, current, expected))
+		has, err := owners.HasBlockingOwnerDependents(ctx, scope, owner)
+		require.NoError(t, err)
+		assert.False(t, has, "a rejected attachment must not leave a blocker")
+		blocked, err = fence.CloseOwner(ctx, scope, owner)
+		require.NoError(t, err)
+		assert.False(t, blocked)
+	})
+
 	t.Run("only blocking references to the fenced owner kind are fenced", func(t *testing.T) {
 		owner := uuid.NewString()
 		_, err := fence.CloseOwner(ctx, scope, owner)

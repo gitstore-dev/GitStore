@@ -103,6 +103,9 @@ func (s *Server) admitCommittedManifest(ctx context.Context, req admission.Commi
 		if req.Kind == "CategoryTaxonomy" {
 			return s.admitCommittedCategoryDeletion(ctx, req)
 		}
+		if req.Kind == "Collection" {
+			return s.admitCommittedCollectionDeletion(ctx, req)
+		}
 		if req.Kind == "Translation" {
 			return s.admitCommittedTranslationDeletion(ctx, req)
 		}
@@ -540,6 +543,41 @@ func (s *Server) admitCommittedProductDeletion(ctx context.Context, req admissio
 		return nil, err
 	}
 	return &admission.CommittedManifestResult{Kind: "Product", Namespace: product.Namespace, Name: product.Name, CommitSHA: req.CommitSHA}, nil
+}
+
+// admitCommittedCollectionDeletion admits a committed removal of a Collection
+// manifest through the push deletion path: it only starts foreground
+// termination, and an already terminating Collection is a no-op. Final removal
+// belongs to the controller.
+func (s *Server) admitCommittedCollectionDeletion(ctx context.Context, req admission.CommittedManifestRequest) (*admission.CommittedManifestResult, error) {
+	if req.Name == "" {
+		return nil, fmt.Errorf("committed deletion requires a Collection name")
+	}
+	current, ok := s.currentAdmissionCommit(ctx, req.RepositoryID, req.RefName, req.CommitSHA)
+	if !ok || current != req.CommitSHA {
+		return nil, ErrCommittedManifestSuperseded
+	}
+	collection, err := s.store.GetCollectionByName(ctx, req.Namespace, req.Name)
+	if err != nil {
+		if errors.Is(err, datastore.ErrNotFound) {
+			return nil, admission.NewError(admission.CodeNotFound, "COLLECTION_NOT_FOUND", "Collection not found")
+		}
+		return nil, err
+	}
+	if collection.RepositoryID != req.RepositoryID || collection.SourcePath != req.Path {
+		return nil, admission.NewError(admission.CodeFailedPrecondition, "PROVENANCE_UNAVAILABLE",
+			fmt.Sprintf("Collection %q was not admitted from %s", req.Name, req.Path))
+	}
+	actor := req.ActorSubject
+	if actor == "" {
+		actor = "admission"
+	}
+	identity := resourceIdentity{Kind: "Collection", Namespace: collection.Namespace, Name: collection.Name}
+	if err := s.deleteResource(ctx, identity, req.RepositoryID, collection.GitRef, req.Path, actor); err != nil {
+		return nil, err
+	}
+	return &admission.CommittedManifestResult{Kind: "Collection", Namespace: collection.Namespace, Name: collection.Name,
+		CommitSHA: req.CommitSHA, NoOp: collection.DeletionTimestamp != nil}, nil
 }
 
 // admitCommittedCategoryDeletion admits a committed removal of a category
