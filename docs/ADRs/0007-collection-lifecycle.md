@@ -102,6 +102,11 @@ membership list.
 3. If `spec.selector` changes, controller re-evaluates membership after admission.
 4. If `spec.media` changes, controller re-resolves media references (Phase 2).
 5. Immutable fields in Phase 1: `metadata.name`, `metadata.namespace`.
+6. An authored write records only its own admission (`lastAppliedRevision` and
+   `AdmissionAccepted`). Controller-owned status survives it: `membershipAttempt`,
+   `resolved`, the other conditions and `observedGeneration`, so allocated
+   evaluation numbers never regress and a changed selector reads as stale until
+   the controller evaluates it.
 
 #### Delete
 
@@ -229,6 +234,12 @@ membership is managed by editing product labels.
 | Query       | `collection.products` snapshots current selector matches on first page request and reuses that snapshot for subsequent pages in the traversal.                   |
 
 ### Status and reconciliation behaviour
+
+Authorization is per operation, never per kind: read, list, watch, create,
+update, delete, `collection.status.write`, `collection.membership.write` and
+`collection.purge` are distinct actions, and `Collection.products` additionally
+requires `product.list` in the Collection's namespace. Only the controller
+writes status, finalizers and membership.
 
 | Condition           | Meaning                                                                        |
 |---------------------|--------------------------------------------------------------------------------|
