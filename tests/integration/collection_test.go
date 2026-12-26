@@ -355,7 +355,6 @@ func TestCollection_ValidPushAccepted(t *testing.T) {
 
 // T051: Push collection with matchLabels selector; products with matching labels must appear.
 func TestCollection_WithSelectorMatchesProducts(t *testing.T) {
-	skipUntilCollectionMembershipReconciler(t)
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 
@@ -377,12 +376,11 @@ func TestCollection_WithSelectorMatchesProducts(t *testing.T) {
 	if out, err := h2.push(); err != nil {
 		t.Fatalf("expected push to succeed for collection with selector, got error:\n%s", out)
 	}
-	time.Sleep(500 * time.Millisecond)
 
-	coll := queryCollection(t, ns, collName)
-	if coll == nil {
-		t.Fatalf("collection %q not found after push", collName)
-	}
+	// The controller publishes membership asynchronously after admission.
+	coll := waitForCollectionStatus(t, ns, collName, 15*time.Second, func(c *collectionQueryResult) bool {
+		return c.Products != nil && len(c.Products.Edges) >= 3
+	})
 	if coll.Status == nil {
 		t.Fatal("status is nil")
 	}
@@ -569,7 +567,6 @@ spec:
 
 // T058: Resolve the same collection twice → identical membership.
 func TestCollection_DeterministicMembership(t *testing.T) {
-	skipUntilCollectionMembershipReconciler(t)
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 
@@ -594,10 +591,11 @@ func TestCollection_DeterministicMembership(t *testing.T) {
 	if out, err := h2.push(); err != nil {
 		t.Fatalf("collection push failed:\n%s", out)
 	}
-	time.Sleep(500 * time.Millisecond)
 
-	// Resolve twice and compare.
-	coll1 := queryCollection(t, ns, collName)
+	// Resolve twice (once the controller has published) and compare.
+	coll1 := waitForCollectionStatus(t, ns, collName, 15*time.Second, func(c *collectionQueryResult) bool {
+		return hasMembers(c, productNames...)
+	})
 	coll2 := queryCollection(t, ns, collName)
 	if coll1 == nil || coll2 == nil {
 		t.Fatal("collection not found")
@@ -620,7 +618,6 @@ func TestCollection_DeterministicMembership(t *testing.T) {
 
 // T059: Selector NotIn — only products not matching the excluded value are included.
 func TestCollection_SelectorNotIn(t *testing.T) {
-	skipUntilCollectionMembershipReconciler(t)
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 
@@ -663,7 +660,6 @@ func TestCollection_SelectorNotIn(t *testing.T) {
 
 // T060: Selector Exists — products with the label key (any value) are included.
 func TestCollection_SelectorExists(t *testing.T) {
-	skipUntilCollectionMembershipReconciler(t)
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 
@@ -684,12 +680,10 @@ func TestCollection_SelectorExists(t *testing.T) {
 	if out, err := hColl.push(); err != nil {
 		t.Fatalf("collection push failed:\n%s", out)
 	}
-	time.Sleep(500 * time.Millisecond)
 
-	coll := queryCollection(t, ns, collName)
-	if coll == nil {
-		t.Fatal("collection not found")
-	}
+	coll := waitForCollectionStatus(t, ns, collName, 15*time.Second, func(c *collectionQueryResult) bool {
+		return hasMembers(c, featuredProduct)
+	})
 	names := productNamesFromEdges(coll)
 	found := false
 	for _, n := range names {
@@ -707,7 +701,6 @@ func TestCollection_SelectorExists(t *testing.T) {
 
 // T061: Selector DoesNotExist — only products without the label key are included.
 func TestCollection_SelectorDoesNotExist(t *testing.T) {
-	skipUntilCollectionMembershipReconciler(t)
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 
@@ -747,7 +740,6 @@ func TestCollection_SelectorDoesNotExist(t *testing.T) {
 
 // T062: Push a new matching product after collection exists → memberCount increases.
 func TestCollection_NewProductAppearsAfterPush(t *testing.T) {
-	skipUntilCollectionMembershipReconciler(t)
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 
@@ -774,14 +766,11 @@ func TestCollection_NewProductAppearsAfterPush(t *testing.T) {
 	}
 	time.Sleep(500 * time.Millisecond)
 
-	coll1 := queryCollection(t, ns, collName)
-	if coll1 == nil {
-		t.Fatal("collection not found")
-	}
-	initialCount := 0
-	if coll1.Status != nil && coll1.Status.Resolved != nil {
-		initialCount = coll1.Status.Resolved.MemberCount
-	}
+	// The controller publishes the two seeded members first.
+	coll1 := waitForCollectionStatus(t, ns, collName, 15*time.Second, func(c *collectionQueryResult) bool {
+		return c.Products != nil && len(c.Products.Edges) == 2
+	})
+	initialCount := len(coll1.Products.Edges)
 
 	// Add a third matching product.
 	newProductName := fmt.Sprintf("grow-prod-%d-new", ts)
@@ -790,31 +779,29 @@ func TestCollection_NewProductAppearsAfterPush(t *testing.T) {
 	if out, err := hNew.push(); err != nil {
 		t.Fatalf("new product push failed:\n%s", out)
 	}
-	time.Sleep(500 * time.Millisecond)
 
-	// Re-query the collection; live products count should increase.
-	coll2 := queryCollection(t, ns, collName)
-	if coll2 == nil {
-		t.Fatal("collection not found after adding new product")
-	}
-	// The live products connection should reflect the new product.
-	liveCount := 0
-	if coll2.Products != nil {
-		liveCount = len(coll2.Products.Edges)
-	}
-	if liveCount <= initialCount {
+	// The Product change wakes the Collection, which publishes a new evaluation.
+	coll2 := waitForCollectionStatus(t, ns, collName, 15*time.Second, func(c *collectionQueryResult) bool {
+		return hasMembers(c, newProductName)
+	})
+	if liveCount := len(coll2.Products.Edges); liveCount <= initialCount {
 		t.Errorf("expected collection to include new product: initial products=%d, current products=%d",
 			initialCount, liveCount)
 	}
 }
 
-// skipUntilCollectionMembershipReconciler skips tests that read members through
-// Collection.products. That field serves only the membership the controller
-// publishes (spec 068, ADR 0017) and no longer scans selectors live, so these
-// tests resume with the membership reconciler slice (F3b).
-func skipUntilCollectionMembershipReconciler(t *testing.T) {
-	t.Helper()
-	t.Skip("Collection.products serves controller-published membership; the reconciler lands in spec 068 slice F3b")
+// hasMembers reports whether the published membership page lists every name.
+func hasMembers(c *collectionQueryResult, want ...string) bool {
+	have := map[string]bool{}
+	for _, n := range productNamesFromEdges(c) {
+		have[n] = true
+	}
+	for _, n := range want {
+		if !have[n] {
+			return false
+		}
+	}
+	return true
 }
 
 // productNamesFromEdges extracts product metadata.name from collection.products edges.

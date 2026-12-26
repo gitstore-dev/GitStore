@@ -829,6 +829,29 @@ func (ec *executionContext) fieldContext_CollectionStatus_resolved(_ context.Con
 	return fc, nil
 }
 
+func (ec *executionContext) _CollectionStatus_membershipAttempt(ctx context.Context, field graphql.CollectedField, obj *model.CollectionStatus) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_CollectionStatus_membershipAttempt(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.MembershipAttempt, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *int32) graphql.Marshaler {
+			return ec.marshalOInt2ᚖint32(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_CollectionStatus_membershipAttempt(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("CollectionStatus", field, false, false, errors.New("field of type Int does not have child fields"))
+}
+
 func (ec *executionContext) _CollectionTargetType_apiVersion(ctx context.Context, field graphql.CollectedField, obj *model.CollectionTargetType) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -2031,6 +2054,8 @@ func (ec *executionContext) _CollectionStatus(ctx context.Context, sel ast.Selec
 			}
 		case "resolved":
 			out.Values[i] = ec._CollectionStatus_resolved(ctx, field, obj)
+		case "membershipAttempt":
+			out.Values[i] = ec._CollectionStatus_membershipAttempt(ctx, field, obj)
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}

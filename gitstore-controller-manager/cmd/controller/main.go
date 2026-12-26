@@ -425,6 +425,14 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 	collectionMembers.DiskIndexes = func(c collectioncontroller.Resource) []string {
 		return []string{collectioncontroller.NamespaceIndex(c.Metadata.Namespace)}
 	}
+	// The label-key index narrows a Product change to the Collections whose
+	// selector mentions one of its label keys. It is rebuilt from the durable
+	// Collection projection once that observation is complete.
+	collectionLabels := collectioncontroller.NewLabelIndex(collectionMembers.Disk, func() bool {
+		return collectionMembers.Cache.HasSynced() && !collectionMembers.Cache.RecoveryState().Recovering
+	})
+	collectionMembers.BeforeDiskChange = collectionLabels.Observe
+	collectionFanout := collectioncontroller.Fanout{Collections: collectionMembers.Disk, Index: collectionLabels}
 	variantWatcher, err := listwatch.NewProductVariantMetadataListWatcher(client)
 	if err != nil {
 		return nil, errors.Join(err, closeStores())
@@ -516,9 +524,9 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 		return indexes
 	}
 	// A Product's labels and termination decide Collection membership. The
-	// pending related key is durable and coalesces per namespace.
+	// pending related keys are durable, one per label key, and coalesce.
 	product.DiskRelated = func(p categorytaxonomy.Product) []types.WorkItemKey {
-		keys := []types.WorkItemKey{{Kind: collectioncontroller.RelatedKind, Namespace: p.Namespace, Name: p.Namespace}}
+		keys := collectioncontroller.ProductRelatedKeys(p)
 		if p.CategoryRefName != "" {
 			keys = append(keys, types.WorkItemKey{Kind: "CategoryTaxonomy", Namespace: p.Namespace, Name: p.CategoryRefName})
 		}
@@ -539,7 +547,7 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 			return nil
 		}
 		if key.Kind == collectioncontroller.RelatedKind {
-			return collectionMembers.Disk.RequestCoalescedFanout(ctx, collectioncontroller.NamespaceIndex(key.Namespace))
+			return collectionFanout.Wake(ctx, key)
 		}
 		if key.Kind == "ProductCategory" {
 			return product.Disk.RequestFanout(ctx, relationIndex("category", key.Namespace, key.Name))
@@ -603,7 +611,7 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 			Recovering: func() bool { return product.Cache.RecoveryState().Recovering }}
 		return registerDiskRunner(ctx, runners, mgr, collectionMembers,
 			collectioncontroller.NewReconcilerWithLookup(collectionMembers.Lookup, products,
-				status.NewGraphQLCollectionStatusClient(client)), cfg, related)
+				status.NewGraphQLCollectionStatusClient(client), status.NewGraphQLCollectionMembershipClient(client)), cfg, related)
 	})
 	for _, runner := range targetRunners {
 		registrations = append(registrations, func() error {

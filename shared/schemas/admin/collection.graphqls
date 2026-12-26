@@ -341,6 +341,13 @@ type CollectionStatus {
   Resolved membership snapshot: the count and evaluation the controller published.
   """
   resolved: ResolvedCollectionDefinition
+
+  """
+  The highest membership evaluation number allocated so far, published or not.
+  A controller allocates the next evaluation above it. Null before the first
+  allocation.
+  """
+  membershipAttempt: Int
 }
 
 """

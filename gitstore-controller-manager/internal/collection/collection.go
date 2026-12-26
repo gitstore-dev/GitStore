@@ -7,7 +7,9 @@
 package collection
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/status"
@@ -121,7 +123,8 @@ const GraphQLFields = `
   status {
     observedGeneration lastAppliedRevision
     conditions { type status observedGeneration lastTransitionTime reason message }
-    resolved { memberCount }
+    resolved { memberCount evaluation }
+    membershipAttempt
   }
 `
 
@@ -135,6 +138,13 @@ func (r Resource) Validate() error {
 	m := r.Metadata
 	if m.UID == "" || m.Namespace == "" || m.Name == "" || m.ResourceVersion == "" || m.Generation < 1 {
 		return errors.New("collection: incomplete response")
+	}
+	return nil
+}
+
+func decodeResource(data []byte, out *Resource) error {
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("collection: decode projection: %w", err)
 	}
 	return nil
 }
