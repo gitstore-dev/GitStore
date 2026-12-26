@@ -246,7 +246,6 @@ avoid a validation error.
 | `categories(namespace: String!, filter, ...)` | List categories in a namespace, or the subtree below one category |
 | `collection(by: CollectionBy!)`            | Fetch one collection resource           |
 | `collections(namespace: String!, ...)`     | List collections in a namespace         |
-| `collectionMembershipLatest(namespace: String!, name: String!, uid: ID!, after: String, first: Int! = 250)` | Controller-only page (at most 250) of Product UIDs in the newest membership table state, including rows of an unpublished attempt, in traversal order; returns `productUIDs` and `endCursor`. Readers page published evaluations instead |
 | `file(by: FileBy!)`                        | Fetch one File resource                 |
 | `files(namespace: String!, ...)`           | List Files in a namespace               |
 

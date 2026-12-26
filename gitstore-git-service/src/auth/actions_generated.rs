@@ -48,7 +48,6 @@ pub const CLUSTERROLEBINDING_WATCH: &str = "clusterRoleBinding.watch";
 pub const COLLECTION_CREATE: &str = "collection.create";
 pub const COLLECTION_DELETE: &str = "collection.delete";
 pub const COLLECTION_LIST: &str = "collection.list";
-pub const COLLECTION_MEMBERSHIP_READ: &str = "collection.membership.read";
 pub const COLLECTION_MEMBERSHIP_WRITE: &str = "collection.membership.write";
 pub const COLLECTION_READ: &str = "collection.read";
 pub const COLLECTION_STATUS_WRITE: &str = "collection.status.write";
@@ -190,7 +189,6 @@ pub const AUTHORIZATION_ACTIONS: &[ActionDefinition] = &[
     ActionDefinition { action: "collection.create", kind: "collection", scope: "namespace", resource: "collection", verb: "create", reserved: false },
     ActionDefinition { action: "collection.delete", kind: "collection", scope: "namespace", resource: "collection", verb: "delete", reserved: false },
     ActionDefinition { action: "collection.list", kind: "collection", scope: "namespace", resource: "collection", verb: "list", reserved: false },
-    ActionDefinition { action: "collection.membership.read", kind: "collection", scope: "namespace", resource: "collection/membership", verb: "read", reserved: false },
     ActionDefinition { action: "collection.membership.write", kind: "collection", scope: "namespace", resource: "collection/membership", verb: "write", reserved: false },
     ActionDefinition { action: "collection.read", kind: "collection", scope: "namespace", resource: "collection", verb: "read", reserved: false },
     ActionDefinition { action: "collection.status.write", kind: "collection", scope: "namespace", resource: "collection/status", verb: "write", reserved: false },

@@ -444,52 +444,6 @@ func (ec *executionContext) fieldContext_CollectionEdge_node(_ context.Context, 
 	return fc, nil
 }
 
-func (ec *executionContext) _CollectionMembershipLatestPage_productUIDs(ctx context.Context, field graphql.CollectedField, obj *model.CollectionMembershipLatestPage) (ret graphql.Marshaler) {
-	return graphql.ResolveField(
-		ctx,
-		ec.OperationContext,
-		field,
-		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_CollectionMembershipLatestPage_productUIDs(ctx, field)
-		},
-		func(ctx context.Context) (any, error) {
-			return obj.ProductUIDs, nil
-		},
-		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v []string) graphql.Marshaler {
-			return ec.marshalNID2ᚕstringᚄ(ctx, selections, v)
-		},
-		true,
-		true,
-	)
-}
-func (ec *executionContext) fieldContext_CollectionMembershipLatestPage_productUIDs(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("CollectionMembershipLatestPage", field, false, false, errors.New("field of type ID does not have child fields"))
-}
-
-func (ec *executionContext) _CollectionMembershipLatestPage_endCursor(ctx context.Context, field graphql.CollectedField, obj *model.CollectionMembershipLatestPage) (ret graphql.Marshaler) {
-	return graphql.ResolveField(
-		ctx,
-		ec.OperationContext,
-		field,
-		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_CollectionMembershipLatestPage_endCursor(ctx, field)
-		},
-		func(ctx context.Context) (any, error) {
-			return obj.EndCursor, nil
-		},
-		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
-			return ec.marshalOString2ᚖstring(ctx, selections, v)
-		},
-		true,
-		false,
-	)
-}
-func (ec *executionContext) fieldContext_CollectionMembershipLatestPage_endCursor(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("CollectionMembershipLatestPage", field, false, false, errors.New("field of type String does not have child fields"))
-}
-
 func (ec *executionContext) _CollectionSpec_title(ctx context.Context, field graphql.CollectedField, obj *model.CollectionSpec) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -1770,47 +1724,6 @@ func (ec *executionContext) _CollectionEdge(ctx context.Context, sel ast.Selecti
 	return out
 }
 
-var collectionMembershipLatestPageImplementors = []string{"CollectionMembershipLatestPage"}
-
-func (ec *executionContext) _CollectionMembershipLatestPage(ctx context.Context, sel ast.SelectionSet, obj *model.CollectionMembershipLatestPage) graphql.Marshaler {
-	fields := graphql.CollectFields(ec.OperationContext, sel, collectionMembershipLatestPageImplementors)
-
-	out := graphql.NewFieldSet(fields)
-	deferred := make(map[string]*graphql.FieldSet)
-	for i, field := range fields {
-		switch field.Name {
-		case "__typename":
-			out.Values[i] = graphql.MarshalString("CollectionMembershipLatestPage")
-		case "productUIDs":
-			out.Values[i] = ec._CollectionMembershipLatestPage_productUIDs(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				out.Invalids++
-			}
-		case "endCursor":
-			out.Values[i] = ec._CollectionMembershipLatestPage_endCursor(ctx, field, obj)
-		default:
-			panic("unknown field " + strconv.Quote(field.Name))
-		}
-	}
-	out.Dispatch(ctx)
-	if out.Invalids > 0 {
-		return graphql.Null
-	}
-
-	atomic.AddInt32(&ec.Deferred, int32(min(len(deferred), math.MaxInt32)))
-
-	for label, dfs := range deferred {
-		ec.ProcessDeferredGroup(graphql.DeferredGroup{
-			Label:    label,
-			Path:     graphql.GetPath(ctx),
-			FieldSet: dfs,
-			Context:  ctx,
-		})
-	}
-
-	return out
-}
-
 var collectionSpecImplementors = []string{"CollectionSpec"}
 
 func (ec *executionContext) _CollectionSpec(ctx context.Context, sel ast.SelectionSet, obj *model.CollectionSpec) graphql.Marshaler {
@@ -2309,20 +2222,6 @@ func (ec *executionContext) marshalNCollectionEdge2ᚖgithubᚗcomᚋgitstoreᚑ
 		return graphql.Null
 	}
 	return ec._CollectionEdge(ctx, sel, v)
-}
-
-func (ec *executionContext) marshalNCollectionMembershipLatestPage2githubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐCollectionMembershipLatestPage(ctx context.Context, sel ast.SelectionSet, v model.CollectionMembershipLatestPage) graphql.Marshaler {
-	return ec._CollectionMembershipLatestPage(ctx, sel, &v)
-}
-
-func (ec *executionContext) marshalNCollectionMembershipLatestPage2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐCollectionMembershipLatestPage(ctx context.Context, sel ast.SelectionSet, v *model.CollectionMembershipLatestPage) graphql.Marshaler {
-	if v == nil {
-		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
-			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
-		}
-		return graphql.Null
-	}
-	return ec._CollectionMembershipLatestPage(ctx, sel, v)
 }
 
 func (ec *executionContext) marshalNCollectionSpec2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐCollectionSpec(ctx context.Context, sel ast.SelectionSet, v *model.CollectionSpec) graphql.Marshaler {

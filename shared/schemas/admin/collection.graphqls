@@ -17,28 +17,6 @@ extend type Query {
     last: Int
     before: String
   ): CollectionConnection!
-
-  """
-  Controller-only. One page of the newest membership table state of a
-  Collection in traversal order, including rows of an unpublished attempt, so
-  a reconciler can diff its expected members against what is stored. Readers
-  never use it: they page published evaluations.
-  """
-  collectionMembershipLatest(
-    namespace: String!
-    name: String!
-    uid: ID!
-    after: String
-    first: Int! = 250
-  ): CollectionMembershipLatestPage!
-}
-
-type CollectionMembershipLatestPage {
-  """Product UIDs that are open members, at most 250 per page."""
-  productUIDs: [ID!]!
-
-  """Pass as `after` for the next page; null on the last page."""
-  endCursor: String
 }
 
 extend type Mutation {

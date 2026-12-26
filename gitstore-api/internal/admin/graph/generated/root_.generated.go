@@ -313,11 +313,6 @@ type ComplexityRoot struct {
 		Node   func(childComplexity int) int
 	}
 
-	CollectionMembershipLatestPage struct {
-		EndCursor   func(childComplexity int) int
-		ProductUIDs func(childComplexity int) int
-	}
-
 	CollectionSpec struct {
 		Media     func(childComplexity int) int
 		Selector  func(childComplexity int) int
@@ -954,7 +949,6 @@ type ComplexityRoot struct {
 		ClusterRoleBindings           func(childComplexity int, first *int32, after *string, selector *model.LabelSelectorInput) int
 		ClusterRoles                  func(childComplexity int, first *int32, after *string, selector *model.LabelSelectorInput) int
 		Collection                    func(childComplexity int, by model.CollectionBy) int
-		CollectionMembershipLatest    func(childComplexity int, namespace string, name string, uid string, after *string, first int32) int
 		Collections                   func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string) int
 		File                          func(childComplexity int, by model.FileBy) int
 		Files                         func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string) int
@@ -2697,20 +2691,6 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.CollectionEdge.Node(childComplexity), true
-
-	case "CollectionMembershipLatestPage.endCursor":
-		if e.ComplexityRoot.CollectionMembershipLatestPage.EndCursor == nil {
-			break
-		}
-
-		return e.ComplexityRoot.CollectionMembershipLatestPage.EndCursor(childComplexity), true
-
-	case "CollectionMembershipLatestPage.productUIDs":
-		if e.ComplexityRoot.CollectionMembershipLatestPage.ProductUIDs == nil {
-			break
-		}
-
-		return e.ComplexityRoot.CollectionMembershipLatestPage.ProductUIDs(childComplexity), true
 
 	case "CollectionSpec.media":
 		if e.ComplexityRoot.CollectionSpec.Media == nil {
@@ -5524,18 +5504,6 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Query.Collection(childComplexity, args["by"].(model.CollectionBy)), true
-
-	case "Query.collectionMembershipLatest":
-		if e.ComplexityRoot.Query.CollectionMembershipLatest == nil {
-			break
-		}
-
-		args, err := ec.field_Query_collectionMembershipLatest_args(ctx, rawArgs)
-		if err != nil {
-			return 0, false
-		}
-
-		return e.ComplexityRoot.Query.CollectionMembershipLatest(childComplexity, args["namespace"].(string), args["name"].(string), args["uid"].(string), args["after"].(*string), args["first"].(int32)), true
 
 	case "Query.collections":
 		if e.ComplexityRoot.Query.Collections == nil {
@@ -9124,28 +9092,6 @@ extend type Query {
     last: Int
     before: String
   ): CollectionConnection!
-
-  """
-  Controller-only. One page of the newest membership table state of a
-  Collection in traversal order, including rows of an unpublished attempt, so
-  a reconciler can diff its expected members against what is stored. Readers
-  never use it: they page published evaluations.
-  """
-  collectionMembershipLatest(
-    namespace: String!
-    name: String!
-    uid: ID!
-    after: String
-    first: Int! = 250
-  ): CollectionMembershipLatestPage!
-}
-
-type CollectionMembershipLatestPage {
-  """Product UIDs that are open members, at most 250 per page."""
-  productUIDs: [ID!]!
-
-  """Pass as ` + "`" + `after` + "`" + ` for the next page; null on the last page."""
-  endCursor: String
 }
 
 extend type Mutation {
@@ -13463,16 +13409,6 @@ func (ec *executionContext) childFields_CollectionEdge(ctx context.Context, fiel
 		return ec.fieldContext_CollectionEdge_node(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type CollectionEdge", field.Name)
-}
-
-func (ec *executionContext) childFields_CollectionMembershipLatestPage(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-	switch field.Name {
-	case "productUIDs":
-		return ec.fieldContext_CollectionMembershipLatestPage_productUIDs(ctx, field)
-	case "endCursor":
-		return ec.fieldContext_CollectionMembershipLatestPage_endCursor(ctx, field)
-	}
-	return nil, fmt.Errorf("no field named %q was found under type CollectionMembershipLatestPage", field.Name)
 }
 
 func (ec *executionContext) childFields_CollectionSpec(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
