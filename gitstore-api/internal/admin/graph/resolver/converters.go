@@ -745,7 +745,6 @@ func DatastoreCollectionToGraphQL(c *datastore.Collection) *model.Collection {
 		Metadata: meta,
 		Spec:     collectionSpecFromJSON(c.Spec),
 		Status:   collectionStatusFromJSON(c.Status),
-		Products: &model.ProductConnection{Edges: []*model.ProductEdge{}, PageInfo: &model.PageInfo{}},
 	}
 	if c.APIVersion != "" {
 		v := c.APIVersion
@@ -868,31 +867,6 @@ func collectionStatusFromJSON(raw json.RawMessage) *model.CollectionStatus {
 		}
 	}
 	return status
-}
-
-// jsonUnmarshal is a thin wrapper so resolver files can call it without importing encoding/json.
-func jsonUnmarshal(data json.RawMessage, v any) error {
-	return json.Unmarshal(data, v)
-}
-
-// specSelectorToCatalog converts an inline spec selector struct to catalog.LabelSelector.
-func specSelectorToCatalog(sel *struct {
-	MatchLabels      map[string]string `json:"matchLabels"`
-	MatchExpressions []struct {
-		Key      string   `json:"key"`
-		Operator string   `json:"operator"`
-		Values   []string `json:"values"`
-	} `json:"matchExpressions"`
-}) catalog.LabelSelector {
-	s := catalog.LabelSelector{MatchLabels: sel.MatchLabels}
-	for _, e := range sel.MatchExpressions {
-		s.MatchExpressions = append(s.MatchExpressions, catalog.LabelSelectorRequirement{
-			Key:      e.Key,
-			Operator: e.Operator,
-			Values:   e.Values,
-		})
-	}
-	return s
 }
 
 // DatastoreRepositoryToGraphQL converts a datastore Repository without

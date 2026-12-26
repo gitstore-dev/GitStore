@@ -313,6 +313,15 @@ type ComplexityRoot struct {
 		Node   func(childComplexity int) int
 	}
 
+	CollectionProductsConnection struct {
+		Edges               func(childComplexity int) int
+		EvaluatedGeneration func(childComplexity int) int
+		Evaluation          func(childComplexity int) int
+		PageInfo            func(childComplexity int) int
+		State               func(childComplexity int) int
+		TotalCount          func(childComplexity int) int
+	}
+
 	CollectionSpec struct {
 		Media     func(childComplexity int) int
 		Selector  func(childComplexity int) int
@@ -2703,6 +2712,48 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.CollectionEdge.Node(childComplexity), true
+
+	case "CollectionProductsConnection.edges":
+		if e.ComplexityRoot.CollectionProductsConnection.Edges == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionProductsConnection.Edges(childComplexity), true
+
+	case "CollectionProductsConnection.evaluatedGeneration":
+		if e.ComplexityRoot.CollectionProductsConnection.EvaluatedGeneration == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionProductsConnection.EvaluatedGeneration(childComplexity), true
+
+	case "CollectionProductsConnection.evaluation":
+		if e.ComplexityRoot.CollectionProductsConnection.Evaluation == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionProductsConnection.Evaluation(childComplexity), true
+
+	case "CollectionProductsConnection.pageInfo":
+		if e.ComplexityRoot.CollectionProductsConnection.PageInfo == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionProductsConnection.PageInfo(childComplexity), true
+
+	case "CollectionProductsConnection.state":
+		if e.ComplexityRoot.CollectionProductsConnection.State == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionProductsConnection.State(childComplexity), true
+
+	case "CollectionProductsConnection.totalCount":
+		if e.ComplexityRoot.CollectionProductsConnection.TotalCount == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionProductsConnection.TotalCount(childComplexity), true
 
 	case "CollectionSpec.media":
 		if e.ComplexityRoot.CollectionSpec.Media == nil {
@@ -9271,14 +9322,21 @@ type Collection implements Node {
   body: String
 
   """
-  Paginated connection of products matched by this collection's label selector.
+  Paginated members of this collection, read from the membership the
+  controller published for ` + "`" + `status.resolved.evaluation` + "`" + ` (never a live selector
+  scan). A traversal started without a cursor reads the newest published
+  evaluation; every cursor pins its pages to that evaluation, so one traversal
+  is never mixed across evaluations. Pages are at most 250, ordered by Product
+  UID. Cursors expire 15 minutes after the traversal started.
+  Requires ` + "`" + `product.list` + "`" + ` in the Collection's namespace.
+  Errors: INVALID_CURSOR, CURSOR_EXPIRED, CURSOR_INVALIDATED.
   """
   products(
     first: Int
     after: String
     last: Int
     before: String
-  ): ProductConnection!
+  ): CollectionProductsConnection!
 }
 
 """
@@ -9515,7 +9573,7 @@ type CollectionStatus {
   conditions: [Condition!]!
 
   """
-  Resolved membership snapshot (cached hint; collection.products is authoritative).
+  Resolved membership snapshot: the count and evaluation the controller published.
   """
   resolved: ResolvedCollectionDefinition
 }
@@ -9550,6 +9608,66 @@ Paginated connection for collections (Relay pattern).
 type CollectionConnection {
   edges: [CollectionEdge!]!
   pageInfo: PageInfo!
+}
+
+"""
+How far a Collection's published membership can be trusted.
+"""
+enum CollectionMembershipState {
+  """
+  No evaluation has been published yet; no members are served.
+  """
+  PENDING
+
+  """
+  The published evaluation covers the Collection's current generation.
+  """
+  COMPLETE
+
+  """
+  The selector changed after the published evaluation. Its members are served,
+  marked stale, until a newer evaluation is published.
+  """
+  STALE
+
+  """
+  The controller reported MembersResolved false. The last published
+  evaluation, if any, is served.
+  """
+  FAILED
+}
+
+"""
+Paginated membership of a Collection (Relay pattern) with the evaluation it
+was read at.
+"""
+type CollectionProductsConnection {
+  edges: [ProductEdge!]!
+  pageInfo: PageInfo!
+
+  """
+  Whether the published membership is complete, stale, failed or not yet
+  evaluated.
+  """
+  state: CollectionMembershipState!
+
+  """
+  The evaluation every page of this traversal reads. Null while PENDING.
+  A continuation keeps the evaluation its traversal started on, which can be
+  older than ` + "`" + `status.resolved.evaluation` + "`" + ` once a newer one is published.
+  """
+  evaluation: Int
+
+  """
+  The Collection spec generation the published evaluation covers.
+  """
+  evaluatedGeneration: Int
+
+  """
+  Members at ` + "`" + `evaluation` + "`" + `. Null unless ` + "`" + `evaluation` + "`" + ` is the newest published
+  evaluation (a pinned older evaluation has no published count).
+  """
+  totalCount: Int
 }
 `, BuiltIn: false},
 	{Name: "../../../../../shared/schemas/admin/file.graphqls", Input: `# File Resource — typed watch contract
@@ -13524,6 +13642,24 @@ func (ec *executionContext) childFields_CollectionEdge(ctx context.Context, fiel
 		return ec.fieldContext_CollectionEdge_node(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type CollectionEdge", field.Name)
+}
+
+func (ec *executionContext) childFields_CollectionProductsConnection(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "edges":
+		return ec.fieldContext_CollectionProductsConnection_edges(ctx, field)
+	case "pageInfo":
+		return ec.fieldContext_CollectionProductsConnection_pageInfo(ctx, field)
+	case "state":
+		return ec.fieldContext_CollectionProductsConnection_state(ctx, field)
+	case "evaluation":
+		return ec.fieldContext_CollectionProductsConnection_evaluation(ctx, field)
+	case "evaluatedGeneration":
+		return ec.fieldContext_CollectionProductsConnection_evaluatedGeneration(ctx, field)
+	case "totalCount":
+		return ec.fieldContext_CollectionProductsConnection_totalCount(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type CollectionProductsConnection", field.Name)
 }
 
 func (ec *executionContext) childFields_CollectionSpec(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {

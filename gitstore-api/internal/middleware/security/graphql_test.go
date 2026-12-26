@@ -589,6 +589,26 @@ func TestGraphQLAdditionalCatalogReadBoundaries(t *testing.T) {
 	}
 }
 
+// Collection.products is authorized before the resolver runs, so a caller
+// without product.list learns neither the membership nor its size.
+func TestGraphQLCollectionProductsDeniedBeforeResolverRuns(t *testing.T) {
+	store := &testutil.StubStore{
+		GetNamespaceByNameFunc: func(context.Context, string) (*datastore.Namespace, error) {
+			return &datastore.Namespace{Name: "acme", CreationActor: "alice"}, nil
+		},
+	}
+	recorder := testutil.NewDenyAllAuthZ(t)
+	mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, recorder, nil), store, zap.NewNop())
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "mallory", AuthMethod: "static-users"})
+	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{Result: &model.Collection{Metadata: &model.ObjectMeta{Namespace: new("acme"), Name: "summer"}}})
+	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{Object: "Collection", Field: graphql.CollectedField{Field: &ast.Field{Name: "products"}}})
+	resolved := false
+	_, err := mw.GraphQLFieldAuthorizer(ctx, func(context.Context) (any, error) { resolved = true; return nil, nil })
+	require.Error(t, err)
+	require.False(t, resolved, "the resolver must not run for a denied caller")
+	require.NotEmpty(t, recorder.Calls)
+}
+
 func TestGraphQLCanonicalNamespaceBoundaries(t *testing.T) {
 	ns := &datastore.Namespace{UID: "ns-id", Name: "alice", CreationActor: "alice", Tier: datastore.NamespaceTierUser}
 	store := &testutil.StubStore{GetNamespaceFunc: func(context.Context, string) (*datastore.Namespace, error) { return ns, nil }, GetNamespaceByNameFunc: func(context.Context, string) (*datastore.Namespace, error) { return ns, nil }}

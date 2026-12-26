@@ -29,3 +29,7 @@
   Actions layer cache (`cache_from`/`cache_to` in `compose.ci.yml`, scopes
   `ci-*`, `ignore-error=true` so a cache outage never fails the job). Keep the
   scopes separate from the CD image scopes.
+- Slow integration steps carry their own `timeout-minutes` (stack build, deployed
+  suite, tagged Scylla datastore contracts) so an overrun names the step instead
+  of cancelling the whole job at its limit. Do not raise a deadline to absorb
+  growth; shorten the work (share fixtures, drop avoidable waits) first.

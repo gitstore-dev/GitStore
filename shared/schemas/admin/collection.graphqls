@@ -130,14 +130,21 @@ type Collection implements Node {
   body: String
 
   """
-  Paginated connection of products matched by this collection's label selector.
+  Paginated members of this collection, read from the membership the
+  controller published for `status.resolved.evaluation` (never a live selector
+  scan). A traversal started without a cursor reads the newest published
+  evaluation; every cursor pins its pages to that evaluation, so one traversal
+  is never mixed across evaluations. Pages are at most 250, ordered by Product
+  UID. Cursors expire 15 minutes after the traversal started.
+  Requires `product.list` in the Collection's namespace.
+  Errors: INVALID_CURSOR, CURSOR_EXPIRED, CURSOR_INVALIDATED.
   """
   products(
     first: Int
     after: String
     last: Int
     before: String
-  ): ProductConnection!
+  ): CollectionProductsConnection!
 }
 
 """
@@ -374,7 +381,7 @@ type CollectionStatus {
   conditions: [Condition!]!
 
   """
-  Resolved membership snapshot (cached hint; collection.products is authoritative).
+  Resolved membership snapshot: the count and evaluation the controller published.
   """
   resolved: ResolvedCollectionDefinition
 }
@@ -409,4 +416,64 @@ Paginated connection for collections (Relay pattern).
 type CollectionConnection {
   edges: [CollectionEdge!]!
   pageInfo: PageInfo!
+}
+
+"""
+How far a Collection's published membership can be trusted.
+"""
+enum CollectionMembershipState {
+  """
+  No evaluation has been published yet; no members are served.
+  """
+  PENDING
+
+  """
+  The published evaluation covers the Collection's current generation.
+  """
+  COMPLETE
+
+  """
+  The selector changed after the published evaluation. Its members are served,
+  marked stale, until a newer evaluation is published.
+  """
+  STALE
+
+  """
+  The controller reported MembersResolved false. The last published
+  evaluation, if any, is served.
+  """
+  FAILED
+}
+
+"""
+Paginated membership of a Collection (Relay pattern) with the evaluation it
+was read at.
+"""
+type CollectionProductsConnection {
+  edges: [ProductEdge!]!
+  pageInfo: PageInfo!
+
+  """
+  Whether the published membership is complete, stale, failed or not yet
+  evaluated.
+  """
+  state: CollectionMembershipState!
+
+  """
+  The evaluation every page of this traversal reads. Null while PENDING.
+  A continuation keeps the evaluation its traversal started on, which can be
+  older than `status.resolved.evaluation` once a newer one is published.
+  """
+  evaluation: Int
+
+  """
+  The Collection spec generation the published evaluation covers.
+  """
+  evaluatedGeneration: Int
+
+  """
+  Members at `evaluation`. Null unless `evaluation` is the newest published
+  evaluation (a pinned older evaluation has no published count).
+  """
+  totalCount: Int
 }

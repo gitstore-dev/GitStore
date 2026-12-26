@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,6 +30,14 @@ import (
 var (
 	scyllaAddr             string
 	scyllaKeyspaceSequence atomic.Uint64
+
+	// sharedKeyspace is created, migrated and made ready once per test process.
+	// Suites that scope every key to their own unique namespace or UID use it,
+	// so the migration and projection readiness cost is paid once instead of
+	// per test. Suites that read keyspace-global state or need exact CDC and
+	// raw-capture contents keep a private keyspace (newScyllaTestKeyspace).
+	sharedKeyspace     string
+	sharedKeyspaceOnce sync.Once
 )
 
 func TestMain(m *testing.M) {
@@ -37,6 +46,9 @@ func TestMain(m *testing.M) {
 		scyllaAddr = "127.0.0.1:9042"
 	}
 	code := m.Run()
+	if sharedKeyspace != "" {
+		dropKeyspace(scyllaAddr, sharedKeyspace)
+	}
 	os.Exit(code)
 }
 
@@ -132,10 +144,43 @@ func openRootSession(addr string) (*gocql.Session, error) {
 	return cluster.CreateSession()
 }
 
+func scyllaTestConfig(keyspace string, autoMigrate bool) config.ScyllaConfig {
+	host, portStr, splitErr := net.SplitHostPort(scyllaAddr)
+	if splitErr != nil {
+		host = scyllaAddr
+		portStr = "9042"
+	}
+	port, _ := strconv.Atoi(portStr)
+	return config.ScyllaConfig{
+		AutoMigrate:           autoMigrate,
+		Hosts:                 []string{scyllaAddr},
+		Keyspace:              keyspace,
+		DisableShardAwarePort: true,
+		IgnorePeerAddr:        true,
+		AddressTranslator:     contactPointTranslator(host, port),
+	}
+}
+
+// sharedScyllaKeyspace returns the process-wide migrated keyspace. TestMain
+// drops it after the run.
+func sharedScyllaKeyspace(t *testing.T) string {
+	t.Helper()
+	sharedKeyspaceOnce.Do(func() {
+		keyspace := fmt.Sprintf("gitstore_contract_shared_%d", os.Getpid())
+		provisionKeyspace(scyllaAddr, keyspace)
+		sharedKeyspace = keyspace
+		if err := scylla.Migrate(context.Background(), scyllaTestConfig(keyspace, true), zap.NewNop()); err != nil {
+			panic("sharedScyllaKeyspace: migrate: " + err.Error())
+		}
+	})
+	return sharedKeyspace
+}
+
+// newScyllaDatastore opens a store on the shared keyspace. Use it only from
+// suites whose keys are unique per test (random namespaces, UIDs, collections).
 func newScyllaDatastore(t *testing.T) datastore.Datastore {
 	t.Helper()
-	keyspace := newScyllaTestKeyspace(t)
-	return newScyllaDatastoreInKeyspace(t, keyspace)
+	return newScyllaDatastoreWithMigration(t, sharedScyllaKeyspace(t), false)
 }
 
 func newScyllaTestKeyspace(t *testing.T) string {
@@ -153,21 +198,7 @@ func newScyllaDatastoreInKeyspace(t *testing.T, keyspace string) datastore.Datas
 
 func newScyllaDatastoreWithMigration(t *testing.T, keyspace string, autoMigrate bool) datastore.Datastore {
 	t.Helper()
-	host, portStr, splitErr := net.SplitHostPort(scyllaAddr)
-	if splitErr != nil {
-		host = scyllaAddr
-		portStr = "9042"
-	}
-	port, _ := strconv.Atoi(portStr)
-	cfg := config.ScyllaConfig{
-		AutoMigrate:           autoMigrate,
-		Hosts:                 []string{scyllaAddr},
-		Keyspace:              keyspace,
-		DisableShardAwarePort: true,
-		IgnorePeerAddr:        true,
-		AddressTranslator:     contactPointTranslator(host, port),
-	}
-	store, err := scylla.New(cfg, zap.NewNop())
+	store, err := scylla.New(scyllaTestConfig(keyspace, autoMigrate), zap.NewNop())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	maintenance := store.(datastore.CategoryTaxonomyLocatorMaintenanceCapable).CategoryTaxonomyLocatorMaintenanceStore()
@@ -200,13 +231,18 @@ func newScyllaDatastoreWithMigration(t *testing.T, keyspace string, autoMigrate 
 	return store
 }
 
+// newIsolatedScyllaDatastore opens a store on a private keyspace, for suites
+// that list or count keyspace-global state such as Namespaces.
+func newIsolatedScyllaDatastore(t *testing.T) datastore.Datastore {
+	t.Helper()
+	return newScyllaDatastoreInKeyspace(t, newScyllaTestKeyspace(t))
+}
+
+// newScyllaDatastores opens two stores on the shared keyspace, as two replicas.
 func newScyllaDatastores(t *testing.T) (datastore.Datastore, datastore.Datastore) {
 	t.Helper()
-	keyspace := newScyllaTestKeyspace(t)
-	first := newScyllaDatastoreInKeyspace(t, keyspace)
-	// New still validates schema agreement and migration history without migrating.
-	second := newScyllaDatastoreWithMigration(t, keyspace, false)
-	return first, second
+	keyspace := sharedScyllaKeyspace(t)
+	return newScyllaDatastoreWithMigration(t, keyspace, false), newScyllaDatastoreWithMigration(t, keyspace, false)
 }
 
 // newScyllaDatastoreWithRepair serves guarded ProductVariant reads, such as
@@ -227,7 +263,7 @@ func TestContractScylla(t *testing.T) {
 }
 
 func TestPaginationScylla(t *testing.T) {
-	RunPaginationSuite(t, newScyllaDatastore(t))
+	RunPaginationSuite(t, newIsolatedScyllaDatastore(t))
 }
 
 func TestProductVariantSKUScylla(t *testing.T) {
