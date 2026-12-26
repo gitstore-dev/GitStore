@@ -958,6 +958,32 @@ func (d *InstrumentedDatastore) ListNonBlockingProductOwnerDependents(ctx contex
 	return v, err
 }
 
+func (d *InstrumentedDatastore) CloseOwner(ctx context.Context, scope OwnerReferenceScope, ownerUID string) (bool, error) {
+	start := time.Now()
+	fence, ok := d.next.(OwnerReferenceFence)
+	if !ok {
+		err := fmt.Errorf("%w: backend does not support the owner-reference fence", ErrInvalidArgument)
+		d.observe("CloseOwner", start, err)
+		return false, err
+	}
+	v, err := fence.CloseOwner(d.withFindingObserver(ctx), scope, ownerUID)
+	d.observe("CloseOwner", start, err)
+	return v, err
+}
+
+func (d *InstrumentedDatastore) ReleaseOwnerFence(ctx context.Context, scope OwnerReferenceScope, ownerUID string) error {
+	start := time.Now()
+	fence, ok := d.next.(OwnerReferenceFence)
+	if !ok {
+		err := fmt.Errorf("%w: backend does not support the owner-reference fence", ErrInvalidArgument)
+		d.observe("ReleaseOwnerFence", start, err)
+		return err
+	}
+	err := fence.ReleaseOwnerFence(d.withFindingObserver(ctx), scope, ownerUID)
+	d.observe("ReleaseOwnerFence", start, err)
+	return err
+}
+
 // ── CategoryAncestorIndex ────────────────────────────────────────────────────
 
 func (d *InstrumentedDatastore) ListCategoryDescendants(ctx context.Context, q CategoryDescendantQuery) (*PageResult[CategoryDescendant], error) {

@@ -51,6 +51,10 @@ func blockKey(block bool) string {
 }
 
 func syncOwnerReferenceProjections(txn *gomemdb.Txn, namespace, repositoryID, kind, uid, name, resourceVersion string, raw json.RawMessage) error {
+	attached, err := attachedOwnerProjections(txn, kind, uid)
+	if err != nil {
+		return err
+	}
 	if err := deleteOwnerReferenceProjections(txn, kind, uid); err != nil {
 		return err
 	}
@@ -69,6 +73,17 @@ func syncOwnerReferenceProjections(txn *gomemdb.Txn, namespace, repositoryID, ki
 		if ownerRepositoryID == "" {
 			ownerRepositoryID = repositoryID
 		}
+		// Only a new blocking attachment is fenced; an already attached
+		// dependent keeps updating while its owner terminates.
+		if datastore.OwnerReferenceFenced(ref) && !attached[projectionID(namespace, ownerRepositoryID, ref.UID, kind, uid)] {
+			closed, err := ownerFenceClosed(txn, datastore.OwnerReferenceScope{Namespace: namespace, RepositoryID: ownerRepositoryID}, ref.UID)
+			if err != nil {
+				return err
+			}
+			if closed {
+				return datastore.ErrOwnerFenceClosed
+			}
+		}
 		projection := &ownerReferenceProjection{
 			ID:              projectionID(namespace, ownerRepositoryID, ref.UID, kind, uid),
 			Namespace:       namespace,
@@ -85,6 +100,21 @@ func syncOwnerReferenceProjections(txn *gomemdb.Txn, namespace, repositoryID, ki
 		}
 	}
 	return nil
+}
+
+func attachedOwnerProjections(txn *gomemdb.Txn, kind, uid string) (map[string]bool, error) {
+	it, err := txn.Get("owner_reference", "dependent", kind, uid)
+	if err != nil {
+		return nil, fmt.Errorf("memdb: find owner reference projections: %w", err)
+	}
+	attached := map[string]bool{}
+	for raw := it.Next(); raw != nil; raw = it.Next() {
+		projection := raw.(*ownerReferenceProjection)
+		if projection.BlockKey == "1" {
+			attached[projection.ID] = true
+		}
+	}
+	return attached, nil
 }
 
 func deleteOwnerReferenceProjections(txn *gomemdb.Txn, kind, uid string) error {
