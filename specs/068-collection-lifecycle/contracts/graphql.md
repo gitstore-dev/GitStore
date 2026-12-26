@@ -20,19 +20,28 @@ traversal).
 - Keep `CollectionStatus.conditions` as the lifecycle/readiness surface.
   `resolved.memberCount` and its evaluation summary refer to one complete
   evaluation, not the last admission.
-- Change `Collection.products(...)` to a Collection-specific connection with
-  `ProductEdge`, `PageInfo`, explicit state, and evaluation metadata. The
-  connection identifies the exact pinned evaluation for those pages; status
-  alone cannot identify a traversal's snapshot if it changes between requests.
-- On the connection, `CURRENT` and `STALE` require a non-null evaluation.
-  `PENDING`, `FAILED`, or `UNAVAILABLE` must not be encoded as `CURRENT` with
-  an empty page. An empty `CURRENT`/`STALE` page is valid only when that
-  selected evaluation genuinely has no remaining members. Never silently fall
-  back to a live selector scan.
-- `CollectionMembershipEvaluation` exposes an opaque evaluation ID,
-  evaluated Collection generation, opaque Product-observation boundary,
-  completion time (`DateTime`), and freshness (`CURRENT`/`STALE`). It does not
-  promise historical Product field values.
+- `Collection.products(first, after, last, before)` returns
+  `CollectionProductsConnection` (G2, implemented): `edges: [ProductEdge!]!`,
+  `pageInfo`, `state` (`PENDING`/`COMPLETE`/`STALE`/`FAILED`), the pinned
+  `evaluation`, `evaluatedGeneration` and `totalCount`. It is a field on
+  Collection, authorized by the existing `product.list` check in the
+  Collection's namespace before the resolver runs; there is no new query,
+  argument or authorization verb. `totalCount` is the count published with the
+  newest evaluation and is null when a continuation is pinned to an older one.
+  The connection identifies the exact pinned evaluation for those pages;
+  status alone cannot identify a traversal's snapshot if it changes between
+  requests.
+- `PENDING` serves no members and a null `evaluation`; it is never encoded as
+  an empty complete page. `STALE` and `FAILED` serve the last published
+  evaluation and say so. No state falls back to a live selector scan.
+- Members are read from the membership table and resolved to Products by keyed
+  reads bounded per page; a member whose Product is gone or no longer in the
+  namespace is omitted while the page keeps its cursors. Cursor failures map to
+  `INVALID_CURSOR`, `CURSOR_EXPIRED` (traversal older than 15 minutes) and
+  `CURSOR_INVALIDATED` (Collection recreated or authorized scope changed).
+- A richer `CollectionMembershipEvaluation` object (opaque ID, Product
+  observation boundary, completion time) is not exposed: the integer
+  `evaluation` and `evaluatedGeneration` identify the snapshot.
 - Keep `first`/`after`/`last`/`before`, page-size limit 250, and existing
   creation-time/identity ordering. Cursors bind the evaluation, Collection
   identity, namespace, ordering position, and authorized scope.

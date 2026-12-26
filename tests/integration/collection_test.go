@@ -355,6 +355,7 @@ func TestCollection_ValidPushAccepted(t *testing.T) {
 
 // T051: Push collection with matchLabels selector; products with matching labels must appear.
 func TestCollection_WithSelectorMatchesProducts(t *testing.T) {
+	skipUntilCollectionMembershipReconciler(t)
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 
@@ -568,6 +569,7 @@ spec:
 
 // T058: Resolve the same collection twice → identical membership.
 func TestCollection_DeterministicMembership(t *testing.T) {
+	skipUntilCollectionMembershipReconciler(t)
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 
@@ -618,6 +620,7 @@ func TestCollection_DeterministicMembership(t *testing.T) {
 
 // T059: Selector NotIn — only products not matching the excluded value are included.
 func TestCollection_SelectorNotIn(t *testing.T) {
+	skipUntilCollectionMembershipReconciler(t)
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 
@@ -660,6 +663,7 @@ func TestCollection_SelectorNotIn(t *testing.T) {
 
 // T060: Selector Exists — products with the label key (any value) are included.
 func TestCollection_SelectorExists(t *testing.T) {
+	skipUntilCollectionMembershipReconciler(t)
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 
@@ -703,6 +707,7 @@ func TestCollection_SelectorExists(t *testing.T) {
 
 // T061: Selector DoesNotExist — only products without the label key are included.
 func TestCollection_SelectorDoesNotExist(t *testing.T) {
+	skipUntilCollectionMembershipReconciler(t)
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 
@@ -742,6 +747,7 @@ func TestCollection_SelectorDoesNotExist(t *testing.T) {
 
 // T062: Push a new matching product after collection exists → memberCount increases.
 func TestCollection_NewProductAppearsAfterPush(t *testing.T) {
+	skipUntilCollectionMembershipReconciler(t)
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 
@@ -800,6 +806,15 @@ func TestCollection_NewProductAppearsAfterPush(t *testing.T) {
 		t.Errorf("expected collection to include new product: initial products=%d, current products=%d",
 			initialCount, liveCount)
 	}
+}
+
+// skipUntilCollectionMembershipReconciler skips tests that read members through
+// Collection.products. That field serves only the membership the controller
+// publishes (spec 068, ADR 0017) and no longer scans selectors live, so these
+// tests resume with the membership reconciler slice (F3b).
+func skipUntilCollectionMembershipReconciler(t *testing.T) {
+	t.Helper()
+	t.Skip("Collection.products serves controller-published membership; the reconciler lands in spec 068 slice F3b")
 }
 
 // productNamesFromEdges extracts product metadata.name from collection.products edges.

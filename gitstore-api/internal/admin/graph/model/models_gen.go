@@ -515,8 +515,15 @@ type Collection struct {
 	Status *CollectionStatus `json:"status,omitempty"`
 	// Markdown body content (collection description).
 	Body *string `json:"body,omitempty"`
-	// Paginated connection of products matched by this collection's label selector.
-	Products *ProductConnection `json:"products"`
+	// Paginated members of this collection, read from the membership the
+	// controller published for `status.resolved.evaluation` (never a live selector
+	// scan). A traversal started without a cursor reads the newest published
+	// evaluation; every cursor pins its pages to that evaluation, so one traversal
+	// is never mixed across evaluations. Pages are at most 250, ordered by Product
+	// UID. Cursors expire 15 minutes after the traversal started.
+	// Requires `product.list` in the Collection's namespace.
+	// Errors: INVALID_CURSOR, CURSOR_EXPIRED, CURSOR_INVALIDATED.
+	Products *CollectionProductsConnection `json:"products"`
 }
 
 func (Collection) IsNode() {}
@@ -550,6 +557,25 @@ type CollectionNamespacePath struct {
 	Name      string `json:"name"`
 }
 
+// Paginated membership of a Collection (Relay pattern) with the evaluation it
+// was read at.
+type CollectionProductsConnection struct {
+	Edges    []*ProductEdge `json:"edges"`
+	PageInfo *PageInfo      `json:"pageInfo"`
+	// Whether the published membership is complete, stale, failed or not yet
+	// evaluated.
+	State CollectionMembershipState `json:"state"`
+	// The evaluation every page of this traversal reads. Null while PENDING.
+	// A continuation keeps the evaluation its traversal started on, which can be
+	// older than `status.resolved.evaluation` once a newer one is published.
+	Evaluation *int32 `json:"evaluation,omitempty"`
+	// The Collection spec generation the published evaluation covers.
+	EvaluatedGeneration *int32 `json:"evaluatedGeneration,omitempty"`
+	// Members at `evaluation`. Null unless `evaluation` is the newest published
+	// evaluation (a pinned older evaluation has no published count).
+	TotalCount *int32 `json:"totalCount,omitempty"`
+}
+
 // Author-controlled specification for a Collection resource.
 type CollectionSpec struct {
 	// Human-readable display title for the collection.
@@ -580,7 +606,7 @@ type CollectionStatus struct {
 	LastAppliedRevision *string `json:"lastAppliedRevision,omitempty"`
 	// Condition set written at admission time.
 	Conditions []*Condition `json:"conditions"`
-	// Resolved membership snapshot (cached hint; collection.products is authoritative).
+	// Resolved membership snapshot: the count and evaluation the controller published.
 	Resolved *ResolvedCollectionDefinition `json:"resolved,omitempty"`
 }
 
@@ -3416,6 +3442,72 @@ func (e *AdmissionReportTargetOrigin) UnmarshalJSON(b []byte) error {
 }
 
 func (e AdmissionReportTargetOrigin) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+// How far a Collection's published membership can be trusted.
+type CollectionMembershipState string
+
+const (
+	// No evaluation has been published yet; no members are served.
+	CollectionMembershipStatePending CollectionMembershipState = "PENDING"
+	// The published evaluation covers the Collection's current generation.
+	CollectionMembershipStateComplete CollectionMembershipState = "COMPLETE"
+	// The selector changed after the published evaluation. Its members are served,
+	// marked stale, until a newer evaluation is published.
+	CollectionMembershipStateStale CollectionMembershipState = "STALE"
+	// The controller reported MembersResolved false. The last published
+	// evaluation, if any, is served.
+	CollectionMembershipStateFailed CollectionMembershipState = "FAILED"
+)
+
+var AllCollectionMembershipState = []CollectionMembershipState{
+	CollectionMembershipStatePending,
+	CollectionMembershipStateComplete,
+	CollectionMembershipStateStale,
+	CollectionMembershipStateFailed,
+}
+
+func (e CollectionMembershipState) IsValid() bool {
+	switch e {
+	case CollectionMembershipStatePending, CollectionMembershipStateComplete, CollectionMembershipStateStale, CollectionMembershipStateFailed:
+		return true
+	}
+	return false
+}
+
+func (e CollectionMembershipState) String() string {
+	return string(e)
+}
+
+func (e *CollectionMembershipState) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = CollectionMembershipState(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid CollectionMembershipState", str)
+	}
+	return nil
+}
+
+func (e CollectionMembershipState) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *CollectionMembershipState) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e CollectionMembershipState) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer
 	e.MarshalGQL(&buf)
 	return buf.Bytes(), nil
