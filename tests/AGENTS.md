@@ -23,6 +23,12 @@
   fixture; concurrent-writer tests retain their internal concurrency.
   `SCYLLA_TEST_TIER=fast` (default) skips the slow native-projection suites;
   `SCYLLA_TEST_TIER=full` runs them and is the nightly CI tier.
+  A keyspace costs about 4 s to migrate and drop and the cost grows with every
+  migration, so the contract package shares one migrated keyspace per process
+  (`newScyllaDatastore`, `newScyllaDatastores`) for suites that key everything
+  to a random namespace, UID or collection. Suites that list or count global
+  state (Namespaces) or assert exact CDC and raw-capture contents must use
+  `newIsolatedScyllaDatastore` or a private keyspace instead.
 - `make test TARGET=secret-integration` is an explicit opt-in deployed suite.
   Set `SECRET_TEST_OWNED_DEPLOYMENT=1`, `SECRET_TEST_API_A=<base-url>`,
   `SECRET_TEST_API_B=<base-url>` and `SECRET_TEST_TOKEN_FILE=<private-file>`.

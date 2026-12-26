@@ -1342,6 +1342,8 @@ func (m *memdbDatastore) deleteCollection(uid, expectedResourceVersion string, c
 	}
 	txn.Commit()
 	m.recordCommittedCollection(datastore.ResourceWatchDeleted, raw.(*datastore.Collection), nil)
+	// Derived membership rows are keyed by the deleted UID and unreachable now.
+	_ = m.DeleteCollectionMembership(context.Background(), uid)
 	return nil
 }
 

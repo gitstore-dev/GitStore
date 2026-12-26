@@ -36,7 +36,7 @@ func (s retainedRawRBACCapture) CaptureRBACSnapshot(context.Context, string, int
 }
 
 func TestRBACNativeRawCaptureRemainsCompleteAfterLaterWrites(t *testing.T) {
-	ds := newScyllaDatastoreInKeyspace(t, newScyllaTestKeyspace(t))
+	ds := newScyllaDatastore(t)
 	store := rbacStore(t, datastore.NewInstrumentedDatastore(ds, "scylla", zap.NewNop()))
 	tier := uuid.NewString()
 	role := rbacRole(tier, "captured")
@@ -147,7 +147,7 @@ func testRBACNativeRawCaptureDuringReplicaMetadataWrites(t *testing.T, count int
 }
 
 func TestRBACNativeRawCaptureWidePartition(t *testing.T) {
-	ds := newScyllaDatastoreInKeyspace(t, newScyllaTestKeyspace(t))
+	ds := newScyllaDatastore(t)
 	store := rbacStore(t, ds)
 	tier := uuid.NewString()
 	roles := make([]*rbac.Resource, 96)
