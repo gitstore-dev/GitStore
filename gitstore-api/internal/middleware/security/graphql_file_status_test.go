@@ -423,3 +423,54 @@ func TestGraphQLFieldAuthorizerApplyCollectionMembershipUsesCollectionMembership
 		})
 	}
 }
+
+// Collection deletion is authorized per boundary: deleteCollection needs
+// collection.delete on the stored Collection, while the controller-only final
+// removal needs the distinct collection.purge action.
+func TestGraphQLFieldAuthorizerCollectionDeletionUsesDeleteAndPurgeActions(t *testing.T) {
+	collectionID := base64.StdEncoding.EncodeToString([]byte("gid://GitStore/Collection/c1"))
+	for _, tc := range []struct {
+		field  string
+		args   map[string]any
+		action string
+	}{
+		{"deleteCollection", map[string]any{"id": collectionID}, "collection.delete"},
+		{"completeCollectionDeletion", map[string]any{"id": collectionID, "namespace": "acme", "name": "summer", "resourceVersion": "2"}, "collection.purge"},
+	} {
+		for _, deny := range []bool{false, true} {
+			t.Run(tc.field, func(t *testing.T) {
+				var provider auth.AuthZProvider
+				var allow *testutil.RecordingAuthZ
+				if deny {
+					provider = testutil.NewDenyAllAuthZ(t)
+				} else {
+					allow = testutil.NewAllowAllAuthZ()
+					provider = allow
+				}
+				store := &testutil.StubStore{GetCollectionFunc: func(context.Context, string) (*datastore.Collection, error) {
+					return &datastore.Collection{UID: "c1", Namespace: "acme", Name: "summer"}, nil
+				}}
+				mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, provider, nil), store, zap.NewNop())
+				ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "controller-manager", AuthMethod: "static-users"})
+				ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
+					Object: "Mutation", Field: graphql.CollectedField{Field: &ast.Field{Name: tc.field}},
+					Args: map[string]any{"input": tc.args},
+				})
+				called := false
+				_, err := mw.GraphQLFieldAuthorizer(ctx, func(context.Context) (any, error) { called = true; return "ok", nil })
+				if deny {
+					var structured *gqlerror.Error
+					require.ErrorAs(t, err, &structured)
+					assert.Equal(t, "FORBIDDEN", structured.Extensions["code"])
+					assert.False(t, called)
+					return
+				}
+				require.NoError(t, err)
+				assert.True(t, called)
+				assert.Equal(t, tc.action, allow.Action)
+				assert.Equal(t, "collection", allow.Resource.Kind)
+				assert.Equal(t, "summer", allow.Resource.Name)
+			})
+		}
+	}
+}

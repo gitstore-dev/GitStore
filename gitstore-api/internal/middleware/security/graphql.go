@@ -347,7 +347,7 @@ func (a *Authorize) GraphQLFieldAuthorizer(ctx context.Context, next graphql.Res
 		switch fc.Field.Name {
 		case "createProduct", "updateProduct", "deleteProduct",
 			"createProductVariant", "updateProductVariant", "deleteProductVariant",
-			"createCollection", "updateCollection",
+			"createCollection", "updateCollection", "deleteCollection",
 			"createCategory", "updateCategory", "deleteCategory",
 			"createRepository", "updateRepository", "deleteRepository",
 			"createNamespace", "updateNamespace", "deleteNamespace":
@@ -549,6 +549,15 @@ func (a *Authorize) GraphQLFieldAuthorizer(ctx context.Context, next graphql.Res
 		namespace, _ := nestedStringPath(fc.Args, "input", "metadata", "namespace")
 		name, _ := nestedStringPath(fc.Args, "input", "metadata", "name")
 		if err := a.authorizeStoredCollectionAction(ctx, authz, principal, auth.ActionCollectionUpdate, namespace, name); err != nil {
+			return nil, err
+		}
+	case "deleteCollection":
+		encodedID, _ := nestedStringArg(fc.Args, "input", "id")
+		uid, err := decodeGlobalIDAs("Collection", encodedID)
+		if err != nil {
+			return nil, admission.NewError(admission.CodeBadUserInput, "INVALID_GLOBAL_ID", "invalid Collection ID").ToGQLError()
+		}
+		if err := a.authorizeStoredCollectionActionByUID(ctx, authz, principal, auth.ActionCollectionDelete, uid); err != nil {
 			return nil, err
 		}
 	case "createProduct":
@@ -799,13 +808,17 @@ func (a *Authorize) GraphQLFieldAuthorizer(ctx context.Context, next graphql.Res
 		if decision.Outcome != auth.OutcomeAllow {
 			return nil, &gqlerror.Error{Message: fmt.Sprintf("permission denied: %s", decision.Reason), Extensions: map[string]any{"code": "FORBIDDEN"}}
 		}
-	case "applyCollectionMembership":
+	case "applyCollectionMembership", "completeCollectionDeletion":
 		if authz == nil {
 			return nil, gqlerror.Errorf("authorization service unavailable")
 		}
+		action := auth.ActionCollectionMembershipWrite
+		if fc.Field.Name == "completeCollectionDeletion" {
+			action = auth.ActionCollectionPurge
+		}
 		name, _ := nestedStringArg(fc.Args, "input", "name")
 		namespace, _ := nestedStringArg(fc.Args, "input", "namespace")
-		decision, err := authz.Authorize(ctx, principal, auth.ActionCollectionMembershipWrite, auth.ResourceContext{
+		decision, err := authz.Authorize(ctx, principal, action, auth.ResourceContext{
 			Kind: "collection", Name: name, Attrs: map[string]any{"namespace": namespace},
 		})
 		if err != nil {
@@ -1825,7 +1838,7 @@ func graphqlFieldRequiresAuthorization(fc *graphql.FieldContext) bool {
 		switch fc.Field.Name {
 		case "createProduct", "updateProduct", "deleteProduct", "completeProductDeletion", "createRepository", "deleteRepository", "deleteNamespace", "completeNamespaceDeletion", "provisionNamespaceSystemRepository", "completeRepositoryDeletion", "provisionRepositoryStorage", "updateCategoryStatus", "updateProductStatus", "updateNamespaceStatus", "createCategory", "updateCategory", "deleteCategory", "completeCategoryDeletion", "updateResourceStatus", "issueServiceAccountToken", "createServiceAccount", "rotateServiceAccountKey", "deleteServiceAccount":
 			return true
-		case "createNamespace", "updateNamespace", "transferNamespaceOwner", "updateRepository", "updateRepositoryStatus", "updateCollectionStatus", "applyCollectionMembership", "updateTranslationStatus", "updateProductVariantStatus", "completeProductVariantDeletion",
+		case "createNamespace", "updateNamespace", "transferNamespaceOwner", "updateRepository", "updateRepositoryStatus", "updateCollectionStatus", "applyCollectionMembership", "deleteCollection", "completeCollectionDeletion", "updateTranslationStatus", "updateProductVariantStatus", "completeProductVariantDeletion",
 			"createProductVariant", "updateProductVariant", "deleteProductVariant":
 			return true
 		}
@@ -1868,13 +1881,31 @@ func (a *Authorize) authorizeStoredProductVariantAction(ctx context.Context, aut
 }
 
 func (a *Authorize) authorizeStoredCollectionAction(ctx context.Context, authz auth.AuthZProvider, principal *auth.Principal, action, namespace, name string) error {
+	return a.authorizeStoredCollection(ctx, authz, principal, action, namespace, name, "")
+}
+
+func (a *Authorize) authorizeStoredCollectionActionByUID(ctx context.Context, authz auth.AuthZProvider, principal *auth.Principal, action, uid string) error {
+	return a.authorizeStoredCollection(ctx, authz, principal, action, "", "", uid)
+}
+
+func (a *Authorize) authorizeStoredCollection(ctx context.Context, authz auth.AuthZProvider, principal *auth.Principal, action, namespace, name, uid string) error {
 	store, ok := a.store.(interface {
+		GetCollection(context.Context, string) (*datastore.Collection, error)
 		GetCollectionByName(context.Context, string, string) (*datastore.Collection, error)
 	})
 	if !ok {
 		return authorizationGraphQLError(datastore.ErrProjectionNotReady)
 	}
-	source, err := store.GetCollectionByName(ctx, namespace, name)
+	var source *datastore.Collection
+	var err error
+	if uid != "" {
+		source, err = store.GetCollection(ctx, uid)
+		if source != nil {
+			namespace, name = source.Namespace, source.Name
+		}
+	} else {
+		source, err = store.GetCollectionByName(ctx, namespace, name)
+	}
 	if errors.Is(err, datastore.ErrNotFound) {
 		return admission.ResourceNotFound("Collection", "Collection not found")
 	}

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -65,12 +64,14 @@ type Reconciler struct {
 	products   ProductSource
 	status     status.StatusClient
 	membership Membership
+	// completion finalizes a terminating Collection; see CompletionClient.
+	completion CompletionClient
 }
 
 var _ types.Reconciler = (*Reconciler)(nil)
 
-func NewReconcilerWithLookup(lookup cache.LookupFunc[Resource], products ProductSource, statusClient status.StatusClient, membership Membership) *Reconciler {
-	return &Reconciler{lookup: lookup, products: products, status: statusClient, membership: membership}
+func NewReconcilerWithLookup(lookup cache.LookupFunc[Resource], products ProductSource, statusClient status.StatusClient, membership Membership, completion CompletionClient) *Reconciler {
+	return &Reconciler{lookup: lookup, products: products, status: statusClient, membership: membership, completion: completion}
 }
 
 type resolvedStatus struct {
@@ -86,9 +87,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, key types.WorkItemKey) types
 	if !ok {
 		return types.ResultOK()
 	}
-	// Termination and cleanup belong to the deletion lifecycle, and a stale
-	// evaluation must not touch a Collection that is going away.
-	if current.Metadata.DeletionTimestamp != nil || slices.Contains(current.Metadata.Finalizers, foregroundDeletionFinalizer) {
+	// A stale evaluation must not touch a Collection that is going away:
+	// termination only runs the deletion lifecycle.
+	if isTerminating(current.Metadata) {
+		return r.reconcileTerminating(ctx, key, current)
+	}
+	if current.Metadata.DeletionTimestamp != nil {
 		return types.ResultOK()
 	}
 

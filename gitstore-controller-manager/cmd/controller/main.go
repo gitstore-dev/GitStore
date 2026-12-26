@@ -611,7 +611,8 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 			Recovering: func() bool { return product.Cache.RecoveryState().Recovering }}
 		return registerDiskRunner(ctx, runners, mgr, collectionMembers,
 			collectioncontroller.NewReconcilerWithLookup(collectionMembers.Lookup, products,
-				status.NewGraphQLCollectionStatusClient(client), status.NewGraphQLCollectionMembershipClient(client)), cfg, related)
+				status.NewGraphQLCollectionStatusClient(client), status.NewGraphQLCollectionMembershipClient(client),
+				collectioncontroller.NewGraphQLCompletionClient(client)), cfg, related)
 	})
 	for _, runner := range targetRunners {
 		registrations = append(registrations, func() error {

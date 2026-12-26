@@ -164,6 +164,40 @@ func (r *mutationResolver) ApplyCollectionMembership(ctx context.Context, input 
 	return &model.ApplyCollectionMembershipPayload{RowsWritten: int32(rows)}, nil
 }
 
+// DeleteCollection is the resolver for the deleteCollection field.
+func (r *mutationResolver) DeleteCollection(ctx context.Context, input model.DeleteCollectionInput) (*model.DeleteCollectionPayload, error) {
+	uid, err := decodeNodeIDAs(nodeKindCollection, input.ID)
+	if err != nil {
+		return nil, err
+	}
+	collection, outcome, err := r.service.DeleteCollectionManifest(ctx, uid, callerUsernameOrAnon(ctx, r))
+	if err != nil {
+		return nil, admissionMutationGraphQLError(err)
+	}
+	return &model.DeleteCollectionPayload{Collection: DatastoreCollectionToGraphQL(collection), Outcome: outcome}, nil
+}
+
+// CompleteCollectionDeletion is the resolver for the completeCollectionDeletion field.
+func (r *mutationResolver) CompleteCollectionDeletion(ctx context.Context, input model.CompleteCollectionDeletionInput) (*model.CompleteCollectionDeletionPayload, error) {
+	uid, err := decodeNodeIDAs(nodeKindCollection, input.ID)
+	if err != nil {
+		return nil, err
+	}
+	deleted, err := r.service.CompleteCollectionDeletion(ctx, input.Namespace, input.Name, input.ResourceVersion, uid)
+	if errors.Is(err, datastore.ErrConflict) {
+		return nil, statusConflictError(collectionKind, input.Namespace, input.Name, deleted.ResourceVersion)
+	}
+	if err != nil {
+		return nil, admissionMutationGraphQLError(err)
+	}
+	payload := &model.CompleteCollectionDeletionPayload{}
+	if deleted != nil {
+		id := mustEncodeNodeID(nodeKindCollection, deleted.UID)
+		payload.ID = &id
+	}
+	return payload, nil
+}
+
 // Collection is the resolver for the collection field.
 func (r *queryResolver) Collection(ctx context.Context, by model.CollectionBy) (*model.Collection, error) {
 	if by.ID != nil {

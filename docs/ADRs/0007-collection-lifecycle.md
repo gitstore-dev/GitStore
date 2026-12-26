@@ -106,15 +106,59 @@ membership list.
 #### Delete
 
 1. Author deletes the collection file and pushes, or issues `deleteCollection`.
-2. Collection deletion has no blocking dependents: no other resource owns or references
-   a collection by identity in Phase 1.
-3. The delete is admitted and the datastore record is removed as part of normal
-   cleanup; there is no stored membership projection to drain.
-4. Any cached status for the deleted collection is discarded.
+2. Post-receive admission does not hard-delete. It marks the Collection
+   terminating (`metadata.deletionTimestamp` plus the
+   `gitstore.dev/foreground-deletion` finalizer, one `resourceVersion`
+   advance). `deleteCollection` returns the terminating envelope with
+   `TERMINATION_STARTED` or `ALREADY_TERMINATING` and does not wait for final
+   removal. A terminating Collection rejects authored updates
+   (`RESOURCE_TERMINATING`).
+3. The Collection controller calls the controller-only
+   `completeCollectionDeletion` (action `collection.purge`) with the exact
+   `{namespace, name, uid, resourceVersion}` it observed. The API then runs the
+   fence protocol below: `CloseOwner`, a fresh blocker check, removal of only
+   the controller's own finalizer, final removal (which drops the derived
+   membership rows) and `ReleaseOwnerFence`.
+4. A blocked deletion returns `BLOCKING_DEPENDENTS_PRESENT` (retryable). The
+   controller records `Ready=False` with reason `DeletionBlocked` and retries
+   with a short bounded delay; it needs no new status condition. Detaching the
+   blocker lets the next retry finish. Conflicts retry after 100 ms. Replays
+   after the Collection is gone are no-ops, and a UID or version mismatch
+   (name reuse) never touches the new incarnation.
+5. If foreign finalizers remain, only the controller's finalizer is removed;
+   the Collection stays terminating and its fence stays closed until the other
+   owner completes it.
 
 Collections are deliberately lightweight dependents: they depend on Products but
-Products do not depend on Collections. Deleting a collection does not affect any
+Products do not depend on Collections. Deleting a collection never mutates a
 product.
+
+#### Attachment/removal fence
+
+Final removal of a Collection must not race a new blocking dependent. The
+datastore provides `OwnerReferenceFence` (`CloseOwner`, `ReleaseOwnerFence`) on
+the existing owner-reference reverse index, with no new table or lease:
+
+- A new blocking owner reference to a Collection is recorded by a conditional
+  write that applies only while the owner's fence is open. In Scylla this is a
+  single-partition conditional batch with a sentinel row in the owner's
+  blocking-dependent partition; in memdb it is the same write transaction.
+- `CloseOwner` closes the fence (idempotent, never reopened) and then reports
+  whether blocking dependents remain. An attachment that races it either
+  commits before the close and is seen by the check, or is rejected with
+  `ErrOwnerFenceClosed` and leaves no blocker.
+- Updates and detachment of an already attached dependent are never fenced, so
+  dependents can drain while the Collection terminates.
+- Final removal calls `ReleaseOwnerFence` after the Collection row is gone.
+  Other owner kinds keep their existing checks.
+- No writer emits a blocking owner reference to a Collection today (Product,
+  Variant and Category references target Repository, Namespace, Product and
+  Category), so the fence is a guard for future dependents. The audited
+  update paths behave as follows: on memdb a rejected attach aborts the whole
+  write; on Scylla the update returns plain `ErrOwnerFenceClosed`, the owner
+  index never records the dependent, and the rejection is not treated as a
+  repair-required projection failure (which would keep the namespace catalog
+  reservation open).
 
 ### Membership recomputation triggers
 
@@ -168,7 +212,7 @@ Summer laptop collection description.
 |--------------------|------------------------------------------------------------------------------------------------------|
 | `createCollection` | Commits `collections/<name>.md` to the named repository (or `gitstore-system`); waits for admission. |
 | `updateCollection` | Commits updated manifest; waits for admission.                                                       |
-| `deleteCollection` | Commits the deletion; waits for admission cleanup; hard-deletes the record.                          |
+| `deleteCollection` | Commits the deletion and starts foreground termination; does not wait for final removal.            |
 | `getCollection`    | Read-only datastore query; includes controller-computed `memberCount`.                               |
 | `listCollections`  | Read-only datastore query, namespace-scoped.                                                         |
 

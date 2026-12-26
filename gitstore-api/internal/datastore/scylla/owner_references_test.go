@@ -72,3 +72,25 @@ func TestOwnerReferenceProjectionFailureIsRetriedAsRollForwardRecovery(t *testin
 	assert.Equal(t, "new", authoritative)
 	assert.Equal(t, "new", projection)
 }
+
+// A closed owner fence rejects a new blocking attachment for good. The update
+// must surface that rejection without becoming repair-required: roll-forward
+// can never succeed and would hold the namespace catalog operation open.
+func TestOwnerFenceRejectionOfAnUpdateIsNotRepairRequired(t *testing.T) {
+	executor := newMutationExecutor(newTestFailureInjector())
+	var laterProjectionApplied bool
+	err := executor.executeUpdate(context.Background(), "2",
+		mutationAction{Step: datastore.MutationStep{Action: "update-authoritative"}, Apply: func(context.Context) error { return nil }},
+		mutationAction{
+			Step:  datastore.MutationStep{ResourceKind: "Product", Projection: ownerReferenceDependentsTable, Action: "converge-owner-references"},
+			Apply: func(context.Context) error { return datastore.ErrOwnerFenceClosed },
+		},
+		mutationAction{
+			Step:  datastore.MutationStep{ResourceKind: "Product", Projection: "products_by_key", Action: "converge-list"},
+			Apply: func(context.Context) error { laterProjectionApplied = true; return nil },
+		},
+	)
+	require.ErrorIs(t, err, datastore.ErrOwnerFenceClosed)
+	require.NotErrorIs(t, err, datastore.ErrRepairRequired)
+	assert.True(t, laterProjectionApplied, "other projections still converge")
+}

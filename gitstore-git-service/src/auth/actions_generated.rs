@@ -49,6 +49,7 @@ pub const COLLECTION_CREATE: &str = "collection.create";
 pub const COLLECTION_DELETE: &str = "collection.delete";
 pub const COLLECTION_LIST: &str = "collection.list";
 pub const COLLECTION_MEMBERSHIP_WRITE: &str = "collection.membership.write";
+pub const COLLECTION_PURGE: &str = "collection.purge";
 pub const COLLECTION_READ: &str = "collection.read";
 pub const COLLECTION_STATUS_WRITE: &str = "collection.status.write";
 pub const COLLECTION_TRANSFER: &str = "collection.transfer";
@@ -190,6 +191,7 @@ pub const AUTHORIZATION_ACTIONS: &[ActionDefinition] = &[
     ActionDefinition { action: "collection.delete", kind: "collection", scope: "namespace", resource: "collection", verb: "delete", reserved: false },
     ActionDefinition { action: "collection.list", kind: "collection", scope: "namespace", resource: "collection", verb: "list", reserved: false },
     ActionDefinition { action: "collection.membership.write", kind: "collection", scope: "namespace", resource: "collection/membership", verb: "write", reserved: false },
+    ActionDefinition { action: "collection.purge", kind: "collection", scope: "namespace", resource: "collection", verb: "purge", reserved: false },
     ActionDefinition { action: "collection.read", kind: "collection", scope: "namespace", resource: "collection", verb: "read", reserved: false },
     ActionDefinition { action: "collection.status.write", kind: "collection", scope: "namespace", resource: "collection/status", verb: "write", reserved: false },
     ActionDefinition { action: "collection.transfer", kind: "collection", scope: "namespace", resource: "collection", verb: "transfer", reserved: false },
