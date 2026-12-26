@@ -16,11 +16,10 @@ import (
 	"github.com/vektah/gqlparser/v2/gqlerror"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
-	"go.uber.org/zap"
 )
 
 // Products is the resolver for the products field.
-func (r *collectionResolver) Products(ctx context.Context, obj *model.Collection, first *int32, after *string, last *int32, before *string) (*model.ProductConnection, error) {
+func (r *collectionResolver) Products(ctx context.Context, obj *model.Collection, first *int32, after *string, last *int32, before *string) (*model.CollectionProductsConnection, error) {
 	uid, err := decodeNodeIDAs(nodeKindCollection, obj.ID)
 	if err != nil {
 		return nil, err
@@ -29,32 +28,7 @@ func (r *collectionResolver) Products(ctx context.Context, obj *model.Collection
 	if err != nil {
 		return nil, fmt.Errorf("collection not found: %w", err)
 	}
-	var spec struct {
-		Selector *struct {
-			MatchLabels      map[string]string `json:"matchLabels"`
-			MatchExpressions []struct {
-				Key      string   `json:"key"`
-				Operator string   `json:"operator"`
-				Values   []string `json:"values"`
-			} `json:"matchExpressions"`
-		} `json:"selector"`
-	}
-	if c.Spec != nil {
-		if err := jsonUnmarshal(c.Spec, &spec); err != nil {
-			r.logger.Warn("collection products: failed to unmarshal spec", zap.String("uid", uid), zap.Error(err))
-		} else if spec.Selector != nil {
-			selector := specSelectorToCatalog(spec.Selector)
-			products, err := r.service.ListProductsByLabelSelector(ctx, c.Namespace, selector)
-			if err != nil {
-				return nil, fmt.Errorf("failed to list collection products: %w", err)
-			}
-			return BuildProductConnectionFromSlice(products, toPageParams(first, after, last, before)), nil
-		}
-	}
-	return &model.ProductConnection{
-		Edges:    []*model.ProductEdge{},
-		PageInfo: &model.PageInfo{},
-	}, nil
+	return r.collectionProducts(ctx, c, first, after, last, before)
 }
 
 // CreateCollection is the resolver for the createCollection field.

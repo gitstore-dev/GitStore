@@ -745,7 +745,6 @@ func DatastoreCollectionToGraphQL(c *datastore.Collection) *model.Collection {
 		Metadata: meta,
 		Spec:     collectionSpecFromJSON(c.Spec),
 		Status:   collectionStatusFromJSON(c.Status),
-		Products: &model.ProductConnection{Edges: []*model.ProductEdge{}, PageInfo: &model.PageInfo{}},
 	}
 	if c.APIVersion != "" {
 		v := c.APIVersion

@@ -160,7 +160,7 @@ Populated by the admission pipeline after a successful push. Never author-writab
 | `status.observedGeneration`   | int    | Generation of the spec this status reflects                                    |
 | `status.lastAppliedRevision`  | string | Git ref + SHA, e.g. `main@sha1:abc123`                                         |
 | `status.conditions`           | array  | See Condition Types below                                                      |
-| `status.resolved.memberCount` | int    | Count of non-terminating Products matching the selector, published asynchronously by the Collection reconciler. A cached hint: it can lag Product edits; `collection.products` is authoritative |
+| `status.resolved.memberCount` | int    | Count of non-terminating Products matching the selector, published asynchronously by the Collection reconciler. The count at `status.resolved.evaluation`; it can lag Product edits |
 
 ### Admission and membership status
 
@@ -176,11 +176,33 @@ re-evaluates every Collection in the namespace through durable, bounded
 fan-out; no operator repair step is involved. An unchanged result does not
 advance the resource version. Resolved media is not materialized.
 
-`collection.products` evaluates the current label selector when each page is
-requested. It is not a frozen membership snapshot, so concurrent product edits
-can change membership between requests. Without a selector it returns an empty
-connection. Do not use `status.resolved.memberCount` as an authoritative total
-or infer a scalable materialized membership index from this field.
+`collection.products` serves the membership the controller published; it never
+scans Products or evaluates the selector when you read. Each page is read at
+one published evaluation. A traversal that starts without a cursor reads the
+newest evaluation, and its cursors stay on that evaluation, so concurrent
+Product or selector edits never mix two evaluations in one traversal.
+
+The connection reports how far to trust what it returns:
+
+| Field | Meaning |
+|-------|---------|
+| `state` | `PENDING`: no evaluation published yet, no members served. `COMPLETE`: the evaluation covers the current spec. `STALE`: the selector changed since the evaluation; its members are served until a newer one is published. `FAILED`: the last evaluation failed; the last published members, if any, are served. |
+| `evaluation` | The evaluation these pages were read at (null while `PENDING`). |
+| `evaluatedGeneration` | The spec generation that evaluation covers. |
+| `totalCount` | Members at `evaluation`. Null when a continuation is pinned to an evaluation older than the newest published one. |
+
+Pages hold at most 250 members, ordered by Product UID, with `first`/`after`
+and `last`/`before`. Reading requires `product.list` in the Collection's
+namespace, checked before any count or member is read. A Product deleted after
+the evaluation is left out of the page (the cursors still continue).
+
+Cursors fail with these error codes instead of silently restarting:
+
+| Code | Cause |
+|------|-------|
+| `INVALID_CURSOR` | Malformed, or issued for another namespace. |
+| `CURSOR_EXPIRED` | The traversal started more than 15 minutes ago. Start again without a cursor. |
+| `CURSOR_INVALIDATED` | The Collection was deleted and recreated, or the caller's authorization changed. Start again without a cursor. |
 
 ---
 
@@ -263,7 +285,7 @@ Apple laptop products across MacBook Air and MacBook Pro families.
 ### Zero-Member Selector (no `spec.selector`)
 
 Omitting `spec.selector` is valid. The Collection's `products` connection is
-empty and the reconciler publishes `status.resolved.memberCount: 0`.
+empty (`state: COMPLETE` once evaluated) and the reconciler publishes `status.resolved.memberCount: 0`.
 
 ```markdown
 ---
@@ -308,6 +330,9 @@ query {
       resolved { memberCount }
     }
     products(first: 20) {
+      state
+      evaluation
+      totalCount
       edges {
         node {
           metadata { name }
