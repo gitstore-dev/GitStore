@@ -118,7 +118,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, key types.WorkItemKey) types
 		// first publication): an unpublished attempt makes the next one roll
 		// back the table.
 		evaluation = max(current.Status.MembershipAttempt, published.Evaluation) + 1
-		if resourceVersion, err = r.membership.AllocateAttempt(ctx, key, resourceVersion, evaluation); err != nil {
+		if _, err = r.membership.AllocateAttempt(ctx, key, resourceVersion, evaluation); err != nil {
 			return r.failure(key, err)
 		}
 		if rows, err = r.writeRows(ctx, key, current.Metadata.UID, evaluation, add, remove); err != nil {
