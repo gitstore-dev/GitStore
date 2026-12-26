@@ -196,6 +196,35 @@ clusterRoleBindings:
 Choose the binding tier deliberately: a cluster binding to `view` grants its
 namespaced read permissions in every namespace.
 
+## Collection access
+
+Every Collection operation is authorized separately, in the Collection's
+namespace, so a role can grant one capability without the others:
+
+| Operation | Action |
+| --- | --- |
+| `collection`, `node`, `nodes` lookup; `status.resolved.memberCount` | `collection.read` |
+| `collections` list | `collection.list` |
+| `watchCollections`, `watchResources(kind: "Collection")` | `collection.watch` |
+| `createCollection` | `collection.create` |
+| `updateCollection` | `collection.update` |
+| `deleteCollection` (starts foreground deletion) | `collection.delete` |
+| `Collection.products` page and its `totalCount` | `product.list`, on top of the `collection.read` needed to reach the Collection |
+| `updateCollectionStatus` | `collection.status.write` (resource `collection/status`) |
+| `applyCollectionMembership` | `collection.membership.write` (resource `collection/membership`) |
+| `completeCollectionDeletion` | `collection.purge` |
+
+The shipped `view` and `edit` roles never include the controller actions. The
+`controller` role holds status, membership and purge; `admin` holds purge but
+not status or membership writes. Reading a Collection never grants its members,
+and listing members never grants the Collection.
+
+A denied or revoked caller receives no payload, count or cursor and causes no
+write. Access is checked on every request, including each page of a
+`Collection.products` traversal and, while a watch runs, on the open stream.
+Restoring a revoked grant continues a traversal that is still within its
+15-minute limit.
+
 ## Restrict rules with resourceNames
 
 `resourceNames` is an optional list of exact, case-sensitive resource names.
