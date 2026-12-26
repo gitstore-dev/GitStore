@@ -175,11 +175,12 @@ type memdbDatastore struct {
 	categoryProducts   map[string]map[string]struct{}
 	productCategories  map[string][]string
 
-	// collectionMembership holds the latest complete membership evaluation per
-	// Collection UID (development/contract implementation of
-	// datastore.CollectionMembershipStore).
-	collectionMembershipMu sync.RWMutex
-	collectionMembership   map[string]collectionMembershipRecord
+	// collectionMembership holds the versioned membership rows per Collection
+	// UID (development/contract implementation of
+	// datastore.CollectionMembershipStore). membershipNow is a test clock.
+	collectionMembershipMu sync.Mutex
+	collectionMembership   map[string]collectionMembershipRows
+	membershipNow          func() time.Time
 }
 
 // New creates an empty in-memory datastore backed by go-memdb.
@@ -200,7 +201,7 @@ func New(watchRetention ...time.Duration) (datastore.Datastore, error) {
 		sessionRevocations:      make(map[string]time.Time),
 		categoryProducts:        make(map[string]map[string]struct{}),
 		productCategories:       make(map[string][]string),
-		collectionMembership:    make(map[string]collectionMembershipRecord),
+		collectionMembership:    make(map[string]collectionMembershipRows),
 	}, nil
 }
 
@@ -1340,7 +1341,6 @@ func (m *memdbDatastore) deleteCollection(uid, expectedResourceVersion string, c
 		return fmt.Errorf("memdb: delete collection: %w", err)
 	}
 	txn.Commit()
-	m.dropCollectionMembership(uid)
 	m.recordCommittedCollection(datastore.ResourceWatchDeleted, raw.(*datastore.Collection), nil)
 	return nil
 }
