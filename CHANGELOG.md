@@ -1,5 +1,63 @@
 # Changelog
 
+## [0.1.0-alpha.14](https://github.com/gitstore-dev/GitStore/compare/v0.1.0-alpha.13...v0.1.0-alpha.14) (2026-12-26)
+
+
+### Features
+
+* **api:** add automatic repair framework and ProductVariant by-key authority (WIP) ([#691](https://github.com/gitstore-dev/GitStore/issues/691)) ([f12aa59](https://github.com/gitstore-dev/GitStore/commit/f12aa59f496343c86d91607b362ef7b744ef3b08))
+* **auth:** enable OPA RBAC writes and access reviews by default ([#658](https://github.com/gitstore-dev/GitStore/issues/658)) ([3776562](https://github.com/gitstore-dev/GitStore/commit/3776562a35bca3c1a79ae18570d5c55ec8150b92))
+* **auth:** enable OPA startup and document standard groups ([#657](https://github.com/gitstore-dev/GitStore/issues/657)) ([682c9e0](https://github.com/gitstore-dev/GitStore/commit/682c9e0801ad0b8fa448399244be78e266923936))
+* **capacity:** add Collection lifecycle membership-storage evidence profile ([#712](https://github.com/gitstore-dev/GitStore/issues/712)) ([f23e1fe](https://github.com/gitstore-dev/GitStore/commit/f23e1fedbbee14c03184726dbd95ebbcc7094ccf))
+* **collection:** add Collection.products membership connection ([#724](https://github.com/gitstore-dev/GitStore/issues/724)) ([3c6f4c0](https://github.com/gitstore-dev/GitStore/commit/3c6f4c05315bd643b86da286560cf7da5e7f19c5))
+* **collection:** add controller status write and membership evaluation contract ([#710](https://github.com/gitstore-dev/GitStore/issues/710)) ([a2c9384](https://github.com/gitstore-dev/GitStore/commit/a2c9384445b203f7bc9837ee1252dc4f65e66572))
+* **collection:** add evaluation-pinned membership pages and cursors ([#723](https://github.com/gitstore-dev/GitStore/issues/723)) ([1df0077](https://github.com/gitstore-dev/GitStore/commit/1df0077076bbc5fa2b8d32204eb922c056311dab))
+* **collection:** add foreground Collection deletion ([#726](https://github.com/gitstore-dev/GitStore/issues/726)) ([0701055](https://github.com/gitstore-dev/GitStore/commit/0701055d56eb09754846ea8fee86dd1e107b9264))
+* **collection:** add Git-backed createCollection and updateCollection ([#707](https://github.com/gitstore-dev/GitStore/issues/707)) ([370c407](https://github.com/gitstore-dev/GitStore/commit/370c407f04b58667ff1b3056f42de5ea7d91a906))
+* **collection:** add status-only datastore write for updateCollectionStatus ([#714](https://github.com/gitstore-dev/GitStore/issues/714)) ([2bc449e](https://github.com/gitstore-dev/GitStore/commit/2bc449efa81cbfe523d369e711e7801ec043ebdb))
+* **collection:** add the bucketed versioned membership table and datastore ([#719](https://github.com/gitstore-dev/GitStore/issues/719)) ([88d5b53](https://github.com/gitstore-dev/GitStore/commit/88d5b5342a5514a8ae0c8ba5c1648c64a4e77017))
+* **collection:** add the controller-only membership apply mutation ([#720](https://github.com/gitstore-dev/GitStore/issues/720)) ([52afab9](https://github.com/gitstore-dev/GitStore/commit/52afab9393ecae7f5862b51420fba7645627d051))
+* **collection:** define Collection targetRef as a Product resource type ([#706](https://github.com/gitstore-dev/GitStore/issues/706)) ([8200eee](https://github.com/gitstore-dev/GitStore/commit/8200eee7ec86417da95501c96ce8b80fdfa17718))
+* **collection:** drop membership rows when a Collection is deleted ([#721](https://github.com/gitstore-dev/GitStore/issues/721)) ([75b0881](https://github.com/gitstore-dev/GitStore/commit/75b088185eb77d9244f2d202ae8a3cf33d8bc116))
+* **collection:** reconcile Collection membership into status ([#711](https://github.com/gitstore-dev/GitStore/issues/711)) ([d874854](https://github.com/gitstore-dev/GitStore/commit/d874854b0fc5551dd22c3f094450f14edf2fba0c))
+* **controller:** observe Product labels in the typed Product list/watch ([#709](https://github.com/gitstore-dev/GitStore/issues/709)) ([50ff8f3](https://github.com/gitstore-dev/GitStore/commit/50ff8f38d4fb3ac4f87a63a799c84a826e0aca87))
+* **datastore:** add shared owner-reference attachment/removal fence ([#725](https://github.com/gitstore-dev/GitStore/issues/725)) ([1fd10cf](https://github.com/gitstore-dev/GitStore/commit/1fd10cf994acf0c4b81e69e6e2441a5c8e284911))
+
+
+### Bug Fixes
+
+* **api:** admit a Translation whose target is created in the same push ([#651](https://github.com/gitstore-dev/GitStore/issues/651)) ([9d77579](https://github.com/gitstore-dev/GitStore/commit/9d77579425d130d75eb3d3136e19ec412144ca2b))
+* **api:** automatically recover category ancestor index ([#659](https://github.com/gitstore-dev/GitStore/issues/659)) ([7141128](https://github.com/gitstore-dev/GitStore/commit/71411280d91bbf422d558f16d2f5cdaa927af08d))
+* **api:** automatically recover category product membership ([#660](https://github.com/gitstore-dev/GitStore/issues/660)) ([14b8e43](https://github.com/gitstore-dev/GitStore/commit/14b8e438ecc6e1c7aa146a92d1ba6a44b59b3bf1))
+* **api:** automatically restore ServiceAccount listings ([#656](https://github.com/gitstore-dev/GitStore/issues/656)) ([ed288cf](https://github.com/gitstore-dev/GitStore/commit/ed288cf4fdb08163f657460e7188d721dc893447))
+* **api:** converge ProductVariant create and fence contention ([#699](https://github.com/gitstore-dev/GitStore/issues/699)) ([#700](https://github.com/gitstore-dev/GitStore/issues/700)) ([40b5d20](https://github.com/gitstore-dev/GitStore/commit/40b5d20e504713601ca99b38a6dfb73138f92680))
+* **api:** converge ProductVariant create under concurrent parent status writes ([#703](https://github.com/gitstore-dev/GitStore/issues/703)) ([6614814](https://github.com/gitstore-dev/GitStore/commit/66148140d5ef16e14c9d94ecc226f0b206c3f85b)), closes [#699](https://github.com/gitstore-dev/GitStore/issues/699)
+* **api:** log expected datastore conflicts at debug ([#701](https://github.com/gitstore-dev/GitStore/issues/701)) ([d9128cf](https://github.com/gitstore-dev/GitStore/commit/d9128cf8bfd405d4eea0bb5b7c483da5bf8ecedb)), closes [#699](https://github.com/gitstore-dev/GitStore/issues/699)
+* **api:** recover category taxonomy locators ([#662](https://github.com/gitstore-dev/GitStore/issues/662)) ([558b195](https://github.com/gitstore-dev/GitStore/commit/558b195763011f01650552bb1f43fc71c172e66e))
+* **api:** reject selection changes on bound ProductVariants ([#704](https://github.com/gitstore-dev/GitStore/issues/704)) ([0c8e607](https://github.com/gitstore-dev/GitStore/commit/0c8e60743deaa9a5e8b8e958069d191dcf2574fe))
+* **auth:** publish memdb source frontiers for OPA startup ([#661](https://github.com/gitstore-dev/GitStore/issues/661)) ([a23c107](https://github.com/gitstore-dev/GitStore/commit/a23c1073237d78551d685c819280d14389d52f01))
+* **collection-lifecycle:** grant the controller collection status write ([#716](https://github.com/gitstore-dev/GitStore/issues/716)) ([322742a](https://github.com/gitstore-dev/GitStore/commit/322742a7d01a7154b1b6e4c5857c3e7dcb1194b1))
+* rebaseline checkpoint storage ([#672](https://github.com/gitstore-dev/GitStore/issues/672)) ([edefe16](https://github.com/gitstore-dev/GitStore/commit/edefe160a8ed57deaf30ae631cd5db2440abdfdf))
+* rebaseline Scylla migration history ([#673](https://github.com/gitstore-dev/GitStore/issues/673)) ([e8a0f70](https://github.com/gitstore-dev/GitStore/commit/e8a0f7059a344cd32d6b8b885d58909cfa619fa4))
+* **scylla:** prevent namespace fence recovery stalls ([#715](https://github.com/gitstore-dev/GitStore/issues/715)) ([38f6d62](https://github.com/gitstore-dev/GitStore/commit/38f6d62b43309dba58bd797724cc3cf2123a0883))
+
+
+### Documentation
+
+* **adr:** tie the by-name existence disclosure to the [@authorize](https://github.com/authorize) migration ([#649](https://github.com/gitstore-dev/GitStore/issues/649)) ([2a8b6c1](https://github.com/gitstore-dev/GitStore/commit/2a8b6c11bdc8a0edc5d26499b04101dc8b20f54e))
+* align contributor guidance with alpha policy ([#671](https://github.com/gitstore-dev/GitStore/issues/671)) ([b7ff1be](https://github.com/gitstore-dev/GitStore/commit/b7ff1bea6658f742f8553b381232cb316ba6b4ae))
+* **development:** move local Docker troubleshooting guide ([#664](https://github.com/gitstore-dev/GitStore/issues/664)) ([092c63b](https://github.com/gitstore-dev/GitStore/commit/092c63b7050a923a9ddb759555c470d8b4a8be5d))
+* number publication lifecycle guide ([#670](https://github.com/gitstore-dev/GitStore/issues/670)) ([4a95f44](https://github.com/gitstore-dev/GitStore/commit/4a95f44c640a90f810c7713e5ca3e3538ab1b08b))
+* **runbooks:** lead troubleshooting with commands ([#663](https://github.com/gitstore-dev/GitStore/issues/663)) ([8da3063](https://github.com/gitstore-dev/GitStore/commit/8da30630807b4036840238bc8794fc6199f88f29))
+* separate operator runbooks from reference guides ([#669](https://github.com/gitstore-dev/GitStore/issues/669)) ([444049e](https://github.com/gitstore-dev/GitStore/commit/444049e81fe2a832a6e43afd9cd8e36fb5bf53c7))
+* simplify alpha planning policy ([#667](https://github.com/gitstore-dev/GitStore/issues/667)) ([8259444](https://github.com/gitstore-dev/GitStore/commit/8259444d8187c742b4c71ce987a3811e489f8407))
+* **spec:** mark T104 retained-state recovery fixtures done ([#654](https://github.com/gitstore-dev/GitStore/issues/654)) ([404077b](https://github.com/gitstore-dev/GitStore/commit/404077b5983439eef6be6998a2d6d9bb9d615727))
+* **spec:** plan Collection lifecycle (068) and define delivery slices ([#484](https://github.com/gitstore-dev/GitStore/issues/484)) ([b388643](https://github.com/gitstore-dev/GitStore/commit/b3886431deeed58ba1648a6319550fcdf570d69f))
+* **spec:** record 067 task status for T090, T095, T098, T104, T105 and T115 ([#653](https://github.com/gitstore-dev/GitStore/issues/653)) ([2680543](https://github.com/gitstore-dev/GitStore/commit/2680543c631dc5255180062de9a0047151ddca90))
+* **spec:** record Collection membership storage evidence (T024) ([#717](https://github.com/gitstore-dev/GitStore/issues/717)) ([ddcdc85](https://github.com/gitstore-dev/GitStore/commit/ddcdc857890c3f5a52fc84f3fe98c8bf87db5ff9))
+* **spec:** select the controller-owned membership table (T025) ([#718](https://github.com/gitstore-dev/GitStore/issues/718)) ([b24ca79](https://github.com/gitstore-dev/GitStore/commit/b24ca794d0a18dc3151722498e1273674315c619))
+* **spec:** update Status for specs 067 and 071 ([#655](https://github.com/gitstore-dev/GitStore/issues/655)) ([4c3afd0](https://github.com/gitstore-dev/GitStore/commit/4c3afd07a8a389f2d56b0720fde7574d15840914))
+
 ## [0.1.0-alpha.13](https://github.com/gitstore-dev/GitStore/compare/v0.1.0-alpha.12...v0.1.0-alpha.13) (2026-12-04)
 
 
