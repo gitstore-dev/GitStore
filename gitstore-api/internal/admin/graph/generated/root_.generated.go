@@ -1124,6 +1124,7 @@ type ComplexityRoot struct {
 	}
 
 	ResolvedCollectionDefinition struct {
+		Evaluation  func(childComplexity int) int
 		MemberCount func(childComplexity int) int
 	}
 
@@ -6351,6 +6352,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.ResolvedCategoryTaxonomy.ProductCount(childComplexity), true
 
+	case "ResolvedCollectionDefinition.evaluation":
+		if e.ComplexityRoot.ResolvedCollectionDefinition.Evaluation == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedCollectionDefinition.Evaluation(childComplexity), true
+
 	case "ResolvedCollectionDefinition.memberCount":
 		if e.ComplexityRoot.ResolvedCollectionDefinition.MemberCount == nil {
 			break
@@ -9416,9 +9424,15 @@ Resolved membership information cached at last admission.
 """
 type ResolvedCollectionDefinition {
   """
-  Cached count of matching products at last admission.
+  Count of matching products at ` + "`" + `evaluation` + "`" + `.
   """
   memberCount: Int!
+
+  """
+  The membership evaluation memberCount and ` + "`" + `Collection.products` + "`" + ` traversals
+  started now refer to. Null until the first evaluation is published.
+  """
+  evaluation: Int
 }
 
 """
@@ -14783,6 +14797,8 @@ func (ec *executionContext) childFields_ResolvedCollectionDefinition(ctx context
 	switch field.Name {
 	case "memberCount":
 		return ec.fieldContext_ResolvedCollectionDefinition_memberCount(ctx, field)
+	case "evaluation":
+		return ec.fieldContext_ResolvedCollectionDefinition_evaluation(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type ResolvedCollectionDefinition", field.Name)
 }

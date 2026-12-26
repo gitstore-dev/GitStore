@@ -39,6 +39,13 @@ func (s *instrumentedCollectionMembership) ListCollectionMembership(ctx context.
 	return page, err
 }
 
+func (s *instrumentedCollectionMembership) ListCollectionMembershipBefore(ctx context.Context, collectionUID string, evaluation int64, before string, limit int) (CollectionMembershipPage, error) {
+	start := time.Now()
+	page, err := s.next.ListCollectionMembershipBefore(ctx, collectionUID, evaluation, before, limit)
+	s.parent.observe("ListCollectionMembershipBefore", start, err)
+	return page, err
+}
+
 func (s *instrumentedCollectionMembership) DeleteCollectionMembership(ctx context.Context, collectionUID string) error {
 	start := time.Now()
 	err := s.next.DeleteCollectionMembership(ctx, collectionUID)

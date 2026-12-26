@@ -88,6 +88,12 @@ type CollectionMembershipStore interface {
 	// members visible at evaluation after the cursor, in traversal order.
 	// Evaluation is a published number, or CollectionMembershipLatest.
 	ListCollectionMembership(ctx context.Context, collectionUID string, evaluation int64, after string, limit int) (CollectionMembershipPage, error)
+	// ListCollectionMembershipBefore is the backward counterpart: up to limit
+	// members visible at evaluation that precede the cursor (the last members
+	// when the cursor is empty), returned in traversal order. Next is the
+	// page's first member when earlier members exist, to pass as the next
+	// cursor, and empty when the traversal has reached the start.
+	ListCollectionMembershipBefore(ctx context.Context, collectionUID string, evaluation int64, before string, limit int) (CollectionMembershipPage, error)
 	// DeleteCollectionMembership drops every row of a Collection. It is
 	// idempotent so a terminating Collection's cleanup can be retried.
 	DeleteCollectionMembership(ctx context.Context, collectionUID string) error

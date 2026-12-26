@@ -841,6 +841,7 @@ func collectionStatusFromJSON(raw json.RawMessage) *model.CollectionStatus {
 		Conditions          []rawCondition `json:"conditions"`
 		Resolved            *struct {
 			MemberCount int32 `json:"memberCount"`
+			Evaluation  int32 `json:"evaluation"`
 		} `json:"resolved"`
 	}
 	if err := json.Unmarshal(raw, &rs); err != nil {
@@ -861,6 +862,10 @@ func collectionStatusFromJSON(raw json.RawMessage) *model.CollectionStatus {
 	}
 	if rs.Resolved != nil {
 		status.Resolved = &model.ResolvedCollectionDefinition{MemberCount: rs.Resolved.MemberCount}
+		if rs.Resolved.Evaluation > 0 {
+			evaluation := rs.Resolved.Evaluation
+			status.Resolved.Evaluation = &evaluation
+		}
 	}
 	return status
 }

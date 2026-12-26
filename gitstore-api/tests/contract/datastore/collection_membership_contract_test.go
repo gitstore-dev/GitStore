@@ -149,6 +149,59 @@ func RunCollectionMembershipContract(t *testing.T, ds datastore.Datastore) {
 		assert.Equal(t, p[:1], traverse(t, second, datastore.CollectionMembershipLatest, 10))
 	})
 
+	// traverseBack reads every page backwards from the end, prepending each
+	// page, so the result is in traversal order like a forward walk.
+	traverseBack := func(t *testing.T, collection string, evaluation int64, limit int) []string {
+		t.Helper()
+		var all []string
+		before := ""
+		for range 1000 {
+			page, err := store.ListCollectionMembershipBefore(ctx, collection, evaluation, before, limit)
+			require.NoError(t, err)
+			require.LessOrEqual(t, len(page.ProductUIDs), limit)
+			all = append(append([]string{}, page.ProductUIDs...), all...)
+			if page.Next == "" {
+				return all
+			}
+			require.NotEmpty(t, page.ProductUIDs)
+			require.Equal(t, page.ProductUIDs[0], page.Next, "the backward cursor is the page's first member")
+			before = page.Next
+		}
+		require.Fail(t, "backward traversal did not terminate")
+		return nil
+	}
+
+	t.Run("backward pages walk the same members in the same order and honour the pin", func(t *testing.T) {
+		collection := newCollection(t)
+		p := products(600)
+		for start := 0; start < len(p); start += datastore.CollectionMembershipPageMax {
+			end := min(start+datastore.CollectionMembershipPageMax, len(p))
+			apply(t, collection, 1, p[start:end], nil)
+		}
+		want := inTraversalOrder(p)
+		assert.Equal(t, want, traverseBack(t, collection, 1, datastore.CollectionMembershipPageMax))
+		assert.Equal(t, want, traverseBack(t, collection, 1, 7), "a small page size yields the same order")
+
+		apply(t, collection, 2, nil, p[:100])
+		assert.Equal(t, want, traverseBack(t, collection, 1, 50), "a reader pinned before the removal still sees all members")
+		assert.Len(t, traverseBack(t, collection, 2, 50), 500)
+
+		// A backward page from the middle ends exactly before the cursor.
+		page, err := store.ListCollectionMembershipBefore(ctx, collection, 1, want[300], 10)
+		require.NoError(t, err)
+		assert.Equal(t, want[290:300], page.ProductUIDs)
+		assert.Equal(t, want[290], page.Next)
+		first, err := store.ListCollectionMembershipBefore(ctx, collection, 1, want[3], 10)
+		require.NoError(t, err)
+		assert.Equal(t, want[:3], first.ProductUIDs)
+		assert.Empty(t, first.Next, "nothing precedes the first member")
+		empty := newCollection(t)
+		none, err := store.ListCollectionMembershipBefore(ctx, empty, 1, "", 10)
+		require.NoError(t, err)
+		assert.Empty(t, none.ProductUIDs)
+		assert.Empty(t, none.Next)
+	})
+
 	t.Run("invalid and unbounded requests are rejected", func(t *testing.T) {
 		collection := newCollection(t)
 		p := products(2)
@@ -179,6 +232,8 @@ func RunCollectionMembershipContract(t *testing.T, ds datastore.Datastore) {
 		} {
 			_, err := store.ListCollectionMembership(ctx, read.collection, read.evaluation, "", read.limit)
 			require.ErrorIs(t, err, datastore.ErrInvalidArgument, name)
+			_, err = store.ListCollectionMembershipBefore(ctx, read.collection, read.evaluation, "", read.limit)
+			require.ErrorIs(t, err, datastore.ErrInvalidArgument, name+" (backward)")
 		}
 	})
 }

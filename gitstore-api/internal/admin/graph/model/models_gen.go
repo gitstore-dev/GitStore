@@ -2091,8 +2091,11 @@ type ResolvedCategoryTaxonomyInput struct {
 
 // Resolved membership information cached at last admission.
 type ResolvedCollectionDefinition struct {
-	// Cached count of matching products at last admission.
+	// Count of matching products at `evaluation`.
 	MemberCount int32 `json:"memberCount"`
+	// The membership evaluation memberCount and `Collection.products` traversals
+	// started now refer to. Null until the first evaluation is published.
+	Evaluation *int32 `json:"evaluation,omitempty"`
 }
 
 // Controller-only resolved-status payload accepted by updateCollectionStatus.

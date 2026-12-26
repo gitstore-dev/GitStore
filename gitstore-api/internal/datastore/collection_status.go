@@ -178,11 +178,49 @@ func CollectionMembershipAttempt(collection *Collection) int64 {
 }
 
 func collectionPublishedEvaluation(collection *Collection) int64 {
+	return CollectionMembershipStatus(collection).Evaluation
+}
+
+// CollectionMembershipView is what a reader needs from a Collection's status
+// to choose and describe a membership traversal.
+type CollectionMembershipView struct {
+	// Attempt is the last allocated evaluation number, published or not.
+	Attempt int64
+	// Evaluation is the published evaluation; 0 before the first publication.
+	Evaluation int64
+	// MemberCount is the count published with Evaluation.
+	MemberCount int64
+	// ObservedGeneration is the spec generation the controller last evaluated.
+	ObservedGeneration int64
+	// MembersResolved is the MembersResolved condition status: "True", "False"
+	// or "" when the controller has not reported it.
+	MembersResolved string
+}
+
+// CollectionMembershipStatus reads the membership fields of a Collection's
+// status. A status that does not parse reads as nothing published.
+func CollectionMembershipStatus(collection *Collection) CollectionMembershipView {
 	var status struct {
+		MembershipAttempt  int64 `json:"membershipAttempt"`
+		ObservedGeneration int64 `json:"observedGeneration"`
+		Conditions         []struct {
+			Type   string `json:"type"`
+			Status string `json:"status"`
+		} `json:"conditions"`
 		Resolved struct {
-			Evaluation int64 `json:"evaluation"`
+			MemberCount int64 `json:"memberCount"`
+			Evaluation  int64 `json:"evaluation"`
 		} `json:"resolved"`
 	}
 	_ = json.Unmarshal(collection.Status, &status)
-	return status.Resolved.Evaluation
+	view := CollectionMembershipView{
+		Attempt: status.MembershipAttempt, Evaluation: status.Resolved.Evaluation,
+		MemberCount: status.Resolved.MemberCount, ObservedGeneration: status.ObservedGeneration,
+	}
+	for _, condition := range status.Conditions {
+		if condition.Type == "MembersResolved" {
+			view.MembersResolved = condition.Status
+		}
+	}
+	return view
 }

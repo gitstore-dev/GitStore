@@ -125,6 +125,35 @@ func (m *memdbDatastore) ListCollectionMembership(_ context.Context, collectionU
 	return page, nil
 }
 
+func (m *memdbDatastore) ListCollectionMembershipBefore(_ context.Context, collectionUID string, evaluation int64, before string, limit int) (datastore.CollectionMembershipPage, error) {
+	if err := datastore.ValidateCollectionMembershipRead(collectionUID, evaluation, limit); err != nil {
+		return datastore.CollectionMembershipPage{}, err
+	}
+	m.collectionMembershipMu.Lock()
+	defer m.collectionMembershipMu.Unlock()
+	rows := m.collectionMembership[collectionUID]
+	now := m.membershipNowLocked()
+	var members []string
+	for uid := range rows {
+		if before != "" && !datastore.CollectionMembershipBefore(uid, before) {
+			continue
+		}
+		for _, v := range m.liveMembershipVersions(rows, uid, now) {
+			if v.Visible(evaluation) {
+				members = append(members, uid)
+				break
+			}
+		}
+	}
+	sort.Slice(members, func(i, j int) bool { return datastore.CollectionMembershipBefore(members[i], members[j]) })
+	page := datastore.CollectionMembershipPage{ProductUIDs: members}
+	if len(members) > limit {
+		page.ProductUIDs = members[len(members)-limit:]
+		page.Next = page.ProductUIDs[0]
+	}
+	return page, nil
+}
+
 func (m *memdbDatastore) DeleteCollectionMembership(_ context.Context, collectionUID string) error {
 	m.collectionMembershipMu.Lock()
 	delete(m.collectionMembership, collectionUID)
