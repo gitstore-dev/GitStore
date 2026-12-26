@@ -23,7 +23,7 @@ func TestCollectionMembershipRemovedRowsExpireWithoutASweep(t *testing.T) {
 	const collection, product = "c1", "p1"
 	apply := func(evaluation int64, add, remove []string) {
 		_, err := m.ApplyCollectionMembership(t.Context(), datastore.CollectionMembershipBatch{
-			CollectionUID: collection, Evaluation: evaluation, Add: add, Remove: remove,
+			CollectionUID: collection, Evaluation: evaluation, Published: evaluation - 1, Add: add, Remove: remove,
 		})
 		require.NoError(t, err)
 	}

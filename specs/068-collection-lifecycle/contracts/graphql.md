@@ -229,7 +229,18 @@ GraphQL input/output must agree.
    `resolved`. Reading rows is not part of this mutation and there is no
    controller-only read: the reconciler reads published members through
    `Collection.products` (G2) and the write path rolls back an abandoned
-   attempt (rows with `since` or `until` between the published evaluation and
-   the new attempt), so no unpublished state has to be read. Deleting a
+   attempt (rows with `since` or `until` strictly between the published
+   evaluation P and the new attempt A: added rows are deleted, closed rows
+   reopened), so no unpublished state has to be read. Rollback applies only
+   when `A > P + 1`. Each `applyCollectionMembership` call first rolls back the
+   Products its own batch touches, then runs one bounded step (at most 250 rows
+   examined) of the full-table rollback and records its cursor in
+   `status.membershipRollback` (`attempt`, `after`, `done`; API-owned, not an
+   `updateCollectionStatus` input). `rowsWritten` includes the rows a rollback
+   changed. `updateCollectionStatus` refuses to publish an `evaluation > P`
+   unless it equals the allocated attempt and its rollback is `done`
+   (`FAILED_PRECONDITION`, reason `MEMBERSHIP_ROLLBACK_PENDING`); further
+   batches of that attempt (an empty one suffices) continue the rollback. Lost
+   cursor writes (a status CAS race) only repeat idempotent steps. Deleting a
    Collection drops its membership rows after the delete succeeds; a
    conflicted delete keeps them.

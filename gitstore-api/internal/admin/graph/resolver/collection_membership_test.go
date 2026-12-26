@@ -27,6 +27,18 @@ func allocateAttempt(t *testing.T, r *Resolver, store datastore.Datastore, colle
 	require.NoError(t, err)
 }
 
+// publishEvaluation publishes an allocated attempt the way the controller does.
+func publishEvaluation(t *testing.T, r *Resolver, store datastore.Datastore, collection *datastore.Collection, evaluation, count int32) {
+	t.Helper()
+	current, err := store.GetCollection(t.Context(), collection.UID)
+	require.NoError(t, err)
+	_, err = r.Mutation().UpdateCollectionStatus(t.Context(), model.UpdateCollectionStatusInput{
+		Namespace: "acme", Name: "summer", ResourceVersion: current.ResourceVersion,
+		Resolved: &model.ResolvedCollectionStatusInput{MemberCount: count, Evaluation: &evaluation},
+	})
+	require.NoError(t, err)
+}
+
 func applyInput(collection *datastore.Collection, evaluation int32, add, remove []string) model.ApplyCollectionMembershipInput {
 	return model.ApplyCollectionMembershipInput{
 		Namespace: "acme", Name: "summer", UID: collection.UID, Evaluation: evaluation, Add: add, Remove: remove,
@@ -58,6 +70,7 @@ func TestApplyCollectionMembershipWritesRowsOfTheAllocatedAttemptAndReportsRowsW
 	require.NoError(t, err)
 	assert.Zero(t, payload.RowsWritten, "replaying a batch writes nothing")
 
+	publishEvaluation(t, r, store, collection, 1, 3)
 	allocateAttempt(t, r, store, collection, 2)
 	payload, err = r.Mutation().ApplyCollectionMembership(t.Context(), applyInput(collection, 2, nil, p[:1]))
 	require.NoError(t, err)

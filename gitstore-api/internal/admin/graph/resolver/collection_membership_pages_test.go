@@ -148,7 +148,7 @@ func TestPageCollectionMembershipPinsContinuationsToTheirEvaluation(t *testing.T
 
 	// Evaluation 2 removes the next two members and is published.
 	_, err := f.store.ApplyCollectionMembership(t.Context(), datastore.CollectionMembershipBatch{
-		CollectionUID: f.collection.UID, Evaluation: 2, Remove: members[2:4],
+		CollectionUID: f.collection.UID, Evaluation: 2, Published: 1, Remove: members[2:4],
 	})
 	require.NoError(t, err)
 	f.collection.Status = json.RawMessage(`{"observedGeneration":2,"membershipAttempt":2,"conditions":[{"type":"MembersResolved","status":"True"}],"resolved":{"memberCount":4,"evaluation":2}}`)

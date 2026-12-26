@@ -182,6 +182,12 @@ one published evaluation. A traversal that starts without a cursor reads the
 newest evaluation, and its cursors stay on that evaluation, so concurrent
 Product or selector edits never mix two evaluations in one traversal.
 
+An evaluation that the controller started but never published is invisible to
+readers. When the next evaluation starts, the API rolls back what the abandoned
+one wrote (in bounded steps, as part of the controller's membership batches) and
+refuses to publish the new evaluation until that rollback is complete, so the
+controller diffs against published members only and no repair step exists.
+
 The connection reports how far to trust what it returns:
 
 | Field | Meaning |
