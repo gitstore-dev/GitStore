@@ -217,4 +217,10 @@ GraphQL input/output must agree.
    resource-version CAS), the batch must name that exact attempt and the
    Collection UID (`CONFLICT` / `NOT_FOUND` otherwise) and holds at most 250
    changes, and the count and `evaluation` are published together later through
-   `resolved`. Reading rows is not part of this mutation.
+   `resolved`. Reading rows is not part of this mutation and there is no
+   controller-only read: the reconciler reads published members through
+   `Collection.products` (G2) and the write path rolls back an abandoned
+   attempt (rows with `since` or `until` between the published evaluation and
+   the new attempt), so no unpublished state has to be read. Deleting a
+   Collection drops its membership rows after the delete succeeds; a
+   conflicted delete keeps them.

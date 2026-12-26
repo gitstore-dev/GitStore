@@ -60,3 +60,36 @@ func TestCollectionMembershipRemovedRowsExpireWholeAndOpenRowsNever(t *testing.T
 	require.NoError(t, err)
 	require.Equal(t, []string{kept}, page.ProductUIDs)
 }
+
+// Deleting a Collection drops its derived rows after the delete, and a delete
+// that conflicts keeps them: the unchanged status still publishes those rows.
+func TestDeleteCollectionDropsMembershipOnlyWhenTheDeleteHappens(t *testing.T) {
+	store := newTestStore(t)
+	members := store.(datastore.CollectionMembershipStore)
+	ctx := t.Context()
+	namespace, repositoryID := "collection-members-"+newID()[:8], newID()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	require.NoError(t, store.CreateNamespace(ctx, &datastore.Namespace{UID: newID(), Name: namespace, CreationTimestamp: now}))
+	require.NoError(t, store.CreateRepositoryInActiveNamespace(ctx, &datastore.Repository{
+		UID: repositoryID, Namespace: namespace, Name: "catalog", CreationTimestamp: now,
+	}))
+	collection := &datastore.Collection{
+		UID: newID(), Namespace: namespace, RepositoryID: repositoryID, Name: "sale", ResourceVersion: "1", CreationTimestamp: now,
+	}
+	require.NoError(t, store.CreateCollection(ctx, collection))
+	_, err := members.ApplyCollectionMembership(ctx, datastore.CollectionMembershipBatch{
+		CollectionUID: collection.UID, Evaluation: 1, Add: []string{uuid.NewString(), uuid.NewString()},
+	})
+	require.NoError(t, err)
+	count := func() int {
+		page, err := members.ListCollectionMembership(ctx, collection.UID, datastore.CollectionMembershipLatest, "", 10)
+		require.NoError(t, err)
+		return len(page.ProductUIDs)
+	}
+
+	require.ErrorIs(t, store.DeleteCollectionWithResourceVersion(ctx, collection.UID, "stale"), datastore.ErrConflict)
+	require.Equal(t, 2, count(), "a conflicted delete keeps the rows")
+
+	require.NoError(t, store.DeleteCollection(ctx, collection.UID))
+	require.Zero(t, count())
+}
