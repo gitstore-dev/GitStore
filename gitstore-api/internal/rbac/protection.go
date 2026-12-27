@@ -18,6 +18,10 @@ const (
 	ManagedBindingName = "namespace-owner-access"
 	LifecycleFinalizer = "rbac.authorization.gitstore.dev/lifecycle"
 	provenancePrefix   = "rbac.authorization.gitstore.dev/"
+	// ManagedNamespaceUIDAnnotation records the owning namespace incarnation
+	// on the managed binding. Stored as the raw UID; GraphQL exposes it as the
+	// opaque Namespace global ID.
+	ManagedNamespaceUIDAnnotation = provenancePrefix + "namespace-uid"
 )
 
 // Protection validates immutable identity and field ownership, not caller
@@ -47,9 +51,9 @@ func (m ManagedBindingTemplate) Resource() (*Resource, error) {
 	}
 	return &Resource{APIVersion: APIVersion, Kind: RoleBinding, NamespaceUID: m.NamespaceUID,
 		Metadata: Metadata{Name: ManagedBindingName, Namespace: m.Namespace, Annotations: map[string]string{
-			provenancePrefix + "managed-by":    "rbac-controller",
-			provenancePrefix + "namespace-uid": m.NamespaceUID,
-			provenancePrefix + "initiator":     m.Subject,
+			provenancePrefix + "managed-by": "rbac-controller",
+			ManagedNamespaceUIDAnnotation:   m.NamespaceUID,
+			provenancePrefix + "initiator":  m.Subject,
 		}}, Spec: spec}, nil
 }
 

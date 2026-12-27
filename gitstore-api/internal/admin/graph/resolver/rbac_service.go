@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -149,6 +150,14 @@ func rbacInputResource(kind rbac.Kind, version, discriminator string, metadata *
 	annotations, err := stringMap(metadata.Annotations)
 	if err != nil {
 		return nil, admission.NewError(admission.CodeBadUserInput, "INVALID_ANNOTATIONS", "RBAC annotations must contain strings")
+	}
+	if kind == rbac.RoleBinding && metadata.Name == rbac.ManagedBindingName {
+		// Callers hold the opaque Namespace ID; storage and admission use the raw UID.
+		if id, ok := annotations[rbac.ManagedNamespaceUIDAnnotation]; ok {
+			if uid, err := decodeNodeIDAs(nodeKindNamespace, id); err == nil {
+				annotations[rbac.ManagedNamespaceUIDAnnotation] = uid
+			}
+		}
 	}
 	switch input := spec.(type) {
 	case *model.RoleBindingSpecInput:
@@ -782,7 +791,16 @@ func rbacResourceToGraphQL(resource *rbac.Resource) (model.Node, error) {
 	}
 	metadata := &model.ObjectMeta{OwnerReferences: []*model.OwnerReference{}, Finalizers: []string{},
 		CreationTimestamp: time.Unix(0, 0).UTC()}
-	data, err := json.Marshal(resource.Metadata)
+	exposed := resource.Metadata
+	if uid, ok := exposed.Annotations[rbac.ManagedNamespaceUIDAnnotation]; ok &&
+		resource.Kind == rbac.RoleBinding && exposed.Name == rbac.ManagedBindingName {
+		// Mirror of the input translation: the raw UID never leaves the API.
+		if id, err := EncodeNodeID(nodeKindNamespace, uid); err == nil {
+			exposed.Annotations = maps.Clone(exposed.Annotations)
+			exposed.Annotations[rbac.ManagedNamespaceUIDAnnotation] = id
+		}
+	}
+	data, err := json.Marshal(exposed)
 	if err != nil {
 		return nil, err
 	}
