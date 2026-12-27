@@ -9,6 +9,7 @@ import (
 	"crypto/sha1"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -98,7 +99,12 @@ func TestManagedBindingGraphQLUsesCommonAdmissionAndProtectsControllerFields(t *
 	require.NoError(t, root.store.CreateServiceAccount(t.Context(), &datastore.ServiceAccount{UID: controller.ServiceAccountUID, Name: "gitstore-controller-manager"}))
 	resource, err := (rbac.ManagedBindingTemplate{Namespace: parent.Name, NamespaceUID: parent.UID, Subject: "staff-subject"}).Resource()
 	require.NoError(t, err)
-	input := map[string]any{"metadata": map[string]any{"name": resource.Metadata.Name, "namespace": parent.Name, "annotations": resource.Metadata.Annotations},
+	// The controller only holds the opaque Namespace ID; the API translates the
+	// provenance annotation to the raw incarnation UID for admission and storage.
+	namespaceID := mustEncodeNodeID(nodeKindNamespace, parent.UID)
+	annotations := maps.Clone(resource.Metadata.Annotations)
+	annotations[rbac.ManagedNamespaceUIDAnnotation] = namespaceID
+	input := map[string]any{"metadata": map[string]any{"name": resource.Metadata.Name, "namespace": parent.Name, "annotations": annotations},
 		"spec": map[string]any{"roleRef": map[string]any{"kind": "CLUSTER_ROLE", "name": "namespace-full-control"},
 			"subjects": []any{map[string]any{"kind": "USER", "name": "staff-subject"}}}}
 	create := `mutation($input: CreateRoleBindingInput!) { createRoleBinding(input: $input) { roleBinding {
@@ -114,6 +120,13 @@ func TestManagedBindingGraphQLUsesCommonAdmissionAndProtectsControllerFields(t *
 	node := data["createRoleBinding"]["roleBinding"].(map[string]any)
 	metadata := node["metadata"].(map[string]any)
 	require.Equal(t, "staff-subject", node["spec"].(map[string]any)["subjects"].([]any)[0].(map[string]any)["name"])
+	require.Equal(t, namespaceID, metadata["annotations"].(map[string]any)[rbac.ManagedNamespaceUIDAnnotation])
+	require.Equal(t, resource.Metadata.Annotations[rbac.ManagedNamespaceUIDAnnotation], parent.UID)
+	rbacStore, err := root.rbacStore()
+	require.NoError(t, err)
+	stored, err := rbacStore.GetRBACByUID(t.Context(), metadata["uid"].(string))
+	require.NoError(t, err)
+	require.Equal(t, parent.UID, stored.Metadata.Annotations[rbac.ManagedNamespaceUIDAnnotation], "storage keeps the raw UID")
 	version := metadata["resourceVersion"].(string)
 	role, err := root.rbacValidator.Builtins.Get(rbac.ClusterRole, "namespace-full-control")
 	require.NoError(t, err)
