@@ -202,7 +202,7 @@ Expected behaviour that is not an incident:
 - A deleted Product's row stays until its Collection is deleted and is never
   served.
 - The controller holds a Collection's expected member set in memory, about
-  16 bytes per member (roughly 80 MB at 5 million members, plus the same again
+  100 bytes per member (roughly 500 MB at 5 million members, plus the same again
   for a very large difference). Size the controller-manager for the largest
   Collection, not the average one.
 - A Product with more than 30 labels, or any Product change right after the

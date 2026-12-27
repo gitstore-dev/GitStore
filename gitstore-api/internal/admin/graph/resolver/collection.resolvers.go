@@ -115,6 +115,19 @@ func (r *mutationResolver) ApplyCollectionMembership(ctx context.Context, input 
 	badInput := func(format string, args ...any) error {
 		return &gqlerror.Error{Message: fmt.Sprintf(format, args...), Extensions: map[string]any{"code": "BAD_USER_INPUT"}}
 	}
+	// Clients hold Relay Node IDs only; the rows store the raw UIDs.
+	collectionUID, err := decodeNodeIDAs(nodeKindCollection, input.UID)
+	if err != nil {
+		return nil, err
+	}
+	add, err := decodeNodeIDsAs(nodeKindProduct, input.Add)
+	if err != nil {
+		return nil, err
+	}
+	remove, err := decodeNodeIDsAs(nodeKindProduct, input.Remove)
+	if err != nil {
+		return nil, err
+	}
 	notFound := &gqlerror.Error{
 		Message:    fmt.Sprintf("Collection %s/%s with uid %s not found", input.Namespace, input.Name, input.UID),
 		Extensions: map[string]any{"code": "NOT_FOUND"},
@@ -133,7 +146,7 @@ func (r *mutationResolver) ApplyCollectionMembership(ctx context.Context, input 
 		}
 		return nil, gqlerror.Errorf("get Collection: %v", err)
 	}
-	if collection.UID != input.UID {
+	if collection.UID != collectionUID {
 		return nil, notFound
 	}
 	if input.Evaluation < 1 {
@@ -148,7 +161,7 @@ func (r *mutationResolver) ApplyCollectionMembership(ctx context.Context, input 
 	published := datastore.CollectionMembershipStatus(collection).Evaluation
 	store := capable.CollectionMembership()
 	rows, err := store.ApplyCollectionMembership(ctx, datastore.CollectionMembershipBatch{
-		CollectionUID: collection.UID, Evaluation: int64(input.Evaluation), Published: published, Add: input.Add, Remove: input.Remove,
+		CollectionUID: collection.UID, Evaluation: int64(input.Evaluation), Published: published, Add: add, Remove: remove,
 	})
 	if err != nil {
 		if errors.Is(err, datastore.ErrInvalidArgument) {

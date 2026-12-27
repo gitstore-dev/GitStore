@@ -46,8 +46,10 @@ func openProducts(t *testing.T, dir string, products ...categorytaxonomy.Product
 	return store
 }
 
-// testUID is a stable UUID per name; Product UIDs are UUIDs.
-func testUID(name string) string { return uuid.NewSHA1(uuid.NameSpaceOID, []byte(name)).String() }
+// testUID is a stable opaque Relay global ID per name, as the API serves it.
+func testUID(name string) string {
+	return globalID("Product", uuid.NewSHA1(uuid.NameSpaceOID, []byte(name)).String())
+}
 
 func testProduct(namespace, name string, labels map[string]string) categorytaxonomy.Product {
 	return categorytaxonomy.Product{UID: testUID(name), Namespace: namespace, Name: name, ResourceVersion: "1", Labels: labels}

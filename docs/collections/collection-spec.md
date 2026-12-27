@@ -267,9 +267,11 @@ running.
 - A member whose Product was deleted is not served, and the controller cannot
   list it for removal: its row stays until the Collection is deleted and is
   never visible to readers.
-- The controller holds the expected member set in memory, about 16 bytes per
-  member (roughly 80 MB at 5 million members, plus the same again for a very
-  large difference). It is not spilled to disk.
+- The controller holds the expected member set in memory, about 100 bytes per
+  member (roughly 500 MB at 5 million members, plus the same again for a very
+  large difference). It is not spilled to disk. It treats Product and
+  Collection IDs as opaque Relay global IDs and hands them back to the API
+  unchanged; only the API decodes them.
 - Product UIDs must be UUIDs. A Product with a non-UUID UID fails the whole
   evaluation as a transient error, so the Collection keeps its last published
   members and the controller retries.

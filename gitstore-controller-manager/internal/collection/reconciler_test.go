@@ -5,6 +5,7 @@ package collection
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,6 +54,11 @@ func (f *fakeProducts) VisitProducts(_ context.Context, _ string, visit func(str
 // fakeAPI emulates the API side of membership: the resource version CAS,
 // attempt allocation, staged rows of an unpublished attempt, the rollback an
 // abandoned attempt needs before publication, and the published members.
+// globalID builds the Relay global ID the API serves as metadata.uid.
+func globalID(kind, raw string) string {
+	return base64.StdEncoding.EncodeToString([]byte("gid://GitStore/" + kind + "/" + raw))
+}
+
 type fakeAPI struct {
 	mu            sync.Mutex
 	uid           string
@@ -77,7 +83,7 @@ type fakeAPI struct {
 }
 
 func newFakeAPI() *fakeAPI {
-	return &fakeAPI{uid: "11111111-1111-7111-8111-111111111111", generation: 2, rv: 4, members: map[string]bool{}, staged: map[string]bool{},
+	return &fakeAPI{uid: globalID("Collection", "11111111-1111-7111-8111-111111111111"), generation: 2, rv: 4, members: map[string]bool{}, staged: map[string]bool{},
 		conditions: []*status.Condition{{Type: "AdmissionAccepted", Status: "TRUE", LastTransitionTime: time.Unix(1, 0)}}}
 }
 
@@ -512,16 +518,18 @@ func TestReconcileReadyRequiresAdmission(t *testing.T) {
 	assert.Equal(t, "FALSE", conditionOf(h.api.published[0], "Ready").Status)
 }
 
-func TestReconcileRejectsNonUUIDProductUIDs(t *testing.T) {
+// IDs are opaque to the controller: whatever the API served as metadata.uid is
+// handed back unchanged, never decoded or validated.
+func TestReconcileTreatsIDsAsOpaque(t *testing.T) {
 	h := newHarness(gold)
 	h.r = NewReconcilerWithLookup(func(context.Context, types.WorkItemKey) (Resource, bool, error) {
 		return h.api.resource(gold), true, nil
 	},
 		productSourceFunc(func(visit func(string, map[string]string, bool) error) error {
-			return visit("not-a-uuid", map[string]string{"tier": "gold"}, false)
+			return visit("opaque:product/1", map[string]string{"tier": "gold"}, false)
 		}), h.api, h.api, nil)
-	require.IsType(t, types.TransientFailure{}, h.reconcile(t))
-	assert.Empty(t, h.api.allocated)
+	require.IsType(t, types.Success{}, h.reconcile(t))
+	assert.Equal(t, map[string]bool{"opaque:product/1": true}, h.api.members)
 }
 
 type productSourceFunc func(func(string, map[string]string, bool) error) error

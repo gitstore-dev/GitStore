@@ -80,8 +80,8 @@ Membership is published as numbered evaluations:
 - `products.state` reports `PENDING`, `COMPLETE`, `STALE` or `FAILED`, so a
   reader can tell a current result from one that lags the spec. `totalCount` is
   reported only for the newest published evaluation.
-- The expected member set is held in controller memory, about 16 bytes per
-  member. A member whose Product was deleted is not served and its row stays
+- The expected member set is held in controller memory, about 100 bytes per
+  member (opaque Relay IDs, which only the API decodes). A member whose Product was deleted is not served and its row stays
   until the Collection is deleted. These and the fan-out fallbacks are
   documented limits, not repair obligations.
 

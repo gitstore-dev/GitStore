@@ -224,13 +224,13 @@ type AdmissionReportWatchEvent struct {
 type ApplyCollectionMembershipInput struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
-	// The Collection UID the controller derived membership for.
+	// Relay Node ID of the Collection the controller derived membership for.
 	UID string `json:"uid"`
 	// Must equal the attempt allocated in the Collection's status.
 	Evaluation int32 `json:"evaluation"`
-	// Product UIDs that are members from this evaluation on.
+	// Relay Node IDs of the Products that are members from this evaluation on.
 	Add []string `json:"add"`
-	// Product UIDs whose membership ends at this evaluation.
+	// Relay Node IDs of the Products whose membership ends at this evaluation.
 	Remove []string `json:"remove"`
 }
 
