@@ -19,9 +19,79 @@ extend type Query {
   ): CollectionConnection!
 }
 
+extend type Mutation {
+  """
+  Create a Collection by committing its manifest to the namespace's
+  gitstore-system repository. Returns only this request's own admitted
+  revision; it does not wait for membership evaluation.
+  """
+  createCollection(input: CreateCollectionInput!): CreateCollectionPayload!
+
+  """
+  Update a Collection at its admitted source repository and path. An omitted
+  body preserves the current Markdown body; an empty string clears it.
+  metadata.resourceVersion is an optional precondition.
+  """
+  updateCollection(input: UpdateCollectionInput!): UpdateCollectionPayload!
+
+  """
+  Write controller-owned Collection status (MembersResolved, Ready and the
+  resolved member count) with optimistic concurrency. Controller-only: it never
+  touches the Git-authored spec, and an unchanged result does not advance
+  metadata.resourceVersion.
+  """
+  updateCollectionStatus(input: UpdateCollectionStatusInput!): UpdateCollectionStatusPayload!
+
+  """
+  Apply one bounded batch (at most 250 changes) of membership table rows for
+  the evaluation attempt allocated through updateCollectionStatus.
+  Controller-only: rows are derived state, so a batch for any other attempt, or
+  for a Collection whose UID no longer matches, is rejected before it writes.
+  A replayed batch writes nothing.
+  """
+  applyCollectionMembership(input: ApplyCollectionMembershipInput!): ApplyCollectionMembershipPayload!
+
+  """
+  Start or observe foreground Collection termination by removing the
+  Collection's manifest from Git. Returns TERMINATION_STARTED or
+  ALREADY_TERMINATING without waiting for final removal, which the controller
+  completes asynchronously. Never deletes or mutates Products.
+  """
+  deleteCollection(input: DeleteCollectionInput!): DeleteCollectionPayload!
+
+  """
+  Controller-only completion of a terminating Collection's foreground
+  deletion. Closes the Collection's blocking-dependent fence, repeats the
+  blocker check, removes only the controller's own finalizer and, once no
+  other finalizer remains, removes the Collection with its membership rows.
+  A replay for a removed or recreated Collection is idempotent.
+  """
+  completeCollectionDeletion(input: CompleteCollectionDeletionInput!): CompleteCollectionDeletionPayload!
+}
+
+extend type Subscription {
+  """
+  Durable Collection changes, resumable across API replicas within journal
+  retention. Capture the shared bootstrap bookmark before listing current state.
+  """
+  watchCollections(
+    namespace: String
+    selector: LabelSelectorInput
+    resourceVersion: String
+  ): CollectionWatchEvent!
+}
+
+type CollectionWatchEvent {
+  type: WatchEventType!
+  namespace: String
+  name: String!
+  resourceVersion: String!
+  collection: Collection
+}
+
 """
 A Collection is a namespace-scoped catalog resource that groups products via
-a declarative label selector. Defined by git push; mutations are not supported.
+a declarative label selector. Authored through git push or the create/update mutations.
 """
 type Collection implements Node {
   """
@@ -60,14 +130,21 @@ type Collection implements Node {
   body: String
 
   """
-  Paginated connection of products matched by this collection's label selector.
+  Paginated members of this collection, read from the membership the
+  controller published for `status.resolved.evaluation` (never a live selector
+  scan). A traversal started without a cursor reads the newest published
+  evaluation; every cursor pins its pages to that evaluation, so one traversal
+  is never mixed across evaluations. Pages are at most 250, ordered by Product
+  UID. Cursors expire 15 minutes after the traversal started.
+  Requires `product.list` in the Collection's namespace.
+  Errors: INVALID_CURSOR, CURSOR_EXPIRED, CURSOR_INVALIDATED.
   """
   products(
     first: Int
     after: String
     last: Int
     before: String
-  ): ProductConnection!
+  ): CollectionProductsConnection!
 }
 
 """
@@ -86,9 +163,155 @@ type CollectionSpec {
   selector: LabelSelector
 
   """
+  The resource type the selector applies to. Product is the only supported
+  type and is implied when this is absent. It identifies no individual
+  resource and never creates explicit membership.
+  """
+  targetRef: CollectionTargetType
+
+  """
   Media slots referencing File resources.
   """
   media: [MediaDefinition!]!
+}
+
+"""
+A resource type descriptor: an API version and kind, never an object reference.
+"""
+type CollectionTargetType {
+  """
+  Optional. When present, must be catalog.gitstore.dev/v1beta1.
+  """
+  apiVersion: String
+
+  """
+  Required. Only Product is supported.
+  """
+  kind: String!
+}
+
+input CollectionTargetTypeInput {
+  apiVersion: String
+  kind: String!
+}
+
+input CollectionSpecInput {
+  title: String!
+  selector: LabelSelectorInput
+  targetRef: CollectionTargetTypeInput
+  media: [MediaDefinitionInput!]
+}
+
+input CreateCollectionInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "Collection"
+  metadata: ObjectMetaInput!
+  spec: CollectionSpecInput!
+  body: String
+}
+
+input UpdateCollectionStatusInput {
+  name: String!
+  namespace: String!
+  resourceVersion: String!
+
+  """Null = unchanged. Set on every successful reconcile."""
+  observedGeneration: Int
+
+  """Null = unchanged, e.g. "main@sha1:a1b2c3d"."""
+  lastAppliedRevision: String
+
+  """Only the controller-owned MembersResolved and Ready conditions are accepted."""
+  conditions: [ConditionInput!]
+
+  """Null = unchanged."""
+  resolved: ResolvedCollectionStatusInput
+
+  """
+  Allocates the next membership evaluation number. It must exceed the number
+  allocated before; the resourceVersion precondition makes the allocation
+  exclusive. Null = unchanged.
+  """
+  membershipAttempt: Int
+}
+
+"""Controller-only resolved-status payload accepted by updateCollectionStatus."""
+input ResolvedCollectionStatusInput {
+  memberCount: Int!
+
+  """
+  The evaluation number memberCount and traversals refer to; it must be an
+  allocated membership attempt and never regresses.
+  """
+  evaluation: Int
+}
+
+type UpdateCollectionStatusPayload {
+  collection: Collection
+}
+
+input ApplyCollectionMembershipInput {
+  namespace: String!
+  name: String!
+
+  """Relay Node ID of the Collection the controller derived membership for."""
+  uid: ID!
+
+  """Must equal the attempt allocated in the Collection's status."""
+  evaluation: Int!
+
+  """Relay Node IDs of the Products that are members from this evaluation on."""
+  add: [ID!]! = []
+
+  """Relay Node IDs of the Products whose membership ends at this evaluation."""
+  remove: [ID!]! = []
+}
+
+type ApplyCollectionMembershipPayload {
+  """Rows written; 0 for a replayed batch."""
+  rowsWritten: Int!
+}
+
+input DeleteCollectionInput {
+  """Relay Node ID of the Collection to delete."""
+  id: ID!
+}
+
+type DeleteCollectionPayload {
+  """The Collection, now terminating."""
+  collection: Collection
+  outcome: ResourceDeletionOutcome!
+}
+
+input CompleteCollectionDeletionInput {
+  """Relay Node ID of the exact Collection incarnation being finalized."""
+  id: ID!
+  namespace: String!
+  name: String!
+
+  """Must equal the Collection's current metadata.resourceVersion."""
+  resourceVersion: String!
+}
+
+type CompleteCollectionDeletionPayload {
+  """ID of the removed Collection, absent when it was already removed."""
+  id: ID
+}
+
+input UpdateCollectionInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "Collection"
+  metadata: ObjectMetaInput!
+  spec: CollectionSpecInput!
+  body: String
+}
+
+type CreateCollectionPayload {
+  collection: Collection
+}
+
+type UpdateCollectionPayload {
+  collection: Collection
 }
 
 """
@@ -158,9 +381,16 @@ type CollectionStatus {
   conditions: [Condition!]!
 
   """
-  Resolved membership snapshot (cached hint; collection.products is authoritative).
+  Resolved membership snapshot: the count and evaluation the controller published.
   """
   resolved: ResolvedCollectionDefinition
+
+  """
+  The highest membership evaluation number allocated so far, published or not.
+  A controller allocates the next evaluation above it. Null before the first
+  allocation.
+  """
+  membershipAttempt: Int
 }
 
 """
@@ -168,9 +398,15 @@ Resolved membership information cached at last admission.
 """
 type ResolvedCollectionDefinition {
   """
-  Cached count of matching products at last admission.
+  Count of matching products at `evaluation`.
   """
   memberCount: Int!
+
+  """
+  The membership evaluation memberCount and `Collection.products` traversals
+  started now refer to. Null until the first evaluation is published.
+  """
+  evaluation: Int
 }
 
 """
@@ -187,4 +423,64 @@ Paginated connection for collections (Relay pattern).
 type CollectionConnection {
   edges: [CollectionEdge!]!
   pageInfo: PageInfo!
+}
+
+"""
+How far a Collection's published membership can be trusted.
+"""
+enum CollectionMembershipState {
+  """
+  No evaluation has been published yet; no members are served.
+  """
+  PENDING
+
+  """
+  The published evaluation covers the Collection's current generation.
+  """
+  COMPLETE
+
+  """
+  The selector changed after the published evaluation. Its members are served,
+  marked stale, until a newer evaluation is published.
+  """
+  STALE
+
+  """
+  The controller reported MembersResolved false. The last published
+  evaluation, if any, is served.
+  """
+  FAILED
+}
+
+"""
+Paginated membership of a Collection (Relay pattern) with the evaluation it
+was read at.
+"""
+type CollectionProductsConnection {
+  edges: [ProductEdge!]!
+  pageInfo: PageInfo!
+
+  """
+  Whether the published membership is complete, stale, failed or not yet
+  evaluated.
+  """
+  state: CollectionMembershipState!
+
+  """
+  The evaluation every page of this traversal reads. Null while PENDING.
+  A continuation keeps the evaluation its traversal started on, which can be
+  older than `status.resolved.evaluation` once a newer one is published.
+  """
+  evaluation: Int
+
+  """
+  The Collection spec generation the published evaluation covers.
+  """
+  evaluatedGeneration: Int
+
+  """
+  Members at `evaluation`. Null unless `evaluation` is the newest published
+  evaluation (a pinned older evaluation has no published count).
+  """
+  totalCount: Int
 }

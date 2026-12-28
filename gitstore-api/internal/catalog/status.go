@@ -49,6 +49,9 @@ const (
 	ConditionProductResolved ConditionType = "ProductResolved"
 	ConditionPricingAccepted ConditionType = "PricingAccepted"
 
+	// Collection-specific condition type, owned by the Collection controller.
+	ConditionMembersResolved ConditionType = "MembersResolved"
+
 	ConditionTrue    ConditionStatus = "True"
 	ConditionFalse   ConditionStatus = "False"
 	ConditionUnknown ConditionStatus = "Unknown"
@@ -64,7 +67,7 @@ type ProductStatus struct {
 
 // Condition is a named status signal following the Kubernetes condition convention.
 type Condition struct {
-	Type               ConditionType   `json:"type"               validate:"required,oneof=AdmissionAccepted CategoryResolved OptionsAccepted VariantsResolved Ready ParentResolved Acyclic ProductResolved PricingAccepted"`
+	Type               ConditionType   `json:"type"               validate:"required,oneof=AdmissionAccepted CategoryResolved OptionsAccepted VariantsResolved Ready ParentResolved Acyclic ProductResolved PricingAccepted MembersResolved"`
 	Status             ConditionStatus `json:"status"             validate:"required,oneof=True False Unknown"`
 	ObservedGeneration int64           `json:"observedGeneration"`
 	LastTransitionTime time.Time       `json:"lastTransitionTime"`

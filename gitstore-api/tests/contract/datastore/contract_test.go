@@ -18,9 +18,11 @@ import (
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 func newID() string { return uuid.New().String() }
@@ -143,17 +145,30 @@ func runOwnerReferenceLifecycleContract(t *testing.T, ds datastore.Datastore) {
 
 	product := &datastore.Product{
 		UID: newID(), Namespace: namespaceName, RepositoryID: repositoryUID,
-		Name: "parent-product", ResourceVersion: "1", CreationTimestamp: now,
+		Name: "owned-product", ResourceVersion: "1", CreationTimestamp: now,
 		OwnerReferences: encoded(repositoryOwner, categoryProductOwner),
 	}
 	require.NoError(t, ds.CreateProduct(ctx, product))
+	// A Product with bound variants keeps its owner references, so the
+	// variant's parent is a separate Product from the one edited below.
+	variantParent := &datastore.Product{
+		UID: productUID, Namespace: namespaceName, RepositoryID: repositoryUID,
+		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", Generation: 1,
+		Spec:                    json.RawMessage(`{"title":"Parent product","options":[{"key":"color","inline":{"title":"Color","dataType":"Choice","values":[{"key":"black","title":"Black"}]}}]}`),
+		TranslationTargetSource: datastore.TranslationTargetSourceIdentity{NamespaceUID: namespaceUID},
+		Name:                    "parent-product", ResourceVersion: "1", CreationTimestamp: now,
+		OwnerReferences: encoded(repositoryOwner),
+	}
+	require.NoError(t, ds.CreateProduct(ctx, variantParent))
 	variant := &datastore.ProductVariant{
 		UID: newID(), Namespace: namespaceName, RepositoryID: repositoryUID,
 		Name: "variant-" + newID()[:8], SKU: "sku-" + newID()[:8],
-		ProductRefName: product.Name, ResourceVersion: "1", CreationTimestamp: now,
+		ProductRefName: variantParent.Name, ResourceVersion: "1", CreationTimestamp: now,
 		OwnerReferences: encoded(repositoryOwner, productOwner),
+		// A bound create carries a resolving selection and takes its claim.
+		Spec: json.RawMessage(`{"productRef":{"name":"parent-product"},"selectedOptions":[{"optionKey":"color","valueKey":"black"}]}`),
 	}
-	require.NoError(t, ds.CreateProductVariant(ctx, variant))
+	require.NoError(t, ds.CreateProductVariant(ctx, testutil.ProductVariantSource(variant)))
 	child := &datastore.CategoryTaxonomy{
 		UID: newID(), Namespace: namespaceName, RepositoryID: repositoryUID,
 		Name: "child-" + newID()[:8], ResourceVersion: "1", CreationTimestamp: now,
@@ -191,7 +206,7 @@ func runOwnerReferenceLifecycleContract(t *testing.T, ds datastore.Datastore) {
 		}
 		cursor = page.NextCursor
 	}
-	assert.Len(t, repositoryDependents, 5, "Repository ownership must cover every catalog kind and use bounded pages")
+	assert.Len(t, repositoryDependents, 6, "Repository ownership must cover every catalog kind and use bounded pages")
 
 	nonBlocking, err := owners.ListNonBlockingProductOwnerDependents(ctx, scope, parentUID, "", 1)
 	require.NoError(t, err)
@@ -211,7 +226,7 @@ func runOwnerReferenceLifecycleContract(t *testing.T, ds datastore.Datastore) {
 		}
 		cursor = page.NextCursor
 	}
-	assert.Len(t, repositoryDependents, 4, "removing one owner edge must not remove other dependents' edges")
+	assert.Len(t, repositoryDependents, 5, "removing one owner edge must not remove other dependents' edges")
 	nonBlocking, err = owners.ListNonBlockingProductOwnerDependents(ctx, scope, parentUID, "", 1)
 	require.NoError(t, err)
 	require.Len(t, nonBlocking.Items, 1)
@@ -223,6 +238,120 @@ func runOwnerReferenceLifecycleContract(t *testing.T, ds datastore.Datastore) {
 func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 	t.Helper()
 	ctx := context.Background()
+
+	t.Run("Translation/SourceCAS", func(t *testing.T) {
+		runTranslationSourceContract(t, ds)
+	})
+	t.Run("Translation/InstrumentedSourceCAS", func(t *testing.T) {
+		runTranslationSourceContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
+	})
+	t.Run("Translation/SourceAuditDiscovery", func(t *testing.T) {
+		runTranslationSourceAuditContract(t, ds)
+	})
+	t.Run("Translation/TargetSourceAudit", func(t *testing.T) {
+		runTranslationTargetSourceAuditContract(t, ds)
+	})
+	t.Run("Translation/InstrumentedTargetSourceAudit", func(t *testing.T) {
+		runTranslationTargetSourceAuditContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
+	})
+	t.Run("Translation/TargetSourceBackfill", func(t *testing.T) {
+		runTranslationTargetSourceBackfillContract(t, ds)
+	})
+	t.Run("Translation/InstrumentedTargetSourceBackfill", func(t *testing.T) {
+		runTranslationTargetSourceBackfillContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
+	})
+	t.Run("Translation/SourceAuditRecovery", func(t *testing.T) {
+		runTranslationSourceAuditRecoveryContract(t, ds)
+	})
+	t.Run("Translation/InstrumentedSourceAuditRecovery", func(t *testing.T) {
+		runTranslationSourceAuditRecoveryContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
+	})
+	t.Run("Translation/InstrumentedSourceAuditDiscovery", func(t *testing.T) {
+		runTranslationSourceAuditContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
+	})
+	t.Run("Translation/IndexAudit", func(t *testing.T) {
+		runTranslationIndexAuditContract(t, ds)
+	})
+	t.Run("Translation/InstrumentedIndexAudit", func(t *testing.T) {
+		runTranslationIndexAuditContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
+	})
+	t.Run("Translation/CellAudit", func(t *testing.T) {
+		runTranslationIndexCellAuditContract(t, ds)
+	})
+	t.Run("Translation/InstrumentedCellAudit", func(t *testing.T) {
+		runTranslationIndexCellAuditContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
+	})
+	t.Run("Translation/BoundedPages", func(t *testing.T) {
+		runTranslationPagesContract(t, ds)
+	})
+	t.Run("Translation/JournalAndSourceUpdate", func(t *testing.T) {
+		runTranslationJournalContract(t, ds)
+	})
+	t.Run("Translation/BindingCAS", func(t *testing.T) {
+		runTranslationBindingContract(t, ds)
+	})
+	t.Run("Translation/InstrumentedBindingCAS", func(t *testing.T) {
+		runTranslationBindingContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
+	})
+	t.Run("Translation/EpochBudget", func(t *testing.T) {
+		runTranslationEpochBudgetContract(t, ds)
+	})
+	t.Run("Translation/BindingByteBudget", func(t *testing.T) {
+		runTranslationBindingByteBudgetContract(t, ds)
+	})
+	t.Run("Translation/IndexReservations", func(t *testing.T) {
+		runTranslationIndexReservationContract(t, ds)
+	})
+	t.Run("Translation/IndexPublication", func(t *testing.T) {
+		runTranslationIndexPublicationContract(t, ds)
+	})
+	t.Run("Translation/DependentPaging", func(t *testing.T) {
+		runTranslationDependentPagingContract(t, ds)
+	})
+	t.Run("Translation/SourceIndexes", func(t *testing.T) {
+		runTranslationSourceIndexesContract(t, ds)
+	})
+	t.Run("Translation/MaintenanceDiscovery", func(t *testing.T) {
+		runTranslationMaintenanceContract(t, ds)
+	})
+	t.Run("Translation/Ownership", func(t *testing.T) {
+		runTranslationOwnershipContract(t, ds)
+	})
+	t.Run("Translation/InstrumentedIndexes", func(t *testing.T) {
+		decorated := datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop())
+		runTranslationIndexReservationContract(t, decorated)
+		runTranslationIndexPublicationContract(t, decorated)
+		runTranslationDependentPagingContract(t, decorated)
+		runTranslationSourceIndexesContract(t, decorated)
+		runTranslationMaintenanceContract(t, decorated)
+	})
+	t.Run("Translation/TargetWriteFences", func(t *testing.T) {
+		runTranslationTargetFenceContract(t, ds)
+	})
+	t.Run("Translation/TargetWriteFenceRaces", func(t *testing.T) {
+		runTranslationTargetFenceRaceContract(t, ds)
+	})
+	t.Run("Translation/TargetWriteFenceValidation", func(t *testing.T) {
+		runTranslationTargetFenceValidationContract(t, ds)
+	})
+	t.Run("Translation/InstrumentedTargetWriteFences", func(t *testing.T) {
+		runTranslationTargetFenceContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
+	})
+	t.Run("Translation/TargetWriteFenceStatusRetry", func(t *testing.T) {
+		runTranslationTargetFenceStatusRetryContract(t, ds)
+	})
+	t.Run("Translation/TargetRetiredUID", func(t *testing.T) {
+		runTranslationTargetRetiredUIDContract(t, ds)
+	})
+	t.Run("Translation/TargetNamespacePageValidation", func(t *testing.T) {
+		runTranslationTargetPageValidationContract(t, ds)
+	})
+	t.Run("Translation/TargetEvidenceProtocol", func(t *testing.T) {
+		runTranslationTargetEvidenceProtocolContract(t, ds)
+	})
+	t.Run("Translation/InstrumentedTargetEvidenceProtocol", func(t *testing.T) {
+		runTranslationTargetEvidenceProtocolContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
+	})
 
 	t.Run("Namespace/RBACBootstrapReceipt", func(t *testing.T) {
 		namespace := newNamespace(datastore.NamespaceTierOrganization)
@@ -451,12 +580,148 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 		assert.Equal(t, "original", final.Body)
 	})
 
+	t.Run("Collection/StatusWrite", func(t *testing.T) {
+		count := func(n int64) datastore.CollectionStatusPatch {
+			return datastore.CollectionStatusPatch{Resolved: &datastore.CollectionResolvedStatus{MemberCount: n}}
+		}
+		seed := func(t *testing.T, ns, repositoryID string) *datastore.Collection {
+			c := &datastore.Collection{UID: newID(), Namespace: ns, Name: "status-" + newID()[:8], RepositoryID: repositoryID, ResourceVersion: "1",
+				Generation: 4, CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond), Labels: map[string]string{"tier": "gold"},
+				Annotations: map[string]string{"gitstore.dev/owner": "alice"}, Spec: json.RawMessage(`{"title":"Summer"}`), Body: "authored",
+				Status: json.RawMessage(`{"conditions":[{"type":"AdmissionAccepted","status":"True"}]}`)}
+			require.NoError(t, ds.CreateCollection(ctx, c))
+			return c
+		}
+		requireAuthoredIntact := func(t *testing.T, want, got *datastore.Collection) {
+			t.Helper()
+			assert.Equal(t, want.Generation, got.Generation)
+			assert.Equal(t, want.Labels, got.Labels)
+			assert.Equal(t, want.Annotations, got.Annotations)
+			assert.JSONEq(t, string(want.Spec), string(got.Spec))
+			assert.Equal(t, want.Body, got.Body)
+			assert.Equal(t, want.RepositoryID, got.RepositoryID)
+		}
+
+		t.Run("CASAndAuthoredFieldsUntouched", func(t *testing.T) {
+			original := seed(t, "status-ns", "")
+			patch := count(3)
+			patch.ResourceVersion = "1"
+			patch.Conditions = []catalog.Condition{{Type: catalog.ConditionMembersResolved, Status: "True", Reason: "Evaluated"}}
+			updated, err := ds.UpdateCollectionStatus(ctx, original.Namespace, original.Name, patch)
+			require.NoError(t, err)
+			assert.Equal(t, "2", updated.ResourceVersion)
+			stored, err := ds.GetCollection(ctx, original.UID)
+			require.NoError(t, err)
+			assert.Equal(t, "2", stored.ResourceVersion)
+			requireAuthoredIntact(t, original, stored)
+			var status struct {
+				Conditions []struct{ Type string } `json:"conditions"`
+				Resolved   struct{ MemberCount int64 }
+			}
+			require.NoError(t, json.Unmarshal(stored.Status, &status))
+			require.Len(t, status.Conditions, 2, "the admission-owned condition is preserved")
+			assert.EqualValues(t, 3, status.Resolved.MemberCount)
+
+			// The name and UID locators still resolve the same row.
+			byName, err := ds.GetCollectionByName(ctx, original.Namespace, original.Name)
+			require.NoError(t, err)
+			assert.Equal(t, original.UID, byName.UID)
+
+			// A stale precondition conflicts and does not overwrite.
+			stale := count(9)
+			stale.ResourceVersion = "1"
+			_, err = ds.UpdateCollectionStatus(ctx, original.Namespace, original.Name, stale)
+			require.ErrorIs(t, err, datastore.ErrConflict)
+			stored, err = ds.GetCollection(ctx, original.UID)
+			require.NoError(t, err)
+			assert.Equal(t, "2", stored.ResourceVersion)
+		})
+
+		t.Run("ConcurrentWritersOneWins", func(t *testing.T) {
+			original := seed(t, "status-ns", "")
+			results := make(chan error, 8)
+			start := make(chan struct{})
+			for i := range 8 {
+				go func() {
+					patch := count(int64(i + 1))
+					patch.ResourceVersion = "1"
+					<-start
+					_, err := ds.UpdateCollectionStatus(ctx, original.Namespace, original.Name, patch)
+					results <- err
+				}()
+			}
+			close(start)
+			winners := 0
+			for range 8 {
+				if err := <-results; err == nil {
+					winners++
+				} else {
+					require.ErrorIs(t, err, datastore.ErrConflict)
+				}
+			}
+			assert.Equal(t, 1, winners, "one writer may consume a version")
+			stored, err := ds.GetCollection(ctx, original.UID)
+			require.NoError(t, err)
+			assert.Equal(t, "2", stored.ResourceVersion)
+		})
+
+		t.Run("UnchangedResultIsNoOp", func(t *testing.T) {
+			original := seed(t, "status-ns", "")
+			patch := count(5)
+			patch.ResourceVersion = "1"
+			_, err := ds.UpdateCollectionStatus(ctx, original.Namespace, original.Name, patch)
+			require.NoError(t, err)
+			patch.ResourceVersion = "2"
+			same, err := ds.UpdateCollectionStatus(ctx, original.Namespace, original.Name, patch)
+			require.NoError(t, err)
+			assert.Equal(t, "2", same.ResourceVersion, "an unchanged status must not advance the version")
+			stored, err := ds.GetCollection(ctx, original.UID)
+			require.NoError(t, err)
+			assert.Equal(t, "2", stored.ResourceVersion)
+		})
+
+		t.Run("MissingAndInvalid", func(t *testing.T) {
+			original := seed(t, "status-ns", "")
+			_, err := ds.UpdateCollectionStatus(ctx, "status-ns", "ghost-"+newID()[:8], datastore.CollectionStatusPatch{ResourceVersion: "1"})
+			require.ErrorIs(t, err, datastore.ErrNotFound)
+			bad := count(-1)
+			bad.ResourceVersion = "1"
+			_, err = ds.UpdateCollectionStatus(ctx, original.Namespace, original.Name, bad)
+			require.ErrorIs(t, err, datastore.ErrInvalidArgument)
+		})
+
+		t.Run("TerminatingNamespaceStillAllowsStatus", func(t *testing.T) {
+			ns := newNamespace(datastore.NamespaceTierUser)
+			require.NoError(t, ds.CreateNamespace(ctx, ns))
+			original := seed(t, ns.Name, "")
+			current, err := ds.GetNamespace(ctx, ns.UID)
+			require.NoError(t, err)
+			expected := current.ResourceVersion
+			deletedAt := time.Now().UTC().Truncate(time.Millisecond)
+			current.DeletionTimestamp = &deletedAt
+			datastore.AdvanceNamespaceSystemVersion(current)
+			require.NoError(t, ds.MarkNamespaceDeletion(ctx, current, expected))
+
+			authored := *original
+			authored.ResourceVersion = "2"
+			require.Error(t, ds.UpdateCollection(ctx, &authored, "1"), "premise: the general write requires an active namespace")
+
+			patch := count(2)
+			patch.ResourceVersion = "1"
+			updated, err := ds.UpdateCollectionStatus(ctx, ns.Name, original.Name, patch)
+			require.NoError(t, err)
+			assert.Equal(t, "2", updated.ResourceVersion)
+		})
+	})
+
 	t.Run("ProductVariant/OwnerCAS", func(t *testing.T) {
-		original := &datastore.ProductVariant{SKU: newID(), ProductRefName: "parent", UID: newID(), Namespace: "cas-ns", Name: "cas-" + newID()[:8], ResourceVersion: "1", CreationTimestamp: time.Now(), Annotations: map[string]string{"gitstore.dev/owner": "alice"}, Body: "original"}
-		require.NoError(t, ds.CreateProductVariant(ctx, original))
+		casNamespace := newNamespace(datastore.NamespaceTierUser)
+		require.NoError(t, ds.CreateNamespace(ctx, casNamespace), "owned variant writes need a live Namespace")
+		original := &datastore.ProductVariant{SKU: newID(), ProductRefName: "parent", UID: newID(), Namespace: casNamespace.Name, Name: "cas-" + newID()[:8], ResourceVersion: "1", CreationTimestamp: time.Now(), Annotations: map[string]string{"gitstore.dev/owner": "alice"}, Body: "original"}
+		require.NoError(t, ds.CreateProductVariant(ctx, testutil.ProductVariantSource(original)))
 		winner := *original
 		winner.ResourceVersion = "2"
-		winner.Status = json.RawMessage(`{"phase":"new-owner"}`)
+		// Variant status is published by the status operation, not an authored update.
 		winner.Annotations = map[string]string{"gitstore.dev/owner": "bob"}
 		require.NoError(t, ds.UpdateProductVariant(ctx, &winner, "1"))
 		stale := *original
@@ -466,7 +731,6 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 		require.NoError(t, err)
 		assert.Equal(t, "bob", current.Annotations["gitstore.dev/owner"])
 		assert.Equal(t, "original", current.Body)
-		assert.JSONEq(t, `{"phase":"new-owner"}`, string(current.Status))
 		assert.Equal(t, "2", current.ResourceVersion)
 		require.ErrorIs(t, ds.UpdateProductVariant(ctx, current, "2"), datastore.ErrConflict, "same-version replacement must not bypass CAS")
 		current.ResourceVersion = "3"
@@ -687,12 +951,12 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 			Generation: 7, ResourceVersion: "9", Revision: "main@sha1:variant",
 			CreationTimestamp: now, CreationActor: "creator", UpdateTimestamp: now.Add(time.Minute), UpdateActor: "updater",
 			Labels: labels, Annotations: annotations, OwnerReferences: ownerReferences,
-			Finalizers: finalizers, DeletionTimestamp: &deletedAt,
-			SKU: "sku-" + newID()[:8], ProductRefName: product.Name,
+			Finalizers: finalizers, // termination is reachable only through the lifecycle store
+			SKU:        "sku-" + newID()[:8], ProductRefName: product.Name,
 			RepositoryID: catalogRepository.UID, SourcePath: "variants/item.md", GitCommitSHA: "variant-sha", GitRef: "refs/heads/main",
 			Spec: spec, Body: "# Variant body\n", Status: status,
 		}
-		require.NoError(t, ds.CreateProductVariant(ctx, variant))
+		require.NoError(t, ds.CreateProductVariant(ctx, testutil.ProductVariantSource(variant)))
 		gotVariant, err := ds.GetProductVariant(ctx, variant.UID)
 		require.NoError(t, err)
 		assert.Equal(t, variant, gotVariant)
@@ -823,12 +1087,14 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 		require.NoError(t, err)
 		require.NoError(t, ds.DeleteCollectionWithResourceVersion(ctx, collection.UID, "2"))
 
+		variantNamespace := newNamespace(datastore.NamespaceTierUser)
+		require.NoError(t, ds.CreateNamespace(ctx, variantNamespace), "owned variant writes need a live Namespace")
 		variant := &datastore.ProductVariant{
-			UID: newID(), Namespace: "test-ns", Name: "variant-" + newID()[:8],
+			UID: newID(), Namespace: variantNamespace.Name, Name: "variant-" + newID()[:8],
 			APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "ProductVariant", ResourceVersion: "2",
 			SKU: "sku-" + newID()[:8], ProductRefName: "product-" + newID()[:8],
 		}
-		require.NoError(t, ds.CreateProductVariant(ctx, variant))
+		require.NoError(t, ds.CreateProductVariant(ctx, testutil.ProductVariantSource(variant)))
 		require.ErrorIs(t, ds.DeleteProductVariantWithResourceVersion(ctx, variant.UID, "1"), datastore.ErrConflict)
 		_, err = ds.GetProductVariant(ctx, variant.UID)
 		require.NoError(t, err)
@@ -899,6 +1165,33 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 		assert.Equal(t, c.Name, got.Name)
 	})
 
+	t.Run("CategoryTaxonomy/CreateTimestamp", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			timestamp time.Time
+		}{
+			{"zero", time.Time{}},
+			{"explicit", time.Date(2026, 12, 8, 12, 34, 56, 123456789, time.FixedZone("offset", 3600))},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c := newCategoryTaxonomy()
+				c.CreationTimestamp = tc.timestamp
+				require.NoError(t, ds.CreateCategoryTaxonomy(ctx, c))
+				byUID, err := ds.GetCategoryTaxonomy(ctx, c.UID)
+				require.NoError(t, err)
+				byName, err := ds.GetCategoryTaxonomyByName(ctx, c.Namespace, c.Name)
+				require.NoError(t, err)
+				assert.False(t, byUID.CreationTimestamp.IsZero())
+				assert.Equal(t, time.UTC, byUID.CreationTimestamp.Location())
+				assert.Zero(t, byUID.CreationTimestamp.Nanosecond()%int(time.Millisecond))
+				assert.Equal(t, byUID.CreationTimestamp, byName.CreationTimestamp)
+				if !tc.timestamp.IsZero() {
+					assert.Equal(t, tc.timestamp.UTC().Truncate(time.Millisecond), byUID.CreationTimestamp)
+				}
+			})
+		}
+	})
+
 	t.Run("CategoryTaxonomy/GetByUID", func(t *testing.T) {
 		c := newCategoryTaxonomy()
 		require.NoError(t, ds.CreateCategoryTaxonomy(ctx, c))
@@ -947,6 +1240,81 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 		c := newCategoryTaxonomy()
 		err := ds.UpdateCategoryTaxonomy(ctx, c, "1")
 		assert.ErrorIs(t, err, datastore.ErrNotFound)
+	})
+
+	t.Run("CategoryTaxonomy/UpdateIdentity", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			change func(*datastore.CategoryTaxonomy)
+			want   error
+		}{
+			{"name", func(c *datastore.CategoryTaxonomy) { c.Name += "-changed" }, datastore.ErrConflict},
+			{"name-without-timestamp", func(c *datastore.CategoryTaxonomy) {
+				c.Name += "-changed"
+				c.CreationTimestamp = time.Time{}
+			}, datastore.ErrConflict},
+			{"namespace", func(c *datastore.CategoryTaxonomy) { c.Namespace += "-changed" }, datastore.ErrNotFound},
+			{"namespace-without-timestamp", func(c *datastore.CategoryTaxonomy) {
+				c.Namespace += "-changed"
+				c.CreationTimestamp = time.Time{}
+			}, datastore.ErrConflict},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				original := newCategoryTaxonomy()
+				require.NoError(t, ds.CreateCategoryTaxonomy(ctx, original))
+				updated := *original
+				tc.change(&updated)
+				datastore.AdvanceCategoryTaxonomySystemVersion(&updated)
+				require.ErrorIs(t, ds.UpdateCategoryTaxonomy(ctx, &updated, "1"), tc.want)
+
+				got, err := ds.GetCategoryTaxonomy(ctx, original.UID)
+				require.NoError(t, err)
+				assert.Equal(t, original.Name, got.Name)
+				assert.Equal(t, original.Namespace, got.Namespace)
+				assert.Equal(t, original.ResourceVersion, got.ResourceVersion)
+				got, err = ds.GetCategoryTaxonomyByName(ctx, original.Namespace, original.Name)
+				require.NoError(t, err)
+				assert.Equal(t, original.UID, got.UID)
+				_, err = ds.GetCategoryTaxonomyByName(ctx, updated.Namespace, updated.Name)
+				assert.ErrorIs(t, err, datastore.ErrNotFound)
+			})
+		}
+	})
+
+	t.Run("CategoryTaxonomy/UpdateCreationTimestamp", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			change  func(time.Time) time.Time
+			wantErr error
+		}{
+			{"incorrect", func(ts time.Time) time.Time { return ts.Add(time.Second) }, datastore.ErrNotFound},
+			{"omitted", func(time.Time) time.Time { return time.Time{} }, nil},
+			{"same-millisecond", func(ts time.Time) time.Time { return ts.Add(time.Microsecond) }, nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				original := newCategoryTaxonomy()
+				original.CreationTimestamp = original.CreationTimestamp.UTC().Truncate(time.Millisecond)
+				require.NoError(t, ds.CreateCategoryTaxonomy(ctx, original))
+				updated := *original
+				updated.CreationTimestamp = tc.change(original.CreationTimestamp)
+				datastore.AdvanceCategoryTaxonomySystemVersion(&updated)
+				err := ds.UpdateCategoryTaxonomy(ctx, &updated, original.ResourceVersion)
+				if tc.wantErr != nil {
+					require.ErrorIs(t, err, tc.wantErr)
+				} else {
+					require.NoError(t, err)
+				}
+				got, err := ds.GetCategoryTaxonomyByName(ctx, original.Namespace, original.Name)
+				require.NoError(t, err)
+				assert.True(t, original.CreationTimestamp.Equal(got.CreationTimestamp))
+				byUID, err := ds.GetCategoryTaxonomy(ctx, original.UID)
+				require.NoError(t, err)
+				assert.True(t, original.CreationTimestamp.Equal(byUID.CreationTimestamp))
+				if tc.wantErr != nil {
+					assert.Equal(t, original.ResourceVersion, got.ResourceVersion)
+				}
+			})
+		}
 	})
 
 	t.Run("Collection/CreateAndGet", func(t *testing.T) {
@@ -1497,7 +1865,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 			ProductRefName:    "product-" + newID()[:8],
 			RepositoryID:      repo.UID,
 		}
-		require.NoError(t, ds.CreateProductVariant(ctx, v))
+		require.NoError(t, ds.CreateProductVariant(ctx, testutil.ProductVariantSource(v)))
 		has, err = ds.HasCatalogResources(ctx, repo.UID)
 		require.NoError(t, err)
 		assert.True(t, has)
@@ -1750,7 +2118,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 				case "ProductVariant":
 					r := &datastore.ProductVariant{UID: uid, Namespace: ns.Name, Name: "child", SKU: "child", ProductRefName: "parent", ResourceVersion: "1", CreationTimestamp: now}
 					repositoryID = &r.RepositoryID
-					create = func() error { return ds.CreateProductVariant(ctx, r) }
+					create = func() error { return ds.CreateProductVariant(ctx, testutil.ProductVariantSource(r)) }
 					update = func() error { return ds.UpdateProductVariant(ctx, r, "1") }
 				case "CategoryTaxonomy":
 					r := &datastore.CategoryTaxonomy{UID: uid, Namespace: ns.Name, Name: "child", ResourceVersion: "1", CreationTimestamp: now}
@@ -1819,9 +2187,33 @@ func categoryIndex(t *testing.T, ds datastore.Datastore) datastore.CategoryAnces
 	return index
 }
 
+func ensureCategoryAncestorCoverage(t *testing.T, ds datastore.Datastore, namespace string) {
+	t.Helper()
+	capable, ok := ds.(datastore.CategoryAncestorProjectionMaintenanceCapable)
+	if !ok || capable.CategoryAncestorProjectionMaintenanceStore() == nil {
+		return
+	}
+	readiness, ok := ds.(datastore.CategoryAncestorIndexReadiness)
+	require.True(t, ok)
+	maintenance := capable.CategoryAncestorProjectionMaintenanceStore()
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	for range 4096 {
+		_, err := readiness.BeginCategoryAncestorRead(ctx, namespace)
+		if err == nil {
+			return
+		}
+		require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+		_, err = maintenance.MaintainCategoryAncestorIndex(ctx, 64)
+		require.NoError(t, err)
+	}
+	t.Fatal("category ancestor coverage did not become ready")
+}
+
 // descendants lists the full subtree as "name@depth" in index order.
 func descendants(t *testing.T, ds datastore.Datastore, ns, ancestor string, includeSelf bool, maxDepth int) []string {
 	t.Helper()
+	ensureCategoryAncestorCoverage(t, ds, ns)
 	result, err := categoryIndex(t, ds).ListCategoryDescendants(context.Background(), datastore.CategoryDescendantQuery{
 		Namespace: ns, Ancestor: ancestor, IncludeSelf: includeSelf, MaxDepth: maxDepth,
 		Page: datastore.PageParams{First: 100},
@@ -1836,6 +2228,12 @@ func descendants(t *testing.T, ds datastore.Datastore, ns, ancestor string, incl
 
 func runCategoryAncestorIndexContract(t *testing.T, ds datastore.Datastore) {
 	ctx := context.Background()
+	newIndexNamespace := func(t *testing.T) string {
+		t.Helper()
+		namespace := newNamespace(datastore.NamespaceTierOrganization)
+		require.NoError(t, ds.CreateNamespace(ctx, namespace))
+		return namespace.Name
+	}
 
 	// electronics
 	// |- computers
@@ -1843,7 +2241,7 @@ func runCategoryAncestorIndexContract(t *testing.T, ds datastore.Datastore) {
 	// `- computers-refurb
 	//    `- phones
 	newTree := func(t *testing.T) string {
-		ns := "idx-" + newID()[:8]
+		ns := newIndexNamespace(t)
 		seedCategory(t, ds, ns, "electronics", "electronics")
 		seedCategory(t, ds, ns, "computers", "electronics", "computers")
 		seedCategory(t, ds, ns, "computers-refurb", "electronics", "computers-refurb")
@@ -1915,7 +2313,7 @@ func runCategoryAncestorIndexContract(t *testing.T, ds datastore.Datastore) {
 	})
 
 	t.Run("NullResolvedOwnsNoRows", func(t *testing.T) {
-		ns := "idx-" + newID()[:8]
+		ns := newIndexNamespace(t)
 		seedCategory(t, ds, ns, "draft")
 		assert.Empty(t, descendants(t, ds, ns, "draft", true, 0))
 
@@ -2001,11 +2399,13 @@ func runCategoryAncestorIndexContract(t *testing.T, ds datastore.Datastore) {
 	})
 
 	t.Run("ValidatesQuery", func(t *testing.T) {
+		ns := newIndexNamespace(t)
+		ensureCategoryAncestorCoverage(t, ds, ns)
 		index := categoryIndex(t, ds)
-		_, err := index.ListCategoryDescendants(ctx, datastore.CategoryDescendantQuery{Namespace: "ns"})
+		_, err := index.ListCategoryDescendants(ctx, datastore.CategoryDescendantQuery{Namespace: ns})
 		assert.ErrorIs(t, err, datastore.ErrInvalidArgument)
 		_, err = index.ListCategoryDescendants(ctx, datastore.CategoryDescendantQuery{
-			Namespace: "ns", Ancestor: "a", MaxDepth: datastore.MaxCategoryHierarchyDepth + 1,
+			Namespace: ns, Ancestor: "a", MaxDepth: datastore.MaxCategoryHierarchyDepth + 1,
 		})
 		assert.ErrorIs(t, err, datastore.ErrInvalidArgument)
 	})

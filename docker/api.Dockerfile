@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1.7
 
 # Multi-stage build for GraphQL API (Go)
-FROM golang:1.27.2-alpine3.23 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.2-alpine3.23 AS builder
+ARG TARGETOS TARGETARCH
 
 RUN apk add --no-cache git
 
@@ -13,6 +14,8 @@ COPY gitstore-api/go.mod gitstore-api/go.sum ./
 COPY shared/secretmaterial/go.mod /build/shared/secretmaterial/go.mod
 COPY shared/observability/go.mod /build/shared/observability/go.mod
 COPY shared/scylla-cdc-go/go.mod /build/shared/scylla-cdc-go/go.mod
+COPY shared/translation/go.mod /build/shared/translation/go.mod
+COPY shared/lifecycle/go.mod /build/shared/lifecycle/go.mod
 
 # Download dependencies
 RUN --mount=type=cache,target=/go/pkg/mod \
@@ -23,12 +26,14 @@ COPY gitstore-api/ ./
 COPY shared/secretmaterial/ /build/shared/secretmaterial/
 COPY shared/observability/ /build/shared/observability/
 COPY shared/scylla-cdc-go/ /build/shared/scylla-cdc-go/
+COPY shared/translation/ /build/shared/translation/
+COPY shared/lifecycle/ /build/shared/lifecycle/
 COPY shared/schemas /build/shared/schemas
 
 # Build application
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /build/api ./cmd/server
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /build/api ./cmd/server
 
 # Opt-in shell image for debugging and privileged credential-volume setup.
 FROM alpine:3.23.3 AS debug

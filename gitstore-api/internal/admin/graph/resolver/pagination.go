@@ -120,6 +120,20 @@ func BuildProductConnection(result *datastore.PageResult[datastore.Product]) *mo
 	}
 }
 
+func BuildFileConnection(result *datastore.PageResult[datastore.File]) *model.FileConnection {
+	edges := make([]*model.FileEdge, len(result.Items))
+	for i, file := range result.Items {
+		edges[i] = &model.FileEdge{
+			Cursor: EncodeKeysetCursor(file.CreationTimestamp, file.UID),
+			Node:   DatastoreFileToGraphQL(file),
+		}
+	}
+	return &model.FileConnection{
+		Edges:    edges,
+		PageInfo: buildPageInfo(result, func(file *datastore.File) string { return EncodeKeysetCursor(file.CreationTimestamp, file.UID) }),
+	}
+}
+
 // BuildCategoryConnection converts a PageResult[CategoryTaxonomy] into a GraphQL CategoryConnection.
 func BuildCategoryConnection(result *datastore.PageResult[datastore.CategoryTaxonomy]) *model.CategoryConnection {
 	edges := make([]*model.CategoryEdge, len(result.Items))
@@ -224,6 +238,26 @@ func BuildVariantConnection(result *datastore.PageResult[datastore.ProductVarian
 		Edges:    edges,
 		PageInfo: buildPageInfo(result, func(v *datastore.ProductVariant) string { return EncodeKeysetCursor(v.CreationTimestamp, v.UID) }),
 	}
+}
+
+// BuildVariantPageConnection preserves the backend's scoped cursors.
+func BuildVariantPageConnection(result *datastore.ProductVariantPage) (*model.ProductVariantConnection, error) {
+	if result == nil {
+		return nil, datastore.ErrProjectionNotReady
+	}
+	connection := BuildVariantConnection(&result.PageResult)
+	for i, variant := range result.Items {
+		cursor := result.ItemCursors[variant.UID]
+		if cursor == "" {
+			return nil, datastore.ErrRepairRequired
+		}
+		connection.Edges[i].Cursor = cursor
+	}
+	if len(connection.Edges) > 0 {
+		connection.PageInfo.StartCursor = &connection.Edges[0].Cursor
+		connection.PageInfo.EndCursor = &connection.Edges[len(connection.Edges)-1].Cursor
+	}
+	return connection, nil
 }
 
 // BuildNamespaceConnection converts a PageResult[Namespace] into a GraphQL NamespaceConnection.

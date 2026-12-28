@@ -1,0 +1,43 @@
+# Planning replacements for the existing definitions with matching names.
+# Keep ProductSpec.options and ProductSpecInput.options pointing at these types.
+
+type ProductOptionDefinition {
+  key: String!
+  inline: InlineChoiceDefinition!
+}
+
+input ProductOptionDefinitionInput {
+  key: String!
+  inline: InlineChoiceDefinitionInput!
+}
+
+enum ProductOptionDataType {
+  CHOICE
+}
+
+type InlineChoiceDefinition {
+  title: String!
+  dataType: ProductOptionDataType!
+  values: [ChoiceValueDefinition!]!
+}
+
+input InlineChoiceDefinitionInput {
+  title: String!
+  dataType: ProductOptionDataType!
+  values: [ChoiceValueDefinitionInput!]!
+}
+
+type ChoiceValueDefinition {
+  key: String!
+  title: String!
+}
+
+input ChoiceValueDefinitionInput {
+  key: String!
+  title: String!
+}
+
+type SelectedOptionDefinition {
+  optionKey: String!
+  valueKey: String!
+}

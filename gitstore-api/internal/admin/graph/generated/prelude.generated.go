@@ -11,6 +11,7 @@ import (
 
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/99designs/gqlgen/graphql/introspection"
+	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/scalar"
 	"github.com/vektah/gqlparser/v2/ast"
 )
 
@@ -1584,6 +1585,16 @@ func (ec *executionContext) marshalNInt2int32(ctx context.Context, sel ast.Selec
 		}
 	}
 	return res
+}
+
+func (ec *executionContext) unmarshalNString2githubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋscalarᚐAuthoredAmount(ctx context.Context, v any) (scalar.AuthoredAmount, error) {
+	var res scalar.AuthoredAmount
+	err := res.UnmarshalGQL(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNString2githubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋscalarᚐAuthoredAmount(ctx context.Context, sel ast.SelectionSet, v scalar.AuthoredAmount) graphql.Marshaler {
+	return v
 }
 
 func (ec *executionContext) unmarshalNString2string(ctx context.Context, v any) (string, error) {

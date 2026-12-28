@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/gitstore-dev/gitstore/tests/integration/internal/await"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -212,17 +213,10 @@ func conditionByType(conditions []categoryConditionResult, condType string) *cat
 // there is no synchronous signal to wait on.
 func waitForResolved(t *testing.T, name string, timeout time.Duration, want func(*categoryStatusResult) bool) *categoryStatusResult {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	var last *categoryStatusResult
-	for time.Now().Before(deadline) {
-		last = queryCategoryStatus(t, name)
-		if last != nil && want(last) {
-			return last
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	t.Fatalf("timed out after %s waiting for %q's status to satisfy the expected condition; last observed: %+v", timeout, name, last)
-	return nil
+	return await.Until(t, fmt.Sprintf("category %q status", name), func() (*categoryStatusResult, bool, error) {
+		last := queryCategoryStatus(t, name)
+		return last, last != nil && want(last), nil
+	}, await.AtMost(timeout))
 }
 
 // ── FR-015: depth-3 hierarchy with correct depth/path/childCount/productCount ─

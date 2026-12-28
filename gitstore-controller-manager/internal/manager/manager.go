@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/cenkalti/backoff/v5"
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/budget"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/cache"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/checkpoint"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/health"
@@ -33,11 +34,17 @@ import (
 
 const (
 	defaultMaxAttempts     = 5
-	defaultInitialInterval = 500 * time.Millisecond
+	defaultInitialInterval = 100 * time.Millisecond
 	defaultMaxInterval     = 30 * time.Second
 	defaultMultiplier      = 2.0
 	defaultStallThreshold  = 5 * time.Minute
 	defaultWorkerCount     = 4
+
+	// MaxWorkerBudget bounds concurrent disk-backed reconciles across all
+	// kinds; MaxDispatchKeys bounds the keys one kind leases at once.
+	// Maintenance turns are bounded process-wide by budget.Turns.
+	MaxWorkerBudget = 16
+	MaxDispatchKeys = 1024
 )
 
 // kindState holds the per-kind runtime state.
@@ -62,13 +69,16 @@ type Manager struct {
 	mu    sync.RWMutex
 	kinds map[string]*kindState
 	log   *zap.Logger
+
+	workers chan struct{}
 }
 
 // New creates an uninitialised Manager. Call Register for each kind, then Start.
 func New() *Manager {
 	return &Manager{
-		kinds: make(map[string]*kindState),
-		log:   zap.NewNop(),
+		kinds:   make(map[string]*kindState),
+		log:     zap.NewNop(),
+		workers: make(chan struct{}, MaxWorkerBudget),
 	}
 }
 
@@ -108,6 +118,9 @@ func (m *Manager) Register(reg ReconcilerRegistration) error {
 	// Pre-initialise gauges so they appear in /metrics before the first poll.
 	health.ActiveWorkers.Record(context.Background(), 0, metric.WithAttributes(attribute.String("kind", reg.Kind)))
 	health.QueueDepth.Record(context.Background(), 0, metric.WithAttributes(attribute.String("kind", reg.Kind)))
+	health.OldestPendingTimestamp.Record(context.Background(), 0, metric.WithAttributes(attribute.String("kind", reg.Kind)))
+	health.PendingWithoutTimestamp.Record(context.Background(), 0, metric.WithAttributes(attribute.String("kind", reg.Kind)))
+	health.KindReady.Record(context.Background(), 0, metric.WithAttributes(attribute.String("kind", reg.Kind)))
 	health.PoisonItemsTotal.Record(context.Background(), 0, metric.WithAttributes(attribute.String("kind", reg.Kind)))
 	health.StalledWorkers.Record(context.Background(), 0, metric.WithAttributes(attribute.String("kind", reg.Kind)))
 	health.ConflictRequeues.Add(context.Background(), 0, metric.WithAttributes(attribute.String("kind", reg.Kind)))
@@ -186,9 +199,15 @@ func (m *Manager) KindStats() map[string]health.KindStat {
 		depth := ks.q.Len() + int(ks.pool.WaitingTasks())
 		poison := ks.quarantine.Len()
 		if ks.reg.Disk != nil {
-			counts := ks.reg.Disk.Counts()
-			poison = int(counts.Poison)
-			depth = max(0, int(counts.Pending)-poison-int(active))
+			stats := ks.reg.Disk.Stats()
+			poison = int(stats.Poison)
+			depth = max(0, int(stats.Pending)-poison-int(active))
+			oldest := 0.0
+			if !stats.OldestPending.IsZero() {
+				oldest = float64(stats.OldestPending.UnixNano()) / 1e9
+			}
+			health.OldestPendingTimestamp.Record(context.Background(), oldest, metric.WithAttributes(attribute.String("kind", kind)))
+			health.PendingWithoutTimestamp.Record(context.Background(), float64(stats.PendingWithoutTimestamp), metric.WithAttributes(attribute.String("kind", kind)))
 		}
 
 		health.ActiveWorkers.Record(context.Background(), float64(active), metric.WithAttributes(attribute.String("kind", kind)))
@@ -251,7 +270,7 @@ func (m *Manager) KindStats() map[string]health.KindStat {
 			health.StalledWorkers.Record(context.Background(), 1, metric.WithAttributes(attribute.String("kind", kind)))
 		}
 
-		out[kind] = health.KindStat{
+		stat := health.KindStat{
 			ActiveWorkers: active,
 			QueueDepth:    depth,
 			PoisonItems:   poison,
@@ -260,6 +279,12 @@ func (m *Manager) KindStats() map[string]health.KindStat {
 			Recovering:    recovery.Recovering || !ks.cache.HasSynced(),
 			Recovery:      recovery,
 		}
+		out[kind] = stat
+		ready := 0.0
+		if !stat.Recovering && !stat.Stalled && stat.PoisonItems == 0 {
+			ready = 1
+		}
+		health.KindReady.Record(context.Background(), ready, metric.WithAttributes(attribute.String("kind", kind)))
 	}
 	return out
 }
@@ -656,8 +681,20 @@ func (m *Manager) storageError(ks *kindState, err error) {
 
 func (m *Manager) complete(ctx context.Context, ks *kindState, key WorkItemKey) bool {
 	if ks.reg.Disk != nil {
-		_, err := ks.reg.Disk.Acknowledge(ctx, key, m.lease(ks, key))
+		token := m.lease(ks, key)
+		origin, ageErr := ks.reg.Disk.WorkSchedule(ctx, key)
+		acknowledged, err := ks.reg.Disk.Acknowledge(ctx, key, token)
 		m.storageError(ks, err)
+		if acknowledged && err == nil {
+			age := "unknown"
+			if ageErr == nil && origin.Token == token && !origin.QueuedAt.IsZero() {
+				age = "known"
+				health.WorkCompletionLag.Record(context.Background(), max(0, time.Since(origin.QueuedAt).Seconds()),
+					metric.WithAttributes(attribute.String("kind", key.Kind)))
+			}
+			health.WorkCompletions.Add(context.Background(), 1,
+				metric.WithAttributes(attribute.String("kind", key.Kind), attribute.String("age", age)))
+		}
 		return err == nil
 	}
 	if ks.reg.OnSuccess != nil {
@@ -715,7 +752,13 @@ func (m *Manager) runDiskDispatchLoop(ctx context.Context, ks *kindState) {
 					ks.mu.Lock()
 					_, reserved := ks.leases[work.Key]
 					if !reserved && len(ks.leases) < ks.reg.WorkerCount {
-						ks.leases[work.Key] = work.Token
+						select {
+						case m.workers <- struct{}{}:
+							ks.leases[work.Key] = work.Token
+						default:
+							// The shared budget is exhausted; the work stays durable.
+							reserved = true
+						}
 					} else {
 						reserved = true
 					}
@@ -727,6 +770,7 @@ func (m *Manager) runDiskDispatchLoop(ctx context.Context, ks *kindState) {
 					ks.pool.Submit(func() {
 						defer workers.Done()
 						defer func() {
+							<-m.workers
 							ks.mu.Lock()
 							delete(ks.leases, work.Key)
 							ks.mu.Unlock()
@@ -778,7 +822,13 @@ func (m *Manager) runDiskMaintenance(ctx context.Context, ks *kindState) {
 			}
 		default:
 		}
+		select {
+		case budget.Turns <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
 		progressed, err := m.maintainDiskPage(ctx, ks)
+		<-budget.Turns
 		if err != nil && !errors.Is(err, checkpoint.ErrSnapshotInProgress) {
 			m.storageError(ks, err)
 		}
@@ -871,5 +921,8 @@ func applyDefaults(reg *ReconcilerRegistration) {
 	}
 	if reg.WorkerCount <= 0 {
 		reg.WorkerCount = defaultWorkerCount
+	}
+	if reg.WorkerCount > MaxDispatchKeys {
+		reg.WorkerCount = MaxDispatchKeys
 	}
 }

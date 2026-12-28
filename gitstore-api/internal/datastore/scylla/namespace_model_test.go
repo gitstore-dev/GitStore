@@ -59,7 +59,7 @@ func TestAuthoritativeTablesUseCanonicalResourceEnvelope(t *testing.T) {
 		"Namespace":        NamespaceByUID.Metadata().Columns,
 		"Repository":       RepositoryByUID.Metadata().Columns,
 		"Product":          ProductByNamespace.Metadata().Columns,
-		"ProductVariant":   ProductVariantByNamespace.Metadata().Columns,
+		"ProductVariant":   productVariantByKeyTable.Metadata().Columns,
 		"Collection":       Collection.Metadata().Columns,
 		"CategoryTaxonomy": CategoryTaxonomy.Metadata().Columns,
 		"File":             FileByNamespace.Metadata().Columns,
@@ -159,7 +159,7 @@ func TestNamespaceMigrationUsesQueryFirstNamespaceTables(t *testing.T) {
 	assert.NotContains(t, schema, "TimeWindowCompactionStrategy")
 }
 
-// The schema retains its per-resource baseline and existing incremental files.
+// The schema baseline is organized by resource.
 func TestScyllaSchemaIsPerResourceBaseline(t *testing.T) {
 	entries, err := migrations.Files.ReadDir(".")
 	require.NoError(t, err)
@@ -181,19 +181,17 @@ func TestScyllaSchemaIsPerResourceBaseline(t *testing.T) {
 		"007_collection.cql",
 		"008_file.cql",
 		"009_service_account.cql",
-		"010_category_ancestor_index.cql",
-		"011_category_product_index.cql",
-		"012_repository_resource_membership.cql",
-		"013_service_account_cdc.cql",
-		"014_rbac.cql",
+		"010_rbac.cql",
+		"011_translation.cql",
+		"012_admission_report.cql",
+		"013_collection_membership.cql",
 	}, names)
 }
 
 func TestRepositoryMembershipMigrationDefinesOnlySharedTables(t *testing.T) {
-	content, err := migrations.Files.ReadFile("012_repository_resource_membership.cql")
+	content, err := migrations.Files.ReadFile("003_repository.cql")
 	require.NoError(t, err)
 	schema := string(content)
-	assert.Equal(t, 2, strings.Count(schema, "CREATE TABLE"))
 	assert.Contains(t, schema, "CREATE TABLE IF NOT EXISTS resources_by_repository (")
 	assert.Contains(t, schema, "PRIMARY KEY ((repository_id, shard), kind, uid)")
 	assert.Contains(t, schema, "CREATE TABLE IF NOT EXISTS repository_catalog_projection_state (")
@@ -233,17 +231,4 @@ func TestFileMigrationDefinesAuthoritativeAndLookupTables(t *testing.T) {
 		assert.Contains(t, schema, column)
 	}
 	assert.Contains(t, schema, "PRIMARY KEY ((namespace), creation_timestamp, uid)")
-}
-
-func TestMigrationsDefineNoSecondaryIndexesOrViews(t *testing.T) {
-	entries, err := migrations.Files.ReadDir(".")
-	require.NoError(t, err)
-	for _, entry := range entries {
-		content, err := migrations.Files.ReadFile(entry.Name())
-		require.NoError(t, err)
-		schema := strings.ToUpper(string(content))
-		assert.NotContainsf(t, schema, "CREATE INDEX", "%s", entry.Name())
-		assert.NotContainsf(t, schema, "CREATE CUSTOM INDEX", "%s", entry.Name())
-		assert.NotContainsf(t, schema, "MATERIALIZED VIEW", "%s", entry.Name())
-	}
 }

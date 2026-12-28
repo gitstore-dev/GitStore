@@ -194,6 +194,9 @@ func (s *StubStore) ListCollections(_ context.Context, _ string, _ datastore.Pag
 func (s *StubStore) UpdateCollection(_ context.Context, _ *datastore.Collection, expectedResourceVersion string) error {
 	return nil
 }
+func (s *StubStore) UpdateCollectionStatus(_ context.Context, _, _ string, _ datastore.CollectionStatusPatch) (*datastore.Collection, error) {
+	return nil, datastore.ErrNotFound
+}
 func (s *StubStore) DeleteCollection(_ context.Context, _ string) error { return nil }
 func (s *StubStore) DeleteCollectionWithResourceVersion(_ context.Context, _, _ string) error {
 	return nil

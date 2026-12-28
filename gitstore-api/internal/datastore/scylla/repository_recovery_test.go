@@ -16,6 +16,14 @@ import (
 
 const sagaTestRepositoryID = "11111111-1111-1111-1111-111111111111"
 
+func DeleteRepositoryReverseMappingForTest(ctx context.Context, store datastore.Datastore, namespace, name, uid string) error {
+	return store.(*scyllaDatastore).deleteRepositoryReverseMapping(ctx, repositoryPath{namespace: namespace, name: name}, uid)
+}
+
+func ReleaseRepositoryReverseMappingForTest(ctx context.Context, store datastore.Datastore, namespace, name, uid string) error {
+	return store.(*scyllaDatastore).releaseRepositoryReverseMapping(ctx, repositoryPath{namespace: namespace, name: name}, uid)
+}
+
 // InjectRepositoryCompletionFailureForTest exposes the existing injector to
 // external-package Scylla integration tests without a production API.
 func InjectRepositoryCompletionFailureForTest(store datastore.Datastore, step string, after bool) func() {
@@ -100,6 +108,10 @@ func TestNamespaceRepositoryReservationRetainsFenceAfterRepairRequiredOperation(
 
 	assert.Equal(t, 0, releases)
 	assert.Equal(t, operationErr, err)
+}
+
+func SyncRepositoryNamespaceProjectionForTest(ctx context.Context, store datastore.Datastore, existing, repository *datastore.Repository) error {
+	return store.(*scyllaDatastore).syncRepositoryNamespaceProjection(ctx, existing, repository)
 }
 
 type repositorySagaState struct {

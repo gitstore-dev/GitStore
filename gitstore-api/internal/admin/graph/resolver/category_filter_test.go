@@ -167,6 +167,122 @@ func TestCategoriesFilterDropsStaleIndexRows(t *testing.T) {
 	assert.Equal(t, []string{"desktops", "laptops"}, categoryNames(conn))
 }
 
+type categoryDescendantRowsStore struct {
+	datastore.Datastore
+	rows []*datastore.CategoryDescendant
+}
+
+func (s categoryDescendantRowsStore) ListCategoryDescendants(ctx context.Context, q datastore.CategoryDescendantQuery) (*datastore.PageResult[datastore.CategoryDescendant], error) {
+	page, err := s.Datastore.(datastore.CategoryAncestorIndex).ListCategoryDescendants(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	page.Items = s.rows
+	return page, nil
+}
+
+func TestCategoriesFilterDropsRowsNotMatchingResolvedPath(t *testing.T) {
+	_, base := newCategoryResolverEnv(t)
+	seedElectronicsTree(t, base)
+	laptops, err := base.GetCategoryTaxonomyByName(context.Background(), "shop", "laptops")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name     string
+		ancestor string
+		depth    int
+	}{
+		{name: "indexed depth differs from resolved path", ancestor: "computers", depth: 9},
+		{name: "indexed ancestor is absent from resolved path", ancestor: "office", depth: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := categoryDescendantRowsStore{
+				Datastore: base,
+				rows: []*datastore.CategoryDescendant{{
+					Name: laptops.Name, UID: laptops.UID, Depth: tc.depth,
+				}},
+			}
+			r, err := NewResolver(ResolverDeps{Store: store, Logger: zap.NewNop()})
+			require.NoError(t, err)
+			qr := &queryResolver{Resolver: r}
+
+			conn, err := qr.Categories(context.Background(), "shop", &model.CategoryFilterInput{DescendantOf: tc.ancestor}, nil, nil, nil, nil)
+			require.NoError(t, err)
+			assert.Empty(t, conn.Edges)
+		})
+	}
+}
+
+type categoryReadinessStore struct {
+	datastore.Datastore
+	beginErr      error
+	validateErr   error
+	listErr       error
+	beginCalls    int
+	validateCalls int
+	listCalls     int
+}
+
+func (s *categoryReadinessStore) ListCategoryDescendants(ctx context.Context, q datastore.CategoryDescendantQuery) (*datastore.PageResult[datastore.CategoryDescendant], error) {
+	s.listCalls++
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return s.Datastore.(datastore.CategoryAncestorIndex).ListCategoryDescendants(ctx, q)
+}
+
+func (s *categoryReadinessStore) BeginCategoryAncestorRead(context.Context, string) (string, error) {
+	s.beginCalls++
+	return "test-epoch", s.beginErr
+}
+
+func (s *categoryReadinessStore) ValidateCategoryAncestorRead(context.Context, string, string) error {
+	s.validateCalls++
+	return s.validateErr
+}
+
+func TestCategoriesFilterFailsClosedWhenCoverageIsUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		beginErr          error
+		validateErr       error
+		listErr           error
+		wantListCalls     int
+		wantValidateCalls int
+	}{
+		{name: "coverage unavailable before read", beginErr: datastore.ErrProjectionNotReady},
+		{name: "coverage changed during index query", listErr: datastore.ErrProjectionNotReady, wantListCalls: 1},
+		{name: "coverage changed during hydration", validateErr: datastore.ErrConflict, wantListCalls: 1, wantValidateCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, base := newCategoryResolverEnv(t)
+			seedElectronicsTree(t, base)
+			store := &categoryReadinessStore{
+				Datastore: base, beginErr: tc.beginErr, validateErr: tc.validateErr, listErr: tc.listErr,
+			}
+			r, err := NewResolver(ResolverDeps{Store: store, Logger: zap.NewNop()})
+			require.NoError(t, err)
+			qr := &queryResolver{Resolver: r}
+
+			conn, err := qr.Categories(context.Background(), "shop", &model.CategoryFilterInput{DescendantOf: "electronics"}, nil, nil, nil, nil)
+			require.Error(t, err)
+			assert.Nil(t, conn)
+			var gqlErr *gqlerror.Error
+			require.ErrorAs(t, err, &gqlErr)
+			assert.Equal(t, "PROJECTION_NOT_READY", gqlErr.Extensions["code"])
+			assert.Equal(t, true, gqlErr.Extensions["retryable"])
+			assert.Equal(t, 1, store.beginCalls)
+			assert.Equal(t, tc.wantListCalls, store.listCalls)
+			assert.Equal(t, tc.wantValidateCalls, store.validateCalls)
+
+			unfiltered, err := qr.Categories(context.Background(), "shop", nil, nil, nil, nil, nil)
+			require.NoError(t, err, "coverage failures must not block ordinary category listing")
+			assert.Len(t, unfiltered.Edges, 6)
+			assert.Equal(t, 1, store.beginCalls, "ordinary listing must not consult filtered-read readiness")
+		})
+	}
+}
+
 func TestCategoriesWithoutFilterIsUnchanged(t *testing.T) {
 	qr, store := newCategoryResolverEnv(t)
 	seedElectronicsTree(t, store)

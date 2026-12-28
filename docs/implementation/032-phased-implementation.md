@@ -126,6 +126,14 @@ The control plane still lacks a first-class issue track for **namespace defaults
 
 The admission framework for the post-receive path lives in `gitstore-api/internal/admission/`. It provides a four-phase Kubernetes-style chain (`MutatingAdmissionPolicy → MutatingAdmissionWebhook → ValidatingAdmissionPolicy → ValidatingAdmissionWebhook`), implemented by `admission.Chain` in `admission/chain.go`. Per-kind policy implementations (ProductVariant CEL/options validation, CategoryTaxonomy cycle detection, and Product/Collection stubs) are in `admission/catalog/`. The pre-receive schema validator (`cataloggrpc.ValidateResources`) remains separate and is not part of this chain.
 
+Policies distinguish `Allowed`, author rejection (`Denied`) and operational
+failure (`Errored`, constructed with `DecisionError`). Operational failures stop
+every chain phase and propagate their original cause through source projection
+and batch processing, rather than becoming `POLICY_DENIED` or allowing storage.
+This boundary supports unavailable validators and backpressure; the legacy
+ProductVariant parse-only CEL policy is not yet connected to the bounded typed
+pricing validator.
+
 The validate/admit split is documented, but the backlog still needs explicit work for **push rejection diagnostics**, **quarantine object lifecycle and cleanup**, **ref update policy matrices**, and **conformance tests across Git clone/fetch/push over Smart HTTP and SSH**. The Git protocol implementation notes also suggest future work around packet-line handling, receive-pack, hook integration, and Git protocol upgrades, which belongs after the alpha contract but before stable hardening is declared complete. citeturn30view0turn14view4turn14view5turn26view5
 
 ### Catalog resources

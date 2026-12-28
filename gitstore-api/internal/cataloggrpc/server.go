@@ -9,6 +9,9 @@ package cataloggrpc
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,7 +34,6 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
 	apiruntime "github.com/gitstore-dev/gitstore/api/internal/runtime"
 	"github.com/gitstore-dev/gitstore/api/internal/validate"
-	"github.com/google/cel-go/cel"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
@@ -81,17 +83,20 @@ type Server struct {
 	registry              *auth.ProviderRegistry
 	serviceSecret         string
 	serviceSecretPrevious string
+	translationActivation TranslationActivation
+	translationMetrics    *translationMetrics
 
-	parser ResourceParser
-	clock  apiruntime.Clock
-	ids    apiruntime.IDGenerator
-	celEnv *cel.Env // shared, constructed once; nil means CEL unavailable (skip rather than reject)
-	chain  *admission.Chain
+	parser           ResourceParser
+	clock            apiruntime.Clock
+	ids              apiruntime.IDGenerator
+	chain            *admission.Chain
+	pricingValidator PricingValidator
 
-	namespacePolicy  namespaceadmission.PolicyEvaluator
-	namespaceMetrics *namespaceadmission.Metrics
-	rbacValidator    *admission.RBACValidator
-	rbacGit          rbac.OriginGitReader
+	namespacePolicy   namespaceadmission.PolicyEvaluator
+	namespaceMetrics  *namespaceadmission.Metrics
+	rbacValidator     *admission.RBACValidator
+	rbacGit           rbac.OriginGitReader
+	rbacOriginDigests *rbac.OriginDigestCache
 }
 
 // ServerDeps contains dependencies for the CatalogService gRPC server.
@@ -106,22 +111,14 @@ type ServerDeps struct {
 	Parser                   ResourceParser
 	Clock                    apiruntime.Clock
 	IDGenerator              apiruntime.IDGenerator
-	CELEnv                   *cel.Env
+	PricingValidator         PricingValidator
 	ExtraValidatingPolicies  []admission.ValidatingAdmissionPolicy
 	NamespacePolicyEvaluator namespaceadmission.PolicyEvaluator
 	NamespaceMetrics         *namespaceadmission.Metrics
 	RBACValidator            *admission.RBACValidator
 	RBACGitReader            rbac.OriginGitReader
-}
-
-// newCELEnv constructs a CEL environment for syntax-checking price eligibility expressions.
-// Returns nil if the environment cannot be created (CEL unavailable); callers must tolerate nil.
-func newCELEnv() *cel.Env {
-	env, err := cel.NewEnv()
-	if err != nil {
-		return nil
-	}
-	return env
+	TranslationActivation    TranslationActivation
+	RBACOriginDigests        *rbac.OriginDigestCache
 }
 
 // NewServer creates a new CatalogService gRPC server.
@@ -131,6 +128,9 @@ func NewServer(deps ServerDeps) (*Server, error) {
 	}
 	if deps.Logger == nil {
 		return nil, fmt.Errorf("cataloggrpc: logger is required")
+	}
+	if err := deps.TranslationActivation.Validate(); err != nil {
+		return nil, err
 	}
 	if deps.RBACValidator != nil && deps.RBACValidator.Capture.Registry != deps.Registry {
 		return nil, fmt.Errorf("cataloggrpc: RBAC validator must use the selected provider registry")
@@ -155,14 +155,18 @@ func NewServer(deps ServerDeps) (*Server, error) {
 	if ids == nil {
 		ids = apiruntime.UUIDGenerator{}
 	}
-	celEnv := deps.CELEnv
-	if celEnv == nil {
-		celEnv = newCELEnv()
+	pricingValidator := deps.PricingValidator
+	if pricingValidator == nil {
+		bounded, err := validate.NewPricingValidator()
+		if err != nil {
+			deps.Logger.Warn("pricing validator unavailable", zap.Error(err))
+		}
+		pricingValidator = bounded
 	}
 	chain := admission.NewChain(deps.Logger)
 	chain.RegisterValidatingPolicy(admcatalog.NewProductValidatingPolicy(deps.Logger, deps.Store))
 	chain.RegisterValidatingPolicy(admcatalog.NewCollectionValidatingPolicy(deps.Logger))
-	chain.RegisterValidatingPolicy(admcatalog.NewProductVariantValidatingPolicy(deps.Store, celEnv, deps.Logger))
+	chain.RegisterValidatingPolicy(admcatalog.NewProductVariantValidatingPolicy(deps.Store, pricingValidator, deps.Logger))
 	chain.RegisterValidatingPolicy(admcatalog.NewCategoryTaxonomyValidatingPolicy(deps.Store, deps.Logger))
 	for _, p := range deps.ExtraValidatingPolicies {
 		chain.RegisterValidatingPolicy(p)
@@ -179,18 +183,21 @@ func NewServer(deps ServerDeps) (*Server, error) {
 		registry:              deps.Registry,
 		serviceSecret:         deps.ServiceSecret,
 		serviceSecretPrevious: deps.ServiceSecretPrevious,
+		translationActivation: deps.TranslationActivation,
+		translationMetrics:    defaultTranslationMetrics,
 		store:                 deps.Store,
 		git:                   git,
 		log:                   deps.Logger,
 		parser:                parser,
 		clock:                 clock,
 		ids:                   ids,
-		celEnv:                celEnv,
 		chain:                 chain,
+		pricingValidator:      pricingValidator,
 		namespacePolicy:       namespacePolicy,
 		namespaceMetrics:      namespaceMetrics,
 		rbacValidator:         deps.RBACValidator,
 		rbacGit:               rbacGit,
+		rbacOriginDigests:     deps.RBACOriginDigests,
 	}, nil
 }
 
@@ -241,6 +248,10 @@ func (s *Server) ValidateRBACReceive(ctx context.Context, req *catalogv1.Validat
 // validateResources is shared by authenticated callbacks and in-process
 // GraphQL preflight. Both require live semantic authorization below.
 func (s *Server) validateResources(ctx context.Context, req *catalogv1.ValidateResourcesRequest) (*catalogv1.ValidateResourcesResponse, error) {
+	s = s.withRepositoryNamespace(ctx, req.GetRepositoryId())
+	if err := ctx.Err(); err != nil {
+		return nil, grpcstatus.FromContextError(err).Err()
+	}
 	filtered, rbacErrors, err := s.validateRBACChanges(ctx, req)
 	if err != nil {
 		return nil, err
@@ -251,13 +262,25 @@ func (s *Server) validateResources(ctx context.Context, req *catalogv1.ValidateR
 	req = filtered
 	structuralStarted := time.Now()
 	var allErrors []*catalogv1.ValidationError
+	var pricingCandidates []*pricingPreflightCandidate
 	if len(req.GetTrees()) == 0 {
 		return nil, grpcstatus.Error(codes.InvalidArgument, "validation trees are required")
 	}
 	for _, tree := range req.GetTrees() {
-		allErrors = append(allErrors, s.validateResourceBlobs(ctx, req.RepositoryId, tree.GetProposedBlobs())...)
-		allErrors = append(allErrors, s.validateImmutableResourceChanges(tree.GetOldBlobs(), tree.GetProposedBlobs())...)
+		candidate := newPricingPreflightCandidate(tree.GetOldBlobs())
+		pricingCandidates = append(pricingCandidates, candidate)
+		allErrors = append(allErrors, s.validateResourceBlobsWithPricing(ctx, req.RepositoryId, tree.GetProposedBlobs(), candidate.collect)...)
+		if err := ctx.Err(); err != nil {
+			return nil, grpcstatus.FromContextError(err).Err()
+		}
+		allErrors = append(allErrors, s.validateImmutableResourceChanges(ctx, tree.GetOldBlobs(), tree.GetProposedBlobs())...)
+		if err := ctx.Err(); err != nil {
+			return nil, grpcstatus.FromContextError(err).Err()
+		}
 		deletionErrors, err := s.validateRepositoryDeletions(ctx, req.RepositoryId, tree.GetOldBlobs(), tree.GetProposedBlobs())
+		if ctx.Err() != nil {
+			return nil, grpcstatus.FromContextError(ctx.Err()).Err()
+		}
 		if err != nil {
 			return nil, grpcstatus.Error(codes.Unavailable, "repository deletion validation unavailable")
 		}
@@ -273,12 +296,19 @@ func (s *Server) validateResources(ctx context.Context, req *catalogv1.ValidateR
 	}
 
 	policyStarted := time.Now()
-	if err := s.authorizeValidationTrees(ctx, req.GetRepositoryId(), req.GetTrees()); err != nil {
+	candidateErrors, err := s.validateAuthorizedTrees(ctx, req.GetRepositoryId(), req.GetTrees())
+	if err != nil {
 		return nil, err
+	}
+	if len(candidateErrors) != 0 {
+		return &catalogv1.ValidateResourcesResponse{Accepted: false, Errors: candidateErrors}, nil
 	}
 	policyErrors, evaluated, err := s.validateNamespacePolicies(ctx, req)
 	if evaluated {
 		s.namespaceMetrics.ObserveValidationDuration(namespaceadmission.StagePolicy, time.Since(policyStarted))
+	}
+	if ctx.Err() != nil {
+		return nil, grpcstatus.FromContextError(ctx.Err()).Err()
 	}
 	if err != nil {
 		return nil, grpcstatus.Errorf(codes.Internal, "namespace policy evaluation failed")
@@ -288,6 +318,18 @@ func (s *Server) validateResources(ctx context.Context, req *catalogv1.ValidateR
 			s.namespaceMetrics.ObserveRejection(namespacePolicyReason(validationErr.GetConstraint()))
 		}
 		return &catalogv1.ValidateResourcesResponse{Accepted: false, Errors: policyErrors}, nil
+	}
+	for _, candidate := range pricingCandidates {
+		findings, err := s.validatePricingPreflight(ctx, candidate)
+		if err != nil {
+			return nil, err
+		}
+		if len(findings) != 0 {
+			return &catalogv1.ValidateResourcesResponse{Accepted: false, Errors: findings}, nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, grpcstatus.FromContextError(err).Err()
 	}
 	return &catalogv1.ValidateResourcesResponse{Accepted: true}, nil
 }
@@ -307,13 +349,22 @@ func (s *Server) validateNamespacePolicies(
 	appendCandidates := func(oldBlobs, proposedBlobs []*catalogv1.ResourceBlob, correlateOperation bool) {
 		oldNamesByPath := make(map[string]string, len(oldBlobs))
 		for _, blob := range oldBlobs {
+			if ctx.Err() != nil {
+				return
+			}
 			parsed, _, err := s.parser.ParseResource(bytes.NewReader(blob.GetContent()))
 			if err == nil && parsed != nil && parsed.Namespace != nil {
 				oldNamesByPath[blob.GetPath()] = parsed.Namespace.Metadata.Name
 			}
 		}
 		for _, blob := range proposedBlobs {
+			if ctx.Err() != nil {
+				return
+			}
 			parsed, _, err := s.parser.ParseResource(bytes.NewReader(blob.GetContent()))
+			if ctx.Err() != nil {
+				return
+			}
 			if err != nil || parsed == nil || parsed.Namespace == nil {
 				continue
 			}
@@ -341,8 +392,14 @@ func (s *Server) validateNamespacePolicies(
 	hasNamespaces := false
 	for _, tree := range req.GetTrees() {
 		appendCandidates(tree.GetOldBlobs(), tree.GetProposedBlobs(), true)
-		oldEntries := namespaceEntriesByPath(s.parser, tree.GetOldBlobs())
-		proposed := namespaceEntriesByPath(s.parser, tree.GetProposedBlobs())
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		oldEntries := namespaceEntriesByPath(ctx, s.parser, tree.GetOldBlobs())
+		proposed := namespaceEntriesByPath(ctx, s.parser, tree.GetProposedBlobs())
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		hasNamespaces = hasNamespaces || len(oldEntries) > 0 || len(proposed) > 0
 		remaining := map[string]bool{}
 		for _, entry := range proposed {
@@ -413,16 +470,28 @@ func (s *Server) validateNamespacePolicies(
 }
 
 func (s *Server) validateResourceBlobs(ctx context.Context, repositoryID string, blobs []*catalogv1.ResourceBlob) []*catalogv1.ValidationError {
+	return s.validateResourceBlobsWithPricing(ctx, repositoryID, blobs, nil)
+}
+
+func (s *Server) validateResourceBlobsWithPricing(ctx context.Context, repositoryID string, blobs []*catalogv1.ResourceBlob, collect func(*catalogv1.ResourceBlob, catalog.ProductVariantSpec)) []*catalogv1.ValidationError {
 	var allErrors []*catalogv1.ValidationError
 	seenIdentities := make(map[string]string)
 	for _, blob := range blobs {
+		if ctx.Err() != nil {
+			break
+		}
 		// Opt-in: blobs not starting with `---` are not product resources.
 		trimmed := bytes.TrimLeft(blob.Content, " \t\r\n")
 		if !bytes.HasPrefix(trimmed, []byte("---")) {
 			continue
 		}
 
+		started := time.Now()
 		parsed, body, err := s.parser.ParseResource(bytes.NewReader(blob.Content))
+		if ctx.Err() != nil {
+			s.translationMetrics.observeSource(ctx, started, parsed, err)
+			break
+		}
 		if err == nil && parsed != nil {
 			if entry, ok, entryErr := newParsedEntry(blob.Path, parsed, body, ""); entryErr != nil {
 				err = entryErr
@@ -457,7 +526,15 @@ func (s *Server) validateResourceBlobs(ctx context.Context, repositoryID string,
 				}
 			}
 		}
+		s.translationMetrics.observeSource(ctx, started, parsed, err)
 		if err == nil {
+			if collect != nil && parsed != nil && parsed.ProductVariant != nil {
+				collect(blob, parsed.ProductVariant.Spec)
+			}
+			continue
+		}
+		if findings, ok := validate.TranslationValidationErrors(blob.Path, err); ok {
+			allErrors = append(allErrors, findings...)
 			continue
 		}
 
@@ -524,9 +601,9 @@ func isNamespaceFrontmatter(content []byte) bool {
 // validateImmutableResourceChanges compares only old/proposed Git blobs. It
 // deliberately performs no datastore reads: pre-receive must remain bounded
 // and must reject before an immutable update can advance the ref.
-func (s *Server) validateImmutableResourceChanges(oldBlobs, proposedBlobs []*catalogv1.ResourceBlob) []*catalogv1.ValidationError {
-	oldNamespacesByPath := namespaceEntriesByPath(s.parser, oldBlobs)
-	proposedNamespacesByPath := namespaceEntriesByPath(s.parser, proposedBlobs)
+func (s *Server) validateImmutableResourceChanges(ctx context.Context, oldBlobs, proposedBlobs []*catalogv1.ResourceBlob) []*catalogv1.ValidationError {
+	oldNamespacesByPath := namespaceEntriesByPath(ctx, s.parser, oldBlobs)
+	proposedNamespacesByPath := namespaceEntriesByPath(ctx, s.parser, proposedBlobs)
 	var errorsOut []*catalogv1.ValidationError
 	for path, proposed := range proposedNamespacesByPath {
 		old, found := oldNamespacesByPath[path]
@@ -541,8 +618,8 @@ func (s *Server) validateImmutableResourceChanges(oldBlobs, proposedBlobs []*cat
 		})
 		s.namespaceMetrics.ObserveRejection(namespaceadmission.ReasonImmutableName)
 	}
-	oldRepositoriesByPath := repositoryEntriesByPath(s.parser, oldBlobs)
-	proposedRepositoriesByPath := repositoryEntriesByPath(s.parser, proposedBlobs)
+	oldRepositoriesByPath := repositoryEntriesByPath(ctx, s.parser, oldBlobs)
+	proposedRepositoriesByPath := repositoryEntriesByPath(ctx, s.parser, proposedBlobs)
 	for path, proposed := range proposedRepositoriesByPath {
 		old, found := oldRepositoriesByPath[path]
 		if !found {
@@ -568,8 +645,8 @@ func (s *Server) validateImmutableResourceChanges(oldBlobs, proposedBlobs []*cat
 		}
 	}
 
-	oldCategoriesByPath := categoryEntriesByPath(s.parser, oldBlobs)
-	for path, proposed := range categoryEntriesByPath(s.parser, proposedBlobs) {
+	oldCategoriesByPath := categoryEntriesByPath(ctx, s.parser, oldBlobs)
+	for path, proposed := range categoryEntriesByPath(ctx, s.parser, proposedBlobs) {
 		old, found := oldCategoriesByPath[path]
 		if !found {
 			continue
@@ -589,8 +666,8 @@ func (s *Server) validateImmutableResourceChanges(oldBlobs, proposedBlobs []*cat
 		}
 	}
 
-	oldEntries := immutableEntries(s.parser, oldBlobs)
-	proposedEntries := immutableEntries(s.parser, proposedBlobs)
+	oldEntries := immutableEntries(ctx, s.parser, oldBlobs)
+	proposedEntries := immutableEntries(ctx, s.parser, proposedBlobs)
 	for key, proposed := range proposedEntries {
 		old, found := oldEntries[key]
 		if !found {
@@ -603,10 +680,19 @@ func (s *Server) validateImmutableResourceChanges(oldBlobs, proposedBlobs []*cat
 	return errorsOut
 }
 
-func categoryEntriesByPath(parser ResourceParser, blobs []*catalogv1.ResourceBlob) map[string]*parsedEntry {
+func categoryEntriesByPath(ctx context.Context, parser ResourceParser, blobs []*catalogv1.ResourceBlob) map[string]*parsedEntry {
+	if ctx.Err() != nil {
+		return nil
+	}
 	entries := make(map[string]*parsedEntry, len(blobs))
 	for _, blob := range blobs {
+		if ctx.Err() != nil {
+			return nil
+		}
 		parsed, body, err := parser.ParseResource(bytes.NewReader(blob.GetContent()))
+		if ctx.Err() != nil {
+			return nil
+		}
 		if err != nil || parsed == nil || parsed.CategoryTaxonomy == nil {
 			continue
 		}
@@ -618,10 +704,19 @@ func categoryEntriesByPath(parser ResourceParser, blobs []*catalogv1.ResourceBlo
 	return entries
 }
 
-func repositoryEntriesByPath(parser ResourceParser, blobs []*catalogv1.ResourceBlob) map[string]*parsedEntry {
+func repositoryEntriesByPath(ctx context.Context, parser ResourceParser, blobs []*catalogv1.ResourceBlob) map[string]*parsedEntry {
+	if ctx.Err() != nil {
+		return nil
+	}
 	entries := make(map[string]*parsedEntry, len(blobs))
 	for _, blob := range blobs {
+		if ctx.Err() != nil {
+			return nil
+		}
 		parsed, body, err := parser.ParseResource(bytes.NewReader(blob.GetContent()))
+		if ctx.Err() != nil {
+			return nil
+		}
 		if err != nil || parsed == nil || parsed.Repository == nil {
 			continue
 		}
@@ -634,10 +729,13 @@ func repositoryEntriesByPath(parser ResourceParser, blobs []*catalogv1.ResourceB
 }
 
 func (s *Server) validateRepositoryDeletions(ctx context.Context, repositoryID string, oldBlobs, proposedBlobs []*catalogv1.ResourceBlob) ([]*catalogv1.ValidationError, error) {
-	oldEntries := repositoryEntriesByPath(s.parser, oldBlobs)
+	oldEntries := repositoryEntriesByPath(ctx, s.parser, oldBlobs)
 	proposedIdentities := make(map[string]struct{})
-	for _, entry := range repositoryEntriesByPath(s.parser, proposedBlobs) {
+	for _, entry := range repositoryEntriesByPath(ctx, s.parser, proposedBlobs) {
 		proposedIdentities[entry.identity.key()] = struct{}{}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	var validationErrors []*catalogv1.ValidationError
 	for path, entry := range oldEntries {
@@ -680,10 +778,19 @@ func (s *Server) validateRepositoryDeletions(ctx context.Context, repositoryID s
 	return validationErrors, nil
 }
 
-func namespaceEntriesByPath(parser ResourceParser, blobs []*catalogv1.ResourceBlob) map[string]*parsedEntry {
+func namespaceEntriesByPath(ctx context.Context, parser ResourceParser, blobs []*catalogv1.ResourceBlob) map[string]*parsedEntry {
+	if ctx.Err() != nil {
+		return nil
+	}
 	entries := make(map[string]*parsedEntry, len(blobs))
 	for _, blob := range blobs {
+		if ctx.Err() != nil {
+			return nil
+		}
 		parsed, body, err := parser.ParseResource(bytes.NewReader(blob.GetContent()))
+		if ctx.Err() != nil {
+			return nil
+		}
 		if err != nil || parsed == nil || parsed.Namespace == nil {
 			continue
 		}
@@ -695,10 +802,19 @@ func namespaceEntriesByPath(parser ResourceParser, blobs []*catalogv1.ResourceBl
 	return entries
 }
 
-func immutableEntries(parser ResourceParser, blobs []*catalogv1.ResourceBlob) map[string]*parsedEntry {
+func immutableEntries(ctx context.Context, parser ResourceParser, blobs []*catalogv1.ResourceBlob) map[string]*parsedEntry {
+	if ctx.Err() != nil {
+		return nil
+	}
 	entries := make(map[string]*parsedEntry, len(blobs))
 	for _, blob := range blobs {
+		if ctx.Err() != nil {
+			return nil
+		}
 		parsed, body, err := parser.ParseResource(bytes.NewReader(blob.GetContent()))
+		if ctx.Err() != nil {
+			return nil
+		}
 		if err != nil || parsed == nil {
 			continue
 		}
@@ -720,8 +836,8 @@ func immutableChangeMessage(old, proposed *validate.ParsedResource) string {
 			return "validate: spec.contentType is immutable after first admission"
 		}
 	case "ProductVariant":
-		if old.ProductVariant.Spec.SKU != proposed.ProductVariant.Spec.SKU {
-			return "validate: spec.sku is immutable after first admission"
+		if old.ProductVariant.Spec.SKU != "" && old.ProductVariant.Spec.SKU != proposed.ProductVariant.Spec.SKU {
+			return "validate: spec.sku is immutable after first assignment"
 		}
 		if !reflect.DeepEqual(old.ProductVariant.Spec.ProductRef, proposed.ProductVariant.Spec.ProductRef) {
 			return "validate: spec.productRef is immutable after first admission"
@@ -753,6 +869,7 @@ func (s *Server) ValidateResourceDeletions(
 	if req.GetRepositoryId() == "" {
 		return nil, grpcstatus.Error(codes.InvalidArgument, "repository_id is required")
 	}
+	s = s.withRepositoryNamespace(ctx, req.GetRepositoryId())
 	namespace, err := s.resolveNamespaceIdentifier(ctx, req.GetRepositoryId())
 	if err != nil {
 		s.log.Error("validate_category_taxonomy_deletion: cannot resolve namespace for repository",
@@ -762,12 +879,18 @@ func (s *Server) ValidateResourceDeletions(
 	}
 
 	for _, tree := range req.GetTrees() {
-		oldEntries, err := s.parseDeletionTreeEntries(tree.GetOldBlobs(), namespace)
+		oldEntries, err := s.parseDeletionTreeEntries(ctx, tree.GetOldBlobs(), namespace)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, grpcstatus.FromContextError(ctx.Err()).Err()
+			}
 			return nil, grpcstatus.Errorf(codes.InvalidArgument, "invalid old resource tree: %v", err)
 		}
-		proposedEntries, err := s.parseDeletionTreeEntries(tree.GetProposedBlobs(), namespace)
+		proposedEntries, err := s.parseDeletionTreeEntries(ctx, tree.GetProposedBlobs(), namespace)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, grpcstatus.FromContextError(ctx.Err()).Err()
+			}
 			return nil, grpcstatus.Errorf(codes.InvalidArgument, "invalid proposed resource tree: %v", err)
 		}
 
@@ -937,10 +1060,19 @@ func proposedProductVariantReleasesParent(entries []*parsedEntry, dependent data
 	return false
 }
 
-func (s *Server) parseDeletionTreeEntries(blobs []*catalogv1.ResourceBlob, defaultNamespace string) ([]*parsedEntry, error) {
+func (s *Server) parseDeletionTreeEntries(ctx context.Context, blobs []*catalogv1.ResourceBlob, defaultNamespace string) ([]*parsedEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	entries := make([]*parsedEntry, 0, len(blobs))
 	for _, blob := range blobs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		parsed, body, err := s.parser.ParseResource(bytes.NewReader(blob.GetContent()))
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", blob.GetPath(), err)
 		}
@@ -951,6 +1083,9 @@ func (s *Server) parseDeletionTreeEntries(blobs []*catalogv1.ResourceBlob, defau
 		if ok {
 			entries = append(entries, entry)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return entries, nil
 }
@@ -1064,6 +1199,9 @@ func errorToValidationError(filePath, msg string) *catalogv1.ValidationError {
 			field = parts[0]
 			constraint = "read-only"
 		}
+	} else if path, _, ok := strings.Cut(trimmed, ": "); ok && strings.HasPrefix(path, "spec.pricing.") && !strings.Contains(path, " ") {
+		field = path
+		constraint = "PricingStaticInvalid"
 	} else {
 		// Generic: try splitting on space to get field
 		parts := strings.Fields(trimmed)
@@ -1190,15 +1328,30 @@ func (s *Server) isAdmissionEntryCurrent(ctx context.Context, admCtx AdmissionCo
 }
 
 func (s *Server) currentAdmissionCommit(ctx context.Context, repositoryID, refName, commitSHA string) (string, bool) {
+	current, ok, _ := s.resolveAdmissionCommit(ctx, repositoryID, refName, commitSHA)
+	return current, ok
+}
+
+func (s *Server) admissionDenialApplies(ctx context.Context, admCtx AdmissionContext) bool {
+	// A proven stale denial is complete; an unavailable fence still needs retry.
+	current, ok, err := s.resolveAdmissionCommit(ctx, admCtx.RepositoryID, admCtx.RefName, admCtx.CommitSHA)
+	if err != nil {
+		admCtx.markSuperseded()
+		return false
+	}
+	return ok && (current == "" || current == admCtx.CommitSHA)
+}
+
+func (s *Server) resolveAdmissionCommit(ctx context.Context, repositoryID, refName, commitSHA string) (string, bool, error) {
 	if refName == "" {
-		return commitSHA, true
+		return commitSHA, true, nil
 	}
 	current, err := s.git.ResolveRef(ctx, repositoryID, refName)
-	for errors.Is(err, auth.ErrAuthorizationUnavailable) &&
-		auth.ServingAuthorizationCaptureFromContext(ctx) != nil && ctx.Err() == nil {
+	for attempt := 1; attempt < 3 && errors.Is(err, auth.ErrAuthorizationUnavailable) &&
+		auth.ServingAuthorizationCaptureFromContext(ctx) != nil && ctx.Err() == nil; attempt++ {
 		select {
 		case <-ctx.Done():
-			return "", false
+			return "", false, ctx.Err()
 		case <-time.After(200 * time.Millisecond):
 		}
 		current, err = s.git.ResolveRef(ctx, repositoryID, refName)
@@ -1210,23 +1363,23 @@ func (s *Server) currentAdmissionCommit(ctx context.Context, repositoryID, refNa
 					zap.String("repository_id", repositoryID),
 					zap.String("ref_name", refName),
 					zap.String("new_commit_sha", commitSHA))
-				return "", false
+				return "", false, nil
 			}
-			return "", true
+			return "", true, nil
 		}
 		s.log.Error("admit_resources: resolve ref failed",
 			zap.String("repository_id", repositoryID),
 			zap.String("ref_name", refName),
 			zap.String("new_commit_sha", commitSHA),
 			zap.Error(err))
-		return "", false
+		return "", false, err
 	}
-	return current, true
+	return current, true, nil
 }
 
 // AdmitResources fetches, parses, and stores catalog resources from an accepted push commit.
-// Called fire-and-forget from the post-receive hook. Each product is processed independently;
-// failures are logged and do not block remaining products (FR-011).
+// Called asynchronously from the post-receive hook. Transient dependency or
+// convergence failures remain retryable instead of acknowledging completion.
 func (s *Server) AdmitResources(
 	ctx context.Context,
 	req *catalogv1.AdmitResourcesRequest,
@@ -1253,6 +1406,7 @@ func (s *Server) AdmitResources(
 	ctx = auth.ContextWithPrincipal(ctx, principal)
 	ctx, closeCapture := auth.ContextWithServingAuthorizationCapture(ctx)
 	defer closeCapture()
+	s = s.withRepositoryNamespace(ctx, req.GetRepositoryId())
 	if s.git == nil || s.store == nil {
 		return &catalogv1.AdmitResourcesResponse{}, nil
 	}
@@ -1273,7 +1427,7 @@ func (s *Server) AdmitResources(
 		s.log.Error("admit_resources: cannot resolve namespace for repository",
 			zap.String("repository_id", req.RepositoryId),
 			zap.Error(err))
-		return &catalogv1.AdmitResourcesResponse{}, nil
+		return nil, grpcstatus.Errorf(codes.Unavailable, "resolve admission namespace: %v", err)
 	}
 
 	now := s.clock.Now().UTC()
@@ -1284,7 +1438,19 @@ func (s *Server) AdmitResources(
 
 	branch := strings.TrimPrefix(req.RefName, "refs/heads/")
 	for range namespaceadmission.AdmissionWriteAttempts {
-		currentCommit, ok := s.currentAdmissionCommit(ctx, req.RepositoryId, req.RefName, newCommit)
+		currentCommit, ok, err := s.resolveAdmissionCommit(ctx, req.RepositoryId, req.RefName, newCommit)
+		if err != nil {
+			if errors.Is(err, gitclient.ErrAuthorizationDenied) || grpcstatus.Code(err) == codes.PermissionDenied {
+				return nil, grpcstatus.Error(codes.PermissionDenied, "admission ref read forbidden")
+			}
+			if grpcstatus.Code(err) == codes.Unauthenticated {
+				return nil, err
+			}
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, grpcstatus.FromContextError(err).Err()
+			}
+			return nil, grpcstatus.Errorf(codes.Unavailable, "resolve admission ref: %v", err)
+		}
 		if !ok {
 			return &catalogv1.AdmitResourcesResponse{}, nil
 		}
@@ -1359,6 +1525,14 @@ func (s *Server) AdmitResources(
 			if grpcstatus.Code(err) == codes.PermissionDenied || grpcstatus.Code(err) == codes.Unauthenticated {
 				return nil, err
 			}
+			var operational admission.Errored
+			if errors.As(err, &operational) {
+				return nil, admissionOperationalError(operational)
+			}
+			var rejected *admission.Error
+			if errors.As(err, &rejected) && rejected.Code == admission.CodeAdmissionRejected {
+				return nil, grpcstatus.Error(codes.FailedPrecondition, rejected.Error())
+			}
 			if errors.Is(err, errCategoryDeletionBlocked) {
 				return nil, grpcstatus.Error(codes.FailedPrecondition, "child categories present")
 			}
@@ -1376,10 +1550,15 @@ func (s *Server) AdmitResources(
 		zap.String("repository_id", req.RepositoryId),
 		zap.String("ref_name", req.RefName),
 		zap.String("requested_commit_sha", newCommit))
-	return &catalogv1.AdmitResourcesResponse{}, nil
+	return nil, grpcstatus.Error(codes.Aborted, "admission convergence exhausted")
 }
 
 func (s *Server) loadParsedEntries(ctx context.Context, repositoryID, ref, namespace string, changedPaths []string) ([]*parsedEntry, error) {
+	return s.loadParsedEntriesFrom(ctx, s.git, repositoryID, ref, namespace, changedPaths)
+}
+
+func (s *Server) loadParsedEntriesFrom(ctx context.Context, reader GitReader, repositoryID, ref, namespace string, changedPaths []string) ([]*parsedEntry, error) {
+	s = s.withRepositoryNamespace(ctx, repositoryID)
 	if ref == "" || isZeroOID(ref) {
 		return nil, nil
 	}
@@ -1397,7 +1576,7 @@ func (s *Server) loadParsedEntries(ctx context.Context, repositoryID, ref, names
 		sort.Strings(paths)
 	} else {
 		var err error
-		paths, err = s.git.ListFiles(ctx, repositoryID, "", ref)
+		paths, err = reader.ListFiles(ctx, repositoryID, "", ref)
 		if err != nil {
 			return nil, fmt.Errorf("list files at %s: %w", ref, err)
 		}
@@ -1405,7 +1584,7 @@ func (s *Server) loadParsedEntries(ctx context.Context, repositoryID, ref, names
 	entries := make([]*parsedEntry, 0, len(paths))
 	var readableFiles map[string]bool
 	for _, path := range paths {
-		content, err := s.git.ReadFile(ctx, repositoryID, path, ref)
+		content, err := reader.ReadFile(ctx, repositoryID, path, ref)
 		if grpcstatus.Code(err) == codes.NotFound {
 			continue
 		}
@@ -1413,7 +1592,7 @@ func (s *Server) loadParsedEntries(ctx context.Context, repositoryID, ref, names
 			// A blob-to-tree replacement is a removed manifest. Establish that from
 			// a readable tree; unavailable repositories/refs must not imply deletion.
 			if readableFiles == nil {
-				files, listErr := s.git.ListFiles(ctx, repositoryID, "", ref)
+				files, listErr := reader.ListFiles(ctx, repositoryID, "", ref)
 				if listErr != nil {
 					return nil, fmt.Errorf("verify non-file path %s at %s: %w", path, ref, listErr)
 				}
@@ -1431,6 +1610,9 @@ func (s *Server) loadParsedEntries(ctx context.Context, repositoryID, ref, names
 		}
 		parsed, body, err := s.parser.ParseResource(bytes.NewReader(content))
 		if err != nil || parsed == nil {
+			if validate.IsTranslationDocument(content) {
+				return nil, fmt.Errorf("invalid Translation snapshot at %s", path)
+			}
 			if err != nil {
 				s.log.Error("admit_resources: parse failed",
 					zap.String("path", path),
@@ -1441,6 +1623,9 @@ func (s *Server) loadParsedEntries(ctx context.Context, repositoryID, ref, names
 		}
 		entry, ok, err := newParsedEntry(path, parsed, body, namespace)
 		if err != nil {
+			if parsed.Kind == "Translation" {
+				return nil, fmt.Errorf("invalid Translation identity at %s", path)
+			}
 			s.log.Error("admit_resources: hash resource failed",
 				zap.String("path", path),
 				zap.String("commit_sha", ref),
@@ -1455,10 +1640,11 @@ func (s *Server) loadParsedEntries(ctx context.Context, repositoryID, ref, names
 }
 
 func (s *Server) applyResourceOperations(ctx context.Context, ops []resourceAdmissionOperation, admCtx AdmissionContext) error {
-	upsertOps := make(map[string]resourceAdmissionOperation)
+	effectiveOps := make(map[string]resourceAdmissionOperation)
 	var upsertEntries []*parsedEntry
 	var deletes []resourceAdmissionOperation
 	for _, op := range ops {
+		effectiveOps[op.identity.key()] = op
 		switch op.operation {
 		case admission.OperationDelete:
 			deletes = append(deletes, op)
@@ -1466,7 +1652,6 @@ func (s *Server) applyResourceOperations(ctx context.Context, ops []resourceAdmi
 			if op.newEntry == nil {
 				continue
 			}
-			upsertOps[op.identity.key()] = op
 			upsertEntries = append(upsertEntries, op.newEntry)
 		}
 	}
@@ -1474,7 +1659,7 @@ func (s *Server) applyResourceOperations(ctx context.Context, ops []resourceAdmi
 	// child CategoryTaxonomy may be reparented in the same accepted push that
 	// removes its former parent; deleting first would consult a stale reverse
 	// owner-reference projection and reject after the ref has already advanced.
-	decisions, err := s.admitParsedEntries(ctx, upsertEntries, admCtx, upsertOps)
+	decisions, err := s.admitParsedEntries(ctx, upsertEntries, admCtx, effectiveOps)
 	if err != nil {
 		return err
 	}
@@ -1486,6 +1671,12 @@ func (s *Server) applyResourceOperations(ctx context.Context, ops []resourceAdmi
 		}
 	}
 	for _, op := range deletes {
+		if op.identity.Kind == "Translation" {
+			if err := s.deleteTranslation(ctx, op, admCtx); err != nil {
+				return err
+			}
+			continue
+		}
 		sourcePath := ""
 		if op.oldEntry != nil {
 			sourcePath = op.oldEntry.path
@@ -1512,6 +1703,10 @@ func (s *Server) admitParsedEntries(
 	admCtx AdmissionContext,
 	explicitOps map[string]resourceAdmissionOperation,
 ) ([]admission.EntryDecision, error) {
+	variants, err := s.prepareVariantAdmission(ctx, entries, explicitOps, admCtx)
+	if err != nil {
+		return nil, err
+	}
 	// Build intra-push category graph: name → parentName
 	pushCategoryParents := make(map[string]string)
 	categoryEntries := make(map[string]*parsedEntry)
@@ -1587,25 +1782,57 @@ func (s *Server) admitParsedEntries(
 			decisions = append(decisions, admission.EntryDecision{Kind: e.identity.Kind, Namespace: e.identity.Namespace, Name: e.identity.Name, Path: e.path, Outcome: admission.EntryNoOp})
 			continue
 		}
-		decisions = append(decisions, s.admitCategoryTaxonomyWithContext(ctx, e.parsed.CategoryTaxonomy, e.body, entryCtx, e.path, op, existing, inPushAncestorPaths, catPushSet))
+		decision := s.admitCategoryTaxonomyWithContext(ctx, e.parsed.CategoryTaxonomy, e.body, entryCtx, e.path, op, existing, inPushAncestorPaths, catPushSet)
+		decisions = append(decisions, decision)
+		var operational admission.Errored
+		if errors.As(decision.Err, &operational) {
+			return decisions, decision.Err
+		}
 	}
 	for _, e := range entries {
 		if e.parsed.Kind == "CategoryTaxonomy" {
 			continue // handled in the topo loop above
 		}
-		op, existing, err := s.operationForEntry(ctx, e, explicitOps)
+		started := time.Now()
+		var op admission.Operation
+		var existing any
+		var err error
+		if prepared, ok := variants[e]; ok {
+			op, existing = prepared.operation, prepared.existing
+		} else {
+			op, existing, err = s.operationForEntry(ctx, e, explicitOps)
+		}
 		if err != nil {
+			if e.parsed.Kind == "Translation" {
+				s.translationMetrics.observeAdmission(ctx, started, admission.EntryDecision{Outcome: admission.EntryFailed, Err: err})
+			}
 			return decisions, err
 		}
 		entryCtx := admCtx.forEntry(e)
 		entryCtx.createOnly = explicitOps[e.identity.key()].createOnly
+		entryCtx.pricingCheck = variants[e].check
 		if entryCtx.createOnly && !reflectNil(existing) {
 			decisions = append(decisions, admission.EntryDecision{Kind: e.identity.Kind, Namespace: e.identity.Namespace, Name: e.identity.Name, Path: e.path, Outcome: admission.EntryNoOp})
+			if e.parsed.Kind == "Translation" {
+				s.translationMetrics.observeAdmission(ctx, started, decisions[len(decisions)-1])
+			}
 			continue
 		}
 		switch e.parsed.Kind {
+		case "Translation":
+			decision := s.admitTranslation(ctx, e, entryCtx, existing)
+			s.translationMetrics.observeAdmission(ctx, started, decision)
+			decisions = append(decisions, decision)
+			if decision.Outcome == admission.EntryFailed {
+				return decisions, decision.Err
+			}
 		case "Product":
-			decisions = append(decisions, s.admitProduct(ctx, e.parsed.Product, e.body, entryCtx, e.path, op, existing))
+			decision := s.admitProduct(ctx, e.parsed.Product, e.body, entryCtx, e.path, op, existing)
+			decisions = append(decisions, decision)
+			var operational admission.Errored
+			if errors.As(decision.Err, &operational) {
+				return decisions, decision.Err
+			}
 		case "Collection":
 			if err := s.admitCollection(ctx, e.parsed.Collection, e.body, entryCtx, e.path, op, existing); err != nil {
 				return decisions, err
@@ -1677,6 +1904,12 @@ func (s *Server) lookupOperationForEntry(
 
 func (s *Server) lookupResourceByIdentity(ctx context.Context, id resourceIdentity) (any, error) {
 	switch id.Kind {
+	case "Translation":
+		capable, ok := s.store.(datastore.TranslationCapable)
+		if !ok || capable.TranslationStore() == nil {
+			return nil, fmt.Errorf("translation source datastore unavailable")
+		}
+		return capable.TranslationStore().GetTranslationByName(ctx, id.Namespace, id.Name)
 	case "Product":
 		return s.store.GetProductByName(ctx, id.Namespace, id.Name)
 	case "CategoryTaxonomy":
@@ -1684,7 +1917,15 @@ func (s *Server) lookupResourceByIdentity(ctx context.Context, id resourceIdenti
 	case "Collection":
 		return s.store.GetCollectionByName(ctx, id.Namespace, id.Name)
 	case "ProductVariant":
-		return s.store.GetProductVariantByName(ctx, id.Namespace, id.Name)
+		variant, err := s.store.GetProductVariantByName(ctx, id.Namespace, id.Name)
+		if err != nil && !errors.Is(err, datastore.ErrNotFound) {
+			return nil, admission.Errored{Cause: err}
+		}
+		if (err == nil && (variant == nil || variant.UID == "" || variant.Namespace != id.Namespace || variant.Name != id.Name)) ||
+			(variant != nil && errors.Is(err, datastore.ErrNotFound)) {
+			return nil, admission.Errored{Cause: errors.New("ProductVariant identity evidence unavailable")}
+		}
+		return variant, err
 	case "Namespace":
 		return s.store.GetNamespaceByName(ctx, id.Name)
 	case "File":
@@ -1902,6 +2143,59 @@ func (s *Server) markPushedInfrastructureDeletion(ctx context.Context, resource 
 	return admission.MarkInfrastructureDeletion(ctx, s.store, resource, now, actor)
 }
 
+func (s *Server) deleteTranslation(ctx context.Context, operation resourceAdmissionOperation, admCtx AdmissionContext, preimage ...*datastore.Translation) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	old := operation.oldEntry
+	if old == nil || old.parsed == nil || old.identity != operation.identity || admCtx.guardCommitSHA() == "" || admCtx.RefName == "" {
+		return fmt.Errorf("%w: Translation removal requires an accepted source snapshot", datastore.ErrInvalidArgument)
+	}
+	existing, err := s.lookupResourceByIdentity(ctx, operation.identity)
+	if err == nil || errors.Is(err, datastore.ErrNotFound) {
+		if authErr := s.authorizeOperation(ctx, operation.identity, admission.OperationDelete, nil, existing); authErr != nil {
+			return authErr
+		}
+	}
+	if errors.Is(err, datastore.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	source, ok := existing.(*datastore.Translation)
+	if !ok || source == nil {
+		return datastore.ErrRepairRequired
+	}
+	if len(preimage) > 0 && (preimage[0] == nil || preimage[0].UID != source.UID || preimage[0].ResourceVersion != source.ResourceVersion) {
+		return datastore.ErrConflict
+	}
+	if source.RepositoryID != admCtx.RepositoryID || source.GitRef != admCtx.RefName || source.SourcePath != old.path {
+		return nil
+	}
+	verified, supported, err := newParsedEntry(old.path, old.parsed, old.body, source.Namespace)
+	if err != nil {
+		return err
+	}
+	if !supported || verified.identity != old.identity || verified.contentHash != old.contentHash ||
+		!committedResourceMatches(source, admission.CommittedManifestRequest{
+			RepositoryID: admCtx.RepositoryID, RefName: admCtx.RefName, Path: old.path, Namespace: source.Namespace,
+		}, old, true) {
+		return datastore.ErrConflict
+	}
+	if !s.isAdmissionCommitCurrent(ctx, admCtx.RepositoryID, admCtx.RefName, admCtx.guardCommitSHA()) {
+		admCtx.markSuperseded()
+		return nil
+	}
+	capable, ok := s.store.(datastore.TranslationCapable)
+	if !ok || capable.TranslationStore() == nil {
+		return fmt.Errorf("translation source datastore unavailable")
+	}
+	// The snapshot check fences callback order; UID/version CAS additionally
+	// protects a newer projection or replacement racing after that check.
+	return capable.TranslationStore().DeleteTranslation(ctx, source.UID, source.ResourceVersion)
+}
+
 func (s *Server) deleteResource(ctx context.Context, id resourceIdentity, repositoryID, refName, sourcePath, actor string, removed ...*parsedEntry) error {
 	existing, err := s.lookupResourceByIdentity(ctx, id)
 	if err == nil || errors.Is(err, datastore.ErrNotFound) {
@@ -1981,22 +2275,8 @@ func (s *Server) deleteResource(ctx context.Context, id resourceIdentity, reposi
 		if r.DeletionTimestamp != nil {
 			return nil
 		}
-		owners, ok := s.store.(datastore.OwnerReferenceStore)
-		if !ok {
+		if _, ok := s.store.(datastore.OwnerReferenceStore); !ok {
 			return fmt.Errorf("product deletion requires owner-reference datastore support")
-		}
-		lookupStarted := time.Now()
-		blocked, checkErr := owners.HasBlockingOwnerDependents(ctx, datastore.OwnerReferenceScope{
-			Namespace: r.Namespace, RepositoryID: r.RepositoryID,
-		}, r.UID)
-		productDeletionDependentLookupDuration.Record(context.Background(), time.Since(lookupStarted).Seconds())
-		if checkErr != nil {
-			return fmt.Errorf("check product deletion dependents: %w", checkErr)
-		}
-		if blocked {
-			productDeletionBlockedTotal.Add(context.Background(), 1)
-			s.log.Info("Product deletion blocked by ProductVariant owner reference", zap.String("namespace", r.Namespace), zap.String("name", r.Name), zap.String("uid", r.UID))
-			return fmt.Errorf("product %s/%s has blocking ProductVariants", r.Namespace, r.Name)
 		}
 		lifecycle, ok := s.store.(datastore.ProductLifecycleStore)
 		if !ok {
@@ -2042,11 +2322,31 @@ func (s *Server) deleteResource(ctx context.Context, id resourceIdentity, reposi
 		}
 		return nil
 	case *datastore.Collection:
-		uid = r.UID
-		deleteErr = s.store.DeleteCollectionWithResourceVersion(ctx, r.UID, r.ResourceVersion)
+		// Foreground deletion: the Collection stays visible and terminating
+		// until the controller removes its derived state and finalizer.
+		terminating := *r
+		expected, started := datastore.MarkCollectionTerminating(&terminating, s.clock.Now())
+		if !started {
+			return nil
+		}
+		if err := s.store.UpdateCollection(ctx, &terminating, expected); err != nil {
+			return fmt.Errorf("mark Collection deletion: %w", err)
+		}
+		return nil
 	case *datastore.ProductVariant:
-		uid = r.UID
-		deleteErr = s.store.DeleteProductVariantWithResourceVersion(ctx, r.UID, r.ResourceVersion)
+		if r.DeletionTimestamp != nil {
+			return nil
+		}
+		lifecycle, ok := s.store.(datastore.ProductVariantLifecycleStore)
+		if !ok {
+			return fmt.Errorf("ProductVariant deletion requires guarded lifecycle datastore support")
+		}
+		_, err := lifecycle.MarkProductVariantTerminating(ctx, r.UID, r.ResourceVersion,
+			datastore.ProductVariantForegroundDeletionFinalizer, s.clock.Now().UTC())
+		if err != nil {
+			return fmt.Errorf("mark ProductVariant deletion: %w", err)
+		}
+		return nil
 	case *datastore.Namespace:
 		if err := s.validateNamespaceAuthoringTarget(ctx, repositoryID, sourcePath, r.Name); err != nil {
 			return err
@@ -2269,22 +2569,28 @@ func ResolvedCategoryOwnerReferences(ctx context.Context, store datastore.Datast
 }
 
 // resolvedProductVariantOwnerReferences projects an admitted ProductVariant's
-// productRef into the datastore's reverse owner index. Product references that
-// cannot yet resolve deliberately remain absent: that preserves Git's
+// productRef into the datastore's reverse owner index. Product references
+// confirmed absent deliberately remain unbound: that preserves Git's
 // order-independent authoring model. A resolved, terminating Product is not a
 // valid target for a new dependent, however, because it could strand that
 // dependent behind foreground deletion.
-func (s *Server) resolvedProductVariantOwnerReferences(ctx context.Context, namespace string, reference *catalog.ObjectReference) (json.RawMessage, bool) {
+func (s *Server) resolvedProductVariantOwnerReferences(ctx context.Context, namespace string, reference *catalog.ObjectReference) (json.RawMessage, bool, error) {
 	empty := json.RawMessage(`[]`)
 	if reference == nil || reference.Name == "" {
-		return empty, false
+		return empty, false, nil
 	}
 	owner, err := s.store.GetProductByName(ctx, namespace, reference.Name)
-	if err != nil || owner == nil {
-		return empty, false
+	if errors.Is(err, datastore.ErrNotFound) {
+		return empty, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("resolve ProductVariant owner: %w", err)
+	}
+	if owner == nil {
+		return nil, false, fmt.Errorf("resolve ProductVariant owner: missing lookup result")
 	}
 	if owner.DeletionTimestamp != nil {
-		return empty, true
+		return empty, true, nil
 	}
 	references, err := json.Marshal([]catalog.OwnerReference{{
 		APIVersion:         owner.APIVersion,
@@ -2297,9 +2603,9 @@ func (s *Server) resolvedProductVariantOwnerReferences(ctx context.Context, name
 	if err != nil {
 		s.log.Warn("admit_resources: marshal product owner reference failed",
 			zap.String("namespace", namespace), zap.String("name", reference.Name), zap.Error(err))
-		return empty, false
+		return nil, false, fmt.Errorf("marshal ProductVariant owner reference: %w", err)
 	}
-	return references, false
+	return references, false, nil
 }
 
 func (s *Server) admitNamespace(
@@ -2684,6 +2990,151 @@ func existingSpecContentType(raw []byte) string {
 	return spec.ContentType
 }
 
+// Accepted source projection deliberately leaves target validation observations
+// to reconciliation; a mutable target cannot erase an already accepted document.
+func (s *Server) admitTranslation(ctx context.Context, entry *parsedEntry, admCtx AdmissionContext, rawExisting any) admission.EntryDecision {
+	decision := admission.EntryDecision{Kind: "Translation", Path: entry.path, Namespace: entry.identity.Namespace, Name: entry.identity.Name}
+	failed := func(err error) admission.EntryDecision {
+		decision.Outcome, decision.Err = admission.EntryFailed, err
+		return decision
+	}
+	if err := ctx.Err(); err != nil {
+		return failed(err)
+	}
+	parsed, body, _, err := validateTranslationManifestSnapshot(ctx, s.parser, entry.parsed.RawSource, admCtx.Namespace, nil)
+	if err != nil {
+		return failed(err)
+	}
+	verified, supported, err := newParsedEntry(entry.path, parsed, body, admCtx.Namespace)
+	if err != nil {
+		return failed(err)
+	}
+	if !supported || verified.identity != entry.identity || verified.contentHash != entry.contentHash ||
+		!bytes.Equal(body, entry.body) {
+		return failed(fmt.Errorf("%w: Translation source does not match its accepted entry", datastore.ErrInvalidArgument))
+	}
+	resource := parsed.Translation
+	capable, ok := s.store.(datastore.TranslationCapable)
+	if !ok || capable.TranslationStore() == nil {
+		return failed(fmt.Errorf("translation source datastore unavailable"))
+	}
+	namespace, err := s.store.GetNamespaceByName(ctx, verified.identity.Namespace)
+	if err != nil {
+		return failed(fmt.Errorf("resolve Translation namespace: %w", err))
+	}
+	if namespace == nil || namespace.UID == "" || namespace.DeletionTimestamp != nil {
+		return failed(datastore.ErrNamespaceNotActive)
+	}
+	existing, _ := rawExisting.(*datastore.Translation)
+	if existing != nil && (existing.NamespaceID != namespace.UID || existing.Namespace != namespace.Name ||
+		existing.Name != resource.Metadata.Name || existing.RepositoryID != admCtx.RepositoryID || existing.DeletionTimestamp != nil) {
+		return failed(datastore.ErrConflict)
+	}
+	if admCtx.createOnly && existing != nil {
+		decision.Outcome = admission.EntryNoOp
+		return decision
+	}
+	specJSON, err := json.Marshal(resource.Spec)
+	if err != nil {
+		return failed(err)
+	}
+	var oldReferences json.RawMessage
+	op := admission.OperationCreate
+	if existing != nil {
+		oldReferences = existing.OwnerReferences
+		op = admission.OperationUpdate
+	}
+	ownerReferences, err := s.withRepositoryOwnerReference(ctx, admCtx.RepositoryID, oldReferences)
+	if err != nil {
+		return failed(err)
+	}
+	var oldObject any
+	if existing != nil {
+		oldObject = existing
+	}
+	switch denied := s.chain.Admit(ctx, admission.AdmissionRequest{
+		Object: resource, OldObject: oldObject, Kind: resource.Kind, Name: resource.Metadata.Name,
+		Namespace: namespace.Name, Operation: op, Trigger: admission.TriggerGitPush, Now: admCtx.Now,
+		GitContext: &admission.GitAdmissionContext{
+			RepositoryID: admCtx.RepositoryID, CommitSHA: admCtx.CommitSHA, RefName: admCtx.RefName, Revision: admCtx.Revision,
+		},
+	}).(type) {
+	case admission.Errored:
+		return failed(denied)
+	case admission.Denied:
+		decision.Outcome = admission.EntryDenied
+		decision.Diagnostics = []admission.Diagnostic{{Reason: "POLICY_DENIED", Message: denied.Reason, Level: admission.LevelFailure, File: entry.path, Field: denied.Field}}
+		return decision
+	}
+	if !s.isAdmissionEntryCurrent(ctx, admCtx) {
+		admCtx.markSuperseded()
+		decision.Outcome = admission.EntryNoOp
+		return decision
+	}
+	framed := append([]byte(fmt.Sprintf("blob %d\x00", len(parsed.RawSource))), parsed.RawSource...)
+	var blobOID string
+	if _, err := hex.DecodeString(admCtx.CommitSHA); err != nil {
+		return failed(fmt.Errorf("%w: invalid accepted commit OID", datastore.ErrInvalidArgument))
+	}
+	switch len(admCtx.CommitSHA) {
+	case sha1.Size * 2:
+		sum := sha1.Sum(framed)
+		blobOID = hex.EncodeToString(sum[:])
+	case sha256.Size * 2:
+		sum := sha256.Sum256(framed)
+		blobOID = hex.EncodeToString(sum[:])
+	default:
+		return failed(fmt.Errorf("%w: unsupported accepted commit OID", datastore.ErrInvalidArgument))
+	}
+	digest := sha256.Sum256(parsed.RawSource)
+	sourceDigest := hex.EncodeToString(digest[:])
+	changedSpecBody := existing == nil || specBodyChanged(existing.Spec, existing.Body, specJSON, body)
+	if existing != nil && !changedSpecBody && bytes.Equal(existing.RawSource, parsed.RawSource) &&
+		existing.APIVersion == resource.APIVersion && existing.Kind == resource.Kind &&
+		maps.Equal(existing.Labels, resource.Metadata.Labels) && maps.Equal(existing.Annotations, resource.Metadata.Annotations) &&
+		bytes.Equal(existing.OwnerReferences, ownerReferences) && existing.RepositoryID == admCtx.RepositoryID &&
+		existing.SourcePath == entry.path && existing.GitRef == admCtx.RefName &&
+		existing.SourceDigest == sourceDigest && existing.SourceBlobOID == blobOID {
+		decision.Outcome = admission.EntryNoOp
+		return decision
+	}
+	var next datastore.Translation
+	if existing == nil {
+		uid, ok := s.newUID(resource.Kind, resource.Metadata.Name)
+		if !ok {
+			return failed(fmt.Errorf("generate Translation UID"))
+		}
+		next = datastore.Translation{
+			UID: uid, Generation: 1, ResourceVersion: "1",
+			CreationTimestamp: admCtx.Now, CreationActor: admCtx.ActorSubject,
+		}
+	} else {
+		next = *existing
+		next.ResourceVersion = nextResourceVersion(existing.ResourceVersion)
+		if changedSpecBody {
+			next.Generation++
+		}
+	}
+	next.APIVersion, next.Kind = resource.APIVersion, resource.Kind
+	next.Namespace, next.NamespaceID, next.Name = namespace.Name, namespace.UID, resource.Metadata.Name
+	next.Labels, next.Annotations = maps.Clone(resource.Metadata.Labels), maps.Clone(resource.Metadata.Annotations)
+	next.OwnerReferences = ownerReferences
+	next.UpdateTimestamp, next.UpdateActor, next.Revision = admCtx.Now, admCtx.ActorSubject, admCtx.Revision
+	next.RepositoryID, next.SourcePath, next.GitCommitSHA, next.GitRef = admCtx.RepositoryID, entry.path, admCtx.CommitSHA, admCtx.RefName
+	next.SourceBlobOID, next.SourceDigest, next.RawSource = blobOID, sourceDigest, parsed.RawSource
+	next.Spec, next.Body = specJSON, string(body)
+	if existing == nil {
+		err = capable.TranslationStore().CreateTranslation(ctx, &next)
+	} else {
+		err = capable.TranslationStore().UpdateTranslation(ctx, &next, existing.ResourceVersion)
+	}
+	if err != nil {
+		return failed(fmt.Errorf("project Translation source: %w", err))
+	}
+	decision.Outcome = admission.EntryAccepted
+	return decision
+}
+
 func (s *Server) admitProduct(
 	ctx context.Context,
 	resource *catalog.ProductResource,
@@ -2745,7 +3196,7 @@ func (s *Server) admitProduct(
 		return failed(fmt.Errorf("resolve Product owner references: %w", err))
 	}
 
-	if d, denied := s.chain.Admit(ctx, admission.AdmissionRequest{
+	switch d := s.chain.Admit(ctx, admission.AdmissionRequest{
 		Object:    resource,
 		OldObject: oldObject,
 		Kind:      resource.Kind,
@@ -2760,7 +3211,10 @@ func (s *Server) admitProduct(
 			RefName:      admCtx.RefName,
 			Revision:     admCtx.Revision,
 		},
-	}).(admission.Denied); denied {
+	}).(type) {
+	case admission.Errored:
+		return failed(d)
+	case admission.Denied:
 		s.log.Warn("admit_resources: product denied by admission chain",
 			zap.String("name", resource.Metadata.Name),
 			zap.String("namespace", namespace),
@@ -2867,8 +3321,7 @@ func (s *Server) admitProduct(
 func (s *Server) recordProductAdmissionDenied(ctx context.Context, existing *datastore.Product, diagnostics []admission.Diagnostic, admCtx AdmissionContext) {
 	current := existing
 	for range maxRepositoryAdmissionUpdateAttempts {
-		if !s.isAdmissionCommitCurrent(ctx, admCtx.RepositoryID, admCtx.RefName, admCtx.CommitSHA) {
-			admCtx.markSuperseded()
+		if !s.admissionDenialApplies(ctx, admCtx) {
 			return
 		}
 		var status catalog.ProductStatus
@@ -2938,6 +3391,12 @@ func (s *Server) admitCollection(
 	existing, _ := rawExisting.(*datastore.Collection)
 	var oldObject any
 	if existing != nil {
+		if existing.DeletionTimestamp != nil {
+			return admission.Rejected(admission.PhasePostReceive, admCtx.CommitSHA, []admission.Diagnostic{{
+				Reason: "RESOURCE_TERMINATING", Message: "Collection is terminating; wait for final removal before recreating or changing it",
+				Level: admission.LevelFailure, File: sourcePath, Field: "metadata.deletionTimestamp",
+			}})
+		}
 		oldObject = existing
 		if op == admission.OperationCreate {
 			op = admission.OperationUpdate
@@ -2951,7 +3410,7 @@ func (s *Server) admitCollection(
 		op = admission.OperationCreate
 	}
 
-	if d, denied := s.chain.Admit(ctx, admission.AdmissionRequest{
+	switch d := s.chain.Admit(ctx, admission.AdmissionRequest{
 		Object:    resource,
 		OldObject: oldObject,
 		Kind:      resource.Kind,
@@ -2966,7 +3425,10 @@ func (s *Server) admitCollection(
 			RefName:      admCtx.RefName,
 			Revision:     admCtx.Revision,
 		},
-	}).(admission.Denied); denied {
+	}).(type) {
+	case admission.Errored:
+		return d
+	case admission.Denied:
 		s.log.Warn("admit_resources: collection denied by admission chain",
 			zap.String("name", resource.Metadata.Name),
 			zap.String("namespace", namespace),
@@ -3040,12 +3502,31 @@ func (s *Server) admitCollection(
 		existing.GitRef = admCtx.RefName
 		existing.Spec = specJSON
 		existing.Body = string(body)
-		existing.Status = admissionAcceptedStatus(gen, admCtx.Revision, admCtx.Now)
+		existing.Status = mergeCollectionAdmissionStatus(existing.Status, gen, admCtx.Revision, admCtx.Now)
 		if uerr := s.store.UpdateCollection(ctx, existing, expectedResourceVersion); uerr != nil {
 			s.log.Error("admit_resources: update collection failed",
 				zap.String("name", resource.Metadata.Name), zap.Error(uerr))
 			return uerr
 		}
+	}
+	return nil
+}
+
+func validateStoredVariantUpdate(resource *catalog.ProductVariantResource, existing *datastore.ProductVariant, sourcePath, commitSHA string) error {
+	if existing == nil {
+		return nil
+	}
+	if existing.SKU != "" && existing.SKU != resource.Spec.SKU {
+		return admission.Rejected(admission.PhasePostReceive, commitSHA, []admission.Diagnostic{{
+			Reason: "IMMUTABLE_SKU", Message: "assigned SKU cannot be changed, cleared or omitted",
+			Level: admission.LevelFailure, File: sourcePath, Field: "spec.sku",
+		}})
+	}
+	if existing.DeletionTimestamp != nil {
+		return admission.Rejected(admission.PhasePostReceive, commitSHA, []admission.Diagnostic{{
+			Reason: "RESOURCE_TERMINATING", Message: "ProductVariant is terminating; wait for final removal before recreating it",
+			Level: admission.LevelFailure, File: sourcePath, Field: "metadata.deletionTimestamp",
+		}})
 	}
 	return nil
 }
@@ -3062,14 +3543,17 @@ func (s *Server) admitProductVariant(
 	op admission.Operation,
 	rawExisting any,
 ) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if resource == nil {
-		return nil
+		return admission.Errored{Cause: fmt.Errorf("ProductVariant admission resource is missing")}
 	}
 	specJSON, err := json.Marshal(resource.Spec)
 	if err != nil {
 		s.log.Error("admit_resources: marshal product_variant spec failed",
 			zap.String("name", resource.Metadata.Name), zap.Error(err))
-		return nil
+		return admission.Errored{Cause: fmt.Errorf("marshal ProductVariant spec: %w", err)}
 	}
 
 	namespace := resource.Metadata.Namespace
@@ -3078,6 +3562,9 @@ func (s *Server) admitProductVariant(
 	}
 
 	existing, _ := rawExisting.(*datastore.ProductVariant)
+	if err := validateStoredVariantUpdate(resource, existing, sourcePath, admCtx.CommitSHA); err != nil {
+		return err
+	}
 	var oldObject any
 	if existing != nil {
 		oldObject = existing
@@ -3092,13 +3579,19 @@ func (s *Server) admitProductVariant(
 		}
 		op = admission.OperationCreate
 	}
-	domainOwnerReferences, parentTerminating := s.resolvedProductVariantOwnerReferences(ctx, namespace, resource.Spec.ProductRef)
+	domainOwnerReferences, parentTerminating, err := s.resolvedProductVariantOwnerReferences(ctx, namespace, resource.Spec.ProductRef)
+	if err != nil {
+		return admission.Errored{Cause: err}
+	}
 	if parentTerminating {
 		s.log.Warn("admit_resources: product_variant targets terminating product",
 			zap.String("name", resource.Metadata.Name),
 			zap.String("namespace", namespace),
 			zap.String("product_ref", resource.Spec.ProductRef.Name))
-		return nil
+		return admission.Rejected(admission.PhasePostReceive, admCtx.CommitSHA, []admission.Diagnostic{{
+			Reason: "PARENT_TERMINATING", Message: "ProductVariant targets a terminating Product",
+			Level: admission.LevelFailure, File: sourcePath, Field: "spec.productRef.name",
+		}})
 	}
 	ownerReferences, err := s.withRepositoryOwnerReference(ctx, admCtx.RepositoryID, domainOwnerReferences)
 	if err != nil {
@@ -3107,9 +3600,9 @@ func (s *Server) admitProductVariant(
 
 	// Run admission chain; map resulting conditions back to variantAdmitResult.
 	admitResult := variantAdmitResult{
-		OptionsAccepted: true,
 		PricingAccepted: true,
 	}
+	var checkedPricing *validate.PricingCheck
 	admReq := admission.AdmissionRequest{
 		Object:    resource,
 		OldObject: oldObject,
@@ -3126,13 +3619,20 @@ func (s *Server) admitProductVariant(
 			Revision:     admCtx.Revision,
 		},
 	}
+	if admCtx.pricingCheck != nil {
+		admReq.Checks = map[string]any{catalog.ConditionPricingAccepted: admCtx.pricingCheck}
+	}
 	switch dec := s.chain.Admit(ctx, admReq).(type) {
+	case admission.Errored:
+		return dec
 	case admission.Denied:
 		s.log.Warn("admit_resources: product_variant denied by admission chain",
 			zap.String("name", resource.Metadata.Name),
 			zap.String("namespace", namespace),
 			zap.String("reason", dec.Reason))
-		return nil
+		return admission.Rejected(admission.PhasePostReceive, admCtx.CommitSHA, []admission.Diagnostic{{
+			Reason: "POLICY_DENIED", Message: dec.Reason, Level: admission.LevelFailure, File: sourcePath, Field: dec.Field,
+		}})
 	case admission.Allowed:
 		for _, c := range dec.Conditions {
 			switch c.Type {
@@ -3144,8 +3644,11 @@ func (s *Server) admitProductVariant(
 			case catalog.ConditionPricingAccepted:
 				admitResult.PricingAccepted = c.Status
 				admitResult.PricingMsg = c.Message
+				checkedPricing, _ = c.Evidence.(*validate.PricingCheck)
 			}
 		}
+	default:
+		return admission.Errored{Cause: fmt.Errorf("ProductVariant admission returned an unknown decision")}
 	}
 
 	productRefName := ""
@@ -3155,38 +3658,38 @@ func (s *Server) admitProductVariant(
 
 	// Compute resolved summaries.
 	admitResult.Resolved = &catalog.ResolvedProductVariantDefinition{
-		PriceSet:  computeResolvedPriceSet(s.celEnv, resource.Spec),
+		PriceSet:  ResolvedPriceSetSummary(resource.Spec),
 		Inventory: computeResolvedInventory(resource.Spec),
 	}
 
 	if op == admission.OperationCreate || existing == nil {
-		// SKU uniqueness check: only enforced on create so that an update can correct a
-		// conflicted variant (e.g. change its SKU away from the conflicting value).
-		// On update the resource already owns its identity; a different variant holding
-		// the same SKU is a pre-existing data issue that must remain fixable via push.
-		if skuOwner, skuErr := s.store.GetProductVariantBySKU(ctx, namespace, resource.Spec.SKU); skuErr == nil && skuOwner != nil && skuOwner.Name != resource.Metadata.Name {
-			s.log.Warn("admit_resources: product_variant SKU conflict; incoming resource skipped",
-				zap.String("operation", string(op)),
-				zap.String("name", resource.Metadata.Name),
-				zap.String("namespace", namespace),
-				zap.String("sku", resource.Spec.SKU),
-				zap.String("conflict_name", skuOwner.Name),
-				zap.String("conflict_uid", skuOwner.UID))
-			return nil
-		} else if skuErr != nil && !errors.Is(skuErr, datastore.ErrNotFound) {
-			s.log.Error("admit_resources: product_variant SKU lookup failed",
-				zap.String("operation", string(op)),
-				zap.String("name", resource.Metadata.Name),
-				zap.String("namespace", namespace),
-				zap.String("sku", resource.Spec.SKU),
-				zap.Error(skuErr))
-			return nil
+		if resource.Spec.SKU != "" {
+			skuOwner, skuErr := s.store.GetProductVariantBySKU(ctx, namespace, resource.Spec.SKU)
+			if skuErr != nil && !errors.Is(skuErr, datastore.ErrNotFound) {
+				return admission.Errored{Cause: fmt.Errorf("look up ProductVariant SKU: %w", skuErr)}
+			}
+			if skuErr == nil && skuOwner == nil {
+				return admission.Errored{Cause: fmt.Errorf("look up ProductVariant SKU: missing lookup result")}
+			}
+			if skuOwner != nil && skuOwner.Name != resource.Metadata.Name {
+				return admission.Rejected(admission.PhasePostReceive, admCtx.CommitSHA, []admission.Diagnostic{{
+					Reason: "SKU_CONFLICT", Message: "SKU is assigned to another ProductVariant",
+					Level: admission.LevelFailure, File: sourcePath, Field: "spec.sku",
+				}})
+			}
 		}
-		statusJSON := variantAdmissionStatus(1, admCtx.Revision, admCtx.Now, admitResult)
 		uid, ok := s.newUID(resource.Kind, resource.Metadata.Name)
 		if !ok {
-			return nil
+			return admission.Errored{Cause: fmt.Errorf("allocate ProductVariant UID: identity allocation failed")}
 		}
+		if admitResult.PricingAccepted {
+			admitResult.PricingEvidence, err = checkedPricing.Bind(uid, resource.Spec.Pricing)
+			if err != nil {
+				return admission.Errored{Cause: err}
+			}
+			bindResolvedPricing(admitResult.Resolved.PriceSet, admitResult.PricingEvidence)
+		}
+		statusJSON := variantAdmissionStatus(1, admCtx.Revision, admCtx.Now, admitResult)
 		v := &datastore.ProductVariant{
 			UID:               uid,
 			Namespace:         namespace,
@@ -3216,6 +3719,7 @@ func (s *Server) admitProductVariant(
 		if cerr := s.store.CreateProductVariant(ctx, v); cerr != nil {
 			s.log.Error("admit_resources: create product_variant failed",
 				zap.String("name", resource.Metadata.Name), zap.Error(cerr))
+			return cerr
 		} else {
 			s.log.Info("admit_resources: product_variant created",
 				zap.String("name", resource.Metadata.Name),
@@ -3238,6 +3742,23 @@ func (s *Server) admitProductVariant(
 		changedOwnerReferences := !bytes.Equal(existing.OwnerReferences, ownerReferences)
 		if !changedSpecBody && !changedMetadata && !changedProvenance && !changedDenorm && !changedOwnerReferences {
 			return nil
+		}
+		// Replacing the combination of a bound variant is not implemented; reject
+		// it instead of leaving the datastore to retry it indefinitely.
+		selection := *existing
+		selection.Spec = specJSON
+		if changed, cerr := datastore.ProductVariantBoundSelectionsChanged(existing, &selection); cerr == nil && changed {
+			return admission.Rejected(admission.PhasePostReceive, admCtx.CommitSHA, []admission.Diagnostic{{
+				Reason: "SELECTION_CHANGE_UNSUPPORTED", Message: "spec.selectedOptions cannot change once the ProductVariant is bound to a Product",
+				Level: admission.LevelFailure, File: sourcePath, Field: "spec.selectedOptions",
+			}})
+		}
+		if admitResult.PricingAccepted {
+			admitResult.PricingEvidence, err = checkedPricing.Bind(existing.UID, resource.Spec.Pricing)
+			if err != nil {
+				return admission.Errored{Cause: err}
+			}
+			bindResolvedPricing(admitResult.Resolved.PriceSet, admitResult.PricingEvidence)
 		}
 		gen := existing.Generation
 		if changedSpecBody {
@@ -3262,7 +3783,7 @@ func (s *Server) admitProductVariant(
 		existing.OwnerReferences = ownerReferences
 		existing.Spec = specJSON
 		existing.Body = string(body)
-		existing.Status = variantAdmissionStatus(gen, admCtx.Revision, admCtx.Now, admitResult)
+		existing.Status = preserveVariantClaimHash(existing.Status, variantAdmissionStatus(gen, admCtx.Revision, admCtx.Now, admitResult))
 		if uerr := s.store.UpdateProductVariant(ctx, existing, expectedResourceVersion); uerr != nil {
 			s.log.Error("admit_resources: update product_variant failed",
 				zap.String("name", resource.Metadata.Name), zap.Error(uerr))
@@ -3358,6 +3879,8 @@ func (s *Server) admitCategoryTaxonomyWithContext(
 		PushSet: catPushSet,
 	}
 	switch dec := s.chain.Admit(ctx, admReq).(type) {
+	case admission.Errored:
+		return failed(dec)
 	case admission.Denied:
 		s.log.Warn("admit_resources: category denied by admission chain",
 			zap.String("name", name),
@@ -3530,8 +4053,7 @@ func (s *Server) admitCategoryTaxonomyWithContext(
 func (s *Server) recordCategoryAdmissionDenied(ctx context.Context, existing *datastore.CategoryTaxonomy, diagnostics []admission.Diagnostic, admCtx AdmissionContext) {
 	current := existing
 	for range maxRepositoryAdmissionUpdateAttempts {
-		if !s.isAdmissionCommitCurrent(ctx, admCtx.RepositoryID, admCtx.RefName, admCtx.CommitSHA) {
-			admCtx.markSuperseded()
+		if !s.admissionDenialApplies(ctx, admCtx) {
 			return
 		}
 		var status catalog.CategoryTaxonomyStatus
@@ -3650,6 +4172,54 @@ func mergeRepositoryAdmissionStatus(raw []byte, generation int64, revision strin
 	return b
 }
 
+// mergeCollectionAdmissionStatus records an authored write in a Collection's
+// status without touching what the controller owns. Admission owns only
+// lastAppliedRevision and the AdmissionAccepted condition; observedGeneration,
+// the other conditions, resolved, membershipAttempt and any other field stay as
+// the controller wrote them. Resetting them would regress the membership
+// attempt counter below evaluations already stored, drop the published
+// membership, and make a changed selector read as already observed instead of
+// stale.
+func mergeCollectionAdmissionStatus(raw []byte, generation int64, revision string, now time.Time) []byte {
+	fields := map[string]json.RawMessage{}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return admissionAcceptedStatus(generation, revision, now)
+		}
+	}
+	var conditions []catalog.Condition
+	if existing, ok := fields["conditions"]; ok {
+		if err := json.Unmarshal(existing, &conditions); err != nil {
+			return admissionAcceptedStatus(generation, revision, now)
+		}
+	}
+	accepted := catalog.Condition{
+		Type: catalog.ConditionAdmissionAccepted, Status: catalog.ConditionTrue, ObservedGeneration: generation,
+		LastTransitionTime: now, Reason: "AdmittedByHookPipeline", Message: "Resource admitted via the post-receive hook pipeline.",
+	}
+	merged := []catalog.Condition{accepted}
+	for _, condition := range conditions {
+		if condition.Type != catalog.ConditionAdmissionAccepted {
+			merged = append(merged, condition)
+		}
+	}
+	var err error
+	if fields["conditions"], err = json.Marshal(merged); err != nil {
+		return admissionAcceptedStatus(generation, revision, now)
+	}
+	if fields["lastAppliedRevision"], err = json.Marshal(revision); err != nil {
+		return admissionAcceptedStatus(generation, revision, now)
+	}
+	if _, ok := fields["observedGeneration"]; !ok {
+		fields["observedGeneration"], _ = json.Marshal(generation)
+	}
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return admissionAcceptedStatus(generation, revision, now)
+	}
+	return out
+}
+
 // variantAdmitResult carries the results of all admission checks for a ProductVariant.
 type variantAdmitResult struct {
 	ProductResolved bool
@@ -3657,6 +4227,7 @@ type variantAdmitResult struct {
 	OptionsMsg      string
 	PricingAccepted bool
 	PricingMsg      string
+	PricingEvidence *catalog.ProductVariantPricingEvidence
 	Resolved        *catalog.ResolvedProductVariantDefinition
 }
 
@@ -3685,7 +4256,7 @@ func variantAdmissionStatus(generation int64, revision string, now time.Time, r 
 		LastTransitionTime: now,
 	}
 	if !r.PricingAccepted && r.PricingMsg != "" {
-		pricingCond.Reason = "InvalidCELExpression"
+		pricingCond.Reason = "InvalidStaticPricing"
 		pricingCond.Message = r.PricingMsg
 	}
 	status := catalog.ProductVariantStatus{
@@ -3709,36 +4280,52 @@ func variantAdmissionStatus(generation int64, revision string, now time.Time, r 
 			optionsCond,
 			pricingCond,
 		},
-		Resolved: r.Resolved,
+		Resolved:        r.Resolved,
+		PricingEvidence: r.PricingEvidence,
 	}
 	b, _ := json.Marshal(status)
 	return b
 }
 
-// computeResolvedPriceSet builds a ResolvedPriceSetDefinition summary from the spec.
-// compiledExpressions counts CEL expressions that parse without error.
-// env may be nil; in that case compiledExpressions is always 0.
-func computeResolvedPriceSet(env *cel.Env, spec catalog.ProductVariantSpec) *catalog.ResolvedPriceSetDefinition {
+// preserveVariantClaimHash keeps the previous resolved selection hash on an
+// authored update. Admission rebuilds the status without it, but the hash names
+// the combination claim this variant still owns; reconciliation needs it to
+// release that claim once the new selection is reserved.
+func preserveVariantClaimHash(previous, admitted []byte) []byte {
+	var before, after catalog.ProductVariantStatus
+	if json.Unmarshal(previous, &before) != nil || before.Resolved == nil || before.Resolved.SelectedOptionsHash == "" ||
+		json.Unmarshal(admitted, &after) != nil {
+		return admitted
+	}
+	if after.Resolved == nil {
+		after.Resolved = &catalog.ResolvedProductVariantDefinition{}
+	}
+	if after.Resolved.SelectedOptionsHash != "" {
+		return admitted
+	}
+	after.Resolved.SelectedOptionsHash = before.Resolved.SelectedOptionsHash
+	merged, err := json.Marshal(after)
+	if err != nil {
+		return admitted
+	}
+	return merged
+}
+
+// ResolvedPriceSetSummary builds a ResolvedPriceSetDefinition summary from the spec.
+// Compilation counts remain absent until UID-bound API evidence is published.
+func ResolvedPriceSetSummary(spec catalog.ProductVariantSpec) *catalog.ResolvedPriceSetDefinition {
 	if spec.Pricing == nil || spec.Pricing.PriceSet == nil {
 		return nil
 	}
 	ps := spec.Pricing.PriceSet
 	currencySet := make(map[string]struct{})
 	strategySet := make(map[string]struct{})
-	var compiled int32
 	for _, pt := range ps.Prices {
 		if pt.CurrencyCode != "" {
 			currencySet[pt.CurrencyCode] = struct{}{}
 		}
 		if pt.Strategy != nil && pt.Strategy.Type != "" {
 			strategySet[pt.Strategy.Type] = struct{}{}
-		}
-		if env != nil && pt.Eligibility != nil {
-			for _, c := range pt.Eligibility.Constraints {
-				if _, iss := env.Parse(c.Expression); iss == nil || iss.Err() == nil {
-					compiled++
-				}
-			}
 		}
 	}
 	currencies := make([]string, 0, len(currencySet))
@@ -3752,11 +4339,17 @@ func computeResolvedPriceSet(env *cel.Env, spec catalog.ProductVariantSpec) *cat
 	}
 	sort.Strings(strategies)
 	return &catalog.ResolvedPriceSetDefinition{
-		Name:                ps.Name,
-		PriceCount:          int64(len(ps.Prices)),
-		Currencies:          currencies,
-		Strategies:          strategies,
-		CompiledExpressions: compiled,
+		Name:       ps.Name,
+		PriceCount: int64(len(ps.Prices)),
+		Currencies: currencies,
+		Strategies: strategies,
+	}
+}
+
+func bindResolvedPricing(summary *catalog.ResolvedPriceSetDefinition, evidence *catalog.ProductVariantPricingEvidence) {
+	if summary != nil && evidence != nil {
+		summary.Hash = evidence.PricingDigest
+		summary.CompiledExpressions = int32(evidence.CheckedExpressions)
 	}
 }
 

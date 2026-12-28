@@ -5,7 +5,6 @@ package rbac
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"reflect"
 	"slices"
@@ -13,17 +12,12 @@ import (
 
 	namespacecontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/namespace"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/types"
-	"github.com/google/uuid"
 )
 
 const (
 	ManagedBindingName = "namespace-owner-access"
 	provenancePrefix   = "rbac.authorization.gitstore.dev/"
 )
-
-func ownerBindingUID(namespaceUID string) string {
-	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("gitstore/rbac/namespace-owner-access/"+namespaceUID)).String()
-}
 
 func ownerBinding(namespace namespacecontroller.Namespace) Resource {
 	return Resource{Kind: "RoleBinding", Metadata: Metadata{Name: ManagedBindingName, Namespace: namespace.Name,
@@ -38,7 +32,7 @@ func ownerBinding(namespace namespacecontroller.Namespace) Resource {
 func verifyOwnerBinding(namespace namespacecontroller.Namespace, binding Resource) error {
 	expected := ownerBinding(namespace)
 	if binding.ID == "" || binding.Kind != expected.Kind || binding.Metadata.Name != expected.Metadata.Name ||
-		binding.Metadata.Namespace != namespace.Name || binding.Metadata.UID != ownerBindingUID(namespace.UID) ||
+		binding.Metadata.Namespace != namespace.Name || binding.Metadata.UID == "" ||
 		binding.Metadata.DeletionTimestamp != nil || binding.Metadata.Revision == "" ||
 		!reflect.DeepEqual(binding.Spec, expected.Spec) || !reflect.DeepEqual(binding.Metadata.Annotations, expected.Metadata.Annotations) {
 		return errors.New("rbac: namespace owner binding collides with an ordinary, terminating or different-incarnation resource")
@@ -47,12 +41,10 @@ func verifyOwnerBinding(namespace namespacecontroller.Namespace, binding Resourc
 }
 
 func (c *GraphQLClient) EnsureOwnerAccess(ctx context.Context, namespace namespacecontroller.Namespace) (string, error) {
-	// Namespace metadata uses a typed Relay ID; RBAC incarnation keys use UUIDs.
-	if decoded, err := base64.StdEncoding.DecodeString(namespace.UID); err == nil {
-		namespace.UID = strings.TrimPrefix(string(decoded), "gid://GitStore/Namespace/")
-	}
-	uid, err := uuid.Parse(namespace.UID)
-	if err != nil || uid.String() != namespace.UID || namespace.Name == "" || namespace.Tier != "USER" ||
+	// namespace.UID is an opaque Relay ID: the API translates it to and from
+	// the raw incarnation UUID in the managed binding's namespace-uid
+	// annotation, so the controller only compares it verbatim.
+	if namespace.UID == "" || namespace.Name == "" || namespace.Tier != "USER" ||
 		namespace.OwnerKind != "USER" || namespace.OwnerSubject == "" || strings.HasPrefix(namespace.OwnerSubject, "system:") ||
 		namespace.DeletionTimestamp != nil || slices.Contains(namespace.Finalizers, namespacecontroller.ForegroundDeletionFinalizer) {
 		return "", errors.New("rbac: owner access requires a live USER namespace and human owner")

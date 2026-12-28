@@ -4,7 +4,7 @@
 # secret-bearing is committed (see the variables marked REQUIRED below).
 services:
   # Extends the core `api` service when this overlay is layered onto the core
-  # stack (make compose IDENTITY=oidc): wires the generic oidc-jwt AuthN
+  # stack (make compose IDENTITY=oidc): wires the generic oidc AuthN
   # provider at this reference issuer by configuration alone — zero
   # issuer-specific source changes (spec.md FR-001/FR-016). When the stack
   # runs standalone (make oidc), this block is inert (api is not started).
@@ -18,19 +18,19 @@ services:
       # that exact URL from inside the container.
       - "localhost:host-gateway"
     environment:
-      - GITSTORE_API__AUTH__AUTHN__CHAIN=${GITSTORE_API__AUTH__AUTHN__CHAIN:-oidc-jwt,static-users,serviceaccount-assertion,serviceaccount-jwt,anonymous}
-      - GITSTORE_API__AUTH__USERDIR__PROVIDER=${GITSTORE_API__AUTH__USERDIR__PROVIDER:-static-users}
-      - GITSTORE_API__AUTH__KRATOS__ADMIN_URI=${GITSTORE_API__AUTH__KRATOS__ADMIN_URI:-http://kratos:4434}
-      - GITSTORE_API__AUTH__KRATOS__WEBHOOK_URI=${GITSTORE_API__AUTH__KRATOS__WEBHOOK_URI:-}
-      - GITSTORE_API__AUTH__KRATOS__ADMIN_TOKEN=${GITSTORE_API__AUTH__KRATOS__ADMIN_TOKEN:-}
+      - GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN=${GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN:-oidc,simple,serviceaccount,anonymous}
+      - GITSTORE_API__USERDIR__PROVIDER=${GITSTORE_API__USERDIR__PROVIDER:-simple}
+      - GITSTORE_API__USERDIR__KRATOS__ADMIN_URI=${GITSTORE_API__USERDIR__KRATOS__ADMIN_URI:-http://kratos:4434}
+      - GITSTORE_API__USERDIR__KRATOS__WEBHOOK_URI=${GITSTORE_API__USERDIR__KRATOS__WEBHOOK_URI:-}
+      - GITSTORE_API__USERDIR__KRATOS__ADMIN_TOKEN=${GITSTORE_API__USERDIR__KRATOS__ADMIN_TOKEN:-}
       - GITSTORE_API__NOTIFICATION__PROVIDER=${GITSTORE_API__NOTIFICATION__PROVIDER:-none}
-      - GITSTORE_API__NOTIFICATION__API_KEY=${GITSTORE_API__NOTIFICATION__API_KEY:-}
-      - GITSTORE_API__NOTIFICATION__DEVELOPMENT__SMTP_URI=${GITSTORE_API__NOTIFICATION__DEVELOPMENT__SMTP_URI:-smtps://mailslurper:1025/?skip_ssl_verify=true}
-      - GITSTORE_API__AUTH__OIDC_JWT__ISSUER_URI=http://localhost:${GITSTORE_HOST_OIDC_ISSUER_PORT:-4444}/
-      - GITSTORE_API__AUTH__OIDC_JWT__CLIENT_ID=${GITSTORE_OIDC_CLIENT_ID:-gitstore}
+      - GITSTORE_API__NOTIFICATION__SIMPLE__API_KEY=${GITSTORE_API__NOTIFICATION__SIMPLE__API_KEY:-}
+      - GITSTORE_API__NOTIFICATION__SIMPLE__SMTP_URI=${GITSTORE_API__NOTIFICATION__SIMPLE__SMTP_URI:-smtps://mailslurper:1025/?skip_ssl_verify=true}
+      - GITSTORE_API__AUTHENTICATION__OIDC__ISSUER_URI=http://localhost:${GITSTORE_HOST_OIDC_ISSUER_PORT:-4444}/
+      - GITSTORE_API__AUTHENTICATION__OIDC__CLIENT_ID=${GITSTORE_OIDC_CLIENT_ID:-gitstore}
       # Follows GITSTORE_OIDC_CLIENT_AUDIENCE so a custom registered audience
       # is also what the api verifies.
-      - GITSTORE_API__AUTH__OIDC_JWT__AUDIENCE=${GITSTORE_OIDC_CLIENT_AUDIENCE:-gitstore}
+      - GITSTORE_API__AUTHENTICATION__OIDC__AUDIENCE=${GITSTORE_OIDC_CLIENT_AUDIENCE:-gitstore}
 
   hydra-postgres:
     image: postgres:16-alpine
@@ -124,9 +124,9 @@ services:
       - CLIENT_ID=${GITSTORE_OIDC_CLIENT_ID:-gitstore}
       - CLIENT_SECRET=${GITSTORE_OIDC_CLIENT_SECRET:?set GITSTORE_OIDC_CLIENT_SECRET in .env (32+ chars)}
       # Audience the client may request at authorize time; gitstore-api's
-      # oidc-jwt provider enforces aud (default: the client_id, matching
-      # auth.oidc.audience's default). Access tokens only carry aud when the
-      # authorize request asks for it (audience= param).
+      # oidc provider enforces aud (default: the client_id, matching
+      # authentication.oidc.audience's default). Access tokens only carry aud
+      # when the authorize request asks for it (audience= param).
       - CLIENT_AUDIENCE=${GITSTORE_OIDC_CLIENT_AUDIENCE:-gitstore}
       # Comma-separated callback URLs of whichever bring-your-own client
       # application drives the Authorization Code + PKCE flow.
@@ -180,7 +180,7 @@ services:
       - SECRETS_DEFAULT=${KRATOS_SECRETS_DEFAULT:?set KRATOS_SECRETS_DEFAULT in .env (32+ chars)}
       # Derived from the host-port override so the advertised base URL tracks it.
       - SERVE_PUBLIC_BASE_URL=http://localhost:${GITSTORE_HOST_KRATOS_PUBLIC_PORT:-4433}/
-      - COURIER_HTTP_REQUEST_CONFIG_AUTH_CONFIG_VALUE=${GITSTORE_API__NOTIFICATION__API_KEY:-}
+      - COURIER_HTTP_REQUEST_CONFIG_AUTH_CONFIG_VALUE=${GITSTORE_API__NOTIFICATION__SIMPLE__API_KEY:-}
       - COURIER_HTTP_REQUEST_CONFIG_URL=${COURIER_HTTP_REQUEST_CONFIG_URL:-http://api:4000/internal/notifications/mail}
     volumes:
       - ./config/oidc/kratos/kratos.yml:/etc/config/kratos/kratos.yml:ro

@@ -11,6 +11,9 @@ type ActionDefinition struct {
 }
 
 const (
+	ActionAdmissionReportList                = "admissionReport.list"
+	ActionAdmissionReportRead                = "admissionReport.read"
+	ActionAdmissionReportWatch               = "admissionReport.watch"
 	ActionCatalogReleaseCreate               = "catalogRelease.create"
 	ActionCategoryTaxonomyCreate             = "categoryTaxonomy.create"
 	ActionCategoryTaxonomyDelete             = "categoryTaxonomy.delete"
@@ -43,6 +46,8 @@ const (
 	ActionCollectionCreate                   = "collection.create"
 	ActionCollectionDelete                   = "collection.delete"
 	ActionCollectionList                     = "collection.list"
+	ActionCollectionMembershipWrite          = "collection.membership.write"
+	ActionCollectionPurge                    = "collection.purge"
 	ActionCollectionRead                     = "collection.read"
 	ActionCollectionStatusWrite              = "collection.status.write"
 	ActionCollectionTransfer                 = "collection.transfer"
@@ -83,6 +88,7 @@ const (
 	ActionProductVariantList                 = "productVariant.list"
 	ActionProductVariantManagementList       = "productVariant.management.list"
 	ActionProductVariantManagementRead       = "productVariant.management.read"
+	ActionProductVariantPurge                = "productVariant.purge"
 	ActionProductVariantRead                 = "productVariant.read"
 	ActionProductVariantStatusWrite          = "productVariant.status.write"
 	ActionProductVariantTransfer             = "productVariant.transfer"
@@ -127,6 +133,13 @@ const (
 	ActionServiceAccountRead                 = "serviceAccount.read"
 	ActionServiceAccountTokenIssue           = "serviceAccount.token.issue"
 	ActionServiceAccountUpdate               = "serviceAccount.update"
+	ActionTranslationCreate                  = "translation.create"
+	ActionTranslationDelete                  = "translation.delete"
+	ActionTranslationList                    = "translation.list"
+	ActionTranslationRead                    = "translation.read"
+	ActionTranslationStatusWrite             = "translation.status.write"
+	ActionTranslationUpdate                  = "translation.update"
+	ActionTranslationWatch                   = "translation.watch"
 	ActionUserCreate                         = "user.create"
 	ActionUserDelete                         = "user.delete"
 	ActionUserGroupUpdate                    = "user.group.update"
@@ -140,6 +153,9 @@ const (
 )
 
 var authorizationActions = [...]ActionDefinition{
+	{"admissionReport.list", "admissionReport", "namespace", "admissionReport", "list", false},
+	{"admissionReport.read", "admissionReport", "namespace", "admissionReport", "read", false},
+	{"admissionReport.watch", "admissionReport", "namespace", "admissionReport", "watch", false},
 	{"catalogRelease.create", "catalogRelease", "namespace", "catalogRelease", "create", true},
 	{"categoryTaxonomy.create", "categoryTaxonomy", "namespace", "categoryTaxonomy", "create", false},
 	{"categoryTaxonomy.delete", "categoryTaxonomy", "namespace", "categoryTaxonomy", "delete", false},
@@ -172,6 +188,8 @@ var authorizationActions = [...]ActionDefinition{
 	{"collection.create", "collection", "namespace", "collection", "create", false},
 	{"collection.delete", "collection", "namespace", "collection", "delete", false},
 	{"collection.list", "collection", "namespace", "collection", "list", false},
+	{"collection.membership.write", "collection", "namespace", "collection/membership", "write", false},
+	{"collection.purge", "collection", "namespace", "collection", "purge", false},
 	{"collection.read", "collection", "namespace", "collection", "read", false},
 	{"collection.status.write", "collection", "namespace", "collection/status", "write", false},
 	{"collection.transfer", "collection", "namespace", "collection", "transfer", false},
@@ -212,6 +230,7 @@ var authorizationActions = [...]ActionDefinition{
 	{"productVariant.list", "productVariant", "namespace", "productVariant", "list", false},
 	{"productVariant.management.list", "productVariant", "namespace", "productVariant/management", "list", false},
 	{"productVariant.management.read", "productVariant", "namespace", "productVariant/management", "read", false},
+	{"productVariant.purge", "productVariant", "namespace", "productVariant", "purge", false},
 	{"productVariant.read", "productVariant", "namespace", "productVariant", "read", false},
 	{"productVariant.status.write", "productVariant", "namespace", "productVariant/status", "write", false},
 	{"productVariant.transfer", "productVariant", "namespace", "productVariant", "transfer", false},
@@ -256,6 +275,13 @@ var authorizationActions = [...]ActionDefinition{
 	{"serviceAccount.read", "serviceAccount", "cluster", "serviceAccount", "read", false},
 	{"serviceAccount.token.issue", "serviceAccount", "cluster", "serviceAccount/token", "issue", false},
 	{"serviceAccount.update", "serviceAccount", "cluster", "serviceAccount", "update", false},
+	{"translation.create", "translation", "namespace", "translation", "create", false},
+	{"translation.delete", "translation", "namespace", "translation", "delete", false},
+	{"translation.list", "translation", "namespace", "translation", "list", false},
+	{"translation.read", "translation", "namespace", "translation", "read", false},
+	{"translation.status.write", "translation", "namespace", "translation/status", "write", false},
+	{"translation.update", "translation", "namespace", "translation", "update", false},
+	{"translation.watch", "translation", "namespace", "translation", "watch", false},
 	{"user.create", "user", "cluster", "user", "create", false},
 	{"user.delete", "user", "cluster", "user", "delete", false},
 	{"user.group.update", "user", "cluster", "user/group", "update", false},

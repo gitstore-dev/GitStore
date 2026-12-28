@@ -13,6 +13,9 @@ pub struct ActionDefinition {
     pub reserved: bool,
 }
 
+pub const ADMISSIONREPORT_LIST: &str = "admissionReport.list";
+pub const ADMISSIONREPORT_READ: &str = "admissionReport.read";
+pub const ADMISSIONREPORT_WATCH: &str = "admissionReport.watch";
 pub const CATALOGRELEASE_CREATE: &str = "catalogRelease.create";
 pub const CATEGORYTAXONOMY_CREATE: &str = "categoryTaxonomy.create";
 pub const CATEGORYTAXONOMY_DELETE: &str = "categoryTaxonomy.delete";
@@ -45,6 +48,8 @@ pub const CLUSTERROLEBINDING_WATCH: &str = "clusterRoleBinding.watch";
 pub const COLLECTION_CREATE: &str = "collection.create";
 pub const COLLECTION_DELETE: &str = "collection.delete";
 pub const COLLECTION_LIST: &str = "collection.list";
+pub const COLLECTION_MEMBERSHIP_WRITE: &str = "collection.membership.write";
+pub const COLLECTION_PURGE: &str = "collection.purge";
 pub const COLLECTION_READ: &str = "collection.read";
 pub const COLLECTION_STATUS_WRITE: &str = "collection.status.write";
 pub const COLLECTION_TRANSFER: &str = "collection.transfer";
@@ -85,6 +90,7 @@ pub const PRODUCTVARIANT_DELETE: &str = "productVariant.delete";
 pub const PRODUCTVARIANT_LIST: &str = "productVariant.list";
 pub const PRODUCTVARIANT_MANAGEMENT_LIST: &str = "productVariant.management.list";
 pub const PRODUCTVARIANT_MANAGEMENT_READ: &str = "productVariant.management.read";
+pub const PRODUCTVARIANT_PURGE: &str = "productVariant.purge";
 pub const PRODUCTVARIANT_READ: &str = "productVariant.read";
 pub const PRODUCTVARIANT_STATUS_WRITE: &str = "productVariant.status.write";
 pub const PRODUCTVARIANT_TRANSFER: &str = "productVariant.transfer";
@@ -129,6 +135,13 @@ pub const SERVICEACCOUNT_LIST: &str = "serviceAccount.list";
 pub const SERVICEACCOUNT_READ: &str = "serviceAccount.read";
 pub const SERVICEACCOUNT_TOKEN_ISSUE: &str = "serviceAccount.token.issue";
 pub const SERVICEACCOUNT_UPDATE: &str = "serviceAccount.update";
+pub const TRANSLATION_CREATE: &str = "translation.create";
+pub const TRANSLATION_DELETE: &str = "translation.delete";
+pub const TRANSLATION_LIST: &str = "translation.list";
+pub const TRANSLATION_READ: &str = "translation.read";
+pub const TRANSLATION_STATUS_WRITE: &str = "translation.status.write";
+pub const TRANSLATION_UPDATE: &str = "translation.update";
+pub const TRANSLATION_WATCH: &str = "translation.watch";
 pub const USER_CREATE: &str = "user.create";
 pub const USER_DELETE: &str = "user.delete";
 pub const USER_GROUP_UPDATE: &str = "user.group.update";
@@ -142,6 +155,9 @@ pub const WORKFLOW_RELEASE_APPROVE: &str = "workflow.release.approve";
 
 #[rustfmt::skip]
 pub const AUTHORIZATION_ACTIONS: &[ActionDefinition] = &[
+    ActionDefinition { action: "admissionReport.list", kind: "admissionReport", scope: "namespace", resource: "admissionReport", verb: "list", reserved: false },
+    ActionDefinition { action: "admissionReport.read", kind: "admissionReport", scope: "namespace", resource: "admissionReport", verb: "read", reserved: false },
+    ActionDefinition { action: "admissionReport.watch", kind: "admissionReport", scope: "namespace", resource: "admissionReport", verb: "watch", reserved: false },
     ActionDefinition { action: "catalogRelease.create", kind: "catalogRelease", scope: "namespace", resource: "catalogRelease", verb: "create", reserved: true },
     ActionDefinition { action: "categoryTaxonomy.create", kind: "categoryTaxonomy", scope: "namespace", resource: "categoryTaxonomy", verb: "create", reserved: false },
     ActionDefinition { action: "categoryTaxonomy.delete", kind: "categoryTaxonomy", scope: "namespace", resource: "categoryTaxonomy", verb: "delete", reserved: false },
@@ -174,6 +190,8 @@ pub const AUTHORIZATION_ACTIONS: &[ActionDefinition] = &[
     ActionDefinition { action: "collection.create", kind: "collection", scope: "namespace", resource: "collection", verb: "create", reserved: false },
     ActionDefinition { action: "collection.delete", kind: "collection", scope: "namespace", resource: "collection", verb: "delete", reserved: false },
     ActionDefinition { action: "collection.list", kind: "collection", scope: "namespace", resource: "collection", verb: "list", reserved: false },
+    ActionDefinition { action: "collection.membership.write", kind: "collection", scope: "namespace", resource: "collection/membership", verb: "write", reserved: false },
+    ActionDefinition { action: "collection.purge", kind: "collection", scope: "namespace", resource: "collection", verb: "purge", reserved: false },
     ActionDefinition { action: "collection.read", kind: "collection", scope: "namespace", resource: "collection", verb: "read", reserved: false },
     ActionDefinition { action: "collection.status.write", kind: "collection", scope: "namespace", resource: "collection/status", verb: "write", reserved: false },
     ActionDefinition { action: "collection.transfer", kind: "collection", scope: "namespace", resource: "collection", verb: "transfer", reserved: false },
@@ -214,6 +232,7 @@ pub const AUTHORIZATION_ACTIONS: &[ActionDefinition] = &[
     ActionDefinition { action: "productVariant.list", kind: "productVariant", scope: "namespace", resource: "productVariant", verb: "list", reserved: false },
     ActionDefinition { action: "productVariant.management.list", kind: "productVariant", scope: "namespace", resource: "productVariant/management", verb: "list", reserved: false },
     ActionDefinition { action: "productVariant.management.read", kind: "productVariant", scope: "namespace", resource: "productVariant/management", verb: "read", reserved: false },
+    ActionDefinition { action: "productVariant.purge", kind: "productVariant", scope: "namespace", resource: "productVariant", verb: "purge", reserved: false },
     ActionDefinition { action: "productVariant.read", kind: "productVariant", scope: "namespace", resource: "productVariant", verb: "read", reserved: false },
     ActionDefinition { action: "productVariant.status.write", kind: "productVariant", scope: "namespace", resource: "productVariant/status", verb: "write", reserved: false },
     ActionDefinition { action: "productVariant.transfer", kind: "productVariant", scope: "namespace", resource: "productVariant", verb: "transfer", reserved: false },
@@ -258,6 +277,13 @@ pub const AUTHORIZATION_ACTIONS: &[ActionDefinition] = &[
     ActionDefinition { action: "serviceAccount.read", kind: "serviceAccount", scope: "cluster", resource: "serviceAccount", verb: "read", reserved: false },
     ActionDefinition { action: "serviceAccount.token.issue", kind: "serviceAccount", scope: "cluster", resource: "serviceAccount/token", verb: "issue", reserved: false },
     ActionDefinition { action: "serviceAccount.update", kind: "serviceAccount", scope: "cluster", resource: "serviceAccount", verb: "update", reserved: false },
+    ActionDefinition { action: "translation.create", kind: "translation", scope: "namespace", resource: "translation", verb: "create", reserved: false },
+    ActionDefinition { action: "translation.delete", kind: "translation", scope: "namespace", resource: "translation", verb: "delete", reserved: false },
+    ActionDefinition { action: "translation.list", kind: "translation", scope: "namespace", resource: "translation", verb: "list", reserved: false },
+    ActionDefinition { action: "translation.read", kind: "translation", scope: "namespace", resource: "translation", verb: "read", reserved: false },
+    ActionDefinition { action: "translation.status.write", kind: "translation", scope: "namespace", resource: "translation/status", verb: "write", reserved: false },
+    ActionDefinition { action: "translation.update", kind: "translation", scope: "namespace", resource: "translation", verb: "update", reserved: false },
+    ActionDefinition { action: "translation.watch", kind: "translation", scope: "namespace", resource: "translation", verb: "watch", reserved: false },
     ActionDefinition { action: "user.create", kind: "user", scope: "cluster", resource: "user", verb: "create", reserved: false },
     ActionDefinition { action: "user.delete", kind: "user", scope: "cluster", resource: "user", verb: "delete", reserved: false },
     ActionDefinition { action: "user.group.update", kind: "user", scope: "cluster", resource: "user/group", verb: "update", reserved: false },

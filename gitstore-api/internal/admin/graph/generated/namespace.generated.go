@@ -1338,10 +1338,10 @@ func (ec *executionContext) _UpdateNamespaceStatusPayload_namespace(ctx context.
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v *model.Namespace) graphql.Marshaler {
-			return ec.marshalNNamespace2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐNamespace(ctx, selections, v)
+			return ec.marshalONamespace2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐNamespace(ctx, selections, v)
 		},
 		true,
-		true,
+		false,
 	)
 }
 func (ec *executionContext) fieldContext_UpdateNamespaceStatusPayload_namespace(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
@@ -2635,9 +2635,6 @@ func (ec *executionContext) _UpdateNamespaceStatusPayload(ctx context.Context, s
 			out.Values[i] = graphql.MarshalString("UpdateNamespaceStatusPayload")
 		case "namespace":
 			out.Values[i] = ec._UpdateNamespaceStatusPayload_namespace(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				out.Invalids++
-			}
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}

@@ -24,5 +24,30 @@ func TestGraphQLOperationsMatchSchema(t *testing.T) {
 		{Name: "watchNamespacesSubscription", Query: watchNamespacesSubscription},
 		{Name: "repositoriesControllerListQuery", Query: repositoriesControllerListQuery},
 		{Name: "watchRepositoriesSubscription", Query: watchRepositoriesSubscription},
+		{Name: "translationsListQuery", Query: translationsListQuery},
+		{Name: "watchTranslationsSubscription", Query: watchTranslationsSubscription},
+		{Name: "pricingNamespacesPageQuery", Query: pricingNamespacesPageQuery},
+		{Name: "pricingVariantsPageQuery", Query: pricingVariantsPageQuery},
+		{Name: "pricingVariantLookupQuery", Query: pricingVariantLookupQuery},
+		{Name: "lifecycleVariantLookupQuery", Query: lifecycleVariantLookupQuery},
+		{Name: "lifecycleParentLookupQuery", Query: lifecycleParentLookupQuery},
+	})
+	for kind := range translationTargetQueries {
+		watcher, err := NewTranslationTargetListWatcher(nil, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		schemavalidate.Validate(t, []schemavalidate.Operation{
+			{Name: kind + "MetadataList", Query: watcher.listQuery},
+			{Name: kind + "MetadataWatch", Query: watcher.watchQuery},
+		})
+	}
+	variants, err := NewProductVariantMetadataListWatcher(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemavalidate.Validate(t, []schemavalidate.Operation{
+		{Name: "ProductVariantPricingMetadataList", Query: variants.listQuery},
+		{Name: "ProductVariantPricingMetadataWatch", Query: variants.watchQuery},
 	})
 }

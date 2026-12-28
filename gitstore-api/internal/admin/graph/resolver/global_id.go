@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	nodeKindAdmissionReport    = "AdmissionReport"
 	nodeKindProduct            = "Product"
 	nodeKindCategory           = "Category"
 	nodeKindCollection         = "Collection"
@@ -22,6 +23,7 @@ const (
 	nodeKindRepository         = "Repository"
 	nodeKindProductVariant     = "ProductVariant"
 	nodeKindFile               = "File"
+	nodeKindTranslation        = "Translation"
 	nodeKindStaff              = "Staff"
 	nodeKindCustomer           = "Customer"
 	nodeKindServiceAccount     = "ServiceAccount"
@@ -35,6 +37,7 @@ const (
 )
 
 var supportedNodeKinds = map[string]struct{}{
+	nodeKindAdmissionReport:    {},
 	nodeKindProduct:            {},
 	nodeKindCategory:           {},
 	nodeKindCollection:         {},
@@ -42,6 +45,7 @@ var supportedNodeKinds = map[string]struct{}{
 	nodeKindRepository:         {},
 	nodeKindProductVariant:     {},
 	nodeKindFile:               {},
+	nodeKindTranslation:        {},
 	nodeKindStaff:              {},
 	nodeKindCustomer:           {},
 	nodeKindServiceAccount:     {},
@@ -127,6 +131,17 @@ func decodeNodeIDAs(kind, id string) (string, error) {
 		return "", invalidGlobalIDError(fmt.Errorf("expected %s, got %s", kind, actualKind))
 	}
 	return rawID, nil
+}
+
+func decodeNodeIDsAs(kind string, ids []string) ([]string, error) {
+	raw := make([]string, len(ids))
+	for i, id := range ids {
+		var err error
+		if raw[i], err = decodeNodeIDAs(kind, id); err != nil {
+			return nil, err
+		}
+	}
+	return raw, nil
 }
 
 func invalidGlobalIDError(err error) error {

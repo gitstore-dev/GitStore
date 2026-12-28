@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/cache"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/categorytaxonomy"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/checkpoint"
+	collectioncontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/collection"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/config"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/graphqlclient"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/health"
@@ -29,10 +31,12 @@ import (
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/manager"
 	namespacecontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/namespace"
 	productcontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/product"
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/productvariant"
 	rbaccontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/rbac"
 	repositorycontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/repository"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/secret"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/status"
+	translationcontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/translation"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/types"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/version"
 	"github.com/gitstore-dev/gitstore/observability"
@@ -177,10 +181,73 @@ func newDiskRunner[T any](kind string, watcher listwatch.ListWatcher[T], store *
 	}
 }
 
+func newRBACDiskRunner(kind string, watcher listwatch.ListWatcher[rbaccontroller.Resource], store *checkpoint.DiskStore, cfg *config.Config, log *zap.Logger) *listwatch.Runner[rbaccontroller.Resource] {
+	runner := newDiskRunner(kind, watcher, store, cfg, log,
+		func(resource rbaccontroller.Resource) types.WorkItemKey { return resource.Key() },
+		func(resource rbaccontroller.Resource) string { return resource.Metadata.ResourceVersion })
+	runner.DiskRelatedVersion = func(resource rbaccontroller.Resource) string {
+		if resource.Kind == "Role" || resource.Kind == "ClusterRole" {
+			return fmt.Sprintf("%s/%t", resource.Metadata.UID, resource.Metadata.DeletionTimestamp != nil)
+		}
+		return ""
+	}
+	runner.DiskIndexes = func(resource rbaccontroller.Resource) []string {
+		ref := resource.Spec.RoleRef
+		if ref == nil {
+			return nil
+		}
+		namespace := ""
+		if ref.Kind == "Role" {
+			namespace = resource.Metadata.Namespace
+		}
+		return []string{relationIndex("rbac-"+ref.Kind, namespace, ref.Name)}
+	}
+	runner.DiskRelated = func(resource rbaccontroller.Resource) []types.WorkItemKey {
+		if resource.Kind == "Role" || resource.Kind == "ClusterRole" {
+			return []types.WorkItemKey{{Kind: "RBACRoleChanged", Namespace: resource.Metadata.Namespace,
+				Name: resource.Kind + "/" + resource.Metadata.Name}}
+		}
+		if resource.Kind == "RoleBinding" && resource.Metadata.Name == rbaccontroller.ManagedBindingName {
+			keys := []types.WorkItemKey{{Kind: "Namespace", Name: resource.Metadata.Namespace}}
+			if resource.Spec.RoleRef != nil {
+				keys = append(keys, types.WorkItemKey{Kind: resource.Spec.RoleRef.Kind, Name: resource.Spec.RoleRef.Name})
+			}
+			return keys
+		}
+		if ref := resource.Spec.RoleRef; ref != nil {
+			key := types.WorkItemKey{Kind: ref.Kind, Name: ref.Name}
+			if ref.Kind == "Role" {
+				key.Namespace = resource.Metadata.Namespace
+			}
+			return []types.WorkItemKey{key}
+		}
+		return nil
+	}
+	return runner
+}
+
+func categoryRelatedVersion(c categorytaxonomy.CategoryTaxonomy) string {
+	var resolved struct {
+		Path []string `json:"path"`
+	}
+	pathVersion := string(c.Status.Resolved)
+	if len(c.Status.Resolved) > 0 {
+		if err := json.Unmarshal(c.Status.Resolved, &resolved); err == nil {
+			pathVersion = strings.Join(resolved.Path, "\x00")
+		}
+	}
+	deleting := c.DeletionTimestamp != nil || slices.Contains(c.Finalizers, "gitstore.dev/foreground-deletion")
+	return fmt.Sprintf("%s/%t/%s", c.UID, deleting, pathVersion)
+}
+
 func registerDiskRunner[T any](ctx context.Context, runners *sync.WaitGroup, mgr *manager.Manager, runner *listwatch.Runner[T], reconciler types.Reconciler, cfg *config.Config, related func(context.Context, types.WorkItemKey) error) error {
+	resync := cfg.Controller.Watch.ResyncInterval
+	if runner.DisableReplay {
+		resync = 0
+	}
 	if err := mgr.Register(manager.ReconcilerRegistration{
 		Kind: runner.Kind, Reconciler: reconciler, Cache: runner.Cache, Disk: runner.Disk,
-		RelatedEnqueue: related, ResyncInterval: cfg.Controller.Watch.ResyncInterval,
+		RelatedEnqueue: related, ResyncInterval: resync,
 		MaxAttempts: cfg.Controller.Reconcile.MaxAttempts, StallThreshold: cfg.Controller.Reconcile.StallThreshold,
 	}); err != nil {
 		return err
@@ -196,11 +263,114 @@ func registerDiskRunner[T any](ctx context.Context, runners *sync.WaitGroup, mgr
 	return nil
 }
 
+type metadataObserver struct{}
+
+func (metadataObserver) Reconcile(context.Context, types.WorkItemKey) types.ReconcileResult {
+	return types.ResultOK()
+}
+
+func prepareTranslationSource(client *translationcontroller.GraphQLClient) func(context.Context, translationcontroller.Resource, *checkpoint.DiskItem) error {
+	return func(ctx context.Context, source translationcontroller.Resource, item *checkpoint.DiskItem) error {
+		binding, err := client.GetBinding(ctx, source.Metadata.Namespace, source.Metadata.Name)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil || binding == nil || binding.TranslationID != source.Metadata.UID || binding.SourceVersion != source.Metadata.ResourceVersion {
+			binding = nil
+		}
+		item.Indexes, err = translationcontroller.SourceDependencyIndexes(source, binding)
+		return err
+	}
+}
+
+func targetHandoffHook[T any](handoff *translationcontroller.TargetHandoff, project func(T) translationcontroller.TargetHint) func(context.Context, *T, *T) error {
+	return func(ctx context.Context, previous, current *T) error {
+		var before, after *translationcontroller.TargetHint
+		if previous != nil {
+			hint := project(*previous)
+			before = &hint
+		}
+		if current != nil {
+			hint := project(*current)
+			after = &hint
+		}
+		return handoff.Change(ctx, before, after)
+	}
+}
+
+func wireTranslationTargetHandoffs(handoff *translationcontroller.TargetHandoff, store *checkpoint.DiskStore,
+	namespace *listwatch.Runner[namespacecontroller.Namespace], product *listwatch.Runner[categorytaxonomy.Product],
+	category *listwatch.Runner[categorytaxonomy.CategoryTaxonomy], targets []*listwatch.Runner[listwatch.TargetMetadataResource],
+) {
+	product.BeforeDiskChange = targetHandoffHook(handoff, func(resource categorytaxonomy.Product) translationcontroller.TargetHint {
+		return translationcontroller.TargetHint{Namespace: resource.Namespace, APIVersion: "catalog.gitstore.dev/v1beta1",
+			Kind: "Product", Name: resource.Name, UID: resource.UID, ResourceVersion: resource.ResourceVersion,
+			Terminating: resource.DeletionTimestamp != nil || slices.Contains(resource.Finalizers, "gitstore.dev/foreground-deletion")}
+	})
+	category.BeforeDiskChange = targetHandoffHook(handoff, func(resource categorytaxonomy.CategoryTaxonomy) translationcontroller.TargetHint {
+		return translationcontroller.TargetHint{Namespace: resource.Namespace, APIVersion: "catalog.gitstore.dev/v1beta1",
+			Kind: "CategoryTaxonomy", Name: resource.Name, UID: resource.UID, ResourceVersion: resource.ResourceVersion,
+			Terminating: resource.DeletionTimestamp != nil || slices.Contains(resource.Finalizers, "gitstore.dev/foreground-deletion")}
+	})
+	for _, runner := range targets {
+		runner.BeforeDiskChange = targetHandoffHook(handoff, func(resource listwatch.TargetMetadataResource) translationcontroller.TargetHint {
+			version := "catalog.gitstore.dev/v1beta1"
+			if resource.Kind == "File" {
+				version = "storage.gitstore.dev/v1beta1"
+			}
+			return translationcontroller.TargetHint{Namespace: resource.Metadata.Namespace, APIVersion: version,
+				Kind: resource.Kind, Name: resource.Metadata.Name, UID: resource.Metadata.UID, ResourceVersion: resource.Metadata.ResourceVersion,
+				Terminating: resource.Metadata.DeletionTimestamp != nil || slices.Contains(resource.Metadata.Finalizers, "gitstore.dev/foreground-deletion")}
+		})
+	}
+	namespace.BeforeDiskChange = func(ctx context.Context, previous, current *namespacecontroller.Namespace) error {
+		if previous != nil && current != nil && previous.Name == current.Name && previous.UID == current.UID &&
+			(previous.DeletionTimestamp == nil) == (current.DeletionTimestamp == nil) &&
+			slices.Contains(previous.Finalizers, "gitstore.dev/foreground-deletion") == slices.Contains(current.Finalizers, "gitstore.dev/foreground-deletion") {
+			return nil
+		}
+		for _, resource := range []*namespacecontroller.Namespace{previous, current} {
+			if resource != nil {
+				if err := translationcontroller.QueueNamespaceChange(ctx, store, resource.Name); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+}
+
+func wireVariantParentChanges(dependencies *productvariant.Dependencies, product *listwatch.Runner[categorytaxonomy.Product]) {
+	prior := product.BeforeDiskChange
+	product.BeforeDiskChange = func(ctx context.Context, previous, current *categorytaxonomy.Product) error {
+		if prior != nil {
+			if err := prior(ctx, previous, current); err != nil {
+				return err
+			}
+		}
+		var before, after *productvariant.Parent
+		if previous != nil {
+			before = &productvariant.Parent{Namespace: previous.Namespace, Name: previous.Name, ID: previous.ID}
+		}
+		if current != nil {
+			after = &productvariant.Parent{Namespace: current.Namespace, Name: current.Name, ID: current.ID}
+		}
+		return dependencies.Change(ctx, before, after)
+	}
+}
+
 func registerDiskControllers(ctx context.Context, runners *sync.WaitGroup, mgr *manager.Manager, cfg *config.Config, log *zap.Logger, client *graphqlclient.Client) (func() error, error) {
 	return registerDiskControllersWithRBAC(ctx, runners, mgr, cfg, log, client, false)
 }
 
 func registerDiskControllersWithRBAC(ctx context.Context, runners *sync.WaitGroup, mgr *manager.Manager, cfg *config.Config, log *zap.Logger, client *graphqlclient.Client, enableRBAC bool) (func() error, error) {
+	if err := cfg.Controller.Translation.Validate(); err != nil {
+		return nil, err
+	}
+	return registerDiskControllersWithFeatures(ctx, runners, mgr, cfg, log, client, enableRBAC)
+}
+
+func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.WaitGroup, mgr *manager.Manager, cfg *config.Config, log *zap.Logger, client *graphqlclient.Client, enableRBAC bool) (func() error, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	stores := make(map[string]*checkpoint.DiskStore, 4)
 	closeStores := func() error {
@@ -212,13 +382,18 @@ func registerDiskControllersWithRBAC(ctx context.Context, runners *sync.WaitGrou
 		}
 		return result
 	}
-	kinds := []string{"Namespace", "Repository", "CategoryTaxonomy", "Product"}
+	kinds := []string{"Namespace", "Repository", "CategoryTaxonomy", "Product", "ProductVariant"}
+	kinds = append(kinds, "Translation", "Collection", "File", collectioncontroller.Kind)
 	if enableRBAC {
 		kinds = append(kinds, rbaccontroller.Kinds...)
 		kinds = append(kinds, rbaccontroller.NamespaceCleanupWorkKind)
 	}
 	for _, kind := range kinds {
-		store, err := checkpoint.OpenDiskStore(cfg.Controller.Checkpoint.Dir, kind)
+		var options []checkpoint.DiskOption
+		if kind == "Translation" {
+			options = append(options, checkpoint.WithPendingAge(), checkpoint.WithProjectionLimit(8<<20))
+		}
+		store, err := checkpoint.OpenDiskStore(cfg.Controller.Checkpoint.Dir, kind, options...)
 		if err != nil {
 			return nil, errors.Join(err, closeStores())
 		}
@@ -244,45 +419,83 @@ func registerDiskControllersWithRBAC(ctx context.Context, runners *sync.WaitGrou
 			return types.WorkItemKey{Kind: "Product", Namespace: p.Namespace, Name: p.Name}
 		},
 		func(p categorytaxonomy.Product) string { return p.ResourceVersion })
+	collectionMembers := newDiskRunner(collectioncontroller.Kind, listwatch.NewCollectionListWatcher(client), stores[collectioncontroller.Kind], cfg, log,
+		func(c collectioncontroller.Resource) types.WorkItemKey { return c.Key() },
+		func(c collectioncontroller.Resource) string { return c.Metadata.ResourceVersion })
+	collectionMembers.DiskIndexes = func(c collectioncontroller.Resource) []string {
+		return []string{collectioncontroller.NamespaceIndex(c.Metadata.Namespace)}
+	}
+	// The label-key index narrows a Product change to the Collections whose
+	// selector mentions one of its label keys. It is rebuilt from the durable
+	// Collection projection once that observation is complete.
+	collectionLabels := collectioncontroller.NewLabelIndex(collectionMembers.Disk, func() bool {
+		return collectionMembers.Cache.HasSynced() && !collectionMembers.Cache.RecoveryState().Recovering
+	})
+	collectionMembers.BeforeDiskChange = collectionLabels.Observe
+	collectionFanout := collectioncontroller.Fanout{Collections: collectionMembers.Disk, Index: collectionLabels}
+	variantWatcher, err := listwatch.NewProductVariantMetadataListWatcher(client)
+	if err != nil {
+		return nil, errors.Join(err, closeStores())
+	}
+	variant := newDiskRunner("ProductVariant", variantWatcher, stores["ProductVariant"], cfg, log,
+		func(resource listwatch.TargetMetadataResource) types.WorkItemKey {
+			return types.WorkItemKey{Kind: "ProductVariant", Namespace: resource.Metadata.Namespace, Name: resource.Metadata.Name}
+		}, func(resource listwatch.TargetMetadataResource) string { return resource.Metadata.ResourceVersion })
+	variantDependencies := productvariant.NewDependencies(stores["ProductVariant"])
+	if err := variantDependencies.Initialize(context.Background()); err != nil {
+		return nil, errors.Join(err, closeStores())
+	}
+	variant.PrepareDiskItem = func(ctx context.Context, _ listwatch.TargetMetadataResource, item *checkpoint.DiskItem) error {
+		return variantDependencies.PrepareProjection(ctx, item)
+	}
+	pricingSweep, err := productvariant.NewPricingSweep(stores["ProductVariant"], variantWatcher)
+	if err != nil {
+		return nil, errors.Join(err, closeStores())
+	}
+	variantReconciler, err := productvariant.NewPricingReconciler(stores["ProductVariant"], variantWatcher,
+		status.NewGraphQLProductVariantStatusClient(client), pricingSweep)
+	if err != nil {
+		return nil, errors.Join(err, closeStores())
+	}
+	variantReconciler.WithLogger(log).WithCompletion(status.NewGraphQLProductVariantCompletionClient(client))
+	variantReconciler.WithLifecycle(productvariant.NewReconcilerWithLookup(
+		variantWatcher.LifecycleVariant, variantWatcher.LifecycleParent,
+		status.NewGraphQLProductVariantStatusClient(client), status.NewGraphQLProductVariantCompletionClient(client)).
+		WithDependencies(variantDependencies))
+	var translationRunner *listwatch.Runner[translationcontroller.Resource]
+	var targetRunners []*listwatch.Runner[listwatch.TargetMetadataResource]
+	translationClient := translationcontroller.NewGraphQLClient(client)
+	if err := stores["Translation"].RequestCoalescedFanout(context.Background(), "*"); err != nil {
+		return nil, errors.Join(err, closeStores())
+	}
+	translationRunner = newDiskRunner("Translation", listwatch.NewTranslationListWatcher(client), stores["Translation"], cfg, log,
+		func(source translationcontroller.Resource) types.WorkItemKey {
+			return types.WorkItemKey{Kind: "Translation", Namespace: source.Metadata.Namespace, Name: source.Metadata.Name}
+		}, func(source translationcontroller.Resource) string { return source.Metadata.ResourceVersion })
+	translationRunner.PrepareDiskItem = prepareTranslationSource(translationClient)
+	translationRunner.RequeueUnchanged = true
+	for _, kind := range []string{"Collection", "File"} {
+		watcher, err := listwatch.NewTranslationTargetListWatcher(client, kind)
+		if err != nil {
+			return nil, errors.Join(err, closeStores())
+		}
+		runner := newDiskRunner(kind, watcher, stores[kind], cfg, log,
+			func(target listwatch.TargetMetadataResource) types.WorkItemKey {
+				return types.WorkItemKey{Kind: target.Kind, Namespace: target.Metadata.Namespace, Name: target.Metadata.Name}
+			}, func(target listwatch.TargetMetadataResource) string { return target.Metadata.ResourceVersion })
+		runner.DisableReplay = true
+		targetRunners = append(targetRunners, runner)
+	}
+	wireTranslationTargetHandoffs(translationcontroller.NewTargetHandoff(stores["Translation"], translationClient),
+		stores["Translation"], ns, product, cat,
+		append([]*listwatch.Runner[listwatch.TargetMetadataResource]{variant}, targetRunners...))
+	wireVariantParentChanges(variantDependencies, product)
 	rbacClient := rbaccontroller.NewGraphQLClient(client)
 	rbacRunners := map[string]*listwatch.Runner[rbaccontroller.Resource]{}
 	if enableRBAC {
 		for _, kind := range rbaccontroller.Kinds {
-			runner := newDiskRunner(kind, rbaccontroller.NewGraphQLListWatcher(rbacClient, kind, listwatch.NewNamespaceListWatcher(client)),
-				stores[kind], cfg, log, func(resource rbaccontroller.Resource) types.WorkItemKey { return resource.Key() },
-				func(resource rbaccontroller.Resource) string { return resource.Metadata.ResourceVersion })
-			runner.DiskIndexes = func(resource rbaccontroller.Resource) []string {
-				ref := resource.Spec.RoleRef
-				if ref == nil {
-					return nil
-				}
-				namespace := ""
-				if ref.Kind == "Role" {
-					namespace = resource.Metadata.Namespace
-				}
-				return []string{relationIndex("rbac-"+ref.Kind, namespace, ref.Name)}
-			}
-			runner.DiskRelated = func(resource rbaccontroller.Resource) []types.WorkItemKey {
-				if resource.Kind == "Role" || resource.Kind == "ClusterRole" {
-					return []types.WorkItemKey{{Kind: "RBACRoleChanged", Namespace: resource.Metadata.Namespace,
-						Name: resource.Kind + "/" + resource.Metadata.Name}}
-				}
-				if resource.Kind == "RoleBinding" && resource.Metadata.Name == rbaccontroller.ManagedBindingName {
-					keys := []types.WorkItemKey{{Kind: "Namespace", Name: resource.Metadata.Namespace}}
-					if resource.Spec.RoleRef != nil {
-						keys = append(keys, types.WorkItemKey{Kind: resource.Spec.RoleRef.Kind, Name: resource.Spec.RoleRef.Name})
-					}
-					return keys
-				}
-				if ref := resource.Spec.RoleRef; ref != nil {
-					key := types.WorkItemKey{Kind: ref.Kind, Name: ref.Name}
-					if ref.Kind == "Role" {
-						key.Namespace = resource.Metadata.Namespace
-					}
-					return []types.WorkItemKey{key}
-				}
-				return nil
-			}
+			runner := newRBACDiskRunner(kind, rbaccontroller.NewGraphQLListWatcher(rbacClient, kind, listwatch.NewNamespaceListWatcher(client)),
+				stores[kind], cfg, log)
 			rbacRunners[kind] = runner
 		}
 	}
@@ -301,20 +514,25 @@ func registerDiskControllersWithRBAC(ctx context.Context, runners *sync.WaitGrou
 		return keys
 	}
 	cat.DiskRelatedVersion = func(c categorytaxonomy.CategoryTaxonomy) string {
-		return fmt.Sprintf("%s/%t", c.UID, c.DeletionTimestamp != nil || slices.Contains(c.Finalizers, "gitstore.dev/foreground-deletion"))
+		return categoryRelatedVersion(c)
 	}
 	product.DiskIndexes = func(p categorytaxonomy.Product) []string {
-		if p.CategoryRefName == "" {
-			return nil
+		indexes := []string{collectioncontroller.NamespaceIndex(p.Namespace)}
+		if p.CategoryRefName != "" {
+			indexes = append(indexes, relationIndex("category", p.Namespace, p.CategoryRefName))
 		}
-		return []string{relationIndex("category", p.Namespace, p.CategoryRefName)}
+		return indexes
 	}
+	// A Product's labels and termination decide Collection membership. The
+	// pending related keys are durable, one per label key, and coalesce.
 	product.DiskRelated = func(p categorytaxonomy.Product) []types.WorkItemKey {
-		if p.CategoryRefName == "" {
-			return nil
+		keys := collectioncontroller.ProductRelatedKeys(p)
+		if p.CategoryRefName != "" {
+			keys = append(keys, types.WorkItemKey{Kind: "CategoryTaxonomy", Namespace: p.Namespace, Name: p.CategoryRefName})
 		}
-		return []types.WorkItemKey{{Kind: "CategoryTaxonomy", Namespace: p.Namespace, Name: p.CategoryRefName}}
+		return keys
 	}
+	product.DiskRelatedVersion = collectioncontroller.ProductRelatedVersion
 	related := func(ctx context.Context, key types.WorkItemKey) error {
 		if key.Kind == "RBACRoleChanged" {
 			roleKind, name, ok := strings.Cut(key.Name, "/")
@@ -327,6 +545,9 @@ func registerDiskControllersWithRBAC(ctx context.Context, runners *sync.WaitGrou
 				}
 			}
 			return nil
+		}
+		if key.Kind == collectioncontroller.RelatedKind {
+			return collectionFanout.Wake(ctx, key)
 		}
 		if key.Kind == "ProductCategory" {
 			return product.Disk.RequestFanout(ctx, relationIndex("category", key.Namespace, key.Name))
@@ -374,6 +595,29 @@ func registerDiskControllersWithRBAC(ctx context.Context, runners *sync.WaitGrou
 		func() error {
 			return registerDiskRunner(ctx, runners, mgr, product, productcontroller.NewReconcilerWithLookup(product.Lookup, cat.Lookup, status.NewGraphQLProductStatusClient(client), productcontroller.NewGraphQLCompletionClient(client)), cfg, related)
 		},
+		func() error {
+			if err := registerDiskRunner(ctx, runners, mgr, variant, variantReconciler, cfg, related); err != nil {
+				return err
+			}
+			return variant.Disk.EnsureEnqueued(context.Background(), productvariant.PricingSweepWorkKey())
+		},
+	}
+	registrations = append(registrations, func() error {
+		return registerDiskRunner(ctx, runners, mgr, translationRunner,
+			translationcontroller.NewReconcilerWithLookup(translationRunner.Lookup, translationClient, translationClient), cfg, related)
+	})
+	registrations = append(registrations, func() error {
+		products := collectioncontroller.DiskProducts{Store: product.Disk, Synced: product.Cache.HasSynced,
+			Recovering: func() bool { return product.Cache.RecoveryState().Recovering }}
+		return registerDiskRunner(ctx, runners, mgr, collectionMembers,
+			collectioncontroller.NewReconcilerWithLookup(collectionMembers.Lookup, products,
+				status.NewGraphQLCollectionStatusClient(client), status.NewGraphQLCollectionMembershipClient(client),
+				collectioncontroller.NewGraphQLCompletionClient(client)), cfg, related)
+	})
+	for _, runner := range targetRunners {
+		registrations = append(registrations, func() error {
+			return registerDiskRunner(ctx, runners, mgr, runner, metadataObserver{}, cfg, related)
+		})
 	}
 	for _, register := range registrations {
 		if err := register(); err != nil {
@@ -390,7 +634,7 @@ func registerDiskControllersWithRBAC(ctx context.Context, runners *sync.WaitGrou
 				return rbaccontroller.Resource{}, false, checkpoint.ErrSnapshotInProgress
 			}
 			return runner.Lookup(ctx, key)
-		}, rbacClient)
+		}, rbacClient).WithRoleLookup(rbacClient.Get)
 		for _, kind := range rbaccontroller.Kinds {
 			if err := registerDiskRunner(ctx, runners, mgr, rbacRunners[kind], reconciler, cfg, related); err != nil {
 				return nil, errors.Join(err, closeStores())

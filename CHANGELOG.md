@@ -1,5 +1,100 @@
 # Changelog
 
+## [0.1.0-alpha.13](https://github.com/gitstore-dev/GitStore/compare/v0.1.0-alpha.12...v0.1.0-alpha.13) (2026-12-04)
+
+
+### Features
+
+* **admission:** add report discovery and journal watches ([#634](https://github.com/gitstore-dev/GitStore/issues/634)) ([b7ef3c2](https://github.com/gitstore-dev/GitStore/commit/b7ef3c25ee0d7bd39f995c8d2b94a53a995e0d9d))
+* **admission:** expose bounded single-report SARIF reads ([#631](https://github.com/gitstore-dev/GitStore/issues/631)) ([c17e66b](https://github.com/gitstore-dev/GitStore/commit/c17e66b86676e75f5e6ca2495bf98eec6e789156))
+* **admission:** preserve validated diagnostic source regions ([#628](https://github.com/gitstore-dev/GitStore/issues/628)) ([3d7ff9c](https://github.com/gitstore-dev/GitStore/commit/3d7ff9cf3a2dd628e49fbeaf84e4798899a32879))
+* **admission:** retain terminal diagnostic snapshots ([#627](https://github.com/gitstore-dev/GitStore/issues/627)) ([cec37cf](https://github.com/gitstore-dev/GitStore/commit/cec37cf8a604b1c3eed9f801ce734778cbb3dad2))
+* **api:** add admission report storage and authorized reads ([#620](https://github.com/gitstore-dev/GitStore/issues/620)) ([4c180bf](https://github.com/gitstore-dev/GitStore/commit/4c180bf1ff031f46b03fb11cd7a8dfc5ac2b9604))
+* **catalog:** implement ProductVariant full lifecycle ([#482](https://github.com/gitstore-dev/GitStore/issues/482)) ([4b3aa1a](https://github.com/gitstore-dev/GitStore/commit/4b3aa1a662dd8546a53c6a71d6ad93bb1310d1fb))
+* **translation:** remove the Translation feature gate ([#630](https://github.com/gitstore-dev/GitStore/issues/630)) ([71584b7](https://github.com/gitstore-dev/GitStore/commit/71584b7bd0b0e269fc229e73038fd907ab095226))
+
+
+### Bug Fixes
+
+* **api:** raise the default Admin request and complexity budgets ([#629](https://github.com/gitstore-dev/GitStore/issues/629)) ([eb8395a](https://github.com/gitstore-dev/GitStore/commit/eb8395af29206ff2fe5286232e36eedf956f0c5c))
+* **config:** match the shipped Admin IP rate limit to the raised defaults ([#632](https://github.com/gitstore-dev/GitStore/issues/632)) ([86c59ec](https://github.com/gitstore-dev/GitStore/commit/86c59ecbb22871ffccb3de25482b5506977b4e72))
+* **controller:** keep a per-target translation read error from pausing every kind ([#635](https://github.com/gitstore-dev/GitStore/issues/635)) ([ed9c4db](https://github.com/gitstore-dev/GitStore/commit/ed9c4dbb1b89d0ca1a36f4ea7b1439f286bda6f1))
+
+
+### Documentation
+
+* consolidate translation guidance into existing guides ([#621](https://github.com/gitstore-dev/GitStore/issues/621)) ([711d2df](https://github.com/gitstore-dev/GitStore/commit/711d2dfb775f2b290631121fc353736b90d4186b))
+
+## [0.1.0-alpha.12](https://github.com/gitstore-dev/GitStore/compare/v0.1.0-alpha.11...v0.1.0-alpha.12) (2026-11-25)
+
+
+### Features
+
+* **auth:** add portable API and controller bootstrap commands ([#615](https://github.com/gitstore-dev/GitStore/issues/615)) ([04daf61](https://github.com/gitstore-dev/GitStore/commit/04daf613160029d3e95897358f740760581105dd))
+
+
+### Bug Fixes
+
+* **git:** resolve quarantine reference delta bases ([#612](https://github.com/gitstore-dev/GitStore/issues/612)) ([f24f583](https://github.com/gitstore-dev/GitStore/commit/f24f583932419af2de0e079376d70457c9f6d5c8))
+
+## [0.1.0-alpha.11](https://github.com/gitstore-dev/GitStore/compare/v0.1.0-alpha.10...v0.1.0-alpha.11) (2026-11-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* **auth:** use api.auth.static_users.jwt and GITSTORE_API__AUTH__STATIC_USERS__JWT__*; the old session-token setting path has no compatibility alias.
+* **graphql:** ServiceAccount create, rotate, delete and token issuance reject previously ignored unsupported apiVersion/kind values. Use authentication.gitstore.dev/v1beta1 and the appropriate kind, or omit the GraphQL fields to use defaults. Update explicit clients before deploying the server validation.
+
+### Features
+
+* **admission:** infer omitted namespaces from repository scope ([#610](https://github.com/gitstore-dev/GitStore/issues/610)) ([e95ac03](https://github.com/gitstore-dev/GitStore/commit/e95ac03183cb3c4e78bdfbe4bb3f431bf6f4e961))
+* **api:** compose runtime roles and advertised endpoints ([#581](https://github.com/gitstore-dev/GitStore/issues/581)) ([41975b4](https://github.com/gitstore-dev/GitStore/commit/41975b4483066d2543306e7b84bb91fa27858e2a))
+* **authz:** add opt-in Git-backed RBAC and embedded OPA ([#455](https://github.com/gitstore-dev/GitStore/issues/455)) ([3da5101](https://github.com/gitstore-dev/GitStore/commit/3da5101acc13937d47df2f9e6b9bf6fa376ae40c))
+* **grpc:** add bounded canonical ref and manifest proofs ([#597](https://github.com/gitstore-dev/GitStore/issues/597)) ([d7e39d7](https://github.com/gitstore-dev/GitStore/commit/d7e39d7d77ae5b4b77d264dfcd0fc7186d47913a))
+* **i18n:** implement Git-authored Translation contract ([#604](https://github.com/gitstore-dev/GitStore/issues/604)) ([86b1c15](https://github.com/gitstore-dev/GitStore/commit/86b1c15ea283750bd7e572c044f975b035dbbad8))
+
+
+### Bug Fixes
+
+* **api:** normalize frontmatter enum boundaries ([#549](https://github.com/gitstore-dev/GitStore/issues/549)) ([260e73e](https://github.com/gitstore-dev/GitStore/commit/260e73e896af421dbb44d45e9d89e45e2acf2982))
+* **auth:** match USER namespace policy to authenticated subject ([#553](https://github.com/gitstore-dev/GitStore/issues/553)) ([1d9eb26](https://github.com/gitstore-dev/GitStore/commit/1d9eb26326be661e2b1ecbce3249bd2c59463053))
+* **auth:** refresh expired directory lookup leases once ([#588](https://github.com/gitstore-dev/GitStore/issues/588)) ([ca8c9dd](https://github.com/gitstore-dev/GitStore/commit/ca8c9ddcab4fc8cd252ca546742dbabf00a10ade))
+* **authz:** preserve bounded policy during tier replacement ([#575](https://github.com/gitstore-dev/GitStore/issues/575)) ([6e54852](https://github.com/gitstore-dev/GitStore/commit/6e5485244b22a41a118ee7ef070a71465fc55853))
+* **authz:** preserve canonical namespace creation denial codes ([#568](https://github.com/gitstore-dev/GitStore/issues/568)) ([dbddf82](https://github.com/gitstore-dev/GitStore/commit/dbddf82c0ed5fd4ec425db0a80646081ef0439c9))
+* **capacity:** preserve independent tier admission clocks ([#577](https://github.com/gitstore-dev/GitStore/issues/577)) ([1c2ec2c](https://github.com/gitstore-dev/GitStore/commit/1c2ec2c06c3e5d65eacb3049252a9a86e9529999))
+* **cdc:** advance quiet streams after completed query windows ([#555](https://github.com/gitstore-dev/GitStore/issues/555)) ([777813b](https://github.com/gitstore-dev/GitStore/commit/777813bdbb2773e4788c14b690249ec30ba0bde8))
+* **config:** remove alpha legacy configuration mappings ([#552](https://github.com/gitstore-dev/GitStore/issues/552)) ([dca7cb2](https://github.com/gitstore-dev/GitStore/commit/dca7cb2b0658df942d13c7b94cb4bc45c8a48f0c))
+* **controller:** defer API outages without poisoning pending work ([#551](https://github.com/gitstore-dev/GitStore/issues/551)) ([9aeea3a](https://github.com/gitstore-dev/GitStore/commit/9aeea3a97c8ad3fbbd33f2eda6414fa020760a6d))
+* **controller:** notify bindings of role lifecycle changes ([#590](https://github.com/gitstore-dev/GitStore/issues/590)) ([408e514](https://github.com/gitstore-dev/GitStore/commit/408e5141506fa697410dc162095864eeb2ee50d3))
+* **controller:** treat empty checkpoint fanout as idle ([#554](https://github.com/gitstore-dev/GitStore/issues/554)) ([5d71e9b](https://github.com/gitstore-dev/GitStore/commit/5d71e9b05267f8371e8370f5a4639bd175bef9e2))
+* **graphql:** align identity resource input conventions ([#586](https://github.com/gitstore-dev/GitStore/issues/586)) ([0b8b505](https://github.com/gitstore-dev/GitStore/commit/0b8b505a7d91cea9be7d1495cdccef88fd5742ec)), closes [#548](https://github.com/gitstore-dev/GitStore/issues/548)
+* **graphql:** return access reviews without mutation payloads ([#589](https://github.com/gitstore-dev/GitStore/issues/589)) ([de194eb](https://github.com/gitstore-dev/GitStore/commit/de194eb1ca247ab3ba8ec7e51363bbc37bb63655))
+* **grpc:** return actual blob sizes in ListFiles ([#587](https://github.com/gitstore-dev/GitStore/issues/587)) ([8ee905d](https://github.com/gitstore-dev/GitStore/commit/8ee905d0815b097a5b846e36121041d9ae9ee77a)), closes [#125](https://github.com/gitstore-dev/GitStore/issues/125)
+* install clone-shared hooks safely from worktrees ([#565](https://github.com/gitstore-dev/GitStore/issues/565)) ([f5912bc](https://github.com/gitstore-dev/GitStore/commit/f5912bcbe1e5917776cf0103a65472437fb0a0b8))
+* **rbac:** expose exact applied revision observations ([#595](https://github.com/gitstore-dev/GitStore/issues/595)) ([bb87651](https://github.com/gitstore-dev/GitStore/commit/bb87651c2a0ce02c5fa91bd2e166d60d41a2c0b6))
+* **rbac:** fence bounded source publication and recovery ([#598](https://github.com/gitstore-dev/GitStore/issues/598)) ([9697908](https://github.com/gitstore-dev/GitStore/commit/9697908f345609de17fa863dbcc56924a4282fbd))
+* **rbac:** preserve origin-check worker capacity ([#578](https://github.com/gitstore-dev/GitStore/issues/578)) ([0df76b9](https://github.com/gitstore-dev/GitStore/commit/0df76b9c93566c939c0c4d4d53e00db51fea5c7d))
+* **rbac:** recover cold namespace captures and prove native faults ([#594](https://github.com/gitstore-dev/GitStore/issues/594)) ([694fa24](https://github.com/gitstore-dev/GitStore/commit/694fa2408ff1a835d524a51386d07381c91f5439))
+* **test:** tolerate incomplete live RBAC source tails ([#591](https://github.com/gitstore-dev/GitStore/issues/591)) ([32b9e1c](https://github.com/gitstore-dev/GitStore/commit/32b9e1cc0cfba3d5ce24dcd4b4e8769c540d06a4))
+* use selected Go toolchains for formatting checks ([#567](https://github.com/gitstore-dev/GitStore/issues/567)) ([a2a0b4d](https://github.com/gitstore-dev/GitStore/commit/a2a0b4db42139dcf720ee78c9565a10ae026d1b4))
+
+
+### Performance Improvements
+
+* **authz:** share translated rules across action indexes ([#570](https://github.com/gitstore-dev/GitStore/issues/570)) ([cbc21ad](https://github.com/gitstore-dev/GitStore/commit/cbc21ade1de2b88c1806cf6f99e8e93efe3fb6fa))
+
+
+### Documentation
+
+* align maintained guides with current runtime ([#556](https://github.com/gitstore-dev/GitStore/issues/556)) ([3d1e011](https://github.com/gitstore-dev/GitStore/commit/3d1e011a10f11d90f79be3502c8a27be6dcf5de0))
+* **rbac:** separate correctness closure from production capacity ([#593](https://github.com/gitstore-dev/GitStore/issues/593)) ([650beab](https://github.com/gitstore-dev/GitStore/commit/650beab4d24434a8dae9ddc5347694ad1e4c8e1b))
+* scope replica safety to production profiles and providers ([#611](https://github.com/gitstore-dev/GitStore/issues/611)) ([97403bd](https://github.com/gitstore-dev/GitStore/commit/97403bde6345a364c1cb5d5e76a312ec58b91dfc))
+
+
+### Code Refactoring
+
+* **auth:** scope session JWT configuration to static users ([#596](https://github.com/gitstore-dev/GitStore/issues/596)) ([57459dc](https://github.com/gitstore-dev/GitStore/commit/57459dc5fe60786c3b5693b47264d1e58aefa13b))
+
 ## [0.1.0-alpha.10](https://github.com/gitstore-dev/GitStore/compare/v0.1.0-alpha.9...v0.1.0-alpha.10) (2026-11-09)
 
 
@@ -121,7 +216,7 @@
 ### ⚠ BREAKING CHANGES
 
 * **api:** Category.path/depth and DeleteCategoryPayload.deletedCategoryId/ orphanedProductIds are removed; Namespace mutation errors use the shared envelope codes; RESOURCE_VERSION_CONFLICT is folded into CONFLICT; category reads and mutations require the categoryTaxonomy.* actions. Roll out the API before the controllers.
-* **config:** every renamed/removed config key and environment variable listed in docs/configuration.md's "Upgrading configuration" section now fails startup instead of silently falling back to a default. Operators must update config.toml and GITSTORE_* environment variables (including .env files, which this change does not touch) before upgrading. Highlights: auth.* -> api.auth.* (gitstore-api); auth.jwt.duration -> api.auth.jwt.ttl; auth.grpc.hmac_secret / GITSTORE_AUTH__GRPC__HMAC_SECRET -> grpc_auth.hmac_secret / GITSTORE_GRPC_AUTH__HMAC_SECRET (shared); datastore.* -> api.datastore.*; watch.namespace.* -> api.watch.journal.* (readers_enabled/materializer_enabled/cdc_retention_seconds/bucket_size removed); git.grpc.uri -> api.git_service.uri; grpc.port -> git_service. grpc_port; git.data_dir -> git_service.data_dir; git.repo.max_file_size / max_pack_size_bytes removed in favor of shared push_limits.max_file_size / max_pack_size (IEC size strings); hooks.git_receive_pack.* removed (always on); schema_validation.* / admission_control.* folded into git_service.validation.timeout / git_service.admission.branch_pattern; catalog_service.uri -> git_service.catalog.uri (now dns:///host:port); api.rate_limit_per_second/burst -> api.rate_limit.per_second/burst; controller.api_client.requests_per_second/burst -> controller.api_client.rate_limit.per_second/burst.
+* **config:** the retired `api.auth.*` API config namespace and `GITSTORE_API__AUTH__*` environment-variable namespace now fail startup with a current-path error instead of silently falling back. Retired endpoint-limit keys `api.*.limits.body_bytes`/`document_bytes` and their `GITSTORE_API__*__LIMITS__*_BYTES` environment variables are also rejected in favor of `body_size`/`document_size`. Focused runtime tests cover representative auth and endpoint-limit removals; this does not certify rejection for every historical config key. Operators must update `config.toml` and `GITSTORE_*` environment variables before upgrading. Historical highlights only (these mappings reflect the earlier migration, not current configuration names or migration instructions; see `docs/configuration.md` for current configuration): auth.* -> api.auth.* (gitstore-api); auth.jwt.duration -> api.auth.jwt.ttl; auth.grpc.hmac_secret / GITSTORE_AUTH__GRPC__HMAC_SECRET -> grpc_auth.hmac_secret / GITSTORE_GRPC_AUTH__HMAC_SECRET (shared); datastore.* -> api.datastore.*; watch.namespace.* -> api.watch.journal.* (readers_enabled/materializer_enabled/cdc_retention_seconds/bucket_size removed); git.grpc.uri -> api.git_service.uri; grpc.port -> git_service. grpc_port; git.data_dir -> git_service.data_dir; git.repo.max_file_size / max_pack_size_bytes removed in favor of shared push_limits.max_file_size / max_pack_size (IEC size strings); hooks.git_receive_pack.* removed (always on); schema_validation.* / admission_control.* folded into git_service.validation.timeout / git_service.admission.branch_pattern; catalog_service.uri -> git_service.catalog.uri (now dns:///host:port); api.rate_limit_per_second/burst -> api.rate_limit.per_second/burst; controller.api_client.requests_per_second/burst -> controller.api_client.rate_limit.per_second/burst.
 * **api:** the config.go `features.namespace_repository_fence` key and the GITSTORE_FEATURES__NAMESPACE_REPOSITORY_FENCE environment variable are no longer recognised; config.Load() now fails startup with a clear error if either is present, instead of silently ignoring them. The NAMESPACE_REPOSITORY_FENCE_DISABLED GraphQL error code is removed, along with NamespaceRepositoryFenceMode/NamespaceRepositoryFenceEnabled() and the empty Features/FeatureConfig struct.
 
 ### Features

@@ -1,42 +1,51 @@
 # Configure local authorization
 
-The `rbac-local` authorization provider reads a YAML policy from
-`api.auth.rbac_local.policy_file` (environment variable
-`GITSTORE_API__AUTH__RBAC_LOCAL__POLICY_FILE`). See
+The `simple` authorization provider selects `rbac-local` and reads a YAML
+policy from `api.authorization.simple.policy_file` (environment variable
+`GITSTORE_API__AUTHORIZATION__SIMPLE__POLICY_FILE`). See
 [configuration](configuration.md#authorization-and-user-directory) for provider
 settings and [the example policy](../gitstore-api/policy.yaml.example) for the
 development baseline and commented examples you can adapt. `rbac-local` is
 development/evaluation-only; reviewing its administrator and anonymous read
 grants does not establish production readiness. Git-backed RBAC/embedded OPA
-production acceptance remains pending.
+deployment qualification remains unclaimed and does not gate alpha review.
+Selecting OPA enables dynamic RBAC writes and AccessReview by default, subject
+to readiness and existing authorization; explicit false opts out of both.
+See [authorization configuration](configuration.md#authorization-and-user-directory).
 
 ## Identity provider boundaries
 
 AuthN validates credentials, UserDir supplies trusted profiles/groups, and AuthZ
 evaluates the resulting principal. Selecting a directory does not replace
 authentication or grant permissions. For the reference human identity stack,
-pair `oidc-jwt` AuthN with Kratos UserDir; keep workload AuthN configured
+pair the `oidc` AuthN chain entry with Kratos UserDir; keep workload AuthN configured
 separately and GitStore-authoritative for ServiceAccount UID, keys and enablement.
+See the [authorization group contract v1](authorization-groups-v1.md) for
+effective group identities, directory mapping and their limits.
 
 The winning AuthN provider determines the authenticated subject: `oidc-jwt`
 uses its configured username claim with `sub` fallback; `static-users` uses
-the authenticated static username. Directory enrichment preserves that subject,
-issuer and authentication method regardless of the selected UserDir. Directory
-usernames and identity UIDs do not identify User bindings or USER namespaces.
+the authenticated static username. These are runtime authentication-method
+and diagnostic identifiers, not AuthN chain selectors: configure `oidc` or
+`simple` respectively. The `api.userdir.kratos.mappings[].provider` value
+matches the runtime identifier, such as `oidc-jwt`. Directory enrichment
+preserves the subject, issuer and authentication method regardless of the
+selected UserDir. Directory usernames and identity UIDs do not identify User
+bindings or USER namespaces.
 The `subjectUsername` condition matches the resource name to the authenticated
 subject while still requiring a valid directory username and a trusted Staff
 or Customer profile. The sample namespace-creator binding grants only Staff
 permission to create their own USER namespace; immutable ownership checks
 remain independent of the authorization provider.
 
-Avoid `static-users` AuthN/UserDir and `none` UserDir in production, including
-mixing static credentials with OIDC/Kratos profiles. These combinations remain
-configuration-valid but do not provide a shared production identity authority.
+Avoid the `simple` AuthN and UserDir providers in production, including mixing
+static credentials with OIDC/Kratos profiles. `none` is an unauthenticated
+principal method, not a supported UserDir configuration value. These static
+credential combinations do not provide a shared production identity authority.
 Directory group changes are subject to bounded replica freshness. Best-effort
 workload mirrors may stay missing or stale after delivery loss; they cannot
 restore a disabled/deleted GitStore account or transfer groups on name reuse.
-See [identity guidance](configuration.md#production-identity-guidance) and
-[mirror delivery limits](configuration.md#workload-directory-mirrors).
+See [identity provider settings](configuration.md#authorization-and-user-directory).
 
 ## Roles and binding scope
 
@@ -63,11 +72,74 @@ receive them. Registering these capabilities does not enable an endpoint by
 itself or grant access without a binding.
 
 Subjects use `kind: User`, `Group` or `ServiceAccount`. User names must match the
-authenticated subject, and group names must match groups supplied by the trusted
-authentication provider. Service accounts use their bare cluster-wide name,
+authenticated subject, and group names must match effective trusted principal
+groups. Service accounts use their bare cluster-wide name,
 such as `gitstore-controller-manager`, with no namespace or subject prefix.
 Bindings grant permissions; they do not create identities or enroll service
 accounts.
+
+### Content editor preset
+
+The local policy's unbound `content-editor` ClusterRole contains only namespace-scoped actions:
+`product` and `productVariant` read/list/watch/update; `translation`
+read/list/watch/create/update; `file` read/list/watch; and
+`product/management` and `productVariant/management` read/list.
+Grant it explicitly with a RoleBinding in the intended namespace. It does not
+grant repository writes, deletes, purges, status writes or access management.
+No users or bindings are created by this preset. A ClusterRoleBinding would
+extend its namespaced permissions across namespaces; do not use one for a
+namespace-confined editor.
+
+Git-backed OPA does not reserve or automatically overlay `content-editor`:
+existing operator-defined roles with that name keep their original rules and
+bindings. Install the [unbound Role preset](../config/rbac/roles/content-editor.yaml)
+shown below explicitly in your chosen
+namespace's canonical RBAC repository (`rbac/roles/content-editor.yaml`),
+replacing `acme` with that namespace. If the Role already exists, inspect it
+and choose a different name rather than replacing its rules. An existing
+ClusterRole with this name remains a separate resource; bindings referencing
+it continue to use its original permissions. This Role grants nothing until
+an explicit RoleBinding references it.
+
+```yaml
+apiVersion: rbac.authorization.gitstore.dev/v1beta1
+kind: Role
+metadata:
+  name: content-editor
+  namespace: acme
+spec:
+  rules:
+    - resources: [product, productVariant]
+      verbs: [read, list, watch, update]
+    - resources: [translation]
+      verbs: [read, list, watch, create, update]
+    - resources: [file]
+      verbs: [read, list, watch]
+    - resources: [product/management, productVariant/management]
+      verbs: [read, list]
+```
+
+Product and variant update permission is not field-granular. Variant SKU and
+pricing fields are already defined in the source model; when variants ship in
+your deployment, editor update authority includes those fields. This is not a
+claim that variant lifecycle support is live on any installation.
+
+### Public repository content and upgrades
+
+The shipped public-reader binding grants both `system:authenticated` and
+`system:unauthenticated` only `repository.contents.read`, conditional on
+`visibility` being exactly `public`. Missing visibility and private content
+remain denied by that binding. It grants no general anonymous catalog reads
+or writes.
+
+Git-backed OPA overlays protected release-owned builtins on each cluster
+snapshot; they are not persisted Git seeds. A release restart rebuilds them
+with the new builtin digest while preserving stable role and binding UIDs and
+operator-authored Git resources. Git cannot shadow or mutate these definitions.
+Use a coordinated API release restart rather than mixing builtin versions.
+Existing `rbac-local` policy files are operator-owned and are not automatically
+rewritten: merge both public-reader subjects and the unbound editor definition
+from the shipped example into the configured file, then reload the provider.
 
 ## Define a Role and bind it to a namespace
 
@@ -123,6 +195,35 @@ clusterRoleBindings:
 
 Choose the binding tier deliberately: a cluster binding to `view` grants its
 namespaced read permissions in every namespace.
+
+## Collection access
+
+Every Collection operation is authorized separately, in the Collection's
+namespace, so a role can grant one capability without the others:
+
+| Operation | Action |
+| --- | --- |
+| `collection`, `node`, `nodes` lookup; `status.resolved.memberCount` | `collection.read` |
+| `collections` list | `collection.list` |
+| `watchCollections`, `watchResources(kind: "Collection")` | `collection.watch` |
+| `createCollection` | `collection.create` |
+| `updateCollection` | `collection.update` |
+| `deleteCollection` (starts foreground deletion) | `collection.delete` |
+| `Collection.products` page and its `totalCount` | `product.list`, on top of the `collection.read` needed to reach the Collection |
+| `updateCollectionStatus` | `collection.status.write` (resource `collection/status`) |
+| `applyCollectionMembership` | `collection.membership.write` (resource `collection/membership`) |
+| `completeCollectionDeletion` | `collection.purge` |
+
+The shipped `view` and `edit` roles never include the controller actions. The
+`controller` role holds status, membership and purge; `admin` holds purge but
+not status or membership writes. Reading a Collection never grants its members,
+and listing members never grants the Collection.
+
+A denied or revoked caller receives no payload, count or cursor and causes no
+write. Access is checked on every request, including each page of a
+`Collection.products` traversal and, while a watch runs, on the open stream.
+Restoring a revoked grant continues a traversal that is still within its
+15-minute limit.
 
 ## Restrict rules with resourceNames
 

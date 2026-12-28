@@ -25,18 +25,22 @@ import (
 	"time"
 
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/cache"
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/categorytaxonomy"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/checkpoint"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/config"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/graphqlclient"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/listwatch"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/manager"
 	namespacecontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/namespace"
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/productvariant"
 	rbaccontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/rbac"
 	repositorycontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/repository"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/secret"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/status"
+	translationcontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/translation"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/types"
 	"github.com/gitstore-dev/gitstore/secretmaterial"
+	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/stretchr/testify/require"
 	"github.com/syndtr/goleveldb/leveldb"
 	"github.com/syndtr/goleveldb/leveldb/opt"
@@ -56,12 +60,12 @@ func TestRBACNativeProcess(t *testing.T) {
 	if receipt := os.Getenv("GITSTORE_RBAC_NATIVE_TEST_CHECKPOINT_RECEIPT"); receipt != "" {
 		dir := os.Getenv("GITSTORE_CONTROLLER__CHECKPOINT__DIR")
 		require.True(t, filepath.IsAbs(dir))
-		db, err := leveldb.OpenFile(filepath.Join(dir, "Namespace.disk-v2"), &opt.Options{ReadOnly: true})
+		db, err := leveldb.OpenFile(filepath.Join(dir, "Namespace.disk"), &opt.Options{ReadOnly: true})
 		require.NoError(t, err, "inspect only after the process has closed its checkpoint writer")
 		defer func() { require.NoError(t, db.Close()) }()
 		schema, err := db.Get([]byte("schema"), nil)
 		require.NoError(t, err)
-		require.Equal(t, "2", string(schema))
+		require.Equal(t, "gitstore-checkpoint", string(schema))
 		state := make(map[string]any)
 		for _, key := range []string{"active", "generation", "staging"} {
 			value, err := db.Get([]byte(key), nil)
@@ -120,6 +124,85 @@ func TestRBACPrimaryGroupPersistsWorkAcrossIndependentReplicaReplacement(t *test
 				require.NoError(t, store.Close())
 			}
 		})
+	}
+}
+
+func TestRBACRoleLifecycleNotifiesDependentsAcrossCheckpointReplacement(t *testing.T) {
+	for _, kind := range []string{"Role", "ClusterRole"} {
+		for _, change := range []string{"status", "generation", "terminating", "replacement"} {
+			t.Run(kind+"/"+change, func(t *testing.T) {
+				for _, delivery := range []string{"watch", "relist"} {
+					t.Logf("delivery=%s", delivery)
+					ctx, dir := t.Context(), t.TempDir()
+					runner := newRBACDiskRunner(kind, nil, nil, &config.Config{}, zap.NewNop())
+					resource := rbaccontroller.Resource{Kind: kind, Metadata: rbaccontroller.Metadata{
+						UID: "original-role", Name: "reader", ResourceVersion: "1", Generation: 1,
+					}}
+					if kind == "Role" {
+						resource.Metadata.Namespace = "shop"
+					}
+					item := func(resource rbaccontroller.Resource) checkpoint.DiskItem {
+						data, err := json.Marshal(resource)
+						require.NoError(t, err)
+						result := checkpoint.DiskItem{Key: resource.Key(), Version: resource.Metadata.ResourceVersion,
+							Value: data, Indexes: runner.DiskIndexes(resource), Related: runner.DiskRelated(resource)}
+						if runner.DiskRelatedVersion != nil {
+							result.RelatedVersion = runner.DiskRelatedVersion(resource)
+						}
+						return result
+					}
+					store, err := checkpoint.OpenDiskStore(dir, kind)
+					require.NoError(t, err)
+					generation, err := store.BeginSnapshot(ctx)
+					require.NoError(t, err)
+					require.NoError(t, store.PutSnapshotPage(ctx, generation, []checkpoint.DiskItem{item(resource)}))
+					require.NoError(t, store.FinishSnapshot(ctx, generation, "rwv1:test:1"))
+					related, err := store.RelatedPending(ctx, "", 10)
+					require.NoError(t, err)
+					require.Len(t, related, 1)
+					acknowledged, err := store.AcknowledgeRelated(ctx, related[0].Key, related[0].Token)
+					require.NoError(t, err)
+					require.True(t, acknowledged)
+					require.NoError(t, store.Close())
+					store, err = checkpoint.OpenDiskStore(dir, kind)
+					require.NoError(t, err)
+					t.Cleanup(func() { _ = store.Close() })
+					resource.Metadata.ResourceVersion = "2"
+					switch change {
+					case "status":
+						resource.Status.ObservedGeneration = 1
+					case "generation":
+						resource.Metadata.Generation = 2
+					case "terminating":
+						now := time.Now().UTC()
+						resource.Metadata.DeletionTimestamp = &now
+					case "replacement":
+						resource.Metadata.UID = "replacement-role"
+					}
+					if delivery == "relist" {
+						generation, err = store.BeginSnapshot(ctx)
+						require.NoError(t, err)
+						require.NoError(t, store.PutSnapshotPage(ctx, generation, []checkpoint.DiskItem{item(resource)}))
+						require.NoError(t, store.FinishSnapshot(ctx, generation, "rwv1:test:2"))
+					} else {
+						require.NoError(t, store.Apply(ctx, item(resource), false, true, "rwv1:test:2"))
+					}
+					require.NoError(t, store.Close())
+					store, err = checkpoint.OpenDiskStore(dir, kind)
+					require.NoError(t, err)
+					related, err = store.RelatedPending(ctx, "", 10)
+					require.NoError(t, err)
+					if delivery == "watch" && (change == "status" || change == "generation") {
+						require.Empty(t, related, "unchanged role identity/lifecycle must not fan out")
+					} else {
+						require.Len(t, related, 1, "lifecycle changes and cold relists must preserve dependent work")
+						require.Equal(t, types.WorkItemKey{Kind: "RBACRoleChanged",
+							Namespace: resource.Metadata.Namespace, Name: kind + "/" + resource.Metadata.Name}, related[0].Key)
+					}
+					require.NoError(t, store.Close())
+				}
+			})
+		}
 	}
 }
 
@@ -201,6 +284,439 @@ func TestExistingUSERNamespaceCatchupPagesAndPendingWorkSurviveReplacement(t *te
 			require.NoError(t, store.Close())
 		}
 	}
+}
+
+func TestTranslationSourceIndexesUseOnlyMatchingPrivateBinding(t *testing.T) {
+	for _, scenario := range []string{"matching", "source-replaced", "source-updated", "unavailable"} {
+		t.Run(scenario, func(t *testing.T) {
+			source := translationcontroller.Resource{
+				Metadata: translationcontroller.Metadata{UID: "opaque-source-id", Namespace: "shop", Name: "fr", ResourceVersion: "1", Generation: 1},
+				Spec:     json.RawMessage(`{"targetRef":{"apiVersion":"catalog.gitstore.dev/v1beta1","kind":"Product","name":"laptop"}}`),
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if scenario == "unavailable" {
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				binding := map[string]any{"translationID": source.Metadata.UID, "sourceVersion": "1",
+					"bindingVersion": "1", "referenceEpoch": "epoch", "namespaceUID": "raw-namespace", "boundUID": "raw-target"}
+				if scenario == "source-replaced" {
+					binding["translationID"] = "replacement-id"
+				}
+				if scenario == "source-updated" {
+					binding["sourceVersion"] = "2"
+				}
+				require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"translationBinding": binding}}))
+			}))
+			defer server.Close()
+			client := translationcontroller.NewGraphQLClient(graphqlclient.New(server.URL, graphqlclient.NewStaticToken("enrolled")))
+			raw, err := json.Marshal(source)
+			require.NoError(t, err)
+			item := checkpoint.DiskItem{Key: types.WorkItemKey{Kind: "Translation", Namespace: "shop", Name: "fr"}, Version: "1", Value: raw}
+			require.NoError(t, prepareTranslationSource(client)(t.Context(), source, &item))
+			store, err := checkpoint.OpenDiskStore(t.TempDir(), "Translation")
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, store.Close()) })
+			generation, err := store.BeginSnapshot(t.Context())
+			require.NoError(t, err)
+			require.NoError(t, store.PutSnapshotPage(t.Context(), generation, []checkpoint.DiskItem{item}))
+			require.NoError(t, store.FinishSnapshot(t.Context(), generation, "journal@one"))
+			work, err := store.Pending(t.Context(), "", 256)
+			require.NoError(t, err)
+			require.Len(t, work, 1)
+			_, err = store.Acknowledge(t.Context(), item.Key, work[0].Token)
+			require.NoError(t, err)
+			target := translationcontroller.TargetObservation{
+				Target: translationcontroller.DependencyTarget{NamespaceUID: "raw-namespace", APIVersion: "catalog.gitstore.dev/v1beta1",
+					Kind: "Product", Name: "laptop", UID: "raw-target"},
+				ResourceVersion: "1", Generation: 1, ContentDigest: "material",
+			}
+			require.NoError(t, translationcontroller.QueueTargetChange(t.Context(), store, nil, &target))
+			for range 8 {
+				progress, err := store.ProcessFanout(t.Context())
+				require.NoError(t, err)
+				if !progress {
+					break
+				}
+			}
+			if scenario == "matching" {
+				require.EqualValues(t, 1, store.Counts().Pending)
+			} else {
+				require.Zero(t, store.Counts().Pending, "stale or unavailable bindings cannot supply raw namespace/UID identity")
+				require.NoError(t, translationcontroller.QueueNamespaceChange(t.Context(), store, "shop"))
+				for range 8 {
+					progress, err := store.ProcessFanout(t.Context())
+					require.NoError(t, err)
+					if !progress {
+						break
+					}
+				}
+				require.EqualValues(t, 1, store.Counts().Pending, "unproved binding identity retains conservative namespace invalidation")
+			}
+		})
+	}
+}
+
+type targetProofStub struct{ version string }
+
+func TestVariantParentHookComposesAndUsesOpaqueProductIdentity(t *testing.T) {
+	store, err := checkpoint.OpenDiskStore(t.TempDir(), "ProductVariant")
+	require.NoError(t, err)
+	generation, err := store.BeginSnapshot(t.Context())
+	require.NoError(t, err)
+	source := productvariant.Variant{ID: "opaque-variant", Namespace: "shop", Name: "blue",
+		ResourceVersion: "7", ProductRefName: "shirt", BoundProductID: "opaque-product"}
+	key := types.WorkItemKey{Kind: "ProductVariant", Namespace: source.Namespace, Name: source.Name}
+	item := checkpoint.DiskItem{Key: key, Version: "7", Value: json.RawMessage(`{"id":"opaque-variant"}`)}
+	require.NoError(t, store.PutSnapshotPage(t.Context(), generation, []checkpoint.DiskItem{item}))
+	require.NoError(t, store.FinishSnapshot(t.Context(), generation, "variant-journal"))
+	dependencies := productvariant.NewDependencies(store)
+	require.NoError(t, dependencies.Record(t.Context(), source))
+	item, found, token, err := store.Read(t.Context(), key)
+	require.NoError(t, err)
+	require.True(t, found)
+	// Isolate UID discovery so authored-name discovery cannot hide a raw/root ID mix-up.
+	applied, err := store.CompareIndexes(t.Context(), generation, item, item.Indexes[1:])
+	require.NoError(t, err)
+	require.True(t, applied)
+	acknowledged, err := store.Acknowledge(t.Context(), key, token)
+	require.NoError(t, err)
+	require.True(t, acknowledged)
+	previousFailure := errors.New("Translation handoff unavailable")
+	product := &listwatch.Runner[categorytaxonomy.Product]{
+		BeforeDiskChange: func(context.Context, *categorytaxonomy.Product, *categorytaxonomy.Product) error {
+			return previousFailure
+		},
+	}
+	wireVariantParentChanges(dependencies, product)
+	parent := categorytaxonomy.Product{ID: "opaque-product", UID: "raw-product", Namespace: "shop", Name: "shirt", ResourceVersion: "9"}
+	require.ErrorIs(t, product.BeforeDiskChange(t.Context(), nil, &parent), previousFailure)
+	progress, err := store.ProcessFanout(t.Context())
+	require.NoError(t, err)
+	require.False(t, progress, "an earlier hook failure must leave publication retryable")
+	previousFailure = nil
+	replacement := parent
+	replacement.ID, replacement.UID = "replacement-product", "raw-replacement"
+	require.NoError(t, product.BeforeDiskChange(t.Context(), &parent, &replacement))
+	for range 10 {
+		progress, err = store.ProcessFanout(t.Context())
+		require.NoError(t, err)
+		if !progress {
+			break
+		}
+	}
+	pending, err := store.Pending(t.Context(), "", 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1, "same-name replacement must retain the outgoing opaque UID family")
+	require.Equal(t, key, pending[0].Key)
+	require.NoError(t, store.Close())
+	require.Error(t, product.BeforeDiskChange(t.Context(), nil, &replacement), "failed persistence must prevent Product publication")
+}
+
+func (s *targetProofStub) ObserveTarget(_ context.Context, namespace, apiVersion, kind, name string) (*translationcontroller.TargetObservation, error) {
+	return &translationcontroller.TargetObservation{
+		Target:          translationcontroller.DependencyTarget{NamespaceUID: "raw-namespace", APIVersion: apiVersion, Kind: kind, Name: name, UID: "raw-" + kind},
+		ResourceVersion: s.version, Generation: 1, ContentDigest: "material",
+	}, nil
+}
+
+func TestAllFiveTranslationTargetHooksAndNamespaceLifetimeUseDurableIndexes(t *testing.T) {
+	store, err := checkpoint.OpenDiskStore(t.TempDir(), "Translation")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	generation, err := store.BeginSnapshot(t.Context())
+	require.NoError(t, err)
+	kinds := []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"}
+	var items []checkpoint.DiskItem
+	for _, kind := range kinds {
+		apiVersion := "catalog.gitstore.dev/v1beta1"
+		if kind == "File" {
+			apiVersion = "storage.gitstore.dev/v1beta1"
+		}
+		source := translationcontroller.Resource{
+			Metadata: translationcontroller.Metadata{UID: "source-" + kind, Namespace: "shop", Name: kind, ResourceVersion: "1", Generation: 1},
+			Spec:     json.RawMessage(fmt.Sprintf(`{"targetRef":{"apiVersion":%q,"kind":%q,"name":"target"}}`, apiVersion, kind)),
+		}
+		uid := "raw-" + kind
+		indexes, err := translationcontroller.SourceDependencyIndexes(source, &translationcontroller.BindingState{
+			TranslationID: source.Metadata.UID, SourceVersion: "1", BindingVersion: "1", ReferenceEpoch: "epoch",
+			NamespaceUID: "raw-namespace", BoundUID: &uid,
+		})
+		require.NoError(t, err)
+		raw, err := json.Marshal(source)
+		require.NoError(t, err)
+		items = append(items, checkpoint.DiskItem{
+			Key: types.WorkItemKey{Kind: "Translation", Namespace: "shop", Name: kind}, Version: "1", Value: raw, Indexes: indexes,
+		})
+	}
+	require.NoError(t, store.PutSnapshotPage(t.Context(), generation, items))
+	require.NoError(t, store.FinishSnapshot(t.Context(), generation, "translation-journal@one"))
+	clear := func() {
+		t.Helper()
+		work, err := store.Pending(t.Context(), "", 256)
+		require.NoError(t, err)
+		for _, pending := range work {
+			ok, err := store.Acknowledge(t.Context(), pending.Key, pending.Token)
+			require.NoError(t, err)
+			require.True(t, ok)
+		}
+	}
+	drain := func() {
+		t.Helper()
+		for range 64 {
+			progress, err := store.ProcessFanout(t.Context())
+			require.NoError(t, err)
+			if !progress {
+				return
+			}
+		}
+		t.Fatal("target handoff did not finish its bounded tasks")
+	}
+	clear()
+	ns := &listwatch.Runner[namespacecontroller.Namespace]{}
+	product := &listwatch.Runner[categorytaxonomy.Product]{}
+	category := &listwatch.Runner[categorytaxonomy.CategoryTaxonomy]{}
+	var targets []*listwatch.Runner[listwatch.TargetMetadataResource]
+	for _, kind := range []string{"ProductVariant", "Collection", "File"} {
+		targets = append(targets, &listwatch.Runner[listwatch.TargetMetadataResource]{Kind: kind})
+	}
+	proof := &targetProofStub{version: "1"}
+	wireTranslationTargetHandoffs(translationcontroller.NewTargetHandoff(store, proof), store, ns, product, category, targets)
+	productBefore := categorytaxonomy.Product{Namespace: "shop", Name: "target", UID: "opaque-product-id", ResourceVersion: "1"}
+	categoryBefore := categorytaxonomy.CategoryTaxonomy{Namespace: "shop", Name: "target", UID: "opaque-category-id", ResourceVersion: "1"}
+	require.NoError(t, product.BeforeDiskChange(t.Context(), nil, &productBefore))
+	drain()
+	work, err := store.Pending(t.Context(), "", 256)
+	require.NoError(t, err)
+	require.Len(t, work, 1)
+	require.Equal(t, "Product", work[0].Key.Name)
+	clear()
+	require.NoError(t, category.BeforeDiskChange(t.Context(), nil, &categoryBefore))
+	drain()
+	work, err = store.Pending(t.Context(), "", 256)
+	require.NoError(t, err)
+	require.Len(t, work, 1)
+	require.Equal(t, "CategoryTaxonomy", work[0].Key.Name)
+	clear()
+	for _, runner := range targets {
+		target := listwatch.TargetMetadataResource{Kind: runner.Kind,
+			Metadata: translationcontroller.Metadata{Namespace: "shop", Name: "target", UID: "opaque-" + runner.Kind, ResourceVersion: "1"}}
+		require.NoError(t, runner.BeforeDiskChange(t.Context(), nil, &target))
+		drain()
+		work, err := store.Pending(t.Context(), "", 256)
+		require.NoError(t, err)
+		require.Len(t, work, 1)
+		require.Equal(t, runner.Kind, work[0].Key.Name)
+		clear()
+		proof.version = "2"
+		next := target
+		next.Metadata.ResourceVersion = "2"
+		require.NoError(t, runner.BeforeDiskChange(t.Context(), &target, &next))
+		drain()
+		require.Zero(t, store.Counts().Pending, "a status-only target event must not invalidate an unpinned source")
+		proof.version = "1"
+	}
+	before := namespacecontroller.Namespace{UID: "old-namespace", Name: "shop"}
+	after := namespacecontroller.Namespace{UID: "new-namespace", Name: "shop"}
+	require.NoError(t, ns.BeforeDiskChange(t.Context(), &before, &after))
+	drain()
+	require.EqualValues(t, len(kinds), store.Counts().Pending, "namespace recreation must include old-incarnation dependencies")
+	_, cursor, err := store.Active(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "translation-journal@one", cursor)
+}
+
+func TestTranslationRegistrationRejectsIncompatibleConfigurationBeforeDiskEffects(t *testing.T) {
+	for _, activation := range []config.TranslationConfig{
+		{DescriptorDigest: "unsupported"},
+	} {
+		dir := filepath.Join(t.TempDir(), "checkpoints")
+		cfg := &config.Config{Controller: config.ControllerConfig{
+			Checkpoint: config.CheckpointConfig{Dir: dir}, Translation: activation,
+		}}
+		mgr := manager.New()
+		var runners sync.WaitGroup
+		closeStores, err := registerDiskControllersWithRBAC(t.Context(), &runners, mgr, cfg, zap.NewNop(), nil, false)
+		require.ErrorContains(t, err, "controller.translation")
+		require.Nil(t, closeStores)
+		require.Empty(t, mgr.KindStats())
+		_, err = os.Stat(dir)
+		require.ErrorIs(t, err, os.ErrNotExist, "invalid configuration must not create checkpoint state")
+	}
+}
+
+func TestTranslationRegistrationSchedulesRetainedDescriptorRevalidation(t *testing.T) {
+	for _, partialSweep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("partial-sweep=%t", partialSweep), func(t *testing.T) {
+			dir := t.TempDir()
+			store, err := checkpoint.OpenDiskStore(dir, "Translation", checkpoint.WithPendingAge())
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				if store != nil {
+					require.NoError(t, store.Close())
+				}
+			})
+			generation, err := store.BeginSnapshot(t.Context())
+			require.NoError(t, err)
+			var items []checkpoint.DiskItem
+			for _, name := range []string{"ready", "retry", "quarantined"} {
+				key := types.WorkItemKey{Kind: "Translation", Namespace: "shop", Name: name}
+				source := translationcontroller.Resource{
+					Metadata: translationcontroller.Metadata{UID: name + "-uid", Namespace: key.Namespace,
+						Name: key.Name, ResourceVersion: "4", Generation: 1},
+					Spec: json.RawMessage(`{"locale":"fr","targetRef":{"apiVersion":"catalog.gitstore.dev/v1beta1","kind":"Product","name":"tee"},"patches":[{"fieldPath":"spec.options{size}.title","translation":"Taille"}]}`),
+				}
+				raw, err := json.Marshal(source)
+				require.NoError(t, err)
+				items = append(items, checkpoint.DiskItem{Key: key, Version: "4", Value: raw})
+			}
+			require.NoError(t, store.PutSnapshotPage(t.Context(), generation, items))
+			require.NoError(t, store.FinishSnapshot(t.Context(), generation, "journal@retained"))
+			retained := make(map[string]checkpoint.DiskSchedule)
+			for _, item := range items {
+				schedule, err := store.WorkSchedule(t.Context(), item.Key)
+				require.NoError(t, err)
+				if item.Key.Name == "ready" {
+					acknowledged, err := store.Acknowledge(t.Context(), item.Key, schedule.Token)
+					require.NoError(t, err)
+					require.True(t, acknowledged)
+					continue
+				}
+				failure := ""
+				if item.Key.Name == "quarantined" {
+					failure = "retained authorization failure"
+				}
+				deferred, err := store.DeferWork(t.Context(), item.Key, schedule.Token, time.Hour, failure, 2)
+				require.NoError(t, err)
+				require.True(t, deferred)
+				retained[item.Key.Name], err = store.WorkSchedule(t.Context(), item.Key)
+				require.NoError(t, err)
+			}
+			if partialSweep {
+				require.NoError(t, store.RequestFanout(t.Context(), "*"))
+				progressed, err := store.ProcessFanout(t.Context())
+				require.NoError(t, err)
+				require.True(t, progressed)
+				schedule, err := store.WorkSchedule(t.Context(), items[0].Key)
+				require.NoError(t, err)
+				acknowledged, err := store.Acknowledge(t.Context(), items[0].Key, schedule.Token)
+				require.NoError(t, err)
+				require.True(t, acknowledged, "the previous binary completed the page before replacement")
+			}
+			require.NoError(t, store.Close())
+			store = nil
+
+			cfg := &config.Config{Controller: config.ControllerConfig{
+				Checkpoint:  config.CheckpointConfig{Dir: dir},
+				Translation: config.TranslationConfig{DescriptorDigest: translation.CapabilityDigest()},
+			}}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			mgr := manager.New()
+			var runners sync.WaitGroup
+			client := graphqlclient.New("http://unused.invalid/admin/graphql", graphqlclient.NewStaticToken("enrolled"))
+			closeStores, err := registerDiskControllersWithRBAC(ctx, &runners, mgr, cfg, zap.NewNop(), client, false)
+			require.NoError(t, err)
+			require.NoError(t, closeStores())
+
+			store, err = checkpoint.OpenDiskStore(dir, "Translation", checkpoint.WithPendingAge())
+			require.NoError(t, err)
+			for range 4 {
+				progressed, err := store.ProcessFanout(t.Context())
+				require.NoError(t, err)
+				if !progressed {
+					break
+				}
+			}
+			for _, item := range items {
+				schedule, err := store.WorkSchedule(t.Context(), item.Key)
+				require.NoError(t, err)
+				if item.Key.Name == "ready" {
+					require.NotZero(t, schedule.Token, "descriptor activation must revisit completed sources without events or periodic resync")
+				} else {
+					require.Equal(t, retained[item.Key.Name], schedule, "startup must preserve retry and quarantine obligations")
+				}
+			}
+			_, cursor, err := store.Active(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, "journal@retained", cursor)
+		})
+	}
+}
+
+func TestTranslationRegistrationUsesConfiguredCapabilityAndIndependentDiskState(t *testing.T) {
+	for range 1 {
+		for replica := range 2 {
+			t.Run(fmt.Sprintf("replica=%d", replica), func(t *testing.T) {
+				dir := t.TempDir()
+				cfg := &config.Config{Controller: config.ControllerConfig{Checkpoint: config.CheckpointConfig{Dir: dir}}}
+				cfg.Controller.Translation = config.TranslationConfig{DescriptorDigest: translation.CapabilityDigest()}
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				mgr := manager.New()
+				var runners sync.WaitGroup
+				client := graphqlclient.New("http://unused.invalid/admin/graphql", graphqlclient.NewStaticToken("enrolled"))
+				closeStores, err := registerDiskControllersWithRBAC(ctx, &runners, mgr, cfg, zap.NewNop(), client, false)
+				require.NoError(t, err)
+				runners.Wait()
+				for _, kind := range []string{"Translation", "ProductVariant", "Collection", "File"} {
+					require.True(t, mgr.KindStats()[kind].Registered)
+				}
+				key := types.WorkItemKey{Kind: "Translation", Namespace: "shop", Name: "pending"}
+				require.NoError(t, mgr.Enqueue(key))
+				require.NoError(t, closeStores())
+				store, err := checkpoint.OpenDiskStore(dir, "Translation")
+				require.NoError(t, err)
+				work, err := store.Pending(t.Context(), "", 10)
+				require.NoError(t, err)
+				require.Len(t, work, 1)
+				require.Equal(t, key, work[0].Key)
+				require.False(t, store.Stats().OldestPending.IsZero(), "Translation registration must retain pending age")
+				require.Zero(t, store.Stats().PendingWithoutTimestamp)
+				second, err := checkpoint.OpenDiskStore(dir, "Translation")
+				require.Error(t, err, "replicas must never overlap writable checkpoint ownership")
+				require.Nil(t, second)
+				require.NoError(t, store.Close())
+			})
+		}
+	}
+}
+
+func TestVariantRegistrationRetainsSweepRetryAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{Controller: config.ControllerConfig{Checkpoint: config.CheckpointConfig{Dir: dir}}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	client := graphqlclient.New("http://unused.invalid/admin/graphql", graphqlclient.NewStaticToken("enrolled"))
+	register := func() {
+		t.Helper()
+		mgr := manager.New()
+		var runners sync.WaitGroup
+		closeStores, err := registerDiskControllersWithFeatures(ctx, &runners, mgr, cfg, zap.NewNop(), client, false)
+		require.NoError(t, err)
+		require.True(t, mgr.KindStats()["ProductVariant"].Registered)
+		require.NoError(t, closeStores())
+	}
+	register()
+	store, err := checkpoint.OpenDiskStore(dir, "ProductVariant")
+	require.NoError(t, err)
+	key := productvariant.PricingSweepWorkKey()
+	schedule, err := store.WorkSchedule(t.Context(), key)
+	require.NoError(t, err)
+	require.NotZero(t, schedule.Token, "startup must durably schedule the bounded pricing sweep")
+	updated, err := store.DeferWork(t.Context(), key, schedule.Token, time.Hour, "", 2)
+	require.NoError(t, err)
+	require.True(t, updated)
+	schedule, err = store.WorkSchedule(t.Context(), key)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+	register()
+	store, err = checkpoint.OpenDiskStore(dir, "ProductVariant")
+	require.NoError(t, err)
+	defer store.Close()
+	resumed, err := store.WorkSchedule(t.Context(), key)
+	require.NoError(t, err)
+	require.Equal(t, schedule, resumed, "registration reset an existing sweep obligation or deadline")
 }
 
 func TestProductionRegistrationUsesDiskForEveryKind(t *testing.T) {

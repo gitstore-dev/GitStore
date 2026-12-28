@@ -17,11 +17,11 @@ type ProductVariantResource struct {
 // ProductVariantSpec is the author-controlled declarative specification for a variant.
 type ProductVariantSpec struct {
 	Title           string                     `yaml:"title"           validate:"required"`
-	SKU             string                     `yaml:"sku"             validate:"required"`
+	SKU             string                     `yaml:"sku"`
 	ProductRef      *ObjectReference           `yaml:"productRef"      validate:"required"`
 	Inventory       *InventoryDefinition       `yaml:"inventory"`
 	Pricing         *PricingDefinition         `yaml:"pricing"`
-	SelectedOptions []SelectedOptionDefinition `yaml:"selectedOptions" validate:"omitempty,dive"`
+	SelectedOptions []SelectedOptionDefinition `yaml:"selectedOptions" json:"selectedOptions,omitempty" validate:"omitempty,max=32,dive"`
 	Media           []MediaDefinition          `yaml:"media"           validate:"omitempty,dive"`
 }
 
@@ -74,18 +74,17 @@ type EligibilityDefinition struct {
 	Constraints []PriceRuleConstraint `yaml:"constraints" validate:"omitempty,dive"`
 }
 
-// PriceRuleConstraint holds a named CEL expression evaluated at runtime against
-// the cart context. Syntax is validated at admission time by the CEL parser.
+// PriceRuleConstraint holds a named expression checked under the bounded static
+// pricing profile at admission. Runtime pricing evaluation remains deferred.
 type PriceRuleConstraint struct {
 	Name       string `yaml:"name"`
 	Expression string `yaml:"expression" validate:"required"`
 }
 
-// SelectedOptionDefinition is a single option choice (name + value) that
-// identifies this variant within the parent product's option matrix.
+// SelectedOptionDefinition selects exact stable keys within the parent Product.
 type SelectedOptionDefinition struct {
-	Name  string `yaml:"name"  validate:"required"`
-	Value string `yaml:"value" validate:"required"`
+	OptionKey string `yaml:"optionKey" json:"optionKey" validate:"required"`
+	ValueKey  string `yaml:"valueKey" json:"valueKey" validate:"required"`
 }
 
 // ProductVariantStatus is the system-written state for a variant. Never stored in git.
@@ -94,6 +93,23 @@ type ProductVariantStatus struct {
 	LastAppliedRevision string                            `json:"lastAppliedRevision"`
 	Conditions          []Condition                       `json:"conditions"`
 	Resolved            *ResolvedProductVariantDefinition `json:"resolved,omitempty"`
+	ParentEvidence      *ProductVariantParentEvidence     `json:"parentEvidence,omitempty"`
+	PricingEvidence     *ProductVariantPricingEvidence    `json:"pricingEvidence,omitempty"`
+}
+
+type ProductVariantParentEvidence struct {
+	ParentUID             string `json:"parentUID"`
+	ParentResourceVersion string `json:"parentResourceVersion"`
+	OptionsDigest         string `json:"optionsDigest"`
+	RelationFenceToken    string `json:"relationFenceToken"`
+}
+
+type ProductVariantPricingEvidence struct {
+	VariantUID         string `json:"variantUID"`
+	PricingDigest      string `json:"pricingDigest"`
+	ProfileID          string `json:"profileID"`
+	ProfileDigest      string `json:"profileDigest"`
+	CheckedExpressions int    `json:"checkedExpressions"`
 }
 
 // ResolvedProductVariantDefinition holds system-computed aggregates for a variant.

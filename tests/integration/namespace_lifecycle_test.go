@@ -6,6 +6,7 @@ package integration
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/gitstore-dev/gitstore/tests/integration/internal/await"
 	"testing"
 	"time"
 )
@@ -70,16 +71,10 @@ func queryNamespaceLifecycle(t *testing.T, name string) *namespaceLifecycleState
 
 func waitForNamespaceLifecycle(t *testing.T, name string, generation int) *namespaceLifecycleState {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
+	return await.Until(t, fmt.Sprintf("namespace %q generation %d", name, generation), func() (*namespaceLifecycleState, bool, error) {
 		state := queryNamespaceLifecycle(t, name)
-		if state != nil && state.Metadata.Generation == generation {
-			return state
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	t.Fatalf("namespace %q did not reach generation %d", name, generation)
-	return nil
+		return state, state != nil && state.Metadata.Generation == generation, nil
+	}, await.AtMost(15*time.Second))
 }
 
 func requireAdmissionAccepted(t *testing.T, state *namespaceLifecycleState) {
@@ -97,16 +92,10 @@ func requireAdmissionAccepted(t *testing.T, state *namespaceLifecycleState) {
 
 func waitForNamespaceObservedGeneration(t *testing.T, name string, generation int) *namespaceLifecycleState {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
+	return await.Until(t, fmt.Sprintf("namespace %q observed generation %d", name, generation), func() (*namespaceLifecycleState, bool, error) {
 		state := queryNamespaceLifecycle(t, name)
-		if state != nil && state.Status.ObservedGeneration == generation {
-			return state
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	t.Fatalf("namespace %q status did not observe generation %d", name, generation)
-	return nil
+		return state, state != nil && state.Status.ObservedGeneration == generation, nil
+	}, await.AtMost(15*time.Second))
 }
 
 func TestNamespaceLifecycle_CreateAndUpdateThroughAdmission(t *testing.T) {

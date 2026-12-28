@@ -13,6 +13,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -67,7 +68,7 @@ func TestProductVariantBlockingOwnerReferenceIsIndexedByProductScope(t *testing.
 	}})
 	require.NoError(t, err)
 	variant := &datastore.ProductVariant{UID: uuid.NewString(), RepositoryID: product.RepositoryID, Namespace: product.Namespace, Name: "widget-blue", SKU: "widget-blue", ProductRefName: product.Name, ResourceVersion: "1", OwnerReferences: references}
-	require.NoError(t, store.CreateProductVariant(t.Context(), variant))
+	require.NoError(t, store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(variant)))
 
 	blocked, err := owners.HasBlockingOwnerDependents(t.Context(), datastore.OwnerReferenceScope{Namespace: product.Namespace, RepositoryID: product.RepositoryID}, product.UID)
 	require.NoError(t, err)

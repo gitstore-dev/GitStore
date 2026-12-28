@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS products_by_key (
     spec                 text,
     body                 text,
     status               text,
+    translation_retired boolean,
+    translation_source_identity text,
     PRIMARY KEY ((namespace, creation_timestamp, uid))
 ) WITH cdc = {'enabled': 'true', 'preimage': 'full', 'postimage': 'true', 'ttl': '1209600'}
   AND gc_grace_seconds = 864000;

@@ -28,6 +28,10 @@ applicable instruction file rather than growing this root file.
 <!-- MANUAL ADDITIONS START -->
 ## Repository workflow
 
+- GitStore is alpha: prioritize usable functionality and the simplest correct
+  implementation. Fix broken designs directly; do not add speculative backward
+  compatibility, migration/activation machinery or configuration options.
+  Routine recovery must be automatic. Never silently destroy existing data.
 - The root `Makefile` is the canonical command interface. Extend existing
   families with `TARGET`, `PROFILE`, `DATASTORE` and other selectors, not
   feature-specific public targets. Document command changes in the relevant
@@ -50,10 +54,26 @@ applicable instruction file rather than growing this root file.
   Preserve storage and use non-overlapping replacement; do not claim
   zero-downtime failover or add replication, sharding or autoscaling scope
   without explicit approval.
-- API and controller plans and tests must verify concurrent-replica correctness
-  and rolling upgrades per path. All core-service changes must cover pluggable
-  AuthN/AuthZ, bounded work and sustained push or reconciliation load where
-  applicable; these are requirements, not blanket claims of implemented HA.
+- API/controller replica requirements apply to production-capable profiles and
+  providers. Development-only profiles/providers are exempt; preserve useful
+  in-process concurrency tests and focused tests of shared production code.
+  Follow the constitution's Deployment Profile and Provider Scope; do not turn
+  local providers into distributed services. Document only actually supported
+  version windows. Pluggable AuthN/AuthZ and bounded work remain PR requirements;
+  sustained load and full deployed qualification are separate production gates.
+- **Eventual consistency is a primary tenet.** Resources may be published in
+  any order or together (a Product with its Categories, or a Product before its
+  Category) and must converge without operator action. Dependencies are
+  reconciled asynchronously: admission and writers must not reject, block or
+  wait on a not-yet-existing or not-yet-converged dependency, projection or
+  coverage proof. Record the unresolved state in `status` and let a reconciler
+  resolve it. Convergence targets milliseconds, not minutes: contention and
+  fences are retried with short bounded backoff, reconciler wakeups are
+  event-driven rather than slow polling, and Scylla deadlines/timeouts are
+  short. Never solve an ordering or readiness problem with a long deadline, a
+  fail-closed write path that outlives its cause, or a manual repair step.
+  Safety invariants (UID/version/claim/fence checks, no silent data loss) are
+  unchanged: converge quickly and correctly, never by weakening them.
 - Never calculate related-resource aggregates with live datastore queries in
   GraphQL resolvers. Materialize them asynchronously into `status.resolved`.
 

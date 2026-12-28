@@ -64,6 +64,7 @@ func TestShippedPolicyEffectiveGrants(t *testing.T) {
 			internal := &authpkg.Principal{Subject: "system:api", AuthMethod: "internal", Groups: []string{"system:authenticated"}}
 			admin := &authpkg.Principal{Subject: "admin", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
 			controllerActions := strings.Fields("namespace.read namespace.list namespace.watch namespace.status.write namespace.purge namespace.system-repository.provision repository.create repository.read repository.list repository.watch repository.status.write repository.purge categoryTaxonomy.read categoryTaxonomy.list categoryTaxonomy.watch categoryTaxonomy.status.write categoryTaxonomy.purge product.read product.list product.watch product.management.read product.management.list product.status.write product.purge file.read file.list file.watch file.status.write serviceAccount.token.issue")
+			controllerActions = append(controllerActions, strings.Fields("translation.read translation.list translation.watch translation.status.write productVariant.read productVariant.list productVariant.watch productVariant.status.write productVariant.purge collection.purge collection.read collection.list collection.watch collection.status.write collection.membership.write")...)
 			internalActions := strings.Fields("repository.create repository.delete repository.contents.read repository.contents.write")
 			contains := func(actions []string, action string) bool {
 				for _, candidate := range actions {
@@ -87,10 +88,18 @@ func TestShippedPolicyEffectiveGrants(t *testing.T) {
 			decision, err := provider.Authorize(t.Context(), controller, "serviceAccount.token.issue", authpkg.ResourceContext{Kind: "serviceAccount", Name: "another-account"})
 			require.NoError(t, err)
 			assert.Equal(t, authpkg.OutcomeDeny, decision.Outcome)
-			for _, visibility := range []any{nil, "public", "private", true} {
-				decision, err := provider.Authorize(t.Context(), &authpkg.Principal{Subject: "anon", AuthMethod: "none", Groups: []string{"system:unauthenticated"}}, "repository.contents.read", authpkg.ResourceContext{Kind: "repository", Attrs: map[string]any{"namespace": "acme", "visibility": visibility}})
-				require.NoError(t, err)
-				assert.Equal(t, visibility == "public", decision.Outcome == authpkg.OutcomeAllow)
+			for _, principal := range []*authpkg.Principal{
+				{Subject: "anon", AuthMethod: "none", Groups: []string{"system:unauthenticated"}},
+				{Subject: "reader", AuthMethod: "static-users", Groups: []string{"system:authenticated"}},
+			} {
+				for _, visibility := range []any{nil, "public", "private", true} {
+					for _, action := range strings.Fields("repository.contents.read repository.contents.write repository.read repository.list product.update file.read") {
+						info, _ := authpkg.LookupAction(action)
+						decision, err := provider.Authorize(t.Context(), principal, action, authpkg.ResourceContext{Kind: info.Kind, Attrs: map[string]any{"namespace": "acme", "visibility": visibility}})
+						require.NoError(t, err)
+						assert.Equal(t, action == "repository.contents.read" && visibility == "public", decision.Outcome == authpkg.OutcomeAllow, "%s %s %v", principal.Subject, action, visibility)
+					}
+				}
 			}
 			alice := &authpkg.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
 			if strings.HasSuffix(path, "policy.yaml.example") {
@@ -109,7 +118,7 @@ func TestShippedPolicyEffectiveGrants(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, test.want, decision.Outcome == authpkg.OutcomeAllow, "%+v", test)
 			}
-			for _, name := range []string{"admin", "edit", "view"} {
+			for _, name := range []string{"admin", "edit", "view", "content-editor"} {
 				require.Contains(t, policy.ClusterRoles, name)
 				isolated := *policy
 				namespace := "acme"
@@ -117,7 +126,7 @@ func TestShippedPolicyEffectiveGrants(t *testing.T) {
 				isolated.RoleBindings = []Binding{{Namespace: &namespace, RoleRef: RoleRef{Kind: "ClusterRole", Name: name}, Subjects: []SubjectRef{{Kind: "User", Name: "alice"}}}}
 				provider.snapshot.Store(compilePolicy(&isolated))
 				for _, action := range authpkg.AuthorizationActions() {
-					core := contains([]string{"repository", "categoryTaxonomy", "product", "productVariant", "collection", "file"}, action.Resource)
+					core := contains([]string{"repository", "categoryTaxonomy", "product", "productVariant", "collection", "file", "translation"}, action.Resource)
 					want := core && contains([]string{"read", "list", "watch"}, action.Verb)
 					want = want || (action.Resource == "product/management" || action.Resource == "productVariant/management")
 					if name != "view" {
@@ -125,6 +134,24 @@ func TestShippedPolicyEffectiveGrants(t *testing.T) {
 					}
 					if name == "admin" {
 						want = want || core && contains([]string{"transfer", "purge"}, action.Verb)
+					}
+					if name == "content-editor" {
+						want = contains(strings.Fields("product.read product.list product.watch product.update productVariant.read productVariant.list productVariant.watch productVariant.update translation.read translation.list translation.watch translation.create translation.update file.read file.list file.watch product.management.read product.management.list productVariant.management.read productVariant.management.list"), action.Action)
+						unbound := *policy
+						unbound.ClusterRoleBindings, unbound.RoleBindings = nil, nil
+						provider.snapshot.Store(compilePolicy(&unbound))
+						decision, err := provider.Authorize(t.Context(), alice, action.Action, authpkg.ResourceContext{Kind: action.Kind, Attrs: map[string]any{"namespace": "acme"}})
+						require.NoError(t, err)
+						require.Equal(t, authpkg.OutcomeDeny, decision.Outcome, "unbound %s", action.Action)
+						provider.snapshot.Store(compilePolicy(&isolated))
+						for _, principal := range []*authpkg.Principal{
+							{Subject: "bob", AuthMethod: "static-users"},
+							{Subject: "anon", AuthMethod: "none", Groups: []string{"system:unauthenticated"}},
+						} {
+							decision, err := provider.Authorize(t.Context(), principal, action.Action, authpkg.ResourceContext{Kind: action.Kind, Attrs: map[string]any{"namespace": "acme"}})
+							require.NoError(t, err)
+							require.Equal(t, authpkg.OutcomeDeny, decision.Outcome)
+						}
 					}
 					for _, ns := range []string{"acme", "other", ""} {
 						decision, err := provider.Authorize(t.Context(), alice, action.Action, authpkg.ResourceContext{Kind: action.Kind, OwnerSub: "alice", Attrs: map[string]any{"namespace": ns, "targetOwnerRef": map[string]any{"kind": "User", "name": "alice"}}})

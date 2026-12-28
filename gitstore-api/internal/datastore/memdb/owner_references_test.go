@@ -13,6 +13,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -108,7 +109,7 @@ func TestCategoryTaxonomyCompletionFencesSameNameReplacement(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	ctx := t.Context()
 	lifecycle := store.(datastore.CategoryTaxonomyDeletionStore)
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Millisecond)
 	old := &datastore.CategoryTaxonomy{
 		UID: "00000000-0000-0000-0000-000000000060", Namespace: "acme", Name: "child", RepositoryID: "catalog",
 		ResourceVersion: "7", CreationTimestamp: now, DeletionTimestamp: &now,
@@ -267,4 +268,10 @@ func TestCollectionOwnerReferenceProjectionCreateUpdateAndDelete(t *testing.T) {
 	blocked, err = owners.HasBlockingOwnerDependents(ctx, scope, ownerUID)
 	require.NoError(t, err)
 	assert.False(t, blocked, "Collection delete must remove owner projections")
+}
+
+func TestOwnerReferenceFenceContract(t *testing.T) {
+	store, err := memdb.New()
+	require.NoError(t, err)
+	testutil.RunOwnerReferenceFenceContract(t, store, datastore.OwnerReferenceScope{Namespace: "acme", RepositoryID: "repo-1"})
 }

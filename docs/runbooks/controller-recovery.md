@@ -6,7 +6,16 @@ automatic; they are not scheduled maintenance.
 
 ## Lag and stalled work
 
-Compare queue, worker, and outcome signals for the affected resource kind:
+For the affected resource kind, run these checks first:
+
+```promql
+gitstore_controller_queue_depth{kind="<Kind>"}
+gitstore_controller_active_workers{kind="<Kind>"}
+gitstore_controller_stalled_workers{kind="<Kind>"}
+sum by (result) (rate(gitstore_controller_reconcile_total{kind="<Kind>"}[5m]))
+```
+
+Use the results to choose the recovery action:
 
 - `gitstore_controller_queue_depth{kind}` counts queued work and work waiting
   for a pool slot, not actively running reconciles.
@@ -41,16 +50,19 @@ When a checkpoint is older than the durable journal's replay window, the
 list/watch runner detects the expired cursor, relists resources, persists a
 fresh checkpoint, and resumes watching automatically.
 
-Allow recovery to progress, then verify that the checkpoint timestamp advances,
-the backlog drains, and watches resume from the fresh cursor. There is no
-manual relist command. Do not delete checkpoints as a routine response to
-expiry.
+Check recovery progress and its log signal:
 
-Use `gitstore_controller_checkpoint_last_write_timestamp_seconds{kind}` to
-check checkpoint age and `gitstore_controller_checkpoint_replay_backlog{kind}`
-to follow recovery progress. The log `"watch cursor expired; re-listing"`
-confirms automatic recovery started. A temporary backlog spike after relisting
-is expected; repeated expiry without progress is not.
+```promql
+gitstore_controller_checkpoint_last_write_timestamp_seconds{kind="<Kind>"}
+gitstore_controller_checkpoint_replay_backlog{kind="<Kind>"}
+```
+
+The log `"watch cursor expired; re-listing"` confirms automatic recovery
+started. Allow it to progress; a temporary backlog spike after relisting is
+expected. There is no manual relist command. Do not delete checkpoints as a
+routine response to expiry. Verify that the checkpoint timestamp advances,
+the backlog drains, and watches resume from the fresh cursor. Repeated expiry
+without progress is not expected.
 
 If relisting does not progress, check API availability, authorization,
 list latency, and watch readiness. `WATCH_UNAVAILABLE` is not expiry:

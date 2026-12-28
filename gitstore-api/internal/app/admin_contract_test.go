@@ -72,6 +72,30 @@ func TestAdminPrincipalQuotaReturnsHTTP429(t *testing.T) {
 	}
 }
 
+func TestDirectGraphQLHandlerUsesConfiguredRateLimitDefaults(t *testing.T) {
+	require.Equal(t, config.RateLimitConfig{PerSecond: 500, Burst: 1000}, (GraphQLHandlerDeps{}).rateLimitConfig())
+
+	store, err := memdb.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	registry := auth.NewProviderRegistry(auth.NewChainedAuthN(anonymous.New()), allowall.New(zap.NewNop()), nil)
+	h, err := NewGraphQLHandler(GraphQLHandlerDeps{
+		Endpoint: config.DefaultEndpoint("admin"),
+		Store:    store,
+		Registry: registry,
+		Logger:   zap.NewNop(),
+		IDs:      apiruntime.NewSequenceIDGenerator(),
+	})
+	require.NoError(t, err)
+
+	for range 101 {
+		r := httptest.NewRequest(http.MethodOptions, "/admin/graphql", nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		require.Equal(t, http.StatusNoContent, w.Code)
+	}
+}
+
 func TestPersistedDocumentsAreOwnedByEachExecutor(t *testing.T) {
 	first := newWebSocketTestEnvironment(t, time.Now().Add(time.Minute))
 	second := newWebSocketTestEnvironment(t, time.Now().Add(time.Minute))

@@ -6,6 +6,7 @@ package resolver_test
 import (
 	"context"
 	"encoding/json"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"testing"
 	"time"
 
@@ -421,11 +422,11 @@ func TestDeleteRepository_BlocksEveryRepositoryOwnedCatalogKind(t *testing.T) {
 		{
 			name: "ProductVariant",
 			create: func(ctx context.Context, store datastore.Datastore, repo *datastore.Repository) error {
-				return store.CreateProductVariant(ctx, &datastore.ProductVariant{
+				return store.CreateProductVariant(ctx, testutil.ProductVariantSource(&datastore.ProductVariant{
 					UID: "01960000-0000-7000-8000-000000000102", Namespace: repo.Namespace,
 					RepositoryID: repo.UID, Name: "variant", SKU: "SKU-1", ProductRefName: "product",
 					ResourceVersion: "1", CreationTimestamp: time.Now(),
-				})
+				}))
 			},
 		},
 		{

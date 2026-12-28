@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,15 +16,19 @@ import (
 
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/kratos"
-	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/userdirnone"
+	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/staticusers"
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
 
 func TestDisabledKratosWebhookRoutesReturnNotFound(t *testing.T) {
+	usersPath := filepath.Join(t.TempDir(), "users.yaml")
+	require.NoError(t, os.WriteFile(usersPath, []byte("version: v1\nusers:\n  - username: fixture\n    password_hash: unused\n"), 0600))
+	directory, err := staticusers.NewDirectory(config.StaticUsersConfig{UsersFile: usersPath}, zap.NewNop())
+	require.NoError(t, err)
 	server, err := kratosWebhookServer(config.KratosUserDirConfig{WebhookURI: "http://127.0.0.1:8085"},
-		auth.NewProviderRegistry(nil, nil, userdirnone.New()))
+		auth.NewProviderRegistry(nil, nil, directory))
 	require.NoError(t, err)
 	for _, path := range []string{kratos.RegistrationHookPath, kratos.SettingsHookPath} {
 		result := httptest.NewRecorder()
@@ -90,8 +96,10 @@ func TestKratosWebhooksFollowReloadedDirectoryAndInvalidateItsCache(t *testing.T
 	defer directory.Close()
 	cfg := &config.Config{}
 	cfg.Api.Auth.AuthN.Chain = []string{"anonymous"}
-	cfg.Api.Auth.AuthZ.Provider = "allow-all"
+	cfg.Api.Auth.AuthZ.Provider = "simple"
 	cfg.Api.Auth.UserDir.Provider = "kratos"
+	configureTestSimpleAuthZ(cfg)
+	configureTestSimpleUserDir(cfg)
 	cfg.Api.Auth.Kratos = config.KratosUserDirConfig{
 		AdminURI: directory.URL, WebhookURI: "http://127.0.0.1:8085",
 		Timeout: time.Second, MaxConcurrent: 2, MaxResponseBytes: 1 << 20, CacheEntries: 16, CacheTTL: time.Minute,
@@ -115,7 +123,7 @@ func TestKratosWebhooksFollowReloadedDirectoryAndInvalidateItsCache(t *testing.T
 	profile, err = registry.UserDir().GetBySubject(t.Context(), "staff-uid")
 	require.NoError(t, err)
 	require.Equal(t, "After", profile.DisplayName, "the live provider's cached profile must be invalidated")
-	cfg.Api.Auth.UserDir.Provider = "none"
+	cfg.Api.Auth.UserDir.Provider = "simple"
 	require.NoError(t, reloader.Reload())
 	result = httptest.NewRecorder()
 	server.Handler.ServeHTTP(result, httptest.NewRequest(http.MethodPost, kratos.SettingsHookPath, strings.NewReader(string(payload))))

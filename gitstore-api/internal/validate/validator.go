@@ -5,6 +5,7 @@ package validate
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,7 +22,15 @@ import (
 
 // Parser owns catalog frontmatter parsing and struct validation state.
 type Parser struct {
-	structValidator *validator.Validate
+	structValidator     *validator.Validate
+	repositoryNamespace func() (string, error)
+}
+
+// WithRepositoryNamespace returns a request-scoped parser. The resolver must
+// obtain the authoritative namespace from the owning repository, not input.
+// The original parser and committed bytes are never changed.
+func (p *Parser) WithRepositoryNamespace(resolve func() (string, error)) *Parser {
+	return &Parser{structValidator: p.validator(), repositoryNamespace: resolve}
 }
 
 // NewParser creates a parser with a fresh struct validator.
@@ -47,19 +56,29 @@ type ParsedResource struct {
 	Namespace        *catalog.NamespaceResource
 	File             *catalog.FileResource
 	Repository       *catalog.RepositoryResource
+	Translation      *catalog.TranslationResource
+	RawSource        []byte `json:"-" yaml:"-"`
 }
 
 // ParseResource reads a Markdown document, extracts YAML frontmatter,
 // dispatches on the kind field, validates the resource, and returns a
 // ParsedResource.
 func (p *Parser) ParseResource(r io.Reader) (*ParsedResource, []byte, error) {
-	raw, err := io.ReadAll(r)
+	raw, err := readResourceSource(r)
 	if err != nil {
-		return nil, nil, fmt.Errorf("validate: read: %w", err)
+		return nil, nil, err
 	}
 
 	if !bytes.HasPrefix(bytes.TrimLeftFunc(raw, unicode.IsSpace), []byte("---")) {
 		return nil, raw, nil
+	}
+
+	if IsTranslationDocument(raw) {
+		parsed, body, err := p.parseTranslation(raw)
+		if err == nil && parsed != nil {
+			parsed.RawSource = bytes.Clone(raw)
+		}
+		return parsed, body, err
 	}
 
 	fmRaw, err := extractFrontmatterBlock(raw)
@@ -67,7 +86,11 @@ func (p *Parser) ParseResource(r io.Reader) (*ParsedResource, []byte, error) {
 		return nil, nil, err
 	}
 
-	if err := preParseChecks(fmRaw); err != nil {
+	effectiveNamespace, err := p.namespaceForManifest(fmRaw)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := preParseChecks(fmRaw, effectiveNamespace); err != nil {
 		return nil, nil, err
 	}
 
@@ -77,6 +100,10 @@ func (p *Parser) ParseResource(r io.Reader) (*ParsedResource, []byte, error) {
 	}
 	if err := yaml.Unmarshal(fmRaw, &kindProbe); err != nil {
 		return nil, nil, fmt.Errorf("validate: malformed YAML: %w", err)
+	}
+	var optionSourceError error
+	if kindProbe.Kind == "Product" || kindProbe.Kind == "ProductVariant" {
+		optionSourceError = validateAuthoredOptionSource(fmRaw, kindProbe.Kind)
 	}
 
 	formats := []*frontmatter.Format{
@@ -90,12 +117,15 @@ func (p *Parser) ParseResource(r io.Reader) (*ParsedResource, []byte, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("validate: parse frontmatter: %w", err)
 		}
+		if effectiveNamespace != "" {
+			res.Metadata.Namespace = effectiveNamespace
+		}
 		var errs []error
+		if optionSourceError != nil {
+			errs = append(errs, optionSourceError)
+		}
 		if err := p.validator().Struct(res); err != nil {
 			errs = append(errs, toFriendlyError(err))
-		}
-		if err := validateSpec(res.Spec); err != nil {
-			errs = append(errs, err)
 		}
 		if err := validateLabels(res.Metadata.Labels); err != nil {
 			errs = append(errs, err)
@@ -110,6 +140,9 @@ func (p *Parser) ParseResource(r io.Reader) (*ParsedResource, []byte, error) {
 		body, err := frontmatter.Parse(bytes.NewReader(raw), &res, formats...)
 		if err != nil {
 			return nil, nil, fmt.Errorf("validate: parse frontmatter: %w", err)
+		}
+		if effectiveNamespace != "" {
+			res.Metadata.Namespace = effectiveNamespace
 		}
 		var errs []error
 		if err := p.validator().Struct(res); err != nil {
@@ -132,6 +165,9 @@ func (p *Parser) ParseResource(r io.Reader) (*ParsedResource, []byte, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("validate: parse frontmatter: %w", err)
 		}
+		if effectiveNamespace != "" {
+			res.Metadata.Namespace = effectiveNamespace
+		}
 		var errs []error
 		if err := p.validator().Struct(res); err != nil {
 			errs = append(errs, toFriendlyError(err))
@@ -153,7 +189,13 @@ func (p *Parser) ParseResource(r io.Reader) (*ParsedResource, []byte, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("validate: parse frontmatter: %w", err)
 		}
+		if effectiveNamespace != "" {
+			res.Metadata.Namespace = effectiveNamespace
+		}
 		var errs []error
+		if optionSourceError != nil {
+			errs = append(errs, optionSourceError)
+		}
 		if err := p.validator().Struct(res); err != nil {
 			errs = append(errs, toFriendlyError(err))
 		}
@@ -173,6 +215,9 @@ func (p *Parser) ParseResource(r io.Reader) (*ParsedResource, []byte, error) {
 		body, err := frontmatter.Parse(bytes.NewReader(raw), &res, formats...)
 		if err != nil {
 			return nil, nil, fmt.Errorf("validate: parse frontmatter: %w", err)
+		}
+		if effectiveNamespace != "" {
+			res.Metadata.Namespace = effectiveNamespace
 		}
 		var errs []error
 		if err := p.validator().Struct(res); err != nil {
@@ -198,6 +243,9 @@ func (p *Parser) ParseResource(r io.Reader) (*ParsedResource, []byte, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("validate: parse frontmatter: %w", err)
 		}
+		if effectiveNamespace != "" {
+			res.Metadata.Namespace = effectiveNamespace
+		}
 		var errs []error
 		if err := p.validator().Struct(res); err != nil {
 			errs = append(errs, toFriendlyError(err))
@@ -218,6 +266,9 @@ func (p *Parser) ParseResource(r io.Reader) (*ParsedResource, []byte, error) {
 		body, err := frontmatter.Parse(bytes.NewReader(raw), &res, formats...)
 		if err != nil {
 			return nil, nil, fmt.Errorf("validate: parse frontmatter: %w", err)
+		}
+		if effectiveNamespace != "" {
+			res.Metadata.Namespace = effectiveNamespace
 		}
 		var errs []error
 		if err := p.validator().Struct(res); err != nil {
@@ -250,6 +301,9 @@ var validStrategyTypes = map[string]struct{}{
 // validateProductVariantSpec enforces spec-level pre-receive rules for ProductVariant.
 // These are stateless structural checks that do not require DB access.
 func validateProductVariantSpec(spec catalog.ProductVariantSpec) error {
+	if spec.SKU != "" && strings.TrimSpace(spec.SKU) == "" {
+		return fmt.Errorf("validate: spec.sku must be empty or contain a non-whitespace character")
+	}
 	if spec.Inventory != nil {
 		switch spec.Inventory.Policy {
 		case "", "deny", "backorder":
@@ -259,23 +313,7 @@ func validateProductVariantSpec(spec catalog.ProductVariantSpec) error {
 		}
 	}
 
-	if spec.Pricing == nil || spec.Pricing.PriceSet == nil {
-		return nil
-	}
-	for i, pt := range spec.Pricing.PriceSet.Prices {
-		if pt.Strategy != nil {
-			if _, ok := validStrategyTypes[pt.Strategy.Type]; !ok {
-				return fmt.Errorf("validate: spec.pricing.priceSet.prices[%d]: strategy.type %q is not a recognised value", i, pt.Strategy.Type)
-			}
-		}
-		if pt.ValidFromTime != nil && pt.ValidUntilTime != nil && !pt.ValidUntilTime.After(*pt.ValidFromTime) {
-			return fmt.Errorf("validate: spec.pricing.priceSet.prices[%d]: validUntilTime must be after validFromTime", i)
-		}
-		if pt.Quantity != nil && pt.Quantity.Max != nil && *pt.Quantity.Max < pt.Quantity.Min {
-			return fmt.Errorf("validate: spec.pricing.priceSet.prices[%d]: quantity.max must be >= quantity.min", i)
-		}
-	}
-	return nil
+	return ValidatePricingMoney(spec.Pricing)
 }
 
 // validateCategorySpec enforces spec-level rules for CategoryTaxonomy.
@@ -288,9 +326,6 @@ func validateCategorySpec(name string, spec catalog.CategoryTaxonomySpec) error 
 
 // validateCollectionSpec enforces spec-level rules for Collection.
 func validateCollectionSpec(spec catalog.CollectionSpec) error {
-	if spec.TargetRef != nil && spec.TargetRef.Kind != "Product" {
-		return fmt.Errorf("validate: spec.targetRef.kind must be %q, got %q", "Product", spec.TargetRef.Kind)
-	}
 	if spec.Selector != nil {
 		for i, expr := range spec.Selector.MatchExpressions {
 			if (expr.Operator == "In" || expr.Operator == "NotIn") && len(expr.Values) == 0 {
@@ -318,7 +353,7 @@ func extractFrontmatterBlock(src []byte) ([]byte, error) {
 
 // preParseChecks unmarshals the frontmatter block into a raw map and enforces
 // rules that must fire before struct binding.
-func preParseChecks(fmRaw []byte) error {
+func preParseChecks(fmRaw []byte, repositoryNamespace string) error {
 	var raw map[string]any
 	if err := yaml.Unmarshal(fmRaw, &raw); err != nil {
 		return fmt.Errorf("validate: malformed YAML: %w", err)
@@ -332,6 +367,35 @@ func preParseChecks(fmRaw []byte) error {
 	// spec block must be present.
 	if _, ok := raw["spec"]; !ok {
 		return fmt.Errorf("validate: spec is required")
+	}
+	if raw["kind"] == "ProductVariant" {
+		spec, _ := raw["spec"].(map[string]any)
+		if sku := spec["sku"]; sku != nil {
+			if _, ok := sku.(string); !ok {
+				return fmt.Errorf("validate: spec.sku must be a string or null")
+			}
+		}
+		if err := validatePricingSourceFields(spec); err != nil {
+			return err
+		}
+	}
+	if raw["kind"] == "Collection" {
+		// targetRef is a type descriptor; typed binding would silently drop
+		// object-reference fields, so reject them from the raw document.
+		spec, _ := raw["spec"].(map[string]any)
+		if target, present := spec["targetRef"]; present {
+			fields, ok := target.(map[string]any)
+			if !ok {
+				return fmt.Errorf("validate: spec.targetRef must be an object with apiVersion and kind")
+			}
+			for field := range fields {
+				switch field {
+				case "apiVersion", "kind":
+				default:
+					return fmt.Errorf("validate: unknown spec.targetRef field %q: targetRef declares a resource type and identifies no individual resource", field)
+				}
+			}
+		}
 	}
 	if raw["kind"] == "File" {
 		spec, _ := raw["spec"].(map[string]any)
@@ -360,6 +424,11 @@ func preParseChecks(fmRaw []byte) error {
 			return fmt.Errorf("validate: metadata.namespace must be a string or null")
 		}
 		namespace = &text
+	}
+	if repositoryNamespace != "" && namespace == nil {
+		if _, present := meta["namespace"]; !present {
+			namespace = &repositoryNamespace
+		}
 	}
 	if err := admission.ValidateNamespaceScope(kind, namespace); err != nil {
 		return fmt.Errorf("validate: metadata.namespace %s: %s", err.Reason(), err.Error())
@@ -392,17 +461,28 @@ func preParseChecks(fmRaw []byte) error {
 	return nil
 }
 
-// validateSpec enforces spec-level rules that go beyond struct tags.
-func validateSpec(spec catalog.ProductSpec) error {
-	seen := make(map[string]struct{}, len(spec.Options))
-	for i, opt := range spec.Options {
-		if opt.Name == "" {
-			return fmt.Errorf("validate: options[%d].name is required", i)
-		}
-		if _, dup := seen[opt.Name]; dup {
-			return fmt.Errorf("validate: spec.options contains duplicate name %q", opt.Name)
-		}
-		seen[opt.Name] = struct{}{}
+// Validate raw fields before typed binding can discard unsupported author input.
+func validateAuthoredOptionSource(frontmatter []byte, kind string) error {
+	var envelope struct {
+		Spec map[string]any `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal(frontmatter, &envelope); err != nil {
+		return fmt.Errorf("validate: malformed spec: %w", err)
+	}
+	if envelope.Spec == nil {
+		return nil
+	}
+	spec, err := json.Marshal(envelope.Spec)
+	if err != nil {
+		return fmt.Errorf("validate: invalid spec: %w", err)
+	}
+	if kind == "Product" {
+		_, err = catalog.DecodeProductOptionKeySets(spec)
+	} else {
+		_, err = catalog.DecodeProductVariantOptionKeyPairs(spec)
+	}
+	if err != nil {
+		return fmt.Errorf("validate: spec: %w", err)
 	}
 	return nil
 }

@@ -9,7 +9,7 @@ CONTROLLER_MANAGER_DIR := $(ROOT)/gitstore-controller-manager
 GIT_SERVICE_DIR := $(ROOT)/gitstore-git-service
 OIDC_BRIDGE_DIR := $(ROOT)/gitstore-oidc-bridge
 SECRET_MATERIAL_DIR := $(ROOT)/shared/secretmaterial
-GO_MODULE_DIRS := $(API_DIR) $(CONTROLLER_MANAGER_DIR) $(OIDC_BRIDGE_DIR) $(SECRET_MATERIAL_DIR) $(ROOT)/shared/observability $(ROOT)/shared/scylla-cdc-go
+GO_MODULE_DIRS := $(API_DIR) $(CONTROLLER_MANAGER_DIR) $(OIDC_BRIDGE_DIR) $(SECRET_MATERIAL_DIR) $(ROOT)/shared/observability $(ROOT)/shared/scylla-cdc-go $(ROOT)/shared/translation $(ROOT)/shared/lifecycle
 
 API_ENV_FILE ?= $(API_DIR)/.env
 CONFIG_FILE ?= ./config/config.toml
@@ -26,10 +26,10 @@ CONTROLLER_SECRET_NAME ?= controller-manager
 CONTROLLER_SECRET_KEY ?= privateKey
 # API_SERVICEACCOUNT_SIGNING_KEY_PATH is the API's own ServiceAccount token
 # issuer/verifier key (distinct from the controller-manager's enrollment
-# key above). Required whenever auth.authn.chain includes
-# serviceaccount-jwt/serviceaccount-assertion (see gitstore-api's
-# validateServiceAccountSigningKeySource) — it must be supplied via the
-# GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY env var, never via config.toml.
+# key above). Required whenever [api.authentication.provider].chain includes
+# serviceaccount chain (see gitstore-api's validateServiceAccountSigningKeySource)
+# — it must be supplied via the
+# GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY env var, never via config.toml.
 API_SERVICEACCOUNT_SIGNING_KEY_PATH ?= $(ROOT)/.gitstore/secrets/api-issuer/privateKey
 CONTROLLER_SERVICEACCOUNT_NAME ?= gitstore-controller-manager
 CONTROLLER_SERVICEACCOUNT_KEY_ID ?= controller-key
@@ -82,6 +82,7 @@ NAMESPACE_TIER ?= ORGANIZATION
 REPOSITORY ?= catalog
 DEFAULT_BRANCH ?= main
 SCYLLA_TEST_ADDR ?= 127.0.0.1:9042
+SCYLLA_TEST_TIER ?= fast
 SCYLLA_CAPACITY_PRODUCTS ?= 5000000
 SCYLLA_CAPACITY_CONCURRENCY ?= 32
 SCYLLA_CAPACITY_DURATION ?= 10m
@@ -132,6 +133,8 @@ REPOSITORY_REPLACEMENT_TRIGGER_FILE ?=
 REPOSITORY_TOKEN ?=
 REPOSITORY_TOKEN_FILE ?=
 REPOSITORY_CAPACITY_NAMESPACE ?=repository-capacity
+REPOSITORY_CAPACITY_VARIANT_SCENARIO ?=0
+export REPOSITORY_CAPACITY_VARIANT_SCENARIO
 REPOSITORY_CAPACITY_SECRET_DATASET_MANIFEST ?=
 REPOSITORY_CAPACITY_SECRET_DATASET_NAMESPACE ?=$(REPOSITORY_CAPACITY_NAMESPACE)
 REPOSITORY_CAPACITY_SECRET_DATASET_PAGE_SIZE ?=1000
@@ -173,8 +176,10 @@ REPOSITORY_CAPACITY_PROJECT ?= gitstore-repository-capacity
 REPOSITORY_CAPACITY_STATE_DIR ?= $(ROOT)/.gitstore/repository-capacity
 PRODUCT_CAPACITY_PROJECT ?= gitstore-product-capacity
 PRODUCT_CAPACITY_STATE_DIR ?= $(ROOT)/.gitstore/product-capacity
-REPOSITORY_CAPACITY_SCYLLA_MEMORY_LIMIT ?= 1536m
-REPOSITORY_CAPACITY_SCYLLA_MEMORY_BYTES ?= 1610612736
+REPOSITORY_CAPACITY_SCYLLA_NODES ?= 1
+REPOSITORY_CAPACITY_SCYLLA_MEMORY_LIMIT ?= $(if $(filter 3,$(REPOSITORY_CAPACITY_SCYLLA_NODES)),1536m,4g)
+REPOSITORY_CAPACITY_SCYLLA_MEMORY_BYTES ?= $(if $(filter 3,$(REPOSITORY_CAPACITY_SCYLLA_NODES)),1610612736,4294967296)
+export REPOSITORY_CAPACITY_SCYLLA_NODES
 
 export API_URL ADMIN_USERNAME ADMIN_PASSWORD BOOTSTRAP_TOKEN BOOTSTRAP_TOKEN_CACHE
 export NAMESPACE NAMESPACE_DISPLAY_NAME NAMESPACE_TIER REPOSITORY DEFAULT_BRANCH
@@ -210,6 +215,7 @@ help: ## Show available targets and common variables.
 	@printf "  ADMIN_USERNAME=%s\n" "$(ADMIN_USERNAME)"
 	@printf "  ADMIN_PASSWORD=<password> Required for login unless BOOTSTRAP_TOKEN or cached token is available\n"
 	@printf "  SCYLLA_TEST_ADDR=%s\n" "$(SCYLLA_TEST_ADDR)"
+	@printf "  SCYLLA_TEST_TIER=%s       fast skips the slow native-projection suites; full runs all\n" "$(SCYLLA_TEST_TIER)"
 	@printf "  SCYLLA_CAPACITY_PRODUCTS=%s\n" "$(SCYLLA_CAPACITY_PRODUCTS)"
 	@printf "  SCYLLA_CAPACITY_CONCURRENCY=%s\n" "$(SCYLLA_CAPACITY_CONCURRENCY)"
 	@printf "  SCYLLA_CAPACITY_DURATION=%s\n" "$(SCYLLA_CAPACITY_DURATION)"
@@ -237,6 +243,7 @@ help: ## Show available targets and common variables.
 	@printf "  REPOSITORY_GIT_URL=%s  Git smart-HTTP endpoint used by the deployed raw-push probe\n" "$(REPOSITORY_GIT_URL)"
 	@printf "  REPOSITORY_REPLACEMENT_TRIGGER_FILE=<path> Required for Repository lifecycle rolling-replacement evidence\n"
 	@printf "  REPOSITORY_CAPACITY_PROJECT=%s  Isolated laptop alpha Compose project\n" "$(REPOSITORY_CAPACITY_PROJECT)"
+	@printf "  REPOSITORY_CAPACITY_SCYLLA_NODES=%s  Local alpha Scylla nodes (1, or 3 for the cluster)\n" "$(REPOSITORY_CAPACITY_SCYLLA_NODES)"
 	@printf "  REPOSITORY_CAPACITY_SCYLLA_MEMORY_LIMIT=%s  Per-node laptop alpha Scylla limit\n" "$(REPOSITORY_CAPACITY_SCYLLA_MEMORY_LIMIT)"
 	@printf "  BOOTSTRAP_TOKEN=<token>   Use an existing bearer token for bootstrap\n"
 	@printf "  TARGET=<value>            Required selector for check, clean, bootstrap, secret, and capacity\n"
@@ -291,6 +298,7 @@ controller: ## Run gitstore-controller-manager locally in the foreground.
 		test -n "$$resolved_uid" || { echo "Enrolled ServiceAccount identity file is missing a UID."; exit 2; }; \
 	fi; \
 	cd "$(CONTROLLER_MANAGER_DIR)" && \
+		GITSTORE_CONTROLLER__API_URI="$(API_URL)" \
 		GITSTORE_CONTROLLER__CHECKPOINT__DIR="$(CONTROLLER_CHECKPOINT_DIR)" \
 		GITSTORE_CONTROLLER__SERVICEACCOUNT__NAME="$(CONTROLLER_SERVICEACCOUNT_NAME)" \
 		GITSTORE_CONTROLLER__SERVICEACCOUNT__UID="$$resolved_uid" \
@@ -304,7 +312,7 @@ api: ## Run gitstore-api locally in the foreground.
 	@test -f "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" || \
 		( cd "$(API_DIR)" && go run ./cmd/server gitctl generate-signing-key --private-key-path "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" )
 	@cd "$(API_DIR)" && \
-		GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY="$$(cat "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")" \
+		GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY="$$(cat "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")" \
 		go run ./cmd/server
 
 dev: ## Generate/enroll local credentials and run all three core services in the foreground.
@@ -359,8 +367,8 @@ dev: ## Generate/enroll local credentials and run all three core services in the
 		done; \
 		exec 3<&- 2>/dev/null || true; \
 		exec 3>&- 2>/dev/null || true; \
-		GITSTORE_API__AUTH__AUTHN__CHAIN="static-users,serviceaccount-assertion,serviceaccount-jwt,anonymous" \
-		GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY="$$(cat "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")" \
+		GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN="simple,serviceaccount,anonymous" \
+		GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY="$$(cat "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")" \
 		go run ./cmd/server & child=$$!; \
 		trap 'kill "$$child" 2>/dev/null; wait "$$child" 2>/dev/null; exit 143' INT TERM; \
 		wait "$$child"; status=$$?; \
@@ -395,6 +403,7 @@ dev: ## Generate/enroll local credentials and run all three core services in the
 	fi; \
 	( set +e; \
 		cd "$(CONTROLLER_MANAGER_DIR)" || { printf 'controller 1\n' > "$$fifo"; exit 0; }; \
+		GITSTORE_CONTROLLER__API_URI="$(API_URL)" \
 		GITSTORE_CONTROLLER__CHECKPOINT__DIR="$(CONTROLLER_CHECKPOINT_DIR)" \
 		GITSTORE_CONTROLLER__SERVICEACCOUNT__NAME="$(CONTROLLER_SERVICEACCOUNT_NAME)" \
 		GITSTORE_CONTROLLER__SERVICEACCOUNT__UID="$$resolved_uid" \
@@ -418,7 +427,7 @@ _check-local-config:
 	@test -f "$(POLICY_FILE)" || { echo "Local RBAC policy does not exist: $(POLICY_FILE)"; exit 2; }
 	@test -r "$(POLICY_FILE)" || { echo "Local RBAC policy is not readable: $(POLICY_FILE)"; exit 2; }
 	@cd "$(API_DIR)" && \
-		GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY="$${GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY:-config-validation-placeholder}" \
+		GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY="$${GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY:-config-validation-placeholder}" \
 		go run ./cmd/server gitctl validate-local-config \
 			--config-file "$(abspath $(CONFIG_FILE))" --policy-file "$(abspath $(POLICY_FILE))"
 
@@ -451,11 +460,15 @@ stop: ## Stop compose services; optionally pass SERVICE=<name>.
 down: ## Stop and remove compose services and networks.
 	@$(LIFECYCLE_COMPOSE) down --remove-orphans
 
-build: ## Build Rust/Go services and the shared secret-material module.
+build: ## Build Rust/Go services and shared Go modules.
+ifneq ($(strip $(CAPACITY_BUILD_RECEIPT)$(CAPACITY_BUILD_OUTPUT)$(CAPACITY_BUILD_KIND)),)
+	@python3 "$(ROOT)/scripts/capacity-build-receipt.py" build "$(TARGET)" "$(CAPACITY_BUILD_OUTPUT)" "$(CAPACITY_BUILD_RECEIPT)" "$(or $(CAPACITY_BUILD_KIND),release)"
+else
 	@cd "$(GIT_SERVICE_DIR)" && cargo build --verbose
 	@for dir in $(GO_MODULE_DIRS); do \
 		( cd "$$dir" && go build -v ./... ) || exit 1; \
 	done
+endif
 
 generate: ## Generate committed sources; TARGET=authz or all.
 	@./scripts/run-make-workflow.sh generate "$(TARGET)"
@@ -489,17 +502,22 @@ ifeq ($(DATASTORE),memdb)
 	@cd "$(API_DIR)" && go test -tags memdb -count=1 ./internal/datastore/... ./tests/contract/datastore/...
 else ifeq ($(DATASTORE),scylla)
 	# Both packages share one Scylla instance; keep fixture DDL out of the other package's LWT races.
+	# SCYLLA_TEST_TIER=fast (default) skips the slow native-projection suites and stops at the first failure; full runs everything.
+	@case "$(SCYLLA_TEST_TIER)" in fast|full) ;; *) echo "SCYLLA_TEST_TIER must be 'fast' or 'full'"; exit 2;; esac
 	@cd "$(API_DIR)" && GITSTORE_TEST_SCYLLA_ADDR="$(SCYLLA_TEST_ADDR)" \
-		go test -p 1 -tags scylla -count=1 -timeout 10m ./internal/datastore/scylla/... ./tests/contract/datastore/...
+		go test -p 1 -tags scylla -count=1 $(if $(filter full,$(SCYLLA_TEST_TIER)),-timeout 60m,-failfast -timeout 15m -skip '^TestProductVariantNative') ./internal/datastore/scylla/... ./tests/contract/datastore/...
 else
 	@echo "test TARGET=datastore requires DATASTORE=memdb or DATASTORE=scylla" >&2; exit 2
 endif
 else ifeq ($(TEST_TARGET),all)
 	@$(MAKE) --no-print-directory _check-generated
 	@bash ./scripts/test-secret-config.sh
+	@bash ./scripts/test-bootstrap-token.sh
 	@bash ./scripts/test-license-headers.sh
+	@bash ./scripts/test-test-duration-summary.sh
+	@cd "$(ROOT)/tests/integration" && GOWORK=off go test -count=1 ./internal/await
 	@bash ./scripts/test-secret-capacity-evidence.sh
-	@cd "$(ROOT)/tests/integration" && GOWORK=off go test -count=1 -race -run '^TestSecretCapacity|^Test(CapacityPush|CapacityPreflight|PushHelper|EndpointSplit|EndpointLoad|RepositoryController|RBACCapacity)' .
+	@cd "$(ROOT)/tests/integration" && GOWORK=off go test -count=1 -race -run 'Capacity|^Test(PushHelper|EndpointSplit|EndpointLoad|RepositoryController|TranslationAuthoring|TranslationIntegration)' .
 	@./scripts/test-make-workflow-dispatch.sh
 	@./scripts/test-capacity-dispatch.sh
 	@./scripts/test-capacity-prometheus-export.sh
@@ -607,7 +625,13 @@ _capacity-namespace-admission:
 		go test -count=1 -timeout 0 -run '^TestNamespaceValidationCapacity$$' ./internal/cataloggrpc
 
 _capacity-namespace-watch:
-	@cd "$(ROOT)/tests/integration" && \
+	@if [ "$${CAPACITY_RBAC_WORKLOAD:-0}" = 1 ]; then \
+		cd "$(ROOT)/tests/integration" && \
+		MODE="$(MODE)" RBAC_TEST_RUN=1 RBAC_TEST_CAPACITY_SEED_RUN=1 \
+		RBAC_TEST_CAPACITY_SEED_FILE="$${CAPACITY_RBAC_SEED_FILE:?private RBAC seed declaration is required}" \
+		go test -v -count=1 -timeout=4h -run '^TestNamespaceWatchDeploymentCapacity$$' .; \
+	else \
+	cd "$(ROOT)/tests/integration" && \
 		NAMESPACE_WATCH_API_A="$(NAMESPACE_WATCH_API_A)" \
 		NAMESPACE_WATCH_API_B="$(NAMESPACE_WATCH_API_B)" \
 		NAMESPACE_WATCH_API_REPLACEMENT="$(NAMESPACE_WATCH_API_REPLACEMENT)" \
@@ -630,7 +654,8 @@ _capacity-namespace-watch:
 		NAMESPACE_WATCH_CAPACITY_SKIP_REPLACEMENT="$(NAMESPACE_WATCH_CAPACITY_SKIP_REPLACEMENT)" \
 		MODE="$(MODE)" \
 		NAMESPACE_WATCH_CAPACITY_RUN=1 \
-		go test -v -count=1 -timeout 0 -run '^TestNamespaceWatchDeploymentCapacity$$' .
+		go test -v -count=1 -timeout 0 -run '^TestNamespaceWatchDeploymentCapacity$$' .; \
+	fi
 
 _capacity-namespace-recovery:
 	@cd "$(ROOT)/tests/integration" && \
@@ -646,6 +671,7 @@ _capacity-namespace-recovery:
 _capacity-repository-lifecycle:
 	@cd "$(ROOT)/tests/integration" && \
 		REPOSITORY_CAPACITY_SECRET_SCENARIO="$(REPOSITORY_CAPACITY_SECRET_SCENARIO)" \
+		REPOSITORY_CAPACITY_VARIANT_SCENARIO="$(REPOSITORY_CAPACITY_VARIANT_SCENARIO)" \
 		REPOSITORY_API_A="$(REPOSITORY_API_A)" \
 		REPOSITORY_API_B="$(REPOSITORY_API_B)" \
 		REPOSITORY_OVERFLOW_API="$(REPOSITORY_OVERFLOW_API)" \
@@ -692,7 +718,7 @@ _capacity-repository-overflow:
 		MODE="$(MODE)" REPOSITORY_LIFECYCLE_OVERFLOW_RUN=1 \
 		go test -v -count=1 -timeout 0 -run '^TestRepositoryLifecycle_OverflowOnly$$' .
 
-lint: ## Run Rust and Go lint checks, including shared secret material.
+lint: ## Run Rust and Go lint checks, including shared Go modules.
 	@cd "$(GIT_SERVICE_DIR)" && cargo fmt --all -- --check
 	@cd "$(GIT_SERVICE_DIR)" && cargo clippy --all-targets --all-features -- -D warnings
 	@for dir in $(GO_MODULE_DIRS); do \
@@ -781,11 +807,11 @@ secret: ## Generate local security material; TARGET=jwt, grpc-hmac, or signing-k
 	@./scripts/run-make-workflow.sh secret "$(TARGET)"
 
 _secret-jwt:
-	@secret=$$(cd "$(API_DIR)" && go run ./cmd/server gitctl gen-jwt-secret | sed -n 's/^GITSTORE_API__AUTH__JWT__SECRET=//p') || { \
+	@secret=$$(cd "$(API_DIR)" && go run ./cmd/server gitctl gen-jwt-secret | sed -n 's/^GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET=//p') || { \
 		echo "Failed to generate JWT secret. Make sure the gitstore-api module builds correctly."; \
 		exit 1; \
 	}; \
-	./scripts/update-env-secret.sh GITSTORE_API__AUTH__JWT__SECRET "$$secret" "$(API_DIR)/.env"
+	./scripts/update-env-secret.sh GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET "$$secret" "$(API_DIR)/.env"
 
 _secret-grpc-hmac:
 	@secret=$$(cd "$(API_DIR)" && go run ./cmd/server gitctl gen-hmac-secret | sed -n 's/^GITSTORE_GRPC_AUTH__HMAC_SECRET=//p') || { \
@@ -837,30 +863,7 @@ _bootstrap-token: _bootstrap-tools
 
 _bootstrap-namespace: _bootstrap-tools
 	@set -u; \
-	token="$${BOOTSTRAP_TOKEN:-}"; \
-	if [ -z "$$token" ] && [ -f "$${BOOTSTRAP_TOKEN_CACHE}" ]; then token=$$(cat "$${BOOTSTRAP_TOKEN_CACHE}"); fi; \
-	if [ -z "$$token" ]; then \
-		if [ -z "$${ADMIN_PASSWORD:-}" ]; then \
-			echo "ADMIN_PASSWORD is required unless BOOTSTRAP_TOKEN is provided or $${BOOTSTRAP_TOKEN_CACHE} exists"; \
-			exit 2; \
-		fi; \
-		query='mutation Login($$username: String!, $$password: String!) { login(input: { username: $$username, password: $$password }) { token { accessToken } } }'; \
-		payload=$$(jq -n --arg query "$$query" --arg username "$${ADMIN_USERNAME}" --arg password "$${ADMIN_PASSWORD}" '{query: $$query, variables: {username: $$username, password: $$password}}'); \
-		response=$$(curl --silent --show-error --connect-timeout 5 -H 'Content-Type: application/json' --data "$$payload" "$${API_URL}") || { \
-			echo "Failed to reach GitStore API at $${API_URL}. Start it with make compose or make dev."; \
-			exit 1; \
-		}; \
-		if echo "$$response" | jq -e '(.errors // []) | length > 0' >/dev/null; then \
-			echo "$$response" | jq -r '.errors[]?.message' | sed 's/^/GraphQL error: /'; \
-			echo "Hint: verify ADMIN_USERNAME and ADMIN_PASSWORD match users.yaml (run 'make hash-user-password PASSWORD=<password>' to generate a hash)."; \
-			exit 1; \
-		fi; \
-		token=$$(echo "$$response" | jq -er '.data.login.token.accessToken // empty') || { \
-			echo "Login response did not contain a token."; \
-			echo "Hint: run 'make hash-user-password PASSWORD=<password>' to generate a users.yaml password hash."; \
-			exit 1; \
-		}; \
-	fi; \
+	token=$$(./scripts/bootstrap-token.sh) || exit $$?; \
 	query='mutation CreateNamespace($$input: CreateNamespaceInput!) { createNamespace(input: $$input) { namespace { id metadata { name } spec { tier } } } }'; \
 	payload=$$(jq -n --arg query "$$query" --arg name "$${NAMESPACE}" --arg title "$${NAMESPACE_DISPLAY_NAME}" --arg tier "$${NAMESPACE_TIER}" '{query: $$query, variables: {input: {apiVersion: "gitstore.dev/v1beta1", kind: "Namespace", metadata: {name: $$name}, spec: {title: $$title, tier: $$tier}}}}'); \
 	response=$$(curl --silent --show-error --connect-timeout 5 -H 'Content-Type: application/json' -H "Authorization: Bearer $$token" --data "$$payload" "$${API_URL}") || { \
@@ -875,30 +878,7 @@ _bootstrap-namespace: _bootstrap-tools
 
 _bootstrap-repository: _bootstrap-tools
 	@set -u; \
-	token="$${BOOTSTRAP_TOKEN:-}"; \
-	if [ -z "$$token" ] && [ -f "$${BOOTSTRAP_TOKEN_CACHE}" ]; then token=$$(cat "$${BOOTSTRAP_TOKEN_CACHE}"); fi; \
-	if [ -z "$$token" ]; then \
-		if [ -z "$${ADMIN_PASSWORD:-}" ]; then \
-			echo "ADMIN_PASSWORD is required unless BOOTSTRAP_TOKEN is provided or $${BOOTSTRAP_TOKEN_CACHE} exists"; \
-			exit 2; \
-		fi; \
-		query='mutation Login($$username: String!, $$password: String!) { login(input: { username: $$username, password: $$password }) { token { accessToken } } }'; \
-		payload=$$(jq -n --arg query "$$query" --arg username "$${ADMIN_USERNAME}" --arg password "$${ADMIN_PASSWORD}" '{query: $$query, variables: {username: $$username, password: $$password}}'); \
-		response=$$(curl --silent --show-error --connect-timeout 5 -H 'Content-Type: application/json' --data "$$payload" "$${API_URL}") || { \
-			echo "Failed to reach GitStore API at $${API_URL}. Start it with make compose or make dev."; \
-			exit 1; \
-		}; \
-		if echo "$$response" | jq -e '(.errors // []) | length > 0' >/dev/null; then \
-			echo "$$response" | jq -r '.errors[]?.message' | sed 's/^/GraphQL error: /'; \
-			echo "Hint: verify ADMIN_USERNAME and ADMIN_PASSWORD match users.yaml (run 'make hash-user-password PASSWORD=<password>' to generate a hash)."; \
-			exit 1; \
-		fi; \
-		token=$$(echo "$$response" | jq -er '.data.login.token.accessToken // empty') || { \
-			echo "Login response did not contain a token."; \
-			echo "Hint: run 'make hash-user-password PASSWORD=<password>' to generate a users.yaml password hash."; \
-			exit 1; \
-		}; \
-	fi; \
+	token=$$(./scripts/bootstrap-token.sh) || exit $$?; \
 	query='query Namespace($$name: String!) { namespace(by: { name: $$name }) { id metadata { name } } }'; \
 	payload=$$(jq -n --arg query "$$query" --arg name "$${NAMESPACE}" '{query: $$query, variables: {name: $$name}}'); \
 	response=$$(curl --silent --show-error --connect-timeout 5 -H 'Content-Type: application/json' -H "Authorization: Bearer $$token" --data "$$payload" "$${API_URL}") || { \

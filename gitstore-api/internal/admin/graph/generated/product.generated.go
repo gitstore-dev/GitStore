@@ -232,6 +232,52 @@ func (ec *executionContext) fieldContext_CatalogObjectReference_fieldPath(_ cont
 	return graphql.NewScalarFieldContext("CatalogObjectReference", field, false, false, errors.New("field of type String does not have child fields"))
 }
 
+func (ec *executionContext) _ChoiceValueDefinition_key(ctx context.Context, field graphql.CollectedField, obj *model.ChoiceValueDefinition) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_ChoiceValueDefinition_key(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Key, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_ChoiceValueDefinition_key(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("ChoiceValueDefinition", field, false, false, errors.New("field of type String does not have child fields"))
+}
+
+func (ec *executionContext) _ChoiceValueDefinition_title(ctx context.Context, field graphql.CollectedField, obj *model.ChoiceValueDefinition) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_ChoiceValueDefinition_title(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Title, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_ChoiceValueDefinition_title(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("ChoiceValueDefinition", field, false, false, errors.New("field of type String does not have child fields"))
+}
+
 func (ec *executionContext) _CompleteProductDeletionPayload_id(ctx context.Context, field graphql.CollectedField, obj *model.CompleteProductDeletionPayload) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -409,6 +455,84 @@ func (ec *executionContext) _FileReference_optional(ctx context.Context, field g
 }
 func (ec *executionContext) fieldContext_FileReference_optional(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("FileReference", field, false, false, errors.New("field of type Boolean does not have child fields"))
+}
+
+func (ec *executionContext) _InlineChoiceDefinition_title(ctx context.Context, field graphql.CollectedField, obj *model.InlineChoiceDefinition) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_InlineChoiceDefinition_title(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Title, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_InlineChoiceDefinition_title(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("InlineChoiceDefinition", field, false, false, errors.New("field of type String does not have child fields"))
+}
+
+func (ec *executionContext) _InlineChoiceDefinition_dataType(ctx context.Context, field graphql.CollectedField, obj *model.InlineChoiceDefinition) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_InlineChoiceDefinition_dataType(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.DataType, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v model.ProductOptionDataType) graphql.Marshaler {
+			return ec.marshalNProductOptionDataType2githubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐProductOptionDataType(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_InlineChoiceDefinition_dataType(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("InlineChoiceDefinition", field, false, false, errors.New("field of type ProductOptionDataType does not have child fields"))
+}
+
+func (ec *executionContext) _InlineChoiceDefinition_values(ctx context.Context, field graphql.CollectedField, obj *model.InlineChoiceDefinition) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_InlineChoiceDefinition_values(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Values, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []*model.ChoiceValueDefinition) graphql.Marshaler {
+			return ec.marshalNChoiceValueDefinition2ᚕᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐChoiceValueDefinitionᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_InlineChoiceDefinition_values(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "InlineChoiceDefinition",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_ChoiceValueDefinition(ctx, field)
+		},
+	}
+	return fc, nil
 }
 
 func (ec *executionContext) _MediaDefinition_fileRef(ctx context.Context, field graphql.CollectedField, obj *model.MediaDefinition) (ret graphql.Marshaler) {
@@ -1001,16 +1125,16 @@ func (ec *executionContext) fieldContext_ProductLifecycleSpec_state(_ context.Co
 	return graphql.NewScalarFieldContext("ProductLifecycleSpec", field, false, false, errors.New("field of type ProductLifecycleState does not have child fields"))
 }
 
-func (ec *executionContext) _ProductOptionDefinition_name(ctx context.Context, field graphql.CollectedField, obj *model.ProductOptionDefinition) (ret graphql.Marshaler) {
+func (ec *executionContext) _ProductOptionDefinition_key(ctx context.Context, field graphql.CollectedField, obj *model.ProductOptionDefinition) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
 		ec.OperationContext,
 		field,
 		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_ProductOptionDefinition_name(ctx, field)
+			return ec.fieldContext_ProductOptionDefinition_key(ctx, field)
 		},
 		func(ctx context.Context) (any, error) {
-			return obj.Name, nil
+			return obj.Key, nil
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
@@ -1020,54 +1144,40 @@ func (ec *executionContext) _ProductOptionDefinition_name(ctx context.Context, f
 		true,
 	)
 }
-func (ec *executionContext) fieldContext_ProductOptionDefinition_name(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+func (ec *executionContext) fieldContext_ProductOptionDefinition_key(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("ProductOptionDefinition", field, false, false, errors.New("field of type String does not have child fields"))
 }
 
-func (ec *executionContext) _ProductOptionDefinition_title(ctx context.Context, field graphql.CollectedField, obj *model.ProductOptionDefinition) (ret graphql.Marshaler) {
+func (ec *executionContext) _ProductOptionDefinition_inline(ctx context.Context, field graphql.CollectedField, obj *model.ProductOptionDefinition) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
 		ec.OperationContext,
 		field,
 		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_ProductOptionDefinition_title(ctx, field)
+			return ec.fieldContext_ProductOptionDefinition_inline(ctx, field)
 		},
 		func(ctx context.Context) (any, error) {
-			return obj.Title, nil
+			return obj.Inline, nil
 		},
 		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
-			return ec.marshalOString2ᚖstring(ctx, selections, v)
-		},
-		true,
-		false,
-	)
-}
-func (ec *executionContext) fieldContext_ProductOptionDefinition_title(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("ProductOptionDefinition", field, false, false, errors.New("field of type String does not have child fields"))
-}
-
-func (ec *executionContext) _ProductOptionDefinition_values(ctx context.Context, field graphql.CollectedField, obj *model.ProductOptionDefinition) (ret graphql.Marshaler) {
-	return graphql.ResolveField(
-		ctx,
-		ec.OperationContext,
-		field,
-		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return ec.fieldContext_ProductOptionDefinition_values(ctx, field)
-		},
-		func(ctx context.Context) (any, error) {
-			return obj.Values, nil
-		},
-		nil,
-		func(ctx context.Context, selections ast.SelectionSet, v []string) graphql.Marshaler {
-			return ec.marshalNString2ᚕstringᚄ(ctx, selections, v)
+		func(ctx context.Context, selections ast.SelectionSet, v *model.InlineChoiceDefinition) graphql.Marshaler {
+			return ec.marshalNInlineChoiceDefinition2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐInlineChoiceDefinition(ctx, selections, v)
 		},
 		true,
 		true,
 	)
 }
-func (ec *executionContext) fieldContext_ProductOptionDefinition_values(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	return graphql.NewScalarFieldContext("ProductOptionDefinition", field, false, false, errors.New("field of type String does not have child fields"))
+func (ec *executionContext) fieldContext_ProductOptionDefinition_inline(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ProductOptionDefinition",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_InlineChoiceDefinition(ctx, field)
+		},
+	}
+	return fc, nil
 }
 
 func (ec *executionContext) _ProductSpec_title(ctx context.Context, field graphql.CollectedField, obj *model.ProductSpec) (ret graphql.Marshaler) {
@@ -2019,6 +2129,43 @@ func (ec *executionContext) unmarshalInputCatalogObjectReferenceInput(ctx contex
 	return it, nil
 }
 
+func (ec *executionContext) unmarshalInputChoiceValueDefinitionInput(ctx context.Context, obj any) (model.ChoiceValueDefinitionInput, error) {
+	var it model.ChoiceValueDefinitionInput
+	if obj == nil {
+		return it, nil
+	}
+
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	fieldsInOrder := [...]string{"key", "title"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "key":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("key"))
+			data, err := ec.unmarshalNString2string(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Key = data
+		case "title":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("title"))
+			data, err := ec.unmarshalNString2string(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Title = data
+		}
+	}
+	return it, nil
+}
+
 func (ec *executionContext) unmarshalInputCompleteProductDeletionInput(ctx context.Context, obj any) (model.CompleteProductDeletionInput, error) {
 	var it model.CompleteProductDeletionInput
 	if obj == nil {
@@ -2209,6 +2356,50 @@ func (ec *executionContext) unmarshalInputFileReferenceInput(ctx context.Context
 	return it, nil
 }
 
+func (ec *executionContext) unmarshalInputInlineChoiceDefinitionInput(ctx context.Context, obj any) (model.InlineChoiceDefinitionInput, error) {
+	var it model.InlineChoiceDefinitionInput
+	if obj == nil {
+		return it, nil
+	}
+
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	fieldsInOrder := [...]string{"title", "dataType", "values"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "title":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("title"))
+			data, err := ec.unmarshalNString2string(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Title = data
+		case "dataType":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("dataType"))
+			data, err := ec.unmarshalNProductOptionDataType2githubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐProductOptionDataType(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.DataType = data
+		case "values":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("values"))
+			data, err := ec.unmarshalNChoiceValueDefinitionInput2ᚕᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐChoiceValueDefinitionInputᚄ(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Values = data
+		}
+	}
+	return it, nil
+}
+
 func (ec *executionContext) unmarshalInputMediaDefinitionInput(ctx context.Context, obj any) (model.MediaDefinitionInput, error) {
 	var it model.MediaDefinitionInput
 	if obj == nil {
@@ -2284,34 +2475,27 @@ func (ec *executionContext) unmarshalInputProductOptionDefinitionInput(ctx conte
 		asMap[k] = v
 	}
 
-	fieldsInOrder := [...]string{"name", "title", "values"}
+	fieldsInOrder := [...]string{"key", "inline"}
 	for _, k := range fieldsInOrder {
 		v, ok := asMap[k]
 		if !ok {
 			continue
 		}
 		switch k {
-		case "name":
-			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("name"))
+		case "key":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("key"))
 			data, err := ec.unmarshalNString2string(ctx, v)
 			if err != nil {
 				return it, err
 			}
-			it.Name = data
-		case "title":
-			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("title"))
-			data, err := ec.unmarshalOString2ᚖstring(ctx, v)
+			it.Key = data
+		case "inline":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("inline"))
+			data, err := ec.unmarshalNInlineChoiceDefinitionInput2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐInlineChoiceDefinitionInput(ctx, v)
 			if err != nil {
 				return it, err
 			}
-			it.Title = data
-		case "values":
-			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("values"))
-			data, err := ec.unmarshalNString2ᚕstringᚄ(ctx, v)
-			if err != nil {
-				return it, err
-			}
-			it.Values = data
+			it.Inline = data
 		}
 	}
 	return it, nil
@@ -2652,6 +2836,50 @@ func (ec *executionContext) _CatalogObjectReference(ctx context.Context, sel ast
 	return out
 }
 
+var choiceValueDefinitionImplementors = []string{"ChoiceValueDefinition"}
+
+func (ec *executionContext) _ChoiceValueDefinition(ctx context.Context, sel ast.SelectionSet, obj *model.ChoiceValueDefinition) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, choiceValueDefinitionImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("ChoiceValueDefinition")
+		case "key":
+			out.Values[i] = ec._ChoiceValueDefinition_key(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "title":
+			out.Values[i] = ec._ChoiceValueDefinition_title(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.Deferred, int32(min(len(deferred), math.MaxInt32)))
+
+	for label, dfs := range deferred {
+		ec.ProcessDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
 var completeProductDeletionPayloadImplementors = []string{"CompleteProductDeletionPayload"}
 
 func (ec *executionContext) _CompleteProductDeletionPayload(ctx context.Context, sel ast.SelectionSet, obj *model.CompleteProductDeletionPayload) graphql.Marshaler {
@@ -2788,6 +3016,55 @@ func (ec *executionContext) _FileReference(ctx context.Context, sel ast.Selectio
 			}
 		case "optional":
 			out.Values[i] = ec._FileReference_optional(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.Deferred, int32(min(len(deferred), math.MaxInt32)))
+
+	for label, dfs := range deferred {
+		ec.ProcessDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var inlineChoiceDefinitionImplementors = []string{"InlineChoiceDefinition"}
+
+func (ec *executionContext) _InlineChoiceDefinition(ctx context.Context, sel ast.SelectionSet, obj *model.InlineChoiceDefinition) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, inlineChoiceDefinitionImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("InlineChoiceDefinition")
+		case "title":
+			out.Values[i] = ec._InlineChoiceDefinition_title(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "dataType":
+			out.Values[i] = ec._InlineChoiceDefinition_dataType(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "values":
+			out.Values[i] = ec._InlineChoiceDefinition_values(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
@@ -3198,15 +3475,13 @@ func (ec *executionContext) _ProductOptionDefinition(ctx context.Context, sel as
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("ProductOptionDefinition")
-		case "name":
-			out.Values[i] = ec._ProductOptionDefinition_name(ctx, field, obj)
+		case "key":
+			out.Values[i] = ec._ProductOptionDefinition_key(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
-		case "title":
-			out.Values[i] = ec._ProductOptionDefinition_title(ctx, field, obj)
-		case "values":
-			out.Values[i] = ec._ProductOptionDefinition_values(ctx, field, obj)
+		case "inline":
+			out.Values[i] = ec._ProductOptionDefinition_inline(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
@@ -3698,6 +3973,57 @@ func (ec *executionContext) marshalNCatalogObjectReference2ᚖgithubᚗcomᚋgit
 	return ec._CatalogObjectReference(ctx, sel, v)
 }
 
+func (ec *executionContext) unmarshalNCatalogObjectReferenceInput2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐCatalogObjectReferenceInput(ctx context.Context, v any) (*model.CatalogObjectReferenceInput, error) {
+	res, err := ec.unmarshalInputCatalogObjectReferenceInput(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNChoiceValueDefinition2ᚕᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐChoiceValueDefinitionᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.ChoiceValueDefinition) graphql.Marshaler {
+	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 1000, false, func(ctx context.Context, i int) graphql.Marshaler {
+		fc := graphql.GetFieldContext(ctx)
+		fc.Result = &v[i]
+		return ec.marshalNChoiceValueDefinition2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐChoiceValueDefinition(ctx, sel, v[i])
+	})
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
+}
+
+func (ec *executionContext) marshalNChoiceValueDefinition2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐChoiceValueDefinition(ctx context.Context, sel ast.SelectionSet, v *model.ChoiceValueDefinition) graphql.Marshaler {
+	if v == nil {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
+		}
+		return graphql.Null
+	}
+	return ec._ChoiceValueDefinition(ctx, sel, v)
+}
+
+func (ec *executionContext) unmarshalNChoiceValueDefinitionInput2ᚕᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐChoiceValueDefinitionInputᚄ(ctx context.Context, v any) ([]*model.ChoiceValueDefinitionInput, error) {
+	var vSlice []any
+	vSlice = graphql.CoerceList(v)
+	var err error
+	res := make([]*model.ChoiceValueDefinitionInput, len(vSlice))
+	for i := range vSlice {
+		ctx := graphql.WithPathContext(ctx, graphql.NewPathWithIndex(i))
+		res[i], err = ec.unmarshalNChoiceValueDefinitionInput2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐChoiceValueDefinitionInput(ctx, vSlice[i])
+		if err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
+}
+
+func (ec *executionContext) unmarshalNChoiceValueDefinitionInput2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐChoiceValueDefinitionInput(ctx context.Context, v any) (*model.ChoiceValueDefinitionInput, error) {
+	res, err := ec.unmarshalInputChoiceValueDefinitionInput(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
 func (ec *executionContext) unmarshalNCompleteProductDeletionInput2githubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐCompleteProductDeletionInput(ctx context.Context, v any) (model.CompleteProductDeletionInput, error) {
 	res, err := ec.unmarshalInputCompleteProductDeletionInput(ctx, v)
 	return res, graphql.ErrorOnPath(ctx, err)
@@ -3767,6 +4093,21 @@ func (ec *executionContext) marshalNFileReference2ᚖgithubᚗcomᚋgitstoreᚑd
 
 func (ec *executionContext) unmarshalNFileReferenceInput2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐFileReferenceInput(ctx context.Context, v any) (*model.FileReferenceInput, error) {
 	res, err := ec.unmarshalInputFileReferenceInput(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNInlineChoiceDefinition2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐInlineChoiceDefinition(ctx context.Context, sel ast.SelectionSet, v *model.InlineChoiceDefinition) graphql.Marshaler {
+	if v == nil {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
+		}
+		return graphql.Null
+	}
+	return ec._InlineChoiceDefinition(ctx, sel, v)
+}
+
+func (ec *executionContext) unmarshalNInlineChoiceDefinitionInput2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐInlineChoiceDefinitionInput(ctx context.Context, v any) (*model.InlineChoiceDefinitionInput, error) {
+	res, err := ec.unmarshalInputInlineChoiceDefinitionInput(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
@@ -3923,6 +4264,16 @@ func (ec *executionContext) marshalNProductLifecycleState2githubᚗcomᚋgitstor
 	return v
 }
 
+func (ec *executionContext) unmarshalNProductOptionDataType2githubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐProductOptionDataType(ctx context.Context, v any) (model.ProductOptionDataType, error) {
+	var res model.ProductOptionDataType
+	err := res.UnmarshalGQL(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNProductOptionDataType2githubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐProductOptionDataType(ctx context.Context, sel ast.SelectionSet, v model.ProductOptionDataType) graphql.Marshaler {
+	return v
+}
+
 func (ec *executionContext) marshalNProductOptionDefinition2ᚕᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐProductOptionDefinitionᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.ProductOptionDefinition) graphql.Marshaler {
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 1000, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
@@ -4052,6 +4403,24 @@ func (ec *executionContext) marshalOCatalogObjectReference2ᚖgithubᚗcomᚋgit
 		return graphql.Null
 	}
 	return ec._CatalogObjectReference(ctx, sel, v)
+}
+
+func (ec *executionContext) unmarshalOCatalogObjectReferenceInput2ᚕᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐCatalogObjectReferenceInputᚄ(ctx context.Context, v any) ([]*model.CatalogObjectReferenceInput, error) {
+	if v == nil {
+		return nil, nil
+	}
+	var vSlice []any
+	vSlice = graphql.CoerceList(v)
+	var err error
+	res := make([]*model.CatalogObjectReferenceInput, len(vSlice))
+	for i := range vSlice {
+		ctx := graphql.WithPathContext(ctx, graphql.NewPathWithIndex(i))
+		res[i], err = ec.unmarshalNCatalogObjectReferenceInput2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐCatalogObjectReferenceInput(ctx, vSlice[i])
+		if err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
 }
 
 func (ec *executionContext) unmarshalOCatalogObjectReferenceInput2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐCatalogObjectReferenceInput(ctx context.Context, v any) (*model.CatalogObjectReferenceInput, error) {

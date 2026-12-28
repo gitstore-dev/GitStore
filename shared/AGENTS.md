@@ -16,16 +16,27 @@
   with reader-shutdown, completed-query notification and opt-in empty-range
   catch-up patches. Wider probes must never deliver changes or acknowledge
   failed queries; nonempty ranges retain the ordinary query bound.
+  Opt-in stream batching reuses bounded multi-partition queries and preserves
+  every stream's consumer/progress and the unchanged confidence window.
   Preserve its Apache-2.0 license and
   provenance in `NOTICE.md`. Native and container API builds use the same
   local replacement.
-- All three Go modules participate in the existing build/test/lint families
+- All shared Go modules participate in the existing build/test/lint families
   and standalone `GOWORK=off` CI checks.
+- `lifecycle` is dependency-free pure transition evaluation. Keep definitions
+  resource-neutral and snapshotted, guard evidence caller-owned and decisions
+  immutable. Dependency lookup, clocks, randomness, effects and persistence
+  belong in the resource adapters, not this module.
+- `translation` owns pure locale, field-path and target-descriptor validation
+  for API and controller reuse. Keep authorization, target lookup and storage
+  in the callers; retain its standalone `GOWORK=off` and aggregate checks.
 - Use `make generate TARGET=<authz|all>` for authorization catalogs or all API
   generation directives. `make test` and `make check TARGET=all` reject
   authorization catalog drift without rewriting generated files.
 - Keep Go and Rust protobuf stubs consistent with `proto/` definitions using
   the existing Buf generation configurations.
+- Reserve GraphQL `input` arguments and `*Payload` return types for mutations.
+  Queries use descriptive argument names and return their result types directly.
 - GraphQL schema docstrings are consumer-facing: read
   `../.claude/rules/no-internal-refs-in-user-facing-docs.md`. After changes to
   embedded schema docstrings, run `go generate ./...` in `gitstore-api`.

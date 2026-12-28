@@ -33,6 +33,7 @@ var ErrCommittedManifestSuperseded = admission.ErrCommittedManifestSuperseded
 // the synchronous counterpart of the post-receive batch path; neither callers
 // nor GraphQL resolvers may write an author-controlled resource directly.
 func (s *Server) AdmitCommittedManifest(ctx context.Context, req admission.CommittedManifestRequest) (*admission.CommittedManifestResult, error) {
+	s = s.withRepositoryNamespace(ctx, req.RepositoryID)
 	principal := auth.PrincipalFromContext(ctx)
 	if !auth.ValidTrustedPrincipal(principal) || principal.Subject != req.ActorSubject {
 		return nil, status.Error(codes.Unauthenticated, "committed manifest actor does not match authenticated principal")
@@ -101,6 +102,15 @@ func (s *Server) admitCommittedManifest(ctx context.Context, req admission.Commi
 		}
 		if req.Kind == "CategoryTaxonomy" {
 			return s.admitCommittedCategoryDeletion(ctx, req)
+		}
+		if req.Kind == "Collection" {
+			return s.admitCommittedCollectionDeletion(ctx, req)
+		}
+		if req.Kind == "Translation" {
+			return s.admitCommittedTranslationDeletion(ctx, req)
+		}
+		if req.Kind == "ProductVariant" {
+			return s.admitCommittedProductVariantDeletion(ctx, req)
 		}
 
 		return s.admitCommittedProductDeletion(ctx, req)
@@ -224,6 +234,9 @@ func (s *Server) admitCommittedManifest(ctx context.Context, req admission.Commi
 // from the current projection, preventing a stale caller from admitting a
 // later writer's content under its own identity.
 func (s *Server) repairCommittedManifest(ctx context.Context, req admission.CommittedManifestRequest) string {
+	// Repair survives the caller's cancellation. Resolve scope with this
+	// repair context rather than a cached failure from the original request.
+	s = s.withRepositoryNamespace(ctx, req.RepositoryID)
 	for attempt := 0; attempt < 3; attempt++ {
 		if ctx.Err() != nil {
 			return "budget_exhausted"
@@ -288,6 +301,12 @@ func committedResourceMatches(resource any, req admission.CommittedManifestReque
 	var labels, annotations map[string]string
 	var storedSpec []byte
 	switch v := resource.(type) {
+	case *datastore.Translation:
+		if v == nil || entry.parsed == nil || !bytes.Equal(v.RawSource, entry.parsed.RawSource) {
+			return false
+		}
+		repositoryID, sourcePath, gitRef, commitSHA = v.RepositoryID, v.SourcePath, v.GitRef, v.GitCommitSHA
+		apiVersion, kind, namespace, name, labels, annotations, body, storedSpec = v.APIVersion, v.Kind, v.Namespace, v.Name, v.Labels, v.Annotations, v.Body, v.Spec
 	case *datastore.CategoryTaxonomy:
 		repositoryID, sourcePath, gitRef, commitSHA = v.RepositoryID, v.SourcePath, v.GitRef, v.GitCommitSHA
 		apiVersion, kind, namespace, name, labels, annotations, body, storedSpec = v.APIVersion, v.Kind, v.Namespace, v.Name, v.Labels, v.Annotations, v.Body, v.Spec
@@ -351,6 +370,65 @@ func errorText(err error) string {
 	return err.Error()
 }
 
+func (s *Server) admitCommittedTranslationDeletion(ctx context.Context, req admission.CommittedManifestRequest) (*admission.CommittedManifestResult, error) {
+	if req.ExpectedUID == "" || req.Namespace == "" || req.Name == "" {
+		return nil, fmt.Errorf("%w: Translation removal requires its namespace, name and expected UID", datastore.ErrInvalidArgument)
+	}
+	if !s.isAdmissionCommitCurrent(ctx, req.RepositoryID, req.RefName, req.CommitSHA) {
+		return nil, ErrCommittedManifestSuperseded
+	}
+	capable, ok := s.store.(datastore.TranslationCapable)
+	if !ok || capable.TranslationStore() == nil {
+		return nil, fmt.Errorf("translation source datastore unavailable")
+	}
+	source, err := capable.TranslationStore().GetTranslationByName(ctx, req.Namespace, req.Name)
+	if err != nil && !errors.Is(err, datastore.ErrNotFound) {
+		return nil, err
+	}
+	if err == nil && source == nil {
+		return nil, datastore.ErrRepairRequired
+	}
+	if errors.Is(err, datastore.ErrNotFound) {
+		source = nil
+	}
+	if source != nil && (source.UID != req.ExpectedUID || source.RepositoryID != req.RepositoryID ||
+		source.GitRef != req.RefName || source.SourcePath != req.Path) {
+		return nil, admission.NewError(admission.CodeConflict, "DELETION_IDENTITY_MISMATCH", "Translation removal does not match its lifetime and provenance")
+	}
+	if _, err := s.git.ReadFile(ctx, req.RepositoryID, req.Path, req.CommitSHA); status.Code(err) != codes.NotFound {
+		if err != nil {
+			return nil, err
+		}
+		return nil, admission.NewError(admission.CodeFailedPrecondition, "MANIFEST_PRESENT", "deletion commit still contains the Translation manifest")
+	}
+	result := &admission.CommittedManifestResult{
+		Kind: req.Kind, Namespace: req.Namespace, Name: req.Name, CommitSHA: req.CommitSHA, NoOp: source == nil,
+	}
+	superseded := false
+	admCtx := AdmissionContext{
+		RepositoryID: req.RepositoryID, Namespace: req.Namespace, RefName: req.RefName, CommitSHA: req.CommitSHA,
+		ActorSubject: req.ActorSubject, Now: s.clock.Now().UTC(), superseded: &superseded,
+	}
+	if source != nil {
+		parsed, body, err := s.parser.ParseResource(bytes.NewReader(source.RawSource))
+		if err != nil || parsed == nil {
+			return nil, datastore.ErrRepairRequired
+		}
+		old, supported, err := newParsedEntry(req.Path, parsed, body, req.Namespace)
+		if err != nil || !supported || old.identity.Kind != req.Kind || old.identity.Namespace != req.Namespace || old.identity.Name != req.Name {
+			return nil, datastore.ErrRepairRequired
+		}
+		operation := resourceAdmissionOperation{operation: admission.OperationDelete, identity: old.identity, oldEntry: old}
+		if err := s.deleteTranslation(ctx, operation, admCtx, source); err != nil {
+			return nil, err
+		}
+	}
+	if admCtx.wasSuperseded() || !s.isAdmissionCommitCurrent(ctx, req.RepositoryID, req.RefName, req.CommitSHA) {
+		return nil, ErrCommittedManifestSuperseded
+	}
+	return result, nil
+}
+
 func (s *Server) admitCommittedInfrastructureDeletion(ctx context.Context, req admission.CommittedManifestRequest) (*admission.CommittedManifestResult, error) {
 	current, ok := s.currentAdmissionCommit(ctx, req.RepositoryID, req.RefName, req.CommitSHA)
 	if !ok || current != req.CommitSHA {
@@ -399,6 +477,49 @@ func (s *Server) admitCommittedInfrastructureDeletion(ctx context.Context, req a
 	return &admission.CommittedManifestResult{Kind: req.Kind, Namespace: req.Namespace, Name: req.Name, CommitSHA: req.CommitSHA}, nil
 }
 
+func (s *Server) admitCommittedProductVariantDeletion(ctx context.Context, req admission.CommittedManifestRequest) (*admission.CommittedManifestResult, error) {
+	if req.ExpectedUID == "" || req.Namespace == "" || req.Name == "" {
+		return nil, datastore.ErrInvalidArgument
+	}
+	if !datastore.ProductVariantAuthoringSupported(s.store) {
+		return nil, datastore.ErrProjectionNotReady
+	}
+	if !s.isAdmissionCommitCurrent(ctx, req.RepositoryID, req.RefName, req.CommitSHA) {
+		return nil, ErrCommittedManifestSuperseded
+	}
+	source, err := s.store.GetProductVariantByName(ctx, req.Namespace, req.Name)
+	if err != nil {
+		return nil, err
+	}
+	if source == nil {
+		return nil, datastore.ErrRepairRequired
+	}
+	ref := source.GitRef
+	if ref == "" {
+		ref = "refs/heads/main"
+	}
+	if source.UID != req.ExpectedUID || source.Namespace != req.Namespace || source.Name != req.Name ||
+		source.RepositoryID != req.RepositoryID || source.SourcePath != req.Path || ref != req.RefName {
+		return nil, admission.NewError(admission.CodeConflict, "DELETION_IDENTITY_MISMATCH", "ProductVariant removal does not match its lifetime and provenance")
+	}
+	if _, err := s.git.ReadFile(ctx, req.RepositoryID, req.Path, req.CommitSHA); status.Code(err) != codes.NotFound {
+		if err != nil {
+			return nil, err
+		}
+		return nil, admission.NewError(admission.CodeFailedPrecondition, "MANIFEST_PRESENT", "deletion commit still contains the ProductVariant manifest")
+	}
+	lifecycle := s.store.(datastore.ProductVariantLifecycleStore)
+	if _, err := lifecycle.MarkProductVariantTerminating(ctx, source.UID, source.ResourceVersion,
+		datastore.ProductVariantForegroundDeletionFinalizer, s.clock.Now().UTC()); err != nil {
+		return nil, err
+	}
+	if !s.isAdmissionCommitCurrent(ctx, req.RepositoryID, req.RefName, req.CommitSHA) {
+		return nil, ErrCommittedManifestSuperseded
+	}
+	return &admission.CommittedManifestResult{Kind: "ProductVariant", Namespace: source.Namespace,
+		Name: source.Name, CommitSHA: req.CommitSHA, NoOp: source.DeletionTimestamp != nil}, nil
+}
+
 func (s *Server) admitCommittedProductDeletion(ctx context.Context, req admission.CommittedManifestRequest) (*admission.CommittedManifestResult, error) {
 	if req.Kind != "Product" || req.Name == "" {
 		return nil, fmt.Errorf("committed deletion requires a Product identity")
@@ -422,6 +543,41 @@ func (s *Server) admitCommittedProductDeletion(ctx context.Context, req admissio
 		return nil, err
 	}
 	return &admission.CommittedManifestResult{Kind: "Product", Namespace: product.Namespace, Name: product.Name, CommitSHA: req.CommitSHA}, nil
+}
+
+// admitCommittedCollectionDeletion admits a committed removal of a Collection
+// manifest through the push deletion path: it only starts foreground
+// termination, and an already terminating Collection is a no-op. Final removal
+// belongs to the controller.
+func (s *Server) admitCommittedCollectionDeletion(ctx context.Context, req admission.CommittedManifestRequest) (*admission.CommittedManifestResult, error) {
+	if req.Name == "" {
+		return nil, fmt.Errorf("committed deletion requires a Collection name")
+	}
+	current, ok := s.currentAdmissionCommit(ctx, req.RepositoryID, req.RefName, req.CommitSHA)
+	if !ok || current != req.CommitSHA {
+		return nil, ErrCommittedManifestSuperseded
+	}
+	collection, err := s.store.GetCollectionByName(ctx, req.Namespace, req.Name)
+	if err != nil {
+		if errors.Is(err, datastore.ErrNotFound) {
+			return nil, admission.NewError(admission.CodeNotFound, "COLLECTION_NOT_FOUND", "Collection not found")
+		}
+		return nil, err
+	}
+	if collection.RepositoryID != req.RepositoryID || collection.SourcePath != req.Path {
+		return nil, admission.NewError(admission.CodeFailedPrecondition, "PROVENANCE_UNAVAILABLE",
+			fmt.Sprintf("Collection %q was not admitted from %s", req.Name, req.Path))
+	}
+	actor := req.ActorSubject
+	if actor == "" {
+		actor = "admission"
+	}
+	identity := resourceIdentity{Kind: "Collection", Namespace: collection.Namespace, Name: collection.Name}
+	if err := s.deleteResource(ctx, identity, req.RepositoryID, collection.GitRef, req.Path, actor); err != nil {
+		return nil, err
+	}
+	return &admission.CommittedManifestResult{Kind: "Collection", Namespace: collection.Namespace, Name: collection.Name,
+		CommitSHA: req.CommitSHA, NoOp: collection.DeletionTimestamp != nil}, nil
 }
 
 // admitCommittedCategoryDeletion admits a committed removal of a category

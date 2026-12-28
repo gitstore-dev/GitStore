@@ -3,8 +3,12 @@
 
 use async_trait::async_trait;
 use regex::Regex;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 use tracing::error;
 
+use super::admission_receipts::{AdmissionReceiptStore, ReceiptId};
 use super::{AdmissionDecision, AdmissionHandler, HookContext, RefUpdate};
 use crate::git::tree_diff::{collect_diff_paths_from_trees, collect_paths_from_tree, get_tree_id};
 
@@ -50,16 +54,189 @@ impl AdmissionControlHandler {
         let client = CatalogServiceClient::new(channel);
         Ok(Self::new(client, re))
     }
+
+    pub async fn replay_committed(
+        &self,
+        store: Arc<AdmissionReceiptStore>,
+        id: ReceiptId,
+        data_root: &Path,
+        repository_lock: Arc<tokio::sync::RwLock<()>>,
+    ) -> anyhow::Result<()> {
+        let loading_store = Arc::clone(&store);
+        let loading_id = id.clone();
+        let data_root = data_root.to_path_buf();
+        let (authorization, catalog_refs, git_dir) = crate::spawn_blocking(move || {
+            let (authorization, catalog_refs) =
+                loading_store.load_committed_delivery(&loading_id)?;
+            let git_dir = crate::git::repo::fanout_path(&data_root, &authorization.repository_id)?;
+            let repo = crate::git::repo::open_repository(&git_dir)?;
+            // Missing retained objects must not look like an empty RBAC tree.
+            for update in &authorization.refs {
+                if !catalog_refs.contains(&update.ref_name)
+                    && !update.ref_name.starts_with("refs/heads/")
+                {
+                    continue;
+                }
+                for oid in [&update.old_commit_sha, &update.new_commit_sha] {
+                    let oid = gix::ObjectId::from_hex(oid.as_bytes())?;
+                    if !oid.is_null() {
+                        repo.find_commit(oid)?.tree()?.decode()?;
+                    }
+                }
+            }
+            Ok::<_, anyhow::Error>((authorization, catalog_refs, git_dir))
+        })
+        .await??;
+        let actor = authorization
+            .actor
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("receipt actor required"))?;
+        let context = HookContext {
+            repository_id: authorization.repository_id.clone(),
+            receive_id: authorization.receive_id.clone(),
+            actor_subject: actor.subject.clone(),
+            actor_auth_method: actor.auth_method.clone(),
+            actor_issuer: actor.issuer.clone(),
+            actor_groups: actor.groups.clone(),
+            actor_service_account_uid: actor.service_account_uid.clone(),
+            ..HookContext::default()
+        };
+        let updates: Vec<_> = authorization
+            .refs
+            .iter()
+            .map(|update| RefUpdate {
+                ref_name: update.ref_name.clone(),
+                old_oid: update.old_commit_sha.clone(),
+                new_oid: update.new_commit_sha.clone(),
+            })
+            .collect();
+        for request in Self::callback_requests_for_refs(
+            &updates,
+            &authorization.repository_id,
+            &git_dir,
+            &context,
+            catalog_refs,
+        )
+        .await?
+        {
+            deliver_admission_callback(
+                self.client.clone(),
+                request,
+                &self.service_token,
+                Duration::from_secs(30),
+            )
+            .await?;
+        }
+        let write_guard = repository_lock.write_owned().await;
+        crate::spawn_blocking(move || {
+            let _guard = write_guard;
+            let repository = crate::git::repo::open_repository(&git_dir)?;
+            store.acknowledge_fenced(&repository, &id)
+        })
+        .await??;
+        Ok(())
+    }
+
+    async fn callback_requests(
+        &self,
+        updates: &[RefUpdate],
+        repository_id: &str,
+        git_dir: &Path,
+        hook_ctx: &HookContext,
+    ) -> anyhow::Result<Vec<AdmitResourcesRequest>> {
+        Self::callback_requests_for_refs(
+            updates,
+            repository_id,
+            git_dir,
+            hook_ctx,
+            self.receipt_catalog_refs(updates),
+        )
+        .await
+    }
+
+    async fn callback_requests_for_refs(
+        updates: &[RefUpdate],
+        repository_id: &str,
+        git_dir: &Path,
+        hook_ctx: &HookContext,
+        catalog_refs: Vec<String>,
+    ) -> anyhow::Result<Vec<AdmitResourcesRequest>> {
+        let matching_updates: Vec<_> = updates
+            .iter()
+            .filter(|update| {
+                catalog_refs.contains(&update.ref_name)
+                    || update.ref_name.starts_with("refs/heads/")
+            })
+            .cloned()
+            .collect();
+        if matching_updates.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Index discovery and tree reads can block for a retained repository.
+        // Keep that work off the async executor that serves RPC streams.
+        let git_dir = git_dir.to_path_buf();
+        let path_updates = matching_updates.clone();
+        let paths = crate::spawn_blocking(move || {
+            let repo = if git_dir.as_os_str().is_empty() {
+                None
+            } else {
+                Some(crate::git::repo::open_repository(&git_dir)?)
+            };
+            let mut paths = Vec::new();
+            for update in path_updates {
+                let changed = if catalog_refs.contains(&update.ref_name) {
+                    match repo.as_ref() {
+                        Some(repo) => {
+                            compute_changed_paths_in_repo(repo, &update.old_oid, &update.new_oid)?
+                        }
+                        None => Vec::new(),
+                    }
+                } else if repo.as_ref().is_some_and(|repo| {
+                    has_rbac_root(repo, &update.old_oid) || has_rbac_root(repo, &update.new_oid)
+                }) {
+                    vec!["rbac".to_owned()]
+                } else {
+                    continue;
+                };
+                paths.push((update, changed));
+            }
+            Ok::<_, anyhow::Error>(paths)
+        })
+        .await??;
+
+        Ok(paths
+            .into_iter()
+            .map(|(update, changed_paths)| {
+                let authorization = Some(hook_ctx.callback_authorization(vec![(&update).into()]));
+                AdmitResourcesRequest {
+                    repository_id: repository_id.to_owned(),
+                    ref_name: update.ref_name,
+                    old_commit_sha: update.old_oid,
+                    new_commit_sha: update.new_oid,
+                    changed_paths,
+                    authorization,
+                }
+            })
+            .collect())
+    }
 }
 
 #[async_trait]
 impl AdmissionHandler for AdmissionControlHandler {
+    fn receipt_catalog_refs(&self, updates: &[RefUpdate]) -> Vec<String> {
+        updates
+            .iter()
+            .filter(|update| self.branch_pattern.is_match(&update.ref_name))
+            .map(|update| update.ref_name.clone())
+            .collect()
+    }
+
     async fn admit(
         &self,
         _phase: &str,
         updates: &[RefUpdate],
         repository_id: &str,
-        git_dir: &std::path::Path,
+        git_dir: &Path,
         hook_ctx: &HookContext,
     ) -> anyhow::Result<AdmissionDecision> {
         tracing::info!(
@@ -68,77 +245,18 @@ impl AdmissionHandler for AdmissionControlHandler {
             repository_id,
             "admission_control: admit called"
         );
-        let matching_updates: Vec<_> = updates
-            .iter()
-            .filter(|update| {
-                self.branch_pattern.is_match(&update.ref_name)
-                    || update.ref_name.starts_with("refs/heads/")
-            })
-            .cloned()
-            .collect();
-        if matching_updates.is_empty() {
-            return Ok(AdmissionDecision::Accept);
-        }
-        // Index discovery and tree reads can block for a retained repository.
-        // Keep that work off the async executor that serves RPC streams.
-        let git_dir = git_dir.to_path_buf();
-        let path_updates = matching_updates.clone();
-        let branch_pattern = self.branch_pattern.clone();
-        let paths = crate::spawn_blocking(move || {
-            let repo = if git_dir.as_os_str().is_empty() {
-                None
-            } else {
-                match crate::git::repo::open_repository(&git_dir) {
-                    Ok(repo) => Some(repo),
-                    Err(error) => {
-                        error!(git_dir = %git_dir.display(), error = %error, "compute_changed_paths: failed to open repo");
-                        None
-                    }
-                }
-            };
-            path_updates.into_iter().filter_map(|update| {
-                let paths = if branch_pattern.is_match(&update.ref_name) {
-                    repo.as_ref()
-                        .map(|repo| compute_changed_paths_in_repo(repo, &update.old_oid, &update.new_oid))
-                        .unwrap_or_default()
-                } else if repo.as_ref().is_some_and(|repo| {
-                    has_rbac_root(repo, &update.old_oid) || has_rbac_root(repo, &update.new_oid)
-                }) {
-                    vec!["rbac".to_owned()]
-                } else {
-                    return None;
-                };
-                Some((update, paths))
-            }).collect::<Vec<_>>()
-        }).await?;
-
-        for (update, changed_paths) in paths {
-            let old_commit_sha = update.old_oid.clone();
-            let new_commit_sha = update.new_oid.clone();
-            let ref_name = update.ref_name.clone();
-            let mut client = self.client.clone();
-            let repository_id = repository_id.to_string();
-            let authorization = Some(hook_ctx.callback_authorization(vec![(&update).into()]));
+        for req in self
+            .callback_requests(updates, repository_id, git_dir, hook_ctx)
+            .await?
+        {
+            let client = self.client.clone();
             let service_token = self.service_token.clone();
-
+            let ref_name = req.ref_name.clone();
             tokio::spawn(async move {
-                let req = AdmitResourcesRequest {
-                    repository_id,
-                    ref_name: ref_name.clone(),
-                    old_commit_sha,
-                    new_commit_sha,
-                    changed_paths,
-                    authorization,
-                };
-                let result = match crate::auth::interceptor::callback_request(
-                    req,
-                    &service_token,
-                    "/gitstore.catalog.v1.CatalogService/AdmitResources",
-                ) {
-                    Ok(request) => client.admit_resources(request).await,
-                    Err(error) => Err(error),
-                };
-                if let Err(e) = result {
+                if let Err(e) =
+                    deliver_admission_callback(client, req, &service_token, Duration::from_secs(30))
+                        .await
+                {
                     error!(
                         ref_name = %ref_name,
                         error = %e,
@@ -149,6 +267,51 @@ impl AdmissionHandler for AdmissionControlHandler {
         }
 
         Ok(AdmissionDecision::Accept)
+    }
+}
+
+async fn deliver_admission_callback(
+    mut client: CatalogServiceClient<tonic::transport::Channel>,
+    request: AdmitResourcesRequest,
+    service_token: &str,
+    attempt_timeout: Duration,
+) -> Result<(), tonic::Status> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        // Reusing the accepted snapshot is safe; reusing its signed transport
+        // request is not, because the receiver retains RPC nonces.
+        let result = match crate::auth::interceptor::callback_request(
+            request.clone(),
+            service_token,
+            "/gitstore.catalog.v1.CatalogService/AdmitResources",
+        ) {
+            Ok(signed) => tokio::time::timeout(attempt_timeout, client.admit_resources(signed))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(tonic::Status::deadline_exceeded(
+                        "admission callback timed out",
+                    ))
+                })
+                .map(|_| ()),
+            Err(error) => Err(error),
+        };
+        match result {
+            Err(error)
+                if attempt < 3
+                    && matches!(
+                        error.code(),
+                        tonic::Code::Unavailable
+                            | tonic::Code::DeadlineExceeded
+                            | tonic::Code::ResourceExhausted
+                            | tonic::Code::Aborted
+                            | tonic::Code::Internal
+                    ) =>
+            {
+                tokio::time::sleep(Duration::from_millis(100 * attempt)).await;
+            }
+            outcome => return outcome,
+        }
     }
 }
 
@@ -176,61 +339,35 @@ fn has_rbac_root(repo: &gix::Repository, commit: &str) -> bool {
 /// - `old_oid` all-zeros → full tree of `new_oid` (new branch).
 /// - `new_oid` all-zeros → full tree of `old_oid` (branch deletion).
 /// - Both non-zero → paths that differ between the two commit trees.
-/// - Any parse/lookup error → returns `vec![]` (Go falls back to a full scan).
+/// - Parse, lookup and recursive traversal errors leave delivery pending.
 fn compute_changed_paths_in_repo(
     repo: &gix::Repository,
     old_oid: &str,
     new_oid: &str,
-) -> Vec<String> {
+) -> anyhow::Result<Vec<String>> {
     let zero = "0".repeat(40);
+    let tree_for_commit = |oid: &str| -> anyhow::Result<gix::ObjectId> {
+        Ok(repo
+            .find_commit(gix::ObjectId::from_hex(oid.as_bytes())?)?
+            .tree_id()?
+            .detach())
+    };
+    let mut paths = Vec::new();
 
     if new_oid == zero {
-        let Ok(old_id) = gix::ObjectId::from_hex(old_oid.as_bytes()) else {
-            return vec![];
-        };
-        let Some(tree_id) = get_tree_id(repo, old_id) else {
-            return vec![];
-        };
-        let mut paths = Vec::new();
-        collect_paths_from_tree(repo, tree_id, "", &mut paths);
-        return paths;
+        collect_paths_from_tree(repo, tree_for_commit(old_oid)?, "", &mut paths)?;
+    } else if old_oid == zero {
+        collect_paths_from_tree(repo, tree_for_commit(new_oid)?, "", &mut paths)?;
+    } else {
+        collect_diff_paths_from_trees(
+            repo,
+            tree_for_commit(old_oid)?,
+            tree_for_commit(new_oid)?,
+            "",
+            &mut paths,
+        )?;
     }
-
-    let Ok(new_id) = gix::ObjectId::from_hex(new_oid.as_bytes()) else {
-        return vec![];
-    };
-
-    if old_oid == zero {
-        let Some(tree_id) = get_tree_id(repo, new_id) else {
-            return vec![];
-        };
-        let mut paths = Vec::new();
-        collect_paths_from_tree(repo, tree_id, "", &mut paths);
-        return paths;
-    }
-
-    let Ok(old_id) = gix::ObjectId::from_hex(old_oid.as_bytes()) else {
-        return vec![];
-    };
-
-    let old_tree = match get_tree_id(repo, old_id) {
-        Some(id) => id,
-        None => {
-            let Some(new_tree) = get_tree_id(repo, new_id) else {
-                return vec![];
-            };
-            let mut paths = Vec::new();
-            collect_paths_from_tree(repo, new_tree, "", &mut paths);
-            return paths;
-        }
-    };
-    let Some(new_tree) = get_tree_id(repo, new_id) else {
-        return vec![];
-    };
-
-    let mut paths = Vec::new();
-    collect_diff_paths_from_trees(repo, old_tree, new_tree, "", &mut paths);
-    paths
+    Ok(paths)
 }
 
 // ---------------------------------------------------------------------------
@@ -239,6 +376,17 @@ fn compute_changed_paths_in_repo(
 
 #[cfg(test)]
 mod tests {
+    fn test_service_secret() -> &'static str {
+        static SECRET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        SECRET
+            .get_or_init(|| {
+                let mut bytes = [0u8; 32];
+                getrandom::fill(&mut bytes).expect("test service entropy");
+                bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+            })
+            .as_str()
+    }
+
     use super::*;
 
     #[test]
@@ -257,9 +405,9 @@ mod tests {
             });
             ready.await.unwrap();
             let directory = tempfile::TempDir::new().unwrap();
-            gix::init_bare(directory.path()).unwrap();
+            let (_, commit) = make_repo_with_files(directory.path(), &[("variants/red.md", b"variant")]);
             let handler = AdmissionControlHandler::connect("http://127.0.0.1:1", "refs/heads/main".to_owned()).await.unwrap();
-            let updates = [RefUpdate { ref_name: "refs/heads/main".to_owned(), old_oid: "0".repeat(40), new_oid: "1".repeat(40) }];
+            let updates = [RefUpdate { ref_name: "refs/heads/main".to_owned(), old_oid: "0".repeat(40), new_oid: commit.to_string() }];
             let context = make_hook_context("test-actor");
             let admission = handler.admit("post-receive", &updates, "repo-1", directory.path(), &context);
             tokio::pin!(admission);
@@ -290,7 +438,7 @@ mod tests {
                 return vec![];
             }
         };
-        compute_changed_paths_in_repo(&repo, old_oid, new_oid)
+        compute_changed_paths_in_repo(&repo, old_oid, new_oid).unwrap()
     }
 
     use catalog_proto::{
@@ -319,10 +467,16 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct MockCatalogService {
         admit_call_count: Arc<AtomicU32>,
         actor_subject: Arc<Mutex<String>>,
         requests: Arc<Mutex<Vec<AdmitResourcesRequest>>>,
+        signatures: Arc<Mutex<Vec<String>>>,
+        failures_remaining: AtomicU32,
+        fail_after_calls: u32,
+        failure_code: Option<tonic::Code>,
+        block: bool,
     }
 
     #[tonic::async_trait]
@@ -348,7 +502,15 @@ mod tests {
             &self,
             req: Request<AdmitResourcesRequest>,
         ) -> Result<Response<AdmitResourcesResponse>, Status> {
-            self.admit_call_count.fetch_add(1, Ordering::SeqCst);
+            let call_index = self.admit_call_count.fetch_add(1, Ordering::SeqCst);
+            self.signatures.lock().unwrap().push(
+                req.metadata()
+                    .get(crate::auth::interceptor::SIGNATURE_HEADER)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_owned(),
+            );
             let req = req.into_inner();
             *self.actor_subject.lock().unwrap() = req
                 .authorization
@@ -360,6 +522,22 @@ mod tests {
                 .subject
                 .clone();
             self.requests.lock().unwrap().push(req);
+            if self.block {
+                std::future::pending::<()>().await;
+            }
+            if call_index >= self.fail_after_calls
+                && self
+                    .failures_remaining
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
+                        remaining.checked_sub(1)
+                    })
+                    .is_ok()
+            {
+                return Err(Status::new(
+                    self.failure_code.unwrap_or(tonic::Code::Unavailable),
+                    "callback reply unavailable",
+                ));
+            }
             Ok(Response::new(AdmitResourcesResponse {}))
         }
 
@@ -390,13 +568,18 @@ mod tests {
         actor_subject: Arc<Mutex<String>>,
         requests: Arc<Mutex<Vec<AdmitResourcesRequest>>>,
     ) -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
         let svc = MockCatalogService {
             admit_call_count: admit_count,
             actor_subject,
             requests,
+            ..Default::default()
         };
+        start_mock_server_with_service(svc).await
+    }
+
+    async fn start_mock_server_with_service(svc: MockCatalogService) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             Server::builder()
                 .add_service(CatalogServiceServer::new(svc))
@@ -420,6 +603,523 @@ mod tests {
         }
     }
 
+    fn make_callback_request() -> AdmitResourcesRequest {
+        let update = make_update("refs/heads/main", false);
+        let mut context = make_hook_context("translation-author");
+        context.receive_id = "accepted-receive".to_owned();
+        AdmitResourcesRequest {
+            repository_id: context.repository_id.clone(),
+            authorization: Some(context.callback_authorization(vec![(&update).into()])),
+            ref_name: update.ref_name,
+            old_commit_sha: update.old_oid,
+            new_commit_sha: update.new_oid,
+            changed_paths: vec!["translations/title-de.md".to_owned()],
+        }
+    }
+
+    #[tokio::test]
+    async fn committed_receipt_replay_retains_failed_work_and_original_receive() {
+        use super::super::admission_receipts::{AdmissionReceiptStore, ReceiptPhase};
+
+        let directory = tempfile::TempDir::new().unwrap();
+        let repository_id = "01960000-0000-7000-8000-000000000250";
+        let git_dir = crate::git::repo::fanout_path(directory.path(), repository_id).unwrap();
+        std::fs::create_dir_all(git_dir.parent().unwrap()).unwrap();
+        let (repo, old) = make_repo_with_files(
+            &git_dir,
+            &[("translations/title-de.md", b"accepted translation")],
+        );
+        let new = add_file_to_repo(&repo, old, "translations/title-fr.md", b"nouveau");
+        let updates: Vec<_> = [
+            "refs/heads/main",
+            "refs/heads/release",
+            "refs/tags/not-catalog",
+        ]
+        .into_iter()
+        .map(|name| RefUpdate {
+            ref_name: name.to_owned(),
+            old_oid: old.to_string(),
+            new_oid: new.to_string(),
+        })
+        .collect();
+        let context = HookContext {
+            repository_id: repository_id.to_owned(),
+            receive_id: "original-accepted-receive".to_owned(),
+            actor_subject: "system:serviceaccount:translation-author".to_owned(),
+            actor_auth_method: "serviceaccount-jwt".to_owned(),
+            actor_service_account_uid: "01960000-0000-7000-8000-000000000251".to_owned(),
+            actor_issuer: "original-issuer".to_owned(),
+            actor_groups: vec!["original-authors".to_owned()],
+            ..HookContext::default()
+        };
+        let authorization =
+            context.callback_authorization(updates.iter().map(Into::into).collect());
+        let store = Arc::new(AdmissionReceiptStore::open(directory.path()).unwrap());
+        let id = store.prepare(&authorization).unwrap();
+        let repository_lock = Arc::new(tokio::sync::RwLock::new(()));
+        let count = Arc::default();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let addr = start_mock_server_with_service(MockCatalogService {
+            admit_call_count: Arc::clone(&count),
+            requests: Arc::clone(&requests),
+            failures_remaining: AtomicU32::new(3),
+            fail_after_calls: 1,
+            ..Default::default()
+        })
+        .await;
+        let handler = AdmissionControlHandler::connect(&addr, "^refs/heads/".to_owned())
+            .await
+            .unwrap()
+            .with_service_token(test_service_secret());
+        assert!(handler
+            .replay_committed(
+                Arc::clone(&store),
+                id.clone(),
+                directory.path(),
+                Arc::clone(&repository_lock)
+            )
+            .await
+            .is_err());
+        assert_eq!(count.load(Ordering::SeqCst), 0, "prepared is not committed");
+        store.commit(&id).unwrap();
+        let offline_dir = git_dir.with_extension("git.offline");
+        std::fs::rename(&git_dir, &offline_dir).unwrap();
+        assert!(handler
+            .replay_committed(
+                Arc::clone(&store),
+                id.clone(),
+                directory.path(),
+                Arc::clone(&repository_lock)
+            )
+            .await
+            .is_err());
+        std::fs::rename(&offline_dir, &git_dir).unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        assert_eq!(store.load(&id).unwrap(), authorization);
+        assert!(handler
+            .replay_committed(
+                Arc::clone(&store),
+                id.clone(),
+                directory.path(),
+                Arc::clone(&repository_lock)
+            )
+            .await
+            .is_err());
+        assert_eq!(count.load(Ordering::SeqCst), 4);
+        assert_eq!(store.load(&id).unwrap(), authorization);
+        assert_eq!(
+            store.list(None, 1).unwrap().entries,
+            vec![(id.clone(), ReceiptPhase::Committed)]
+        );
+        drop(handler);
+        drop(store);
+
+        let store = Arc::new(AdmissionReceiptStore::open(directory.path()).unwrap());
+        let replacement = Arc::new(
+            AdmissionControlHandler::connect(&addr, "^refs/tags/".to_owned())
+                .await
+                .unwrap()
+                .with_service_token(test_service_secret()),
+        );
+        let service = crate::grpc::server::GitServiceImpl::new(
+            directory.path().to_path_buf(),
+            crate::auth::interceptor::RPCVerifier::new(
+                test_service_secret(),
+                None,
+                directory.path(),
+            )
+            .unwrap(),
+        )
+        .with_receipts(store.clone());
+        service
+            .repo_locks
+            .insert(repository_id.to_owned(), repository_lock.clone());
+        service.recover_receipts_before_serving().await.unwrap();
+        let worker_handler = replacement.clone();
+        let worker = tokio::spawn(async move {
+            service.run_receipt_replay(&worker_handler).await;
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !store.list(None, 1).unwrap().entries.is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("replacement worker must finish original accepted delivery");
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
+        assert!(store.list(None, 1).unwrap().entries.is_empty());
+        let requests = requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 6);
+        for (index, request) in requests.iter().enumerate() {
+            let update = &authorization.refs[usize::from(index != 0 && index != 4)];
+            let mut expected = authorization.clone();
+            expected.refs = vec![update.clone()];
+            assert_eq!(request.authorization.as_ref(), Some(&expected));
+            assert_eq!(request.repository_id, repository_id);
+            assert_eq!(request.ref_name, update.ref_name);
+            assert_eq!(request.old_commit_sha, update.old_commit_sha);
+            assert_eq!(request.new_commit_sha, update.new_commit_sha);
+            assert_eq!(request.changed_paths, vec!["translations/title-fr.md"]);
+        }
+        let mut missing_object = authorization.clone();
+        missing_object.receive_id = "missing-retained-object".to_owned();
+        missing_object.refs[0].new_commit_sha = "f".repeat(40);
+        let id = store.prepare(&missing_object).unwrap();
+        store.commit(&id).unwrap();
+        assert!(replacement
+            .replay_committed(
+                Arc::clone(&store),
+                id.clone(),
+                directory.path(),
+                Arc::clone(&repository_lock)
+            )
+            .await
+            .is_err());
+        assert_eq!(store.load(&id).unwrap(), missing_object);
+        assert_eq!(count.load(Ordering::SeqCst), 6);
+    }
+
+    #[tokio::test]
+    async fn variant_receipt_waits_for_complete_nested_tree_discovery() {
+        use super::super::admission_receipts::ReceiptPhase;
+
+        for mode in ["added", "modified-old", "modified-new", "replaced"] {
+            let directory = tempfile::TempDir::new().unwrap();
+            let repository_id = "01960000-0000-7000-8000-000000000253";
+            let git_dir = crate::git::repo::fanout_path(directory.path(), repository_id).unwrap();
+            std::fs::create_dir_all(git_dir.parent().unwrap()).unwrap();
+            let mut files: Vec<(&str, &[u8])> = vec![("README.md", b"before")];
+            if mode != "added" {
+                files.push(("variants/red.md", b"old variant"));
+            }
+            let (repo, old) = make_repo_with_files(&git_dir, &files);
+            let next = if mode == "replaced" {
+                add_file_to_repo(&repo, old, "variants", b"replacement")
+            } else {
+                add_file_to_repo(&repo, old, "variants/red.md", b"new variant")
+            };
+            let new = add_file_to_repo(&repo, next, "README.md", b"after");
+            let side = if mode == "modified-old" || mode == "replaced" {
+                old
+            } else {
+                new
+            };
+            let subtree =
+                crate::git::tree_diff::decode_tree(&repo, get_tree_id(&repo, side).unwrap())
+                    .into_iter()
+                    .find(|entry| entry.filename == "variants")
+                    .unwrap()
+                    .oid
+                    .to_string();
+            let object_path = git_dir
+                .join("objects")
+                .join(&subtree[..2])
+                .join(&subtree[2..]);
+            let offline_path = directory.path().join("retained-subtree.offline");
+            let context = HookContext {
+                repository_id: repository_id.to_owned(),
+                receive_id: "accepted-nested-variant-receive".to_owned(),
+                actor_subject: "variant-author".to_owned(),
+                actor_auth_method: "static-users".to_owned(),
+                ..HookContext::default()
+            };
+            let update = RefUpdate {
+                ref_name: "refs/heads/variant-lifecycle".to_owned(),
+                old_oid: old.to_string(),
+                new_oid: new.to_string(),
+            };
+            let authorization = context.callback_authorization(vec![(&update).into()]);
+            let store = Arc::new(AdmissionReceiptStore::open(directory.path()).unwrap());
+            repo.reference(
+                update.ref_name.as_str(),
+                old,
+                gix::refs::transaction::PreviousValue::MustNotExist,
+                "fixture",
+            )
+            .unwrap();
+            let id = store.prepare_fenced(&repo, &authorization).unwrap();
+            store.recover_prepared(&repo, &id).unwrap();
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let address = start_mock_server_with_service(MockCatalogService {
+                requests: requests.clone(),
+                ..Default::default()
+            })
+            .await;
+            let handler = AdmissionControlHandler::connect(&address, "^refs/heads/".to_owned())
+                .await
+                .unwrap()
+                .with_service_token(test_service_secret());
+            let lock = Arc::new(tokio::sync::RwLock::new(()));
+            std::fs::rename(&object_path, &offline_path).unwrap();
+            assert!(
+                handler
+                    .replay_committed(store.clone(), id.clone(), directory.path(), lock.clone())
+                    .await
+                    .is_err(),
+                "{mode}: incomplete discovery must not acknowledge the receipt"
+            );
+            assert!(requests.lock().unwrap().is_empty(), "{mode}");
+            assert_eq!(store.load(&id).unwrap(), authorization);
+            assert_eq!(
+                store.list(None, 1).unwrap().entries,
+                vec![(id.clone(), ReceiptPhase::Committed)]
+            );
+            std::fs::rename(&offline_path, &object_path).unwrap();
+            handler
+                .replay_committed(store.clone(), id, directory.path(), lock)
+                .await
+                .unwrap();
+            assert!(store.list(None, 1).unwrap().entries.is_empty());
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].authorization.as_ref(), Some(&authorization));
+            let mut paths = requests[0].changed_paths.clone();
+            paths.sort();
+            let expected = if mode == "replaced" {
+                vec!["README.md", "variants", "variants/red.md"]
+            } else {
+                vec!["README.md", "variants/red.md"]
+            };
+            assert_eq!(paths, expected, "{mode}");
+        }
+    }
+
+    #[tokio::test]
+    async fn variant_receipt_refusals_survive_replacement_without_losing_later_receive() {
+        use super::super::admission_receipts::ReceiptPhase;
+
+        for code in [
+            tonic::Code::FailedPrecondition,
+            tonic::Code::Internal,
+            tonic::Code::Aborted,
+        ] {
+            let directory = tempfile::TempDir::new().unwrap();
+            let repository_id = "01960000-0000-7000-8000-000000000252";
+            let git_dir = crate::git::repo::fanout_path(directory.path(), repository_id).unwrap();
+            std::fs::create_dir_all(git_dir.parent().unwrap()).unwrap();
+            let (repo, commit) = make_repo_with_files(
+                &git_dir,
+                &[("variants/red.md", b"---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: ProductVariant\nmetadata:\n  name: red\n  namespace: acme\nspec:\n  sku: SKU-1\n  productRef:\n    name: widget\n---\n")],
+            );
+            let update = RefUpdate {
+                ref_name: "refs/heads/variant-lifecycle".to_owned(),
+                old_oid: "0".repeat(40),
+                new_oid: commit.to_string(),
+            };
+            let context = HookContext {
+                repository_id: repository_id.to_owned(),
+                receive_id: "accepted-variant-receive".to_owned(),
+                actor_subject: "variant-author".to_owned(),
+                actor_auth_method: "static-users".to_owned(),
+                ..HookContext::default()
+            };
+            let authorization = context.callback_authorization(vec![(&update).into()]);
+            let store = Arc::new(AdmissionReceiptStore::open(directory.path()).unwrap());
+            let id = store.prepare_fenced(&repo, &authorization).unwrap();
+            store.recover_prepared(&repo, &id).unwrap();
+            let count = Arc::new(AtomicU32::new(0));
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let failing_addr = start_mock_server_with_service(MockCatalogService {
+                admit_call_count: count.clone(),
+                requests: requests.clone(),
+                failures_remaining: AtomicU32::new(10),
+                failure_code: Some(code),
+                ..Default::default()
+            })
+            .await;
+            let handler =
+                AdmissionControlHandler::connect(&failing_addr, "^refs/heads/".to_owned())
+                    .await
+                    .unwrap()
+                    .with_service_token(test_service_secret());
+            let lock = Arc::new(tokio::sync::RwLock::new(()));
+            assert!(handler
+                .replay_committed(store.clone(), id.clone(), directory.path(), lock.clone())
+                .await
+                .is_err());
+            assert_eq!(
+                count.load(Ordering::SeqCst),
+                if code == tonic::Code::FailedPrecondition {
+                    1
+                } else {
+                    3
+                }
+            );
+            assert_eq!(
+                store.list(None, 1).unwrap().entries,
+                vec![(id.clone(), ReceiptPhase::Committed)]
+            );
+
+            drop(handler);
+            drop(store);
+            let store = Arc::new(AdmissionReceiptStore::open(directory.path()).unwrap());
+            assert_eq!(store.load(&id).unwrap(), authorization);
+            let mut next = authorization.clone();
+            next.receive_id = "overlapping-variant-receive".to_owned();
+            next.refs[0].old_commit_sha = commit.to_string();
+            let next_id = store.prepare_fenced(&repo, &next).unwrap();
+            store.recover_prepared(&repo, &next_id).unwrap();
+            let healthy_addr = start_mock_server_with_service(MockCatalogService {
+                requests: requests.clone(),
+                ..Default::default()
+            })
+            .await;
+            let replacement =
+                AdmissionControlHandler::connect(&healthy_addr, "^refs/tags/".to_owned())
+                    .await
+                    .unwrap()
+                    .with_service_token(test_service_secret());
+            replacement
+                .replay_committed(store.clone(), id, directory.path(), lock.clone())
+                .await
+                .unwrap();
+            assert_eq!(
+                store.list(None, 1).unwrap().entries,
+                vec![(next_id.clone(), ReceiptPhase::Committed)]
+            );
+            for request in requests.lock().unwrap().iter() {
+                assert_eq!(request.authorization.as_ref(), Some(&authorization));
+                assert_eq!(request.changed_paths, vec!["variants/red.md"]);
+                assert_eq!(request.new_commit_sha, commit.to_string());
+            }
+            replacement
+                .replay_committed(store.clone(), next_id, directory.path(), lock)
+                .await
+                .unwrap();
+            assert!(store.list(None, 1).unwrap().entries.is_empty());
+            assert_eq!(
+                requests
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .authorization
+                    .as_ref(),
+                Some(&next)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn callback_retries_preserve_snapshot_and_use_fresh_signatures() {
+        let count = Arc::default();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let signatures = Arc::new(Mutex::new(Vec::new()));
+        let addr = start_mock_server_with_service(MockCatalogService {
+            admit_call_count: Arc::clone(&count),
+            requests: Arc::clone(&requests),
+            signatures: Arc::clone(&signatures),
+            failures_remaining: AtomicU32::new(2),
+            ..Default::default()
+        })
+        .await;
+        let client = CatalogServiceClient::connect(addr).await.unwrap();
+        let handler =
+            AdmissionControlHandler::new(client, Regex::new("^refs/heads/main$").unwrap())
+                .with_service_token(test_service_secret());
+        let context = HookContext {
+            receive_id: "accepted-receive".to_owned(),
+            ..make_hook_context("translation-author")
+        };
+        let mut request = make_callback_request();
+        request.changed_paths.clear();
+        assert!(matches!(
+            handler
+                .admit(
+                    "post-receive",
+                    &[make_update("refs/heads/main", false)],
+                    "repo-1",
+                    std::path::Path::new(""),
+                    &context,
+                )
+                .await
+                .unwrap(),
+            AdmissionDecision::Accept
+        ));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while requests.lock().unwrap().len() < 3 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("transient post-receive failure was not retried");
+        assert_eq!(count.load(Ordering::SeqCst), 3);
+        assert!(requests.lock().unwrap().iter().all(|sent| sent == &request));
+        let nonces: Vec<_> = signatures
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|signature| signature.split(':').nth(2).unwrap().to_owned())
+            .collect();
+        for (index, nonce) in nonces.iter().enumerate() {
+            assert!(!nonce.is_empty());
+            assert!(
+                !nonces[..index].contains(nonce),
+                "a retry reused an RPC nonce"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn callback_retry_budget_and_terminal_rejections_are_bounded() {
+        for (code, expected_calls) in [
+            (tonic::Code::Unavailable, 3),
+            (tonic::Code::ResourceExhausted, 3),
+            (tonic::Code::Aborted, 3),
+            (tonic::Code::Internal, 3),
+            (tonic::Code::PermissionDenied, 1),
+            (tonic::Code::Unauthenticated, 1),
+            (tonic::Code::InvalidArgument, 1),
+            (tonic::Code::FailedPrecondition, 1),
+        ] {
+            let count = Arc::default();
+            let addr = start_mock_server_with_service(MockCatalogService {
+                admit_call_count: Arc::clone(&count),
+                failures_remaining: AtomicU32::new(10),
+                failure_code: Some(code),
+                ..Default::default()
+            })
+            .await;
+            let client = CatalogServiceClient::connect(addr).await.unwrap();
+            let error = deliver_admission_callback(
+                client,
+                make_callback_request(),
+                test_service_secret(),
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.code(), code);
+            assert_eq!(count.load(Ordering::SeqCst), expected_calls, "{code}");
+        }
+    }
+
+    #[tokio::test]
+    async fn callback_deadlines_bound_a_nonresponding_receiver() {
+        let count = Arc::default();
+        let addr = start_mock_server_with_service(MockCatalogService {
+            admit_call_count: Arc::clone(&count),
+            block: true,
+            ..Default::default()
+        })
+        .await;
+        let client = CatalogServiceClient::connect(addr).await.unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            deliver_admission_callback(
+                client,
+                make_callback_request(),
+                test_service_secret(),
+                Duration::from_millis(100),
+            ),
+        )
+        .await
+        .expect("callback exhausted its wall-clock budget");
+        assert_eq!(result.unwrap_err().code(), tonic::Code::DeadlineExceeded);
+        assert!(count.load(Ordering::SeqCst) <= 3);
+    }
+
     #[tokio::test]
     async fn custom_branch_rbac_notifications_do_not_import_catalog_paths() {
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -434,7 +1134,7 @@ mod tests {
         let handler = AdmissionControlHandler::connect(&addr, "^refs/heads/main$".to_owned())
             .await
             .unwrap()
-            .with_service_token("fixture-key");
+            .with_service_token(test_service_secret());
         let update = RefUpdate {
             ref_name: "refs/heads/trunk".to_owned(),
             old_oid: old.to_string(),
@@ -486,7 +1186,7 @@ mod tests {
         let handler = AdmissionControlHandler::connect(&addr, "refs/heads/main".to_string())
             .await
             .unwrap()
-            .with_service_token("fixture-key");
+            .with_service_token(test_service_secret());
 
         let updates = vec![make_update("refs/heads/main", false)];
         let result = handler
@@ -518,7 +1218,7 @@ mod tests {
         let handler = AdmissionControlHandler::connect(&addr, "refs/heads/main".to_string())
             .await
             .unwrap()
-            .with_service_token("fixture-key");
+            .with_service_token(test_service_secret());
 
         handler
             .admit(
@@ -544,7 +1244,7 @@ mod tests {
         let handler = AdmissionControlHandler::connect(&addr, "refs/heads/main".to_string())
             .await
             .unwrap()
-            .with_service_token("fixture-key");
+            .with_service_token(test_service_secret());
 
         let updates = vec![make_update("refs/heads/feature/my-feature", false)];
         let result = handler
@@ -574,7 +1274,7 @@ mod tests {
             AdmissionControlHandler::connect("http://127.0.0.1:1", "refs/heads/main".to_string())
                 .await
                 .unwrap()
-                .with_service_token("fixture-key");
+                .with_service_token(test_service_secret());
 
         let updates = vec![make_update("refs/heads/main", false)];
         let result = handler
@@ -600,7 +1300,7 @@ mod tests {
         let handler = AdmissionControlHandler::connect(&addr, "refs/heads/main".to_string())
             .await
             .unwrap()
-            .with_service_token("fixture-key");
+            .with_service_token(test_service_secret());
 
         let updates = vec![make_update("refs/heads/main", true)]; // zero old_oid
         let result = handler
@@ -633,7 +1333,7 @@ mod tests {
         let handler = AdmissionControlHandler::connect(&addr, "^refs/heads/main$".to_string())
             .await
             .unwrap()
-            .with_service_token("fixture-key");
+            .with_service_token(test_service_secret());
 
         let updates = vec![make_update("refs/heads/main-old", false)];
         let result = handler
@@ -665,7 +1365,7 @@ mod tests {
         let handler = AdmissionControlHandler::connect(&addr, "refs/heads/main".to_string())
             .await
             .unwrap()
-            .with_service_token("fixture-key");
+            .with_service_token(test_service_secret());
 
         let update = RefUpdate {
             ref_name: "refs/heads/main".to_string(),
@@ -701,7 +1401,7 @@ mod tests {
         let handler = AdmissionControlHandler::connect(&addr, "^refs/heads/main$".to_string())
             .await
             .unwrap()
-            .with_service_token("fixture-key");
+            .with_service_token(test_service_secret());
 
         let update = RefUpdate {
             ref_name: "refs/heads/experiment/foo".to_string(),
@@ -737,7 +1437,7 @@ mod tests {
         let handler = AdmissionControlHandler::connect(&addr, "refs/heads/.*".to_string())
             .await
             .unwrap()
-            .with_service_token("fixture-key");
+            .with_service_token(test_service_secret());
 
         let updates = vec![make_update("refs/heads/feature/my-feature", false)];
         let result = handler
@@ -1011,7 +1711,7 @@ mod tests {
         let handler = AdmissionControlHandler::connect(&addr, "refs/heads/main".to_string())
             .await
             .unwrap()
-            .with_service_token("fixture-key");
+            .with_service_token(test_service_secret());
 
         let hook_ctx = make_hook_context("test-user");
         let updates = vec![make_update("refs/heads/main", false)];

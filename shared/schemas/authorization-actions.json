@@ -312,6 +312,13 @@
       "verb": "transfer"
     },
     {
+      "action": "productVariant.purge",
+      "kind": "productVariant",
+      "scope": "namespace",
+      "resource": "productVariant",
+      "verb": "purge"
+    },
+    {
       "action": "collection.create",
       "kind": "collection",
       "scope": "namespace",
@@ -354,10 +361,24 @@
       "verb": "delete"
     },
     {
+      "action": "collection.purge",
+      "kind": "collection",
+      "scope": "namespace",
+      "resource": "collection",
+      "verb": "purge"
+    },
+    {
       "action": "collection.status.write",
       "kind": "collection",
       "scope": "namespace",
       "resource": "collection/status",
+      "verb": "write"
+    },
+    {
+      "action": "collection.membership.write",
+      "kind": "collection",
+      "scope": "namespace",
+      "resource": "collection/membership",
       "verb": "write"
     },
     {
@@ -422,6 +443,55 @@
       "scope": "namespace",
       "resource": "file",
       "verb": "transfer"
+    },
+    {
+      "action": "translation.create",
+      "kind": "translation",
+      "scope": "namespace",
+      "resource": "translation",
+      "verb": "create"
+    },
+    {
+      "action": "translation.read",
+      "kind": "translation",
+      "scope": "namespace",
+      "resource": "translation",
+      "verb": "read"
+    },
+    {
+      "action": "translation.list",
+      "kind": "translation",
+      "scope": "namespace",
+      "resource": "translation",
+      "verb": "list"
+    },
+    {
+      "action": "translation.watch",
+      "kind": "translation",
+      "scope": "namespace",
+      "resource": "translation",
+      "verb": "watch"
+    },
+    {
+      "action": "translation.update",
+      "kind": "translation",
+      "scope": "namespace",
+      "resource": "translation",
+      "verb": "update"
+    },
+    {
+      "action": "translation.delete",
+      "kind": "translation",
+      "scope": "namespace",
+      "resource": "translation",
+      "verb": "delete"
+    },
+    {
+      "action": "translation.status.write",
+      "kind": "translation",
+      "scope": "namespace",
+      "resource": "translation/status",
+      "verb": "write"
     },
     {
       "action": "repository.contents.read",
@@ -892,6 +962,27 @@
       "resource": "iam",
       "verb": "manage",
       "reserved": true
+    },
+    {
+      "action": "admissionReport.read",
+      "kind": "admissionReport",
+      "scope": "namespace",
+      "resource": "admissionReport",
+      "verb": "read"
+    },
+    {
+      "action": "admissionReport.list",
+      "kind": "admissionReport",
+      "scope": "namespace",
+      "resource": "admissionReport",
+      "verb": "list"
+    },
+    {
+      "action": "admissionReport.watch",
+      "kind": "admissionReport",
+      "scope": "namespace",
+      "resource": "admissionReport",
+      "verb": "watch"
     }
   ]
 }

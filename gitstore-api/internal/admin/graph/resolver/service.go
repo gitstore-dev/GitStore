@@ -303,20 +303,8 @@ func (s *Service) DeleteProductManifest(ctx context.Context, uid, caller string)
 		productDeletionOutcomes.Add(context.Background(), 1, metric.WithAttributes(attribute.String("outcome", "ALREADY_TERMINATING")))
 		return product, false, nil
 	}
-	owners, ok := s.store.(datastore.OwnerReferenceStore)
-	if !ok {
+	if _, ok := s.store.(datastore.OwnerReferenceStore); !ok {
 		return nil, false, gqlerror.Errorf("Product deletion is unavailable while owner-reference indexing is disabled")
-	}
-	blocked, err := owners.HasBlockingOwnerDependents(ctx, datastore.OwnerReferenceScope{
-		Namespace: product.Namespace, RepositoryID: product.RepositoryID,
-	}, product.UID)
-	if err != nil {
-		return nil, false, gqlerror.Errorf("check Product deletion blockers: %v", err)
-	}
-	if blocked {
-		productDeletionOutcomes.Add(context.Background(), 1, metric.WithAttributes(attribute.String("outcome", "BLOCKED")))
-		s.logger.Info("product deletion blocked", zap.String("namespace", product.Namespace), zap.String("name", product.Name), zap.String("actor", caller))
-		return product, false, gqlerror.Errorf("Product %q still has blocking ProductVariants", product.Name)
 	}
 	if s.gitWriter == nil || s.committedAdmitter == nil {
 		return nil, false, gqlerror.Errorf("Product admission runtime is unavailable")
@@ -394,7 +382,21 @@ func productManifestSpec(spec *model.ProductSpecInput) map[string]any {
 	options := make([]any, 0, len(spec.Options))
 	for _, item := range spec.Options {
 		if item != nil {
-			options = append(options, map[string]any{"name": item.Name, "title": item.Title, "values": item.Values})
+			var inline any
+			if item.Inline != nil {
+				values := make([]any, 0, len(item.Inline.Values))
+				for _, value := range item.Inline.Values {
+					if value != nil {
+						values = append(values, map[string]any{"key": value.Key, "title": value.Title})
+					}
+				}
+				dataType := string(item.Inline.DataType)
+				if item.Inline.DataType == model.ProductOptionDataTypeChoice {
+					dataType = string(catalog.ProductOptionDataTypeChoice)
+				}
+				inline = map[string]any{"title": item.Inline.Title, "dataType": dataType, "values": values}
+			}
+			options = append(options, map[string]any{"key": item.Key, "inline": inline})
 		}
 	}
 	result["options"] = options
@@ -631,41 +633,6 @@ func (s *Service) DeleteProduct(ctx context.Context, uid string) error {
 	return nil
 }
 
-// CreateCollection creates a new collection in the datastore.
-// This is a transitional method; collection admission via git push is the primary path.
-func (s *Service) CreateCollection(ctx context.Context, input map[string]interface{}) (*datastore.Collection, error) {
-	c := &datastore.Collection{
-		UID:  s.ids.NewID(),
-		Name: getStringOrEmpty(input, "name"),
-		Body: getStringOrEmpty(input, "body"),
-	}
-	if err := s.store.CreateCollection(ctx, c); err != nil {
-		return nil, fmt.Errorf("failed to create collection: %w", err)
-	}
-	return c, nil
-}
-
-// UpdateCollection updates an existing collection.
-func (s *Service) UpdateCollection(ctx context.Context, uid string, input map[string]interface{}) (*datastore.Collection, error) {
-	existing, err := s.store.GetCollection(ctx, uid)
-	if err != nil {
-		return nil, fmt.Errorf("collection not found: %s", uid)
-	}
-	c := *existing
-	if name, ok := input["name"].(string); ok {
-		c.Name = name
-	}
-	if body, ok := input["body"].(string); ok {
-		c.Body = body
-	}
-	datastore.AdvanceCollectionSystemVersion(&c)
-	c.Generation++
-	if err := s.store.UpdateCollection(ctx, &c, existing.ResourceVersion); err != nil {
-		return nil, fmt.Errorf("failed to update collection: %w", err)
-	}
-	return &c, nil
-}
-
 // ── Namespace ─────────────────────────────────────────────────────────────────
 
 // CreateNamespace validates and commits a Namespace manifest, then applies the
@@ -716,6 +683,9 @@ func (s *Service) CommitRepositoryManifest(ctx context.Context, apiVersion, kind
 	}
 	mapping, err := s.store.LookupRepository(ctx, namespaceValue(metadata.Namespace), SystemRepositoryName)
 	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("namespace system repository lookup failed", zap.String("namespace", namespaceValue(metadata.Namespace)), zap.Error(err))
+		}
 		return nil, gqlerror.Errorf("namespace system repository is unavailable")
 	}
 	datastore.NormalizeNamespaceMappingContract(mapping)
@@ -2070,10 +2040,14 @@ func (s *Service) GetProductVariantsByProductRef(ctx context.Context, namespace,
 	return s.store.ListProductVariantsByProductRef(ctx, namespace, productRefName)
 }
 
-// Helper functions
-func getStringOrEmpty(m map[string]interface{}, key string) string {
-	if v, ok := m[key].(string); ok {
-		return v
+func (s *Service) GetProductVariantsByProductUID(ctx context.Context, namespace, productUID string, params datastore.PageParams) (*datastore.ProductVariantPage, error) {
+	params, err := params.BoundedProductVariantPage()
+	if err != nil {
+		return nil, err
 	}
-	return ""
+	store, ok := s.store.(datastore.ProductVariantPageStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: backend does not support ProductVariant pages", datastore.ErrProjectionNotReady)
+	}
+	return store.ListProductVariantsByProductUID(ctx, namespace, productUID, params)
 }

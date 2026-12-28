@@ -11,7 +11,37 @@ import (
 	"time"
 
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/config"
+	"github.com/gitstore-dev/gitstore/translation"
 )
+
+func TestTranslationStartupRequiresExplicitCompatibleCapability(t *testing.T) {
+	for _, tc := range []struct {
+		name, digest string
+		wantErr      bool
+	}{
+		{name: "default-unpinned"},
+		{name: "capable", digest: translation.CapabilityDigest()},
+		{name: "mismatched", digest: "unsupported", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GITSTORE_CONTROLLER__SERVICEACCOUNT__UID", "enrolled-by-test")
+			t.Setenv("GITSTORE_CONTROLLER__TRANSLATION__DESCRIPTOR_DIGEST", tc.digest)
+			cfg, err := config.LoadFrom("../../../config/config.toml")
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "controller.translation") {
+					t.Fatalf("expected safe capability configuration failure, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Controller.Translation.DescriptorDigest != tc.digest {
+				t.Fatal("configured Translation capability was not preserved")
+			}
+		})
+	}
+}
 
 func TestShippedComposeConfigUsesClusterIdentity(t *testing.T) {
 	t.Setenv("GITSTORE_CONTROLLER__SERVICEACCOUNT__UID", "enrolled-by-compose")

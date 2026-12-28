@@ -387,6 +387,9 @@ func TestMutationUnavailableIsDeferredWithoutReplaying(t *testing.T) {
 		{"service-unavailable", http.StatusServiceUnavailable, `private upstream error`, true},
 		{"gateway-timeout", http.StatusGatewayTimeout, `private upstream error`, true},
 		{"snapshot", http.StatusOK, `{"data":{"result":null},"errors":[{"message":"unavailable","path":["result"],"extensions":{"code":"AUTHORIZATION_UNAVAILABLE","retryable":true}}]}`, true},
+		{"translation", http.StatusOK, `{"data":{"result":null},"errors":[{"message":"Translation read unavailable","path":["result"],"extensions":{"code":"TRANSLATION_UNAVAILABLE","retryable":true}}]}`, true},
+		{"translation-nonretryable", http.StatusOK, `{"errors":[{"message":"Translation read unavailable","extensions":{"code":"TRANSLATION_UNAVAILABLE"}}]}`, false},
+		{"translation-false-retryable", http.StatusOK, `{"errors":[{"message":"Translation read unavailable","extensions":{"code":"TRANSLATION_UNAVAILABLE","retryable":false}}]}`, false},
 		{"forbidden", http.StatusOK, `{"errors":[{"message":"denied","extensions":{"code":"FORBIDDEN"}}]}`, false},
 		{"nonretryable", http.StatusOK, `{"errors":[{"message":"unavailable","extensions":{"code":"AUTHORIZATION_UNAVAILABLE"}}]}`, false},
 		{"false-retryable", http.StatusOK, `{"errors":[{"message":"unavailable","extensions":{"code":"AUTHORIZATION_UNAVAILABLE","retryable":false}}]}`, false},
@@ -408,6 +411,38 @@ func TestMutationUnavailableIsDeferredWithoutReplaying(t *testing.T) {
 			require.EqualValues(t, 1, calls.Load(), "an uncertain mutation outcome cannot be replayed")
 			require.Zero(t, source.invalidations.Load())
 			require.NotContains(t, err.Error(), "private upstream error")
+		})
+	}
+}
+
+func TestUnavailableCooldownIsSharedOnlyForSharedDependencies(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		paused     bool
+	}{
+		{"authorization", "AUTHORIZATION_UNAVAILABLE", true},
+		{"one translation target", "TRANSLATION_UNAVAILABLE", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := true
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				if first {
+					first = false
+					_, _ = writer.Write([]byte(`{"errors":[{"message":"unavailable","extensions":{"code":"` + tc.code + `","retryable":true}}]}`))
+					return
+				}
+				_, _ = writer.Write([]byte(`{"data":{}}`))
+			}))
+			defer server.Close()
+			client := graphqlclient.New(server.URL, graphqlclient.NewStaticToken("test-token"))
+			require.ErrorIs(t, client.Query(t.Context(), `query { ok }`, nil, &struct{}{}), types.ErrAPIUnavailable)
+			started := time.Now()
+			require.NoError(t, client.Query(t.Context(), `query { ok }`, nil, &struct{}{}))
+			if tc.paused {
+				require.GreaterOrEqual(t, time.Since(started), 500*time.Millisecond, "a shared outage must pause every kind")
+			} else {
+				require.Less(t, time.Since(started), 500*time.Millisecond, "one unreadable target must not stall unrelated kinds")
+			}
 		})
 	}
 }

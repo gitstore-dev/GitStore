@@ -2,7 +2,41 @@
 
 This reference documents the current GraphQL contract exposed by `gitstore-api`.
 
-Catalogue reads are GraphQL-first. Catalogue writes are Git-driven today: author Markdown/frontmatter resources, commit them, and push through Git Smart HTTP. Category GraphQL mutations (`createCategory`, `updateCategory`, `deleteCategory`) commit to Git on the caller's behalf. Product, collection, and variant GraphQL write operations are intentionally not documented as supported catalogue write APIs while Git-backed CRUD over GraphQL is being finalized.
+Catalogue reads are GraphQL-first. Catalogue writes are Git-driven today: author Markdown/frontmatter resources, commit them, and push through Git Smart HTTP. Product (`createProduct`, `updateProduct`, `deleteProduct`), ProductVariant (`createProductVariant`, `updateProductVariant`, `deleteProductVariant`), Category (`createCategory`, `updateCategory`, `deleteCategory`) and Collection (`createCollection`, `updateCollection`) GraphQL mutations commit to Git on the caller's behalf and return only their own admitted revision. Collection deletion is not yet available over GraphQL.
+
+## Translations
+
+Translation admission and reads are disabled by default and require compatible,
+explicit activation. The implemented behavior is validation/resolution only:
+there is no localized application or Storefront locale selection. See
+[Translation authoring](storage-groups/translations.md) for executable manifest
+examples, locales, eligible targets and exact body semantics.
+
+On an enabled Admin deployment, `translation(by:)` returns one source and
+`translations(namespace:, first:, after:, last:, before:)` uses the ordinary
+Relay connection (`edges`, `pageInfo`). Connection metadata does not carry a
+resource version; each resource's `metadata.resourceVersion` identifies that
+resource. `watchTranslations` supplies durable event cursors independently.
+
+Public status exposes only `conditions`, `observedGeneration`,
+`lastAppliedRevision` and `resolved`. The applied revision belongs to the
+Translation source; it is not evidence that target content was changed.
+Current reads guard freshness and mask stale Ready without exposing private
+target evidence. Authored enum spelling and GraphQL enum projection remain
+distinct; GraphQL condition statuses use `TRUE`, `FALSE` and `UNKNOWN`.
+
+Controller status and binding writes use input/payload mutation contracts:
+`updateTranslationStatus(input: UpdateTranslationStatusInput!):
+UpdateTranslationStatusPayload!` and
+`bindTranslationTarget(input: BindTranslationTargetInput!):
+BindTranslationTargetPayload!`. They require enrolled controller authority and
+source/binding preconditions, not only a human read grant.
+
+`scanTranslationDependents(target:, limit:, continuation:)` is an explicit
+bounded controller scan returning `TranslationDependentScan { items,
+continuation }`. It is not a Relay connection: its opaque continuation may
+advance even when an inspected physical page produces no items. It does not
+add `first`/`after` arguments or edge cursors to that helper.
 
 ## Endpoint
 
@@ -43,7 +77,7 @@ concurrency and deadline limits.
 
 Responses never include message content or setup/verification secrets.
 Duplicate delivery is possible; acceptance is not an exactly-once guarantee.
-See [Identity mail configuration](configuration.md#identity-mail) for private
+See [notification configuration](configuration.md#notifications) for private
 routing, the development TLS boundary and upstream logging limitations.
 
 Directory contact facts are resolved by immutable subject, not recipient
@@ -137,9 +171,9 @@ Authorization: Bearer <token>
 ```
 
 GitStore delegates OAuth2/OIDC federation to external identity providers. The GraphQL `login`
-mutation is a local-provider convenience (for example `static-users`) and returns an OIDC-style
-token payload. External providers such as `oidc-jwt` are expected to authenticate out-of-band and
-present a token to GitStore for verification.
+mutation is a local-provider convenience for the configured `simple` AuthN provider and returns
+an OIDC-style token payload. The `oidc` AuthN chain entry verifies externally issued tokens;
+`oidc-jwt` is the runtime authentication-method and diagnostic identifier, not a chain selector.
 
 Login:
 
@@ -185,7 +219,8 @@ mutation Logout {
 }
 ```
 
-`scope` requests are currently unsupported for local providers; send no scope to avoid a validation error.
+`scope` requests are currently unsupported for the local `simple` provider; send no scope to
+avoid a validation error.
 
 ## Operation Summary
 
@@ -195,6 +230,7 @@ mutation Logout {
 |--------------------------------------------|-----------------------------------------|
 | `node(id: ID!)`                            | Fetch one Relay node by global ID       |
 | `nodes(ids: [ID!]!)`                       | Fetch multiple Relay nodes by global ID |
+| `admissionReport(by: AdmissionReportBy!)`  | Fetch one retained admission attempt |
 | `actor(by: ActorBy!)`                      | Fetch a Staff, Customer or ServiceAccount |
 | `actors(...)`                             | List the configured identity directory |
 | `serviceAccounts(...)`                    | List authoritative ServiceAccounts independently of UserDir |
@@ -210,6 +246,8 @@ mutation Logout {
 | `categories(namespace: String!, filter, ...)` | List categories in a namespace, or the subtree below one category |
 | `collection(by: CollectionBy!)`            | Fetch one collection resource           |
 | `collections(namespace: String!, ...)`     | List collections in a namespace         |
+| `file(by: FileBy!)`                        | Fetch one File resource                 |
+| `files(namespace: String!, ...)`           | List Files in a namespace               |
 
 ### Mutations
 
@@ -225,16 +263,26 @@ mutation Logout {
 | `createProduct(input: CreateProductInput!)`                   | Commit a new Product manifest to the namespace's `gitstore-system` repository |
 | `updateProduct(input: UpdateProductInput!)`                   | Commit a Product update at its admitted source repository/path |
 | `deleteProduct(input: DeleteProductInput!)`                   | Start guarded foreground Product termination |
+| `createProductVariant(input: CreateProductVariantInput!)`     | Commit a new ProductVariant manifest to the namespace's `gitstore-system` repository |
+| `updateProductVariant(input: UpdateProductVariantInput!)`     | Commit a ProductVariant update at its admitted source repository/path |
+| `deleteProductVariant(input: DeleteProductVariantInput!)`     | Start guarded foreground ProductVariant termination |
 | `completeProductDeletion(input: CompleteProductDeletionInput!)` | Controller-only completion of Product termination |
+| `createCollection(input: CreateCollectionInput!)`             | Commit a new Collection manifest to the namespace's `gitstore-system` repository; returns this request's own admitted revision without waiting for membership evaluation |
+| `updateCollection(input: UpdateCollectionInput!)`             | Commit a Collection update at its admitted source repository/path. Omitted `body` preserves the Markdown body, an empty string clears it; `metadata.resourceVersion` is an optional precondition, and concurrent writers are retried or reported as `CONFLICT` |
 | `createCategory(input: CreateCategoryInput!)`                 | Create a category by committing its manifest to the namespace's `gitstore-system` repository                                                                                         |
 | `updateCategory(input: UpdateCategoryInput!)`                 | Update a category by committing to the repository and path it was admitted from                                                                                                      |
 | `deleteCategory(input: DeleteCategoryInput!)`                 | Start foreground deletion of a category by removing its manifest from Git                                                                                                            |
 | `completeCategoryDeletion(input: CompleteCategoryDeletionInput!)` | Controller-only completion of a terminating category's deletion                                                                                                                  |
+| `updateCollectionStatus(input: UpdateCollectionStatusInput!)` | Controller-only guarded write of a Collection's `MembersResolved`/`Ready` conditions, `resolved.memberCount` and `resolved.evaluation`, and allocates the next `membershipAttempt` (it must exceed the previous one; a published `evaluation` must be an allocated attempt and never regresses). Requires `collection.status.write` and a current `resourceVersion` (stale writes return `CONFLICT`); admission-owned conditions and all other fields are preserved, spec and generation are never touched, an unchanged result does not advance `resourceVersion`, and the write needs no active Namespace or Repository |
+| `applyCollectionMembership(input: ApplyCollectionMembershipInput!)` | Controller-only write of one bounded batch (at most 250 `add`/`remove` Product Relay IDs; `uid` is the Collection Relay ID) of derived membership rows for the attempt allocated through `updateCollectionStatus`. Requires `collection.membership.write`; an evaluation that is not the allocated attempt returns `CONFLICT`, a Collection ID that no longer matches returns `NOT_FOUND`, a replayed batch writes nothing and the payload reports `rowsWritten`. Rows are visible to readers only after the evaluation is published. When earlier attempts were abandoned (the attempt exceeds the published evaluation by more than one) the call also rolls back what they left, one bounded step per call (rows it changes count in `rowsWritten`); `updateCollectionStatus` then refuses to publish that attempt with `FAILED_PRECONDITION` (`MEMBERSHIP_ROLLBACK_PENDING`) until the rollback is complete, and further batches (an empty one suffices) finish it |
+| `deleteCollection(input: DeleteCollectionInput!)`             | Start foreground deletion of a Collection by removing its manifest from Git; returns the terminating Collection and `ResourceDeletionOutcome` (`TERMINATION_STARTED` or `ALREADY_TERMINATING`) without waiting for final removal |
+| `completeCollectionDeletion(input: CompleteCollectionDeletionInput!)` | Controller-only fenced completion of a terminating Collection. Requires `collection.purge`, the exact `namespace`, `name`, `resourceVersion` and node `id`; closes the owner fence, runs a fresh blocker check (`BLOCKING_DEPENDENTS_PRESENT`, retryable), removes the controller finalizer and, when no other finalizer remains, the Collection and its membership rows. A missing Collection returns a null `id` (replay); a UID or version mismatch returns `CONFLICT`; a Collection that is not terminating returns `COLLECTION_NOT_TERMINATING` |
 | `updateCategoryStatus(input: UpdateCategoryStatusInput!)`     | Controller-only partial-merge write to a CategoryTaxonomy's `.status` sub-resource                                                                                                   |
 | `updateNamespaceStatus(input: UpdateNamespaceStatusInput!)`   | Controller-only partial-merge write to a Namespace's `.status` sub-resource                                                                                                          |
 | `updateProductStatus(input: UpdateProductStatusInput!)`       | Controller-only partial-merge write to a Product's `.status` sub-resource, including `resolved.category` (`{name, uid}`) and its declarative `CategoryTaxonomy` owner-reference sync |
+| `updateProductVariantStatus(input: UpdateProductVariantStatusInput!)` | Guarded Variant status and API-owned pricing revalidation; available with the in-memory backend |
 | `updateRepositoryStatus(input: UpdateRepositoryStatusInput!)` | Controller-only partial-merge write to a Repository's `.status` sub-resource                                                                                                         |
-| `updateResourceStatus(input: UpdateResourceStatusInput!)`     | Generic status write for registered supported kinds; not a dynamic custom-resource runtime |
+| `updateResourceStatus(input: UpdateResourceStatusInput!)`     | Generic status write reserved for custom resources and the legacy kinds that predate dedicated status mutations; core resources use their own typed mutation. Not a dynamic custom-resource runtime |
 
 ### Subscriptions
 
@@ -244,6 +292,8 @@ mutation Logout {
 | `watchNamespaces(resourceVersion: String, selector: LabelSelectorInput)` | Cluster-scoped durable Namespace watch |
 | `watchRepositories(namespace: String, selector: LabelSelectorInput, resourceVersion: String)` | Durable Repository watch |
 | `watchProducts(namespace: String, selector: LabelSelectorInput, resourceVersion: String)` | Durable Product watch |
+| `watchProductVariants(namespace: String, selector: LabelSelectorInput, resourceVersion: String)` | Durable ProductVariant watch |
+| `watchCollections(namespace: String, selector: LabelSelectorInput, resourceVersion: String)` | Durable Collection watch |
 | `watchFiles(namespace: String, selector: LabelSelectorInput, resourceVersion: String)` | Durable File watch |
 | `watchResources(kind: String!, namespace: String, selector: LabelSelectorInput, resourceVersion: String)` | Generic durable watch for registered kinds; unsupported kinds fail closed |
 
@@ -269,6 +319,133 @@ query {
 ```
 
 ## Query Operations
+
+### admissionReport
+
+```graphql
+admissionReport(by: AdmissionReportBy!): AdmissionReport
+```
+
+`AdmissionReportBy` is an `@oneOf` selector: supply `id` or
+`namespacePath: { namespace, name }`, as with other namespaced single-item
+queries. The name is the report's `metadata.name`.
+
+```graphql
+query InspectAdmissionReport($by: AdmissionReportBy!) {
+  admissionReport(by: $by) {
+    id metadata { name namespace resourceVersion }
+    spec { executionId batchId attempt target { ref commit previousCommit } }
+    status { resolved {
+      state conclusion summary expiresAt diagnosticsSnapshot
+      counts { diagnosticsKnown diagnosticsRetained diagnosticsOmitted diagnosticsIncomplete }
+      diagnostics(first: 16) {
+        edges { cursor node { reason message level file field region { startLine startColumn endLine endColumn } } }
+        pageInfo { endCursor hasNextPage }
+      }
+    } }
+  }
+}
+```
+
+Pass `{ "by": { "id": "<opaque-report-id>" } }` or
+`{ "by": { "namespacePath": { "namespace": "demo", "name": "<report-name>" } } }`.
+Reads require both `admissionReport.read` and current `repository.read` access.
+Generic `node` and `nodes` reads enforce the same permissions. Missing, expired
+or replaced namespace/repository lifetimes are unavailable.
+
+Reports are datastore-only `admission.gitstore.dev/v1beta1` observations, with
+terminal retention of 90 days. Completion describes admission, not Git ref
+acceptance or controller readiness; queued/in-progress reports have no conclusion.
+Report producers are not activated yet, so ordinary pushes and mutations do not
+create these reports. There is no public report write or Git-authored manifest.
+
+Terminal reports can include one immutable diagnostic snapshot. Diagnostics are
+paginated values, not independently addressable resources; reads recheck both
+permissions. Use `first`/`after` or `last`/`before` (1–100 items, default 50).
+A page can contain fewer items to stay within the 64 KiB finding-content budget.
+Cursors belong to the report, snapshot and caller; an unavailable snapshot returns
+`SNAPSHOT_EXPIRED`. Snapshots retain at most 1,000 findings and 1 MiB of finding
+content; counts distinguish known, retained and omitted findings. Reports without
+a snapshot return `diagnosticsSnapshot: null`, an empty connection and
+`diagnosticsIncomplete: true`; an empty connection alone does not establish that
+admission had no findings.
+
+
+A terminal report with a published snapshot also supports a complete SARIF 2.1.0
+representation through the same selector:
+
+```graphql
+query AdmissionSARIF($by: AdmissionReportBy!) {
+  admissionReport(by: $by) { sarif }
+}
+```
+
+`sarif` is a JSON object containing one run for the pinned attempt. It preserves
+retained finding order, severity and valid source regions; artifact paths are
+escaped relative URIs. `runs[0].properties.gitstore` has contract `version: 1`,
+report/execution/attempt identity, snapshot digest, conclusion, exact ref and
+commit/previous commit, deletion state and the report's unit/diagnostic counts.
+Check conclusion, omitted counts and incomplete state even when `results` is
+empty. An absolute repository URI is not retained in reports, so revision facts
+stay in these properties and `versionControlProvenance` is omitted.
+
+The read rechecks current report/repository access before reading and before
+returning findings. It has a five-second deadline, an 8 MiB document ceiling and
+two active reads per API process. The default query work budget permits one
+SARIF representation per operation, including aliases and generic node reads.
+`FAILED_PRECONDITION` diagnostics identify `REPORT_NOT_COMPLETED`,
+`SNAPSHOT_EXPIRED`, `SARIF_BUSY`, `SARIF_TIMEOUT` or `SARIF_TOO_LARGE`.
+Missing or corrupt pages fail explicitly; they never become an empty clean run.
+
+Report discovery uses `admissionReports(namespace:, first:, after:, last:, before:, query:)`
+with default 50/max 100 results and creation-time/UID order. A blank query covers
+a fixed 24-hour window. An exact repository/revision query covers all
+still-readable reports: terminal retention begins at completion, and queued or
+in-progress reports remain readable. Use quoted exact terms:
+
+```graphql
+query FindAdmission($namespace: String!, $query: String!, $after: String) {
+  admissionReports(namespace: $namespace, query: $query, first: 20, after: $after) {
+    edges { cursor node { id status { resolved { state conclusion summary } } } }
+    pageInfo { hasNextPage endCursor }
+  }
+}
+```
+
+For example, `spec.repositoryRef.uid:"<repository-uid>" spec.target.commit:"<full-oid>"`.
+Use `spec.target.previousCommit` for a deleted revision; an optional exact
+`spec.target.ref` narrows either route. Explicit `AND` is also accepted. Other
+terms/combinations fail explicitly. Discovery requires `admissionReport.list`;
+each result also requires current report and repository read access. Pages read
+at most 256 index candidates in four day/shard partitions within five seconds.
+A page may be empty with continuation: follow the page-info cursor while its
+continuation flag is true. Authenticated opaque cursors expire after 15 minutes
+and bind the caller, namespace incarnation, query and original time window.
+Newly created rows with a creation time above that window are excluded.
+
+`watchAdmissionReports(namespace:, resourceVersion:, query:)` and
+`watchResources(kind: "AdmissionReport", ...)` share the durable summary journal.
+The typed watch currently accepts only blank query; report generic watches do
+not accept selectors. Both require `admissionReport.watch`, plus current report
+and repository disclosure for data events. Omitted namespace needs explicit
+cluster-wide watch authority. Save resourceVersion after applying an event;
+existing journal expiry/gap errors require relisting. Deleted/expired and
+bookmark events have null report/object values. Historical snapshots do not
+revive expired reports; nested diagnostics and SARIF repeat disclosure checks.
+Finding pages never enter the journal.
+
+Scylla discovery starts unavailable with `QUERY_INDEX_NOT_READY` while automatic,
+resumable backfill verifies retained data. Bounded recurring sweeps repair missed,
+stale and dangling hints without operator repair. Terminal summaries remain
+visible for 90 days; a private cleanup intent can remain seven days longer to
+publish the expiry deletion through CDC. Intent retention is not extra public
+report retention. CDC and journal copies have independent retention.
+Prepare the forward migration and coordinate initial-alpha
+activation on compatible API binaries; preserve report/index/checkpoint/cursor-key
+state. Older writers do not maintain the new index or expiry intent. These reads
+do not activate producers or establish full-taxonomy ingestion or deployed load
+qualification.
+
 
 ### node
 
@@ -466,6 +643,12 @@ query ListRepositories($namespace: String!) {
 
 `Product` is the non-sellable parent descriptor. SKU, pricing, and inventory are on `ProductVariant`.
 
+Product and ProductVariant reads and lists accept either the ordinary or the
+corresponding management capability; neither requires both. With Git-backed
+authorization, these alternative checks use one captured serving model for the
+authorization operation. A policy publication between them cannot change that
+operation's verdict; a later request captures the current model.
+
 ```graphql
 query GetProduct {
   product(
@@ -544,6 +727,123 @@ query ListProducts {
 ```
 
 ### productVariant
+
+Authored pricing supports at most 64 templates per price set, each with a unique
+nonblank name. Amounts are exact decimal strings: optional sign, required digits
+and an optional fractional part, with at most 36 ASCII bytes, 34 total digits and
+8 fractional digits. Exponents, whitespace, NaN and infinity are rejected.
+Authored text is preserved; Decimal output may use its canonical exact form.
+
+Currencies must be three uppercase ASCII letters from the bundled currency
+catalog; `XXX` and `XTS` are excluded. Supplied validity endpoints must be valid
+timestamps and strictly increasing. Quantity bounds must be nonnegative, with
+`max >= min` when present. These are structural checks, not price applicability,
+coverage, strategy mathematics or quote evaluation.
+
+Git pre-receive and shared Admin manifest preflight also type-check changed
+Variants' pricing conditions. The supported context is `region.code`, with
+Boolean/string literals, `!`, `&&`, `||` and string equality/inequality; expressions
+must produce Boolean results within bounded static cost. Customer/segment
+symbols and arbitrary functions are rejected. Each candidate allows at most
+64 changed Variants and 1,024 prices in total. Compiler unavailability or
+capacity exhaustion is an operational failure, not an authored-field rejection.
+This preflight does not certify stored readiness or evaluate a price.
+
+Committed admission rechecks authorized changed Variants as one bounded
+candidate, then records API-owned evidence and actual checked-expression counts
+with each stored source. Evidence binds the Variant identity, exact pricing
+content and validation profile; publication does not compile a second time.
+Failed writes remain retryable. Absent pricing needs no compiler and records a
+zero checked-expression count.
+
+Malformed stored prices produce an attributable GraphQL error when `spec` is
+requested; they are never substituted with zero or a default currency/strategy.
+Metadata/status-only node, lookup, list and relationship reads remain available.
+Typed watch events follow the same lazy `spec` behavior. Generic watches validate
+the complete Variant spec when their JSON `object` field is selected; an invalid
+price makes that field null with an error, not the event metadata. Reading a
+stored price does not compile or evaluate its conditions.
+
+Current status reads withhold positive `PricingAccepted`/`Ready` conditions and
+the resolved price summary unless API-owned evidence matches the Variant UID,
+exact pricing content and current validation profile. Missing or stale proof is
+reported as `PricingValidationRequired`, without changing stored status or
+compiling conditions during reads. Recorded watch status remains historical.
+
+Current parent-status reads also require bounded, authorized proof of the current
+Variant, immutable Product binding and parent/options evidence. Missing, stale,
+unavailable or unauthorized proof withholds the resolved Product, selection hash
+and positive lifecycle conditions without changing stored status. A verified
+terminating parent reports `ProductResolved=False` with `ProductTerminating`.
+This does not rewrite historical watch status or weaken blocking ownership.
+
+`updateProductVariantStatus` requires `productVariant.status.write` in the
+requested namespace, the exact opaque Variant `id`, name, namespace and current
+`resourceVersion`. A request without lifecycle changes reuses current valid
+pricing evidence or performs a fresh bounded check. Invalid stored prices
+produce a negative `PricingAccepted` condition without changing authored content,
+admission observations, unrelated conditions or summaries. Select metadata and
+status to receive that diagnosis without decoding malformed monetary fields.
+Unchanged validation results produce no new resource version or watch event.
+Candidates can be listed using only `id` and `metadata`. Pass that root `id`
+unchanged; a metadata-only mutation response acknowledges a completed check
+even when pricing is invalid. After a conflict or lost response, fetch current
+metadata before retrying with the same opaque ID. A missing metadata lookup alone
+does not certify final deletion.
+
+The controller runs one metadata-only ProductVariant list/watch independently
+of Translation activation. A bounded recurring pricing sweep and UID-bound
+checks share its durable work queue and existing worker pool. Startup preserves
+saved retry deadlines instead of restarting delayed checks. Each attempt fetches
+current metadata; operational failures remain retryable, and an absent lookup
+alone cannot complete work as retired.
+
+The in-memory backend supports pricing checks, unresolved lifecycle patches and
+guarded parent-resolution publication for an already attached Variant. Positive
+parent publication also requires `product.read` for the named Product in the
+Variant namespace and current parent resource-version evidence. Status cannot
+attach or rebind a Variant; persistence rechecks the source, parent and ownership
+proof before publishing. ScyllaDB status writes remain unavailable and return
+retryable `PRODUCT_VARIANT_STATUS_UNAVAILABLE`; there is no fallback to an
+unguarded write. Pricing-only checks do not require the Product to exist.
+Callers cannot set `PricingAccepted`, pricing evidence or compilation counts.
+
+Current parent summaries are checked against exact source identity/content,
+the bound Product, keyed assignment and ownership, and current namespace and
+repository evidence. ScyllaDB uses bounded read-only authority checks and
+rechecks for intervening changes before returning a positive proof. Missing,
+stale, retired or unverified evidence withholds positive parent/option summaries;
+it does not change persisted status or enable an unguarded status write.
+
+ScyllaDB Product status updates respect existing native attachment reservations;
+pending attachment work prevents a conflicting status update. Owner-reference
+membership changes and unsupported Product content/deletion transitions fail
+closed for Products using native attachment coordination.
+
+Git removal starts visible foreground Variant termination rather than immediately
+freeing its identity or SKU. Re-authoring a terminating Variant is rejected,
+including an identical manifest. After final removal, recreation gets a new UID.
+An unresolved Product does not certify option compatibility, even for an empty
+selection.
+
+`completeProductVariantDeletion` requires `productVariant.purge`, the exact
+opaque Variant `id`, namespace, name and current `resourceVersion`. The in-memory
+backend removes only an already terminating incarnation after guarded dependent
+and finalizer checks; foreign finalizers remain protected. Stale or mismatched
+identities do not remove another incarnation. Unsupported guarded storage returns
+retryable `PRODUCT_VARIANT_LIFECYCLE_UNAVAILABLE` without an ordinary-write
+fallback. Native lifecycle storage and automatic Variant cleanup orchestration
+remain incomplete. The controller routes a freshly observed terminating UID to
+guarded completion instead of pricing validation. An exact-ID completion
+response completes that work. Conflicts, protected finalizers, missing capability
+and failed requests retain durable retries. Like other resource controllers, a
+fresh lookup returning explicit absence completes observer work without an
+additional retirement query; missing or malformed response fields and lookup
+errors still retry. Observer acknowledgement does not release claims, remove
+foreign finalizers or certify storage cleanup.
+Guarded memdb Variant cleanup can proceed when its retained Repository is
+terminating; ordinary writes remain refused. Missing or mismatched parent
+incarnations and unresolved cleanup still fail closed.
 
 ```graphql
 query GetProductVariant {
@@ -734,7 +1034,8 @@ query Laptops {
 | `maxDepth`     | Levels below `descendantOf` to return, 1 to 128. Omit for the whole subtree. Out of range fails with `BAD_USER_INPUT`. |
 
 - Results are ordered by relative depth, then name.
-- Hierarchy comes from each category's `status.resolved.path`. Categories that have not been reconciled yet (`status.resolved` is `null`) are not matched, and results are eventually consistent after an ancestor moves.
+- Hierarchy comes from each category's `status.resolved.path`. Categories that have not been reconciled yet (`status.resolved` is `null`) are not matched; hierarchy moves become visible when the controller updates this status.
+- On Scylla, filtered reads fail closed while automatic bounded recovery is establishing namespace coverage. These responses include `PROJECTION_NOT_READY` and `retryable: true`; retry the request. Indexed candidates are checked against the stored resolved path and relative depth before they are returned; unfiltered listings remain available during recovery.
 - Filtered and unfiltered listings use different cursors. A cursor from one mode passed to the other fails with `BAD_USER_INPUT`.
 - Listing categories, with or without the filter, requires the `categoryTaxonomy.list` permission on the namespace.
 
@@ -766,7 +1067,19 @@ query GetCollection {
         }
       }
     }
+    status {
+      observedGeneration
+      membershipAttempt
+      resolved {
+        memberCount
+        evaluation
+      }
+    }
     products(first: 10) {
+      state
+      evaluation
+      evaluatedGeneration
+      totalCount
       edges {
         node {
           metadata {
@@ -774,10 +1087,39 @@ query GetCollection {
           }
         }
       }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
     }
   }
 }
 ```
+
+`Collection.products` serves the membership the controller published; it never
+evaluates the selector on read, so it is eventually consistent with Product
+edits.
+
+- `state` is `PENDING` (nothing published, no members), `COMPLETE`, `STALE`
+  (the selector changed after the published evaluation; the previous members are
+  served) or `FAILED` (`MembersResolved` is false; the last published members
+  are served).
+- Every page of a traversal reads one `evaluation`. `totalCount` is null when a
+  continuation is pinned to an evaluation older than `status.resolved.evaluation`;
+  `status.resolved.memberCount` is the count at `status.resolved.evaluation`.
+- Pages hold at most 250 members in Product UID order. Reading requires
+  `product.list` in the Collection's namespace, checked on every page. Cursors
+  fail with `INVALID_CURSOR`, `CURSOR_EXPIRED` (the traversal started more than
+  15 minutes ago) or `CURSOR_INVALIDATED`; start again without a cursor.
+- `status.membershipAttempt` is the highest evaluation number the controller has
+  allocated, published or not. It can exceed `status.resolved.evaluation` while
+  an evaluation runs or after an interrupted one.
+- `deleteCollection` starts foreground deletion and returns without waiting for
+  final removal; a terminating Collection stays readable with its deletion
+  timestamp until the controller completes removal.
+
+See the [Collection spec](collections/collection-spec.md) for freshness,
+recovery and limits.
 
 ### collections
 
@@ -839,7 +1181,7 @@ preserving directory groups. Delivery retries three times, then discards; buffer
 overflow also discards events. Restart/reload starts at the current journal
 boundary without replay or automatic repair. Missing, stale or orphaned mirrors
 can therefore persist indefinitely. See
-[workload directory mirrors](configuration.md#workload-directory-mirrors).
+[workload directory mirrors](authorization.md#identity-provider-boundaries).
 
 Human operations use action-specific `input` and payload wrappers:
 `createStaff` and `resendStaffInvitation` wrap `staff`; `updateUser`,
@@ -865,7 +1207,7 @@ Staff revisions are best-effort and Customer counters are unsupported
 (-1/"-1"); neither provides native compare-and-swap. Directory state and session
 revocation, and invitation creation and delivery, are separate operations.
 Successful writes invalidate local profile/connection snapshots; other replicas
-retain their bounded freshness leases. See [identity configuration limitations](configuration.md#reference-identity-schemas-and-metadata).
+retain their bounded freshness leases. See [identity provider boundaries](authorization.md#identity-provider-boundaries).
 
 ### login
 
@@ -1193,8 +1535,10 @@ mutation CreateProduct {
 
 `deleteProduct(input: { id })` requires the opaque Product node ID and returns
 the current Product plus a termination outcome. Blocking ProductVariant
-references prevent termination; controller-only `completeProductDeletion`
-finishes removal. See the [Product contract](products/product-spec.md#mutation-admission)
+references prevent final removal, not visible termination. Pending guarded
+operations can still delay the transition. Controller-only
+`completeProductDeletion` rechecks blockers before finishing removal.
+See the [Product contract](products/product-spec.md#mutation-admission)
 for admission errors, retry semantics and lifecycle guards, and
 [Category mutations](#createcategory) for the equivalent category write path.
 
@@ -1215,10 +1559,10 @@ Post-receive admission is asynchronous and cannot reject an already accepted Git
 
 ## RBAC resources and access reviews
 
-**Availability:** these Admin schema contracts are present, but dynamic RBAC
-production activation remains gated. Selecting `opa` currently refuses
-production startup; keep the supported provider configured. They are not
-Storefront operations.
+**Availability:** these Admin schema contracts are present. Selecting `opa`
+starts the dynamic runtime, but authorization remains unavailable until its
+readiness checks pass; dynamic writes also require explicit enablement.
+Production acceptance remains outstanding. These are not Storefront operations.
 
 `Role`, `ClusterRole`, `RoleBinding` and `ClusterRoleBinding` use
 `rbac.authorization.gitstore.dev/v1beta1` envelopes with Node identity,
@@ -1250,32 +1594,43 @@ it does not promise every API has already consumed it. A committed write with
 projection failure returns partial-outcome diagnostics rather than pretending
 to roll Git back.
 
+Annotation metadata counts toward manifest and snapshot limits even when
+unchanged root-manifest validation is reused. Validation reuse never caches
+authorization decisions or bypasses current source identity, lifecycle,
+controller status or publication-revision checks.
+
+Binding resolution uses the controller's local Role projection. When independent
+kind watches deliver a binding before its Role, the controller confirms the
+missing reference with a single scoped API lookup instead of waiting for the
+Role watch to catch up. Lookup failures remain retryable; a resolved binding
+never switches to a recreated Role with the same name.
+Role UID and termination-state changes schedule durable reconciliation of
+dependent bindings. Status-only Role updates do not trigger this fan-out.
+
 ### SubjectAccessReview
 
-`accessReview(input:)` is an Admin Query returning
-`AccessReviewPayload.subjectAccessReview`. Its default input version and kind
+`accessReview(review:)` is an Admin Query returning `SubjectAccessReview`
+directly, without a mutation payload wrapper. Its default input version and kind
 are `authorization.gitstore.dev/v1beta1` and `SubjectAccessReview`.
 
 ```graphql
 query {
-  accessReview(input: {
+  accessReview(review: {
     spec: {
       principal: {subject: "user-123"}
       action: "product.read"
       resourceRef: {id: "<product-node-id>"}
     }
   }) {
-    subjectAccessReview {
-      apiVersion
-      kind
-      status {
-        allowed
-        reason
-        hypothetical
-        revisions { tierID namespaceUID gitRevision tierRevision capturedAt }
-        catalogDigest
-        builtinDigest
-      }
+    apiVersion
+    kind
+    status {
+      allowed
+      reason
+      hypothetical
+      revisions { tierID namespaceUID gitRevision tierRevision capturedAt }
+      catalogDigest
+      builtinDigest
     }
   }
 }
@@ -1356,7 +1711,7 @@ Their `namespace` field is nullable (`String`), with no input default. Namespace
 and ServiceAccount responses return `metadata.namespace: null`; namespaced
 resources return their owning namespace.
 
-Namespaced metadata requires a nonblank namespace. Omitted, null, empty, and
+GraphQL namespaced metadata requires a nonblank namespace. Omitted, null, empty, and
 whitespace-only values return the same error before namespace-dependent
 authorization lookups or writes:
 
@@ -1368,15 +1723,19 @@ Cluster-scoped metadata accepts omission or null. Every non-null value, includin
 an empty string, returns `BAD_USER_INPUT` with reason `NAMESPACE_FORBIDDEN` and
 field `metadata.namespace`. Error paths retain mutation aliases. Git admission
 uses the same reasons through its existing validation/admission reports. Git
-manifests for namespaced kinds must explicitly supply the owning namespace;
-repository context does not supply a missing value.
+manifests for namespaced kinds may omit the namespace: repository context supplies
+the effective namespace before authorization and validation without changing
+committed bytes. Explicit namespaces must be nonblank strings matching the
+owning repository. Explicit null, empty, whitespace-only and incorrectly typed
+values are rejected. Cluster-scoped restrictions remain unchanged.
 
 ### Client migration and rolling upgrades
 
 Replace fragments on the removed `NamespaceMetadata` type with selections on
 shared `ObjectMeta`. The dedicated `NamespaceMetadataInput` type is also removed.
-Before upgrading, add explicit namespaces to namespaced Git manifests that
-previously relied on repository inference. During a rolling upgrade, keep Namespace metadata selections inline and omit
+Before using namespace-free Git manifests, upgrade every API replica to a version
+supporting repository inference; older replicas reject these manifests. Explicit
+matching namespaces remain compatible. During a rolling upgrade, keep Namespace metadata selections inline and omit
 `metadata.namespace` from Namespace inputs so requests remain valid on both
 schemas. Defer queries of Namespace's new namespace field and fragments on its
 new metadata type until all API replicas are upgraded. Clients must handle a
@@ -1519,8 +1878,32 @@ type Collection implements Node {
   spec: CollectionSpec!
   status: CollectionStatus
   body: String
-  products(first: Int, after: String, last: Int, before: String): ProductConnection!
+  products(first: Int, after: String, last: Int, before: String): CollectionProductsConnection!
 }
+
+type CollectionStatus {
+  observedGeneration: Int!
+  lastAppliedRevision: String
+  conditions: [Condition!]!
+  resolved: ResolvedCollectionDefinition
+  membershipAttempt: Int
+}
+
+type ResolvedCollectionDefinition {
+  memberCount: Int!
+  evaluation: Int
+}
+
+type CollectionProductsConnection {
+  edges: [ProductEdge!]!
+  pageInfo: PageInfo!
+  state: CollectionMembershipState!
+  evaluation: Int
+  evaluatedGeneration: Int
+  totalCount: Int
+}
+
+enum CollectionMembershipState { PENDING COMPLETE STALE FAILED }
 ```
 
 ## Scalars
@@ -1607,7 +1990,14 @@ conflicts share at most four domain `extensions` keys:
 | `phase`       | only `ADMISSION_REJECTED`                                             | `PRE_RECEIVE`: nothing was committed. `POST_RECEIVE`: the commit exists, the last accepted generation is kept and `AdmissionAccepted` becomes `False` |
 | `commit`      | only `phase = POST_RECEIVE`                                           | Commit SHA |
 
-A diagnostic is `{ reason, message, level, file?, field? }`. `reason` is a stable SCREAMING_SNAKE string clients should branch on; `message` is for humans; `level` is `FAILURE`, `WARNING` or `NOTICE`; `file` and `field` are set for manifest problems. Clients must ignore unknown keys.
+A diagnostic is `{ reason, message, level, file?, field?, region? }`. `reason` is a stable SCREAMING_SNAKE string clients should branch on; `message` is for humans; `level` is `FAILURE`, `WARNING` or `NOTICE`; `file` and `field` are set for manifest problems. Clients must ignore unknown keys.
+
+When a producer supplies a valid source location, `region` contains `startLine`
+and optional `startColumn`, `endLine`, `endColumn`. Lines and Unicode-code-point
+columns are 1-based; `endColumn` is exclusive. Unknown coordinates stay absent.
+Regions without a valid repository-relative file or with invalid/reversed
+coordinates are omitted (null in diagnostic value reads); no positions are
+inferred from byte offsets.
 
 ```json
 {
@@ -1626,7 +2016,7 @@ A diagnostic is `{ reason, message, level, file?, field? }`. `reason` is a stabl
 }
 ```
 
-For `ADMISSION_REJECTED`, `message` is the `file: message` entries joined by `"; "`, byte-identical to the text a Git push prints for the same manifest. For other codes, `message` is free text.
+For `ADMISSION_REJECTED`, `message` is the `file: message` entries joined by `"; "`, byte-identical to the text a Git push prints for the same manifest. A valid region adds the known start line and optional column (`file:line:column: message`); diagnostics without regions retain the original text. For other codes, `message` is free text.
 
 | Code                  | Meaning |
 |-----------------------|---------|

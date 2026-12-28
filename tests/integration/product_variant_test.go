@@ -54,7 +54,7 @@ spec:
       prices:
       - name: base
         currencyCode: %s
-        amount: %s
+        amount: "%s"
         priority: 0
         strategy:
           type: fixed
@@ -124,9 +124,10 @@ type variantQueryResult struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
 	Metadata   struct {
-		Name      string `json:"name"`
-		Namespace string `json:"namespace"`
-		UID       string `json:"uid"`
+		Name       string `json:"name"`
+		Namespace  string `json:"namespace"`
+		UID        string `json:"uid"`
+		Generation int    `json:"generation"`
 	} `json:"metadata"`
 	Spec struct {
 		Title      string `json:"title"`
@@ -135,8 +136,8 @@ type variantQueryResult struct {
 			Name string `json:"name"`
 		} `json:"productRef"`
 		SelectedOptions []struct {
-			Name  string `json:"name"`
-			Value string `json:"value"`
+			OptionKey string `json:"optionKey"`
+			ValueKey  string `json:"valueKey"`
 		} `json:"selectedOptions"`
 	} `json:"spec"`
 	Status *struct {
@@ -161,11 +162,11 @@ func queryVariant(t *testing.T, namespace, name string) *variantQueryResult {
 			query($ns: String!, $name: String!) {
 				productVariant(by: { namespacePath: { namespace: $ns, name: $name } }) {
 					id apiVersion kind
-					metadata { name namespace uid }
+					metadata { name namespace uid generation }
 					spec {
 						title sku
 						productRef { name }
-						selectedOptions { name value }
+						selectedOptions { optionKey valueKey }
 					}
 					status {
 						observedGeneration lastAppliedRevision
@@ -282,21 +283,55 @@ func TestProductVariant_ValidPushAccepted(t *testing.T) {
 	}
 }
 
-// TestProductVariant_MissingSKURejected verifies that a variant without spec.sku
-// is rejected at pre-receive with a descriptive error message.
-func TestProductVariant_MissingSKURejected(t *testing.T) {
+// variantAdmitted reports whether a variant is currently readable; a NOT_FOUND
+// GraphQL error means it is absent, any other error is fatal.
+func variantAdmitted(t *testing.T, namespace, name string) bool {
+	t.Helper()
+	resp := gqlQuery(t, `
+		query($ns: String!, $name: String!) {
+			productVariant(by: { namespacePath: { namespace: $ns, name: $name } }) { metadata { name } }
+		}
+	`, map[string]any{"ns": namespace, "name": name})
+	for _, e := range resp.Errors {
+		if strings.Contains(string(e), "not found") {
+			return false
+		}
+	}
+	if len(resp.Errors) != 0 {
+		t.Fatalf("graphql errors querying variant %q: %s", name, resp.Errors)
+	}
+	var d struct {
+		ProductVariant *struct{} `json:"productVariant"`
+	}
+	if err := json.Unmarshal(resp.Data, &d); err != nil {
+		t.Fatalf("decode variant presence: %v", err)
+	}
+	return d.ProductVariant != nil
+}
+
+// TestProductVariant_MissingSKUAccepted verifies that SKU is optional: a variant
+// without spec.sku is admitted and is queryable without a SKU claim.
+func TestProductVariant_MissingSKUAccepted(t *testing.T) {
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 	variantName := fmt.Sprintf("pv-no-sku-%d", ts)
 
 	h := newPushHelper(t)
 	h.commitVariant(variantName+".md", invalidVariantMissingSKU(variantName, ns, "some-product"))
-	out, err := h.push()
-	if err == nil {
-		t.Fatalf("expected push to fail for variant missing sku, got success:\n%s", out)
+	if out, err := h.push(); err != nil {
+		t.Fatalf("expected push to succeed for a variant without sku, got error:\n%s", out)
 	}
-	if out == "" {
-		t.Error("expected non-empty rejection output")
+	time.Sleep(500 * time.Millisecond)
+
+	v := queryVariant(t, ns, variantName)
+	if v == nil {
+		t.Fatalf("variant %q not found after push", variantName)
+	}
+	if v.Status == nil {
+		t.Fatal("status is nil after admission")
+	}
+	if admitted := findVariantCondition(v.Status.Conditions, "AdmissionAccepted"); admitted == nil || admitted.Status != "TRUE" {
+		t.Errorf("AdmissionAccepted: %+v", admitted)
 	}
 }
 
@@ -360,11 +395,11 @@ func TestProductVariant_CoPushWithProductAccepted(t *testing.T) {
 // ── US3: Parent product link and option compatibility ────────────────────────
 
 // variantWithOptions returns a ProductVariant with selectedOptions.
-// The parentName must be a product that defines options with those names/values.
+// The parentName must be a product that offers those exact option and choice keys.
 func variantWithOptions(name, ns, sku, parentName string, opts []struct{ Name, Value string }) string {
 	var sb string
 	for _, o := range opts {
-		sb += fmt.Sprintf("  - name: %s\n    value: %s\n", o.Name, o.Value)
+		sb += fmt.Sprintf("  - optionKey: %s\n    valueKey: %s\n", o.Name, o.Value)
 	}
 	return fmt.Sprintf(`---
 apiVersion: catalog.gitstore.dev/v1beta1
@@ -391,7 +426,10 @@ func productWithOptions(name, ns string, opts []struct {
 }) string {
 	var optLines string
 	for _, o := range opts {
-		optLines += fmt.Sprintf("  - name: %s\n    values: [%s]\n", o.Name, joinStrings(o.Values))
+		optLines += fmt.Sprintf("  - key: %s\n    inline:\n      title: %s\n      dataType: Choice\n      values:\n", o.Name, o.Name)
+		for _, value := range o.Values {
+			optLines += fmt.Sprintf("      - {key: %s, title: %s}\n", value, value)
+		}
 	}
 	return fmt.Sprintf(`---
 apiVersion: catalog.gitstore.dev/v1beta1
@@ -408,20 +446,9 @@ Product with options.
 `, name, ns, name, optLines)
 }
 
-func joinStrings(ss []string) string {
-	out := ""
-	for i, s := range ss {
-		if i > 0 {
-			out += ", "
-		}
-		out += s
-	}
-	return out
-}
-
 // TestProductVariant_ProductRefNotFound verifies that pushing a variant whose
 // productRef does not yet exist is admitted with ProductResolved=False.
-// Re-pushing the variant after the parent product exists transitions the condition to True.
+// Creating the parent product later resolves the variant without a new variant edit.
 func TestProductVariant_ProductRefNotFound(t *testing.T) {
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
@@ -464,35 +491,26 @@ func TestProductVariant_ProductRefNotFound(t *testing.T) {
 	}
 	time.Sleep(500 * time.Millisecond)
 
-	// Re-push the variant — now the parent exists; ProductResolved should become True.
-	// Append a blank line to produce a new commit even though the spec is unchanged.
-	h3 := newPushHelper(t)
-	h3.commitVariant(variantName+".md", minimalVariantFixture(variantName, ns, sku, parentName)+"\n")
-	if out, err := h3.push(); err != nil {
-		t.Fatalf("re-push of variant after parent created failed:\n%s", out)
+	// The controller resolves the parent without any new variant edit.
+	var pr2 *variantCondition
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		if v2 := queryVariant(t, ns, variantName); v2 != nil && v2.Status != nil {
+			pr2 = findVariantCondition(v2.Status.Conditions, "ProductResolved")
+			if pr2 != nil && pr2.Status == "TRUE" {
+				break
+			}
+		}
+		time.Sleep(time.Second)
 	}
-	time.Sleep(500 * time.Millisecond)
-
-	v2 := queryVariant(t, ns, variantName)
-	if v2 == nil {
-		t.Fatalf("variant %q not found after re-push", variantName)
-	}
-	if v2.Status == nil {
-		t.Fatal("status is nil after re-push")
-	}
-	pr2 := findVariantCondition(v2.Status.Conditions, "ProductResolved")
-	if pr2 == nil {
-		t.Fatal("ProductResolved condition not present after re-push")
-	}
-	if pr2.Status != "TRUE" {
-		t.Errorf("ProductResolved status after re-push: got %q, want True", pr2.Status)
+	if pr2 == nil || pr2.Status != "TRUE" {
+		t.Errorf("ProductResolved after the parent was created: %+v, want TRUE without re-pushing the variant", pr2)
 	}
 }
 
-// TestProductVariant_InvalidOptionName verifies that a variant with a selectedOptions
-// entry whose name is not declared in the parent product is admitted with
-// OptionsAccepted=False and a message identifying the unknown option name.
-// Option compatibility is an admission-phase (DB-backed) check; the push itself succeeds.
+// TestProductVariant_InvalidOptionName verifies that a new variant selecting an
+// option key that the known parent product does not declare is rejected with a
+// field-specific message naming the unknown key.
 func TestProductVariant_InvalidOptionName(t *testing.T) {
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
@@ -506,7 +524,7 @@ func TestProductVariant_InvalidOptionName(t *testing.T) {
 		Name   string
 		Values []string
 	}{
-		{Name: "size", Values: []string{"S", "M", "L"}},
+		{Name: "size", Values: []string{"s", "m", "l"}},
 		{Name: "color", Values: []string{"red", "blue"}},
 	}))
 	if out, err := h.push(); err != nil {
@@ -514,39 +532,20 @@ func TestProductVariant_InvalidOptionName(t *testing.T) {
 	}
 	time.Sleep(500 * time.Millisecond)
 
-	// Push variant with option name "material" which does not exist on parent.
-	// The push succeeds (option compatibility is admission-phase, not pre-receive).
+	// "material" is not declared by the known parent, so the submission is rejected.
 	h2 := newPushHelper(t)
 	h2.commitVariant(variantName+".md", variantWithOptions(variantName, ns, sku, parentName, []struct{ Name, Value string }{
 		{Name: "material", Value: "cotton"},
 	}))
-	if out, err := h2.push(); err != nil {
-		t.Fatalf("push with unknown option name should succeed at pre-receive (stateless), got error:\n%s", out)
+	out, err := h2.push()
+	if err == nil {
+		t.Fatalf("push with an unknown option key must be rejected, got success:\n%s", out)
 	}
-	time.Sleep(500 * time.Millisecond)
-
-	// Query the admitted variant and assert OptionsAccepted=False.
-	v := queryVariant(t, ns, variantName)
-	if v == nil {
-		t.Fatalf("variant %q not found after push", variantName)
+	if !strings.Contains(out, "material") {
+		t.Errorf("rejection should name the unknown option key 'material', got:\n%s", out)
 	}
-	if v.Status == nil {
-		t.Fatal("status is nil after admission")
-	}
-	oa := findVariantCondition(v.Status.Conditions, "OptionsAccepted")
-	if oa == nil {
-		t.Fatal("OptionsAccepted condition not present")
-	}
-	if oa.Status != "FALSE" {
-		t.Errorf("OptionsAccepted status: got %q, want False (unknown option 'material')", oa.Status)
-	}
-	// The message should identify the offending option name.
-	msg := ""
-	if oa.Message != nil {
-		msg = *oa.Message
-	}
-	if !strings.Contains(msg, "material") {
-		t.Errorf("OptionsAccepted message should mention the unknown option 'material', got: %q", msg)
+	if variantAdmitted(t, ns, variantName) {
+		t.Errorf("rejected variant %q must not be admitted", variantName)
 	}
 }
 
@@ -637,7 +636,7 @@ type listVariantsResult struct {
 }
 
 // listVariants fetches all ProductVariants for a namespace (up to first=50).
-func listVariants(t *testing.T, namespace string) *listVariantsResult {
+func listVariants(t *testing.T, namespace string) (*listVariantsResult, []json.RawMessage) {
 	t.Helper()
 	resp := gqlQuery(t, `
 		query($ns: String!) {
@@ -656,7 +655,7 @@ func listVariants(t *testing.T, namespace string) *listVariantsResult {
 		}
 	`, map[string]any{"ns": namespace})
 	if len(resp.Errors) > 0 {
-		t.Fatalf("graphql errors listing variants in ns %q: %s", namespace, resp.Errors)
+		return nil, resp.Errors
 	}
 	type data struct {
 		ProductVariants *listVariantsResult `json:"productVariants"`
@@ -665,7 +664,172 @@ func listVariants(t *testing.T, namespace string) *listVariantsResult {
 	if err := json.Unmarshal(resp.Data, &d); err != nil {
 		t.Fatalf("decode productVariants response: %v", err)
 	}
-	return d.ProductVariants
+	return d.ProductVariants, nil
+}
+
+func retryableVariantListErrors(errors []json.RawMessage) bool {
+	if len(errors) == 0 {
+		return false
+	}
+	for _, raw := range errors {
+		var graphqlError struct {
+			Message    string `json:"message"`
+			Extensions struct {
+				Code string `json:"code"`
+			} `json:"extensions"`
+		}
+		if json.Unmarshal(raw, &graphqlError) != nil {
+			return false
+		}
+		switch graphqlError.Extensions.Code {
+		case "PROJECTION_NOT_READY":
+		case "":
+			if !strings.Contains(graphqlError.Message, "datastore: projection not ready") {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func TestRetryableVariantListErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		errors []json.RawMessage
+		want   bool
+	}{
+		{name: "not found", errors: []json.RawMessage{json.RawMessage(`{"extensions":{"code":"NOT_FOUND"}}`)}, want: false},
+		{name: "throttled", errors: []json.RawMessage{json.RawMessage(`{"extensions":{"code":"THROTTLED"}}`)}, want: false},
+		{name: "projection not ready", errors: []json.RawMessage{json.RawMessage(`{"extensions":{"code":"PROJECTION_NOT_READY"}}`)}, want: true},
+		{name: "datastore projection not ready", errors: []json.RawMessage{json.RawMessage(`{"message":"datastore: projection not ready: variant page"}`)}, want: true},
+		{name: "unrelated projection message", errors: []json.RawMessage{json.RawMessage(`{"message":"projection not ready"}`)}, want: false},
+		{name: "genuine error", errors: []json.RawMessage{json.RawMessage(`{"extensions":{"code":"FORBIDDEN"}}`)}, want: false},
+		{name: "mixed errors", errors: []json.RawMessage{
+			json.RawMessage(`{"extensions":{"code":"PROJECTION_NOT_READY"}}`),
+			json.RawMessage(`{"extensions":{"code":"BAD_USER_INPUT"}}`),
+		}, want: false},
+		{name: "malformed error", errors: []json.RawMessage{json.RawMessage(`not-json`)}, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := retryableVariantListErrors(tt.errors); got != tt.want {
+				t.Errorf("retryableVariantListErrors() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+func waitForVariants(t *testing.T, namespace string, names []string, deadline time.Time) (*listVariantsResult, error) {
+	t.Helper()
+	for {
+		result, listErrors := listVariants(t, namespace)
+		if len(listErrors) > 0 {
+			if !retryableVariantListErrors(listErrors) {
+				return nil, fmt.Errorf("graphql errors listing variants in ns %q: %s", namespace, listErrors)
+			}
+		} else if result == nil {
+			return nil, fmt.Errorf("productVariants list returned nil")
+		} else {
+			foundCount := 0
+			for _, e := range result.Edges {
+				for _, name := range names {
+					if e.Node.Metadata.Name == name {
+						foundCount++
+					}
+				}
+			}
+			if foundCount >= len(names) || !time.Now().Before(deadline) {
+				return result, nil
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("timed out waiting for productVariants listing in ns %q; last GraphQL errors: %s", namespace, listErrors)
+		}
+		time.Sleep(min(200*time.Millisecond, time.Until(deadline)))
+	}
+}
+
+func TestWaitForVariantsGraphQLErrors(t *testing.T) {
+	const projection = `{"message":"datastore: projection not ready: variant page"}`
+	tests := []struct {
+		name       string
+		firstError string
+		expired    bool
+		wantError  string
+		wantCalls  int64
+	}{
+		{name: "projection recovers", firstError: projection, wantCalls: 2},
+		{name: "other error fails immediately", firstError: `{"message":"denied","extensions":{"code":"FORBIDDEN"}}`, wantError: "denied", wantCalls: 1},
+		{name: "projection timeout preserves error", firstError: projection, expired: true, wantError: "datastore: projection not ready: variant page", wantCalls: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var attempts atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if attempts.Add(1) == 1 {
+					fmt.Fprintf(w, `{"data":{"productVariants":null},"errors":[%s]}`, tt.firstError)
+					return
+				}
+				fmt.Fprint(w, `{"data":{"productVariants":{"edges":[{"node":{"metadata":{"name":"variant"}}}]}}}`)
+			}))
+			defer server.Close()
+			previousURL := apiURL
+			apiURL = server.URL
+			integrationAdminTokens.Store(server.URL, "fixture-token")
+			defer func() {
+				apiURL = previousURL
+				integrationAdminTokens.Delete(server.URL)
+			}()
+			deadline := time.Now().Add(2 * time.Second)
+			if tt.expired {
+				deadline = time.Now()
+			}
+			result, err := waitForVariants(t, "fixture", []string{"variant"}, deadline)
+			if tt.wantError == "" && (err != nil || result == nil) {
+				t.Fatalf("waitForVariants() = %v, %v; want result", result, err)
+			}
+			if tt.wantError != "" && (err == nil || !strings.Contains(err.Error(), tt.wantError)) {
+				t.Fatalf("waitForVariants() error = %v, want %q", err, tt.wantError)
+			}
+			if tt.expired && !strings.Contains(err.Error(), "timed out") {
+				t.Errorf("waitForVariants() error = %v, want timeout", err)
+			}
+			if attempts.Load() != tt.wantCalls {
+				t.Errorf("calls = %d, want %d", attempts.Load(), tt.wantCalls)
+			}
+		})
+	}
+}
+
+func TestWaitForResolvedPriceSetRetriesMissingProjection(t *testing.T) {
+	var attempts atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if attempts.Add(1) == 1 {
+			fmt.Fprint(w, `{"data":{"productVariant":{"metadata":{"name":"variant","namespace":"fixture","uid":"uid"},"status":{"observedGeneration":1,"conditions":[],"resolved":{"priceSet":null,"inventory":null}}}}}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":{"productVariant":{"metadata":{"name":"variant","namespace":"fixture","uid":"uid"},"status":{"observedGeneration":1,"conditions":[],"resolved":{"priceSet":{"priceCount":1,"currencies":["USD"],"strategies":["fixed"],"compiledExpressions":0},"inventory":null}}}}}`)
+	}))
+	t.Cleanup(server.Close)
+	previousURL := apiURL
+	apiURL = server.URL
+	integrationAdminTokens.Store(server.URL, "fixture-token")
+	t.Cleanup(func() {
+		apiURL = previousURL
+		integrationAdminTokens.Delete(server.URL)
+	})
+
+	variant := waitForResolvedPriceSet(t, "fixture", "variant", time.Now().Add(2*time.Second))
+	if variant == nil || variant.Metadata.Name != "variant" {
+		t.Fatalf("variant missing after resolved projection appeared: %+v", variant)
+	}
+	if lastResolvedPriceSet == nil || lastResolvedPriceSet.PriceCount != 1 || attempts.Load() != 2 {
+		t.Fatalf("resolved projection did not recover after initial lag: priceSet=%+v attempts=%d", lastResolvedPriceSet, attempts.Load())
+	}
 }
 
 // TestProductVariant_QueryByNamespacePath verifies that a pushed variant can be
@@ -771,28 +935,10 @@ func TestProductVariant_ListByNamespace(t *testing.T) {
 	}
 
 	// Wait until both variants appear in the namespace listing (retry for ScyllaDB lag).
-	var result *listVariantsResult
 	deadline := time.Now().Add(5 * time.Second)
-	for {
-		result = listVariants(t, ns)
-		if result == nil {
-			t.Fatal("productVariants list returned nil")
-		}
-		foundCount := 0
-		for _, e := range result.Edges {
-			for _, vn := range variantNames {
-				if e.Node.Metadata.Name == vn {
-					foundCount++
-				}
-			}
-		}
-		if foundCount >= len(variantNames) {
-			break
-		}
-		if time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
+	result, err := waitForVariants(t, ns, variantNames, deadline)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	if len(result.Edges) < 2 {
@@ -1025,15 +1171,11 @@ Variant with multi-currency price set.
 }
 
 // queryVariantWithResolved fetches a ProductVariant including status.resolved fields.
-// It retries up to 5s while the variant is null (async admission lag, especially on ScyllaDB).
-// Any GraphQL error is immediately fatal.
-func queryVariantWithResolved(t *testing.T, namespace, name string) *variantQueryResult {
+// It retries null results and NOT_FOUND errors until the supplied deadline
+// (async admission lag, especially on ScyllaDB); other GraphQL errors are fatal.
+func queryVariantWithResolved(t *testing.T, namespace, name string, deadline time.Time) *variantQueryResult {
 	t.Helper()
-	const (
-		maxWait  = 5 * time.Second
-		interval = 200 * time.Millisecond
-	)
-	deadline := time.Now().Add(maxWait)
+	const interval = 200 * time.Millisecond
 	// variantQueryResult doesn't have resolved fields — use an extended struct.
 	type resolvedVariant struct {
 		ID       string `json:"id"`
@@ -1087,17 +1229,24 @@ func queryVariantWithResolved(t *testing.T, namespace, name string) *variantQuer
 			}
 		`, map[string]any{"ns": namespace, "name": name})
 		if len(resp.Errors) > 0 {
+			// The variant is created asynchronously after the push, and the API reports
+			// an unpublished one as a NOT_FOUND error rather than a null result.
+			if resourceQueryNotFound(resp, "productVariant", "PRODUCT_VARIANT_NOT_FOUND") && time.Now().Before(deadline) {
+				time.Sleep(min(interval, time.Until(deadline)))
+				continue
+			}
 			t.Fatalf("graphql errors querying variant %q with resolved: %s", name, resp.Errors)
 		}
 		if err := json.Unmarshal(resp.Data, &raw); err != nil {
 			t.Fatalf("decode productVariant resolved response: %v", err)
 		}
 		if raw.ProductVariant == nil && time.Now().Before(deadline) {
-			time.Sleep(interval)
+			time.Sleep(min(interval, time.Until(deadline)))
 			continue
 		}
 		break
 	}
+	lastResolvedPriceSet = nil
 	if raw.ProductVariant == nil {
 		return nil
 	}
@@ -1120,11 +1269,22 @@ func queryVariantWithResolved(t *testing.T, namespace, name string) *variantQuer
 		}
 	}
 	// Store resolved fields in a package-level variable for the test to read.
-	lastResolvedPriceSet = nil
 	if raw.ProductVariant.Status != nil && raw.ProductVariant.Status.Resolved != nil {
 		lastResolvedPriceSet = raw.ProductVariant.Status.Resolved.PriceSet
 	}
 	return r
+}
+
+func waitForResolvedPriceSet(t *testing.T, namespace, name string, deadline time.Time) *variantQueryResult {
+	t.Helper()
+	var variant *variantQueryResult
+	for {
+		variant = queryVariantWithResolved(t, namespace, name, deadline)
+		if lastResolvedPriceSet != nil || !time.Now().Before(deadline) {
+			return variant
+		}
+		time.Sleep(min(200*time.Millisecond, time.Until(deadline)))
+	}
 }
 
 // lastResolvedPriceSet is set by queryVariantWithResolved for inspection in tests.
@@ -1136,11 +1296,10 @@ var lastResolvedPriceSet *struct {
 	CompiledExpressions int      `json:"compiledExpressions"`
 }
 
-// TestProductVariant_InvalidCELAdmittedWithPricingFalse verifies that a variant with
-// an invalid CEL expression in eligibility.constraints is admitted with
-// PricingAccepted=False and a message identifying the offending expression.
-// CEL syntax validation is an admission-phase (DB-optional) check; the push itself succeeds.
-func TestProductVariant_InvalidCELAdmittedWithPricingFalse(t *testing.T) {
+// TestProductVariant_InvalidCELRejected verifies that a new submission with a
+// pricing expression that does not compile and type-check is rejected with a
+// field-specific message and is not admitted.
+func TestProductVariant_InvalidCELRejected(t *testing.T) {
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
 	productName := fmt.Sprintf("pv-us4-cel-parent-%d", ts)
@@ -1150,35 +1309,15 @@ func TestProductVariant_InvalidCELAdmittedWithPricingFalse(t *testing.T) {
 	h := newPushHelper(t)
 	h.commitProduct(productName+".md", validProductFixture(productName, ns))
 	h.commitVariant(variantName+".md", variantWithInvalidCEL(variantName, ns, sku, productName))
-	if out, err := h.push(); err != nil {
-		t.Fatalf("push with invalid CEL should succeed at pre-receive, got error:\n%s", out)
+	out, err := h.push()
+	if err == nil {
+		t.Fatalf("push with an invalid pricing expression must be rejected, got success:\n%s", out)
 	}
-	time.Sleep(500 * time.Millisecond)
-
-	v := queryVariant(t, ns, variantName)
-	if v == nil {
-		t.Fatalf("variant %q not found after push", variantName)
+	if !strings.Contains(out, "expression") {
+		t.Errorf("rejection should identify the offending expression field, got:\n%s", out)
 	}
-	if v.Status == nil {
-		t.Fatal("status is nil after admission")
-	}
-	admitted := findVariantCondition(v.Status.Conditions, "AdmissionAccepted")
-	if admitted == nil || admitted.Status != "TRUE" {
-		t.Errorf("AdmissionAccepted: %+v", admitted)
-	}
-	pa := findVariantCondition(v.Status.Conditions, "PricingAccepted")
-	if pa == nil {
-		t.Fatal("PricingAccepted condition not present")
-	}
-	if pa.Status != "FALSE" {
-		t.Errorf("PricingAccepted status: got %q, want False (invalid CEL)", pa.Status)
-	}
-	msg := ""
-	if pa.Message != nil {
-		msg = *pa.Message
-	}
-	if msg == "" {
-		t.Error("PricingAccepted message should identify the offending expression, got empty")
+	if variantAdmitted(t, ns, variantName) {
+		t.Errorf("rejected variant %q must not be admitted", variantName)
 	}
 }
 
@@ -1221,7 +1360,7 @@ func TestProductVariant_ValidPriceSetPopulatesResolved(t *testing.T) {
 	}
 	time.Sleep(500 * time.Millisecond)
 
-	queryVariantWithResolved(t, ns, variantName)
+	waitForResolvedPriceSet(t, ns, variantName, time.Now().Add(5*time.Second))
 	if lastResolvedPriceSet == nil {
 		t.Fatal("status.resolved.priceSet is nil; expected it to be populated after admission")
 	}
@@ -1262,7 +1401,7 @@ func TestProductVariant_UpdatePricingReflectsResolved(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 
 	// Verify initial priceCount=1; this blocks until the variant is readable.
-	queryVariantWithResolved(t, ns, variantName)
+	waitForResolvedPriceSet(t, ns, variantName, time.Now().Add(5*time.Second))
 	if lastResolvedPriceSet == nil {
 		t.Fatal("initial resolved.priceSet is nil")
 	}
@@ -1284,7 +1423,7 @@ func TestProductVariant_UpdatePricingReflectsResolved(t *testing.T) {
 	// Verify priceCount increased to 2; retry because ScyllaDB propagation may lag.
 	deadline2 := time.Now().Add(5 * time.Second)
 	for {
-		queryVariantWithResolved(t, ns, variantName)
+		queryVariantWithResolved(t, ns, variantName, deadline2)
 		if lastResolvedPriceSet != nil && lastResolvedPriceSet.PriceCount == 2 {
 			break
 		}
@@ -1300,8 +1439,19 @@ func TestProductVariant_UpdatePricingReflectsResolved(t *testing.T) {
 		t.Errorf("updated priceCount: got %d, want 2", lastResolvedPriceSet.PriceCount)
 	}
 
-	// Confirm generation incremented by checking the variant directly.
-	v := queryVariant(t, ns, variantName)
+	// The pricing and lifecycle reconcilers write status independently, so the
+	// resolved price set can precede the observed generation; poll for it.
+	var v *variantQueryResult
+	deadline3 := time.Now().Add(10 * time.Second)
+	for {
+		if v = queryVariant(t, ns, variantName); v != nil && v.Status != nil && v.Status.ObservedGeneration >= 2 {
+			break
+		}
+		if time.Now().After(deadline3) {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	if v == nil {
 		t.Fatal("variant not found after update")
 	}
@@ -1313,10 +1463,9 @@ func TestProductVariant_UpdatePricingReflectsResolved(t *testing.T) {
 	}
 }
 
-// TestProductVariant_UpdateWithInvalidOptionLeavesSpecUnchanged verifies that
-// re-pushing a variant update with an incompatible selectedOption results in
-// OptionsAccepted=False, while the stored spec's sku remains the original value.
-// (The update is admitted and stored — the condition reflects the incompatibility.)
+// TestProductVariant_UpdateWithInvalidOptionLeavesSpecUnchanged verifies that an
+// update selecting an option key the parent does not declare is rejected and
+// leaves the admitted variant, its generation and its conditions unchanged.
 func TestProductVariant_UpdateWithInvalidOptionLeavesSpecUnchanged(t *testing.T) {
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
@@ -1329,87 +1478,85 @@ func TestProductVariant_UpdateWithInvalidOptionLeavesSpecUnchanged(t *testing.T)
 	h.commitProduct(parentName+".md", productWithOptions(parentName, ns, []struct {
 		Name   string
 		Values []string
-	}{{Name: "size", Values: []string{"S", "M", "L"}}}))
+	}{{Name: "size", Values: []string{"s", "m", "l"}}}))
 	if out, err := h.push(); err != nil {
 		t.Fatalf("push parent failed:\n%s", out)
 	}
 	time.Sleep(500 * time.Millisecond)
 
-	// Push initial valid variant with size=M.
+	// Push initial valid variant with size=m.
 	h2 := newPushHelper(t)
-	h2.commitVariant(variantName+".md", variantWithOptions(variantName, ns, sku, parentName, []struct{ Name, Value string }{{Name: "size", Value: "M"}}))
+	h2.commitVariant(variantName+".md", variantWithOptions(variantName, ns, sku, parentName, []struct{ Name, Value string }{{Name: "size", Value: "m"}}))
 	if out, err := h2.push(); err != nil {
 		t.Fatalf("initial push failed:\n%s", out)
 	}
-	time.Sleep(500 * time.Millisecond)
 
-	v1 := queryVariant(t, ns, variantName)
-	if v1 == nil {
-		t.Fatal("variant not found after initial push")
+	// The controller accepts the selection once the parent resolves.
+	var v1 *variantQueryResult
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		if v1 = queryVariant(t, ns, variantName); v1 != nil && v1.Status != nil {
+			if oa := findVariantCondition(v1.Status.Conditions, "OptionsAccepted"); oa != nil && oa.Status == "TRUE" {
+				break
+			}
+		}
+		time.Sleep(time.Second)
 	}
-	if v1.Status == nil {
-		t.Fatal("status nil after initial push")
+	if v1 == nil || v1.Status == nil {
+		t.Fatal("variant or status not found after initial push")
 	}
-	oa1 := findVariantCondition(v1.Status.Conditions, "OptionsAccepted")
-	if oa1 == nil || oa1.Status != "TRUE" {
-		t.Errorf("initial OptionsAccepted: %+v", oa1)
+	if oa1 := findVariantCondition(v1.Status.Conditions, "OptionsAccepted"); oa1 == nil || oa1.Status != "TRUE" {
+		t.Fatalf("initial OptionsAccepted: %+v, want TRUE", oa1)
 	}
-	// Extra pause: ScyllaDB may have additional read-propagation lag between
-	// the GraphQL read path and the admission gRPC read path.
-	time.Sleep(500 * time.Millisecond)
 
-	// Re-push with invalid option "material" not declared on parent.
+	// Re-push with an option key "material" the parent does not declare.
 	h3 := newPushHelper(t)
 	h3.commitVariant(variantName+".md", variantWithOptions(variantName, ns, sku, parentName, []struct{ Name, Value string }{{Name: "material", Value: "cotton"}}))
-	if out, err := h3.push(); err != nil {
-		t.Fatalf("update with invalid option should not be rejected at pre-receive, got error:\n%s", out)
+	out, err := h3.push()
+	if err == nil {
+		t.Fatalf("update with an unknown option key must be rejected, got success:\n%s", out)
 	}
-	time.Sleep(500 * time.Millisecond)
+	if !strings.Contains(out, "material") {
+		t.Errorf("rejection should name the unknown option key 'material', got:\n%s", out)
+	}
 
-	// Retry until OptionsAccepted=FALSE and generation incremented (ScyllaDB lag).
+	// The admitted variant is untouched.
 	var v2 *variantQueryResult
 	deadline2 := time.Now().Add(5 * time.Second)
 	for {
 		v2 = queryVariant(t, ns, variantName)
-		if v2 != nil && v2.Status != nil {
-			oa := findVariantCondition(v2.Status.Conditions, "OptionsAccepted")
-			if oa != nil && oa.Status == "FALSE" && v2.Status.ObservedGeneration > v1.Status.ObservedGeneration {
+		if v2 != nil && v2.Status != nil && v2.Status.ObservedGeneration >= v2.Metadata.Generation {
+			if oa := findVariantCondition(v2.Status.Conditions, "OptionsAccepted"); oa != nil && oa.Status == "TRUE" {
 				break
 			}
 		}
 		if time.Now().After(deadline2) {
 			break
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(min(200*time.Millisecond, time.Until(deadline2)))
 	}
-	if v2 == nil {
-		t.Fatal("variant not found after update push")
+	if v2 == nil || v2.Status == nil {
+		t.Fatal("variant not found after the rejected update")
 	}
-	if v2.Status == nil {
-		t.Fatal("status nil after update push")
+	if v2.Status.ObservedGeneration < v2.Metadata.Generation {
+		t.Errorf("status did not catch up after rejected update: observedGeneration=%d generation=%d", v2.Status.ObservedGeneration, v2.Metadata.Generation)
 	}
-	oa2 := findVariantCondition(v2.Status.Conditions, "OptionsAccepted")
-	if oa2 == nil {
-		t.Fatal("OptionsAccepted condition missing after update")
+	if v2.Status.ObservedGeneration != v1.Status.ObservedGeneration {
+		t.Errorf("generation changed by a rejected update: before=%d after=%d", v1.Status.ObservedGeneration, v2.Status.ObservedGeneration)
 	}
-	if oa2.Status != "FALSE" {
-		t.Errorf("OptionsAccepted after invalid update: got %q, want False", oa2.Status)
+	if len(v2.Spec.SelectedOptions) != 1 || v2.Spec.SelectedOptions[0].OptionKey != "size" || v2.Spec.SelectedOptions[0].ValueKey != "m" {
+		t.Errorf("selected options changed after a rejected update: got %+v, want size=m", v2.Spec.SelectedOptions)
 	}
-	// Generation must have incremented (update was stored, condition reflects incompatibility).
-	if v2.Status.ObservedGeneration <= v1.Status.ObservedGeneration {
-		t.Errorf("generation did not increment: before=%d after=%d",
-			v1.Status.ObservedGeneration, v2.Status.ObservedGeneration)
+	if oa2 := findVariantCondition(v2.Status.Conditions, "OptionsAccepted"); oa2 == nil || oa2.Status != "TRUE" {
+		t.Errorf("OptionsAccepted after a rejected update: %+v, want TRUE", oa2)
 	}
 }
 
 // ── SKU conflict ──────────────────────────────────────────────────────────────
 
-// TestProductVariant_SKUConflictLogged verifies that pushing a second variant
-// with the same SKU in the same namespace is admitted (pre-receive does not
-// check SKU uniqueness) but the conflict is surfaced: the second variant must
-// either fail to be stored (ErrAlreadyExists) or be queryable by its own name
-// while the original is still queryable. Either way the namespace cannot end
-// up with two distinct variants sharing a SKU.
+// TestProductVariant_SKUConflictDetected verifies that a second variant claiming
+// an already assigned SKU in the same namespace is rejected with an explicit
+// message, and that the original assignment is unchanged.
 func TestProductVariant_SKUConflictDetected(t *testing.T) {
 	ns := getEnv("NAMESPACE", "gitstore-test")
 	ts := time.Now().UnixNano()
@@ -1418,7 +1565,6 @@ func TestProductVariant_SKUConflictDetected(t *testing.T) {
 	variantB := fmt.Sprintf("pv-sku-b-%d", ts)
 	sharedSKU := fmt.Sprintf("SKU-SHARED-%d", ts)
 
-	// Push the parent product and variant A.
 	h1 := newPushHelper(t)
 	h1.commitProduct(productName+".md", validProductFixture(productName, ns))
 	h1.commitVariant(variantA+".md", minimalVariantFixture(variantA, ns, sharedSKU, productName))
@@ -1426,52 +1572,26 @@ func TestProductVariant_SKUConflictDetected(t *testing.T) {
 		t.Fatalf("first push (variant A) should succeed: %s", out)
 	}
 	time.Sleep(500 * time.Millisecond)
-
-	vA := queryVariant(t, ns, variantA)
-	if vA == nil {
+	if queryVariant(t, ns, variantA) == nil {
 		t.Fatalf("variant A %q not found after push", variantA)
 	}
 
-	// Push variant B with the same SKU — must be accepted at pre-receive.
 	h2 := newPushHelper(t)
 	h2.commitVariant(variantB+".md", minimalVariantFixture(variantB, ns, sharedSKU, productName))
 	out, err := h2.push()
-	if err != nil {
-		t.Fatalf("pre-receive must not reject duplicate SKU (stateless check), got error: %s", out)
+	if err == nil {
+		t.Fatalf("a duplicate SKU must be rejected, got success:\n%s", out)
 	}
-	time.Sleep(500 * time.Millisecond)
-
-	// Variant A must still be queryable (not overwritten by B).
-	vAAfter := queryVariant(t, ns, variantA)
-	if vAAfter == nil {
-		t.Fatalf("variant A %q disappeared after variant B push with same SKU", variantA)
-	}
-	if vAAfter.Spec.SKU != sharedSKU {
-		t.Errorf("variant A sku changed: got %q, want %q", vAAfter.Spec.SKU, sharedSKU)
+	if !strings.Contains(out, "SKU") {
+		t.Errorf("rejection should identify the SKU conflict, got:\n%s", out)
 	}
 
-	// Variant B — if it was admitted despite the conflict, its SKU must equal the shared one.
-	// If it was silently rejected by the datastore (ErrAlreadyExists on SKU), it won't be found.
-	// Both outcomes are acceptable; what is NOT acceptable is variant A disappearing.
-	// Use a direct query that tolerates "not found" errors (resolver error, not null).
-	respB := gqlQuery(t, `
-		query($ns: String!, $name: String!) {
-			productVariant(by: { namespacePath: { namespace: $ns, name: $name } }) {
-				metadata { name }
-				spec { sku }
-			}
-		}
-	`, map[string]any{"ns": ns, "name": variantB})
-	if len(respB.Errors) == 0 {
-		type data struct {
-			ProductVariant *variantQueryResult `json:"productVariant"`
-		}
-		var d data
-		if err := json.Unmarshal(respB.Data, &d); err == nil && d.ProductVariant != nil {
-			if d.ProductVariant.Spec.SKU != sharedSKU {
-				t.Errorf("variant B sku: got %q, want %q", d.ProductVariant.Spec.SKU, sharedSKU)
-			}
-		}
+	vA := queryVariant(t, ns, variantA)
+	if vA == nil || vA.Spec.SKU != sharedSKU {
+		t.Errorf("variant A must keep its SKU %q, got %+v", sharedSKU, vA)
+	}
+	if variantAdmitted(t, ns, variantB) {
+		t.Errorf("rejected variant B %q must not be admitted", variantB)
 	}
 }
 
@@ -1518,7 +1638,7 @@ func TestProductVariant_ProductVariantsPageInfo(t *testing.T) {
 		} `json:"pageInfo"`
 	}
 	var pv conn // populated after the wait loop + paged query below
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		resp := gqlQuery(t, `
 			query($ns: String!, $name: String!) {
@@ -1530,11 +1650,13 @@ func TestProductVariant_ProductVariantsPageInfo(t *testing.T) {
 			}
 		`, map[string]any{"ns": ns, "name": productName})
 		if len(resp.Errors) > 0 {
-			if !graphqlErrorHasCode(resp.Errors, "NOT_FOUND") {
+			// The coverage-gated listing is unavailable while the variant
+			// projection catches up with the pushes; that converges.
+			if !graphqlErrorHasCode(resp.Errors, "NOT_FOUND") && !strings.Contains(fmt.Sprint(resp.Errors), "projection not ready") {
 				t.Fatalf("graphql errors waiting for variants: %s", resp.Errors)
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("timed out waiting for product %q to be admitted", productName)
+				t.Fatalf("timed out waiting for product %q to be admitted: %s", productName, resp.Errors)
 			}
 			time.Sleep(200 * time.Millisecond)
 			continue
@@ -1636,4 +1758,82 @@ func TestProductVariant_ProductVariantsPageInfo(t *testing.T) {
 	if pv2.PageInfo.HasNextPage {
 		t.Errorf("hasNextPage should be false on the last page")
 	}
+}
+
+// waitVariantCondition polls until the variant reports the condition with the
+// wanted status, failing after the timeout.
+func waitVariantCondition(t *testing.T, namespace, name, condType, want string, timeout time.Duration) {
+	t.Helper()
+	var last *variantCondition
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if v := queryVariant(t, namespace, name); v != nil && v.Status != nil {
+			if last = findVariantCondition(v.Status.Conditions, condType); last != nil && last.Status == want {
+				return
+			}
+		}
+		time.Sleep(time.Second)
+	}
+	detail := "<absent>"
+	if last != nil {
+		detail = fmt.Sprintf("status=%s reason=%s message=%s", last.Status, derefString(last.Reason), derefString(last.Message))
+	}
+	t.Fatalf("variant %q condition %s: %s, want %s within %s", name, condType, detail, want, timeout)
+}
+
+// TestProductVariant_DeletionFlow verifies foreground deletion through Git: a
+// Product with a bound variant cannot be removed, removing the variant lets the
+// controller complete its deletion, and the Product can then be removed.
+func TestProductVariant_DeletionFlow(t *testing.T) {
+	ns := getEnv("NAMESPACE", "gitstore-test")
+	ts := time.Now().UnixNano()
+	productName := fmt.Sprintf("pv-del-parent-%d", ts)
+	variantName := fmt.Sprintf("pv-del-%d", ts)
+	sku := fmt.Sprintf("SKU-DEL-%d", ts)
+
+	h := newPushHelper(t)
+	h.commitProduct(productName+".md", validProductFixture(productName, ns))
+	h.commitVariant(variantName+".md", minimalVariantFixture(variantName, ns, sku, productName))
+	if out, err := h.push(); err != nil {
+		t.Fatalf("push product and variant failed:\n%s", out)
+	}
+	waitVariantCondition(t, ns, variantName, "ProductResolved", "TRUE", 45*time.Second)
+
+	// The bound variant blocks removal of its Product.
+	h2 := newPushHelper(t)
+	run(t, h2.workDir, "git", "rm", "products/"+productName+".md")
+	run(t, h2.workDir, "git", "commit", "-m", "remove product")
+	if out, err := h2.push(); err == nil {
+		t.Fatalf("removing a Product with a bound variant must be rejected, got success:\n%s", out)
+	}
+
+	// Removing the variant starts foreground deletion; the controller completes it.
+	h3 := newPushHelper(t)
+	run(t, h3.workDir, "git", "rm", "variants/"+variantName+".md")
+	run(t, h3.workDir, "git", "commit", "-m", "remove variant")
+	if out, err := h3.push(); err != nil {
+		t.Fatalf("removing the variant failed:\n%s", out)
+	}
+	deadline := time.Now().Add(45 * time.Second)
+	for variantAdmitted(t, ns, variantName) && time.Now().Before(deadline) {
+		time.Sleep(time.Second)
+	}
+	if variantAdmitted(t, ns, variantName) {
+		t.Fatalf("variant %q was not removed after its manifest was deleted", variantName)
+	}
+
+	// With the blocker gone the Product can be removed.
+	h4 := newPushHelper(t)
+	run(t, h4.workDir, "git", "rm", "products/"+productName+".md")
+	run(t, h4.workDir, "git", "commit", "-m", "remove product")
+	if out, err := h4.push(); err != nil {
+		t.Fatalf("removing the Product after its variant is gone failed:\n%s", out)
+	}
+}
+
+func derefString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

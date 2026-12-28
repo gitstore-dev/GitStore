@@ -34,7 +34,7 @@ func (p *invitationDirectory) SetInvitationSender(sender func(context.Context, *
 func TestIdentityMailRouteIsOptInAuthenticatedAndNotOnStorefront(t *testing.T) {
 	const key = "owned-route-mail-key-at-least-32-characters"
 	api := config.ApiConfig{Admin: config.DefaultEndpoint("admin"), Notification: config.NotificationConfig{
-		Provider: "development", APIKey: key, Timeout: time.Second, MaxConcurrent: 1, MaxBodyBytes: 65536,
+		Provider: "simple", APIKey: key, Timeout: time.Second, MaxConcurrent: 1, MaxBodyBytes: 65536,
 		Development: config.DevelopmentNotificationConfig{SMTPURI: "smtp://mail-catcher:1025", Sender: "noreply@example.test"},
 	}}
 	api.Admin.Limits.BodyBytes = 64
@@ -120,15 +120,17 @@ func TestIdentityMailInvitationsSurviveReload(t *testing.T) {
 	defer directory.Close()
 	cfg := &config.Config{}
 	cfg.Api.Auth.AuthN.Chain = []string{"anonymous"}
-	cfg.Api.Auth.AuthZ.Provider = "allow-all"
+	cfg.Api.Auth.AuthZ.Provider = "simple"
 	cfg.Api.Auth.UserDir.Provider = "kratos"
+	configureTestSimpleAuthZ(cfg)
+	configureTestSimpleUserDir(cfg)
 	cfg.Api.Auth.Kratos = config.KratosUserDirConfig{
 		AdminURI: directory.URL, Timeout: time.Second, MaxConcurrent: 2, MaxResponseBytes: 1 << 20,
 		CacheEntries: 16, CacheTTL: time.Minute,
 		Mappings: []config.SubjectMapping{{Provider: "oidc-jwt", Issuer: "https://issuer.example", Mode: "uid"}},
 	}
 	cfg.Api.Notification = config.NotificationConfig{
-		Provider: "development", APIKey: "owned-route-mail-key-at-least-32-characters",
+		Provider: "simple", APIKey: "owned-route-mail-key-at-least-32-characters",
 		Timeout: time.Second, MaxConcurrent: 1, MaxBodyBytes: 65536,
 		Development: config.DevelopmentNotificationConfig{SMTPURI: "smtp://" + listener.Addr().String(), Sender: "noreply@example.test"},
 	}
@@ -142,7 +144,7 @@ func TestIdentityMailInvitationsSurviveReload(t *testing.T) {
 	require.NoError(t, reloader.Reload())
 	provider := registry.UserDir().(*kratos.Provider)
 	require.NoError(t, provider.CreateStaff(ctx, &auth.UserProfile{Username: "alice", Email: "alice@example.test", Kind: auth.ProfileStaff}))
-	cfg.Api.Auth.UserDir.Provider = "none"
+	cfg.Api.Auth.UserDir.Provider = "simple"
 	require.NoError(t, reloader.Reload())
 	cfg.Api.Auth.UserDir.Provider = "kratos"
 	require.NoError(t, reloader.Reload())

@@ -53,6 +53,18 @@ The API then:
 
 Supported `kind` values: `Product`, `ProductVariant`, `CategoryTaxonomy`, `Collection`, `File`, and `Namespace`.
 
+`Translation` additionally uses the shared validation/admission path only when
+compatible Translation activation is explicitly enabled. Admission remains
+disabled by default. Its `i18n.gitstore.dev/v1beta1` envelope carries a locale,
+same-namespace target reference, ordered text patches and/or a byte-preserved
+Markdown body. Candidate target changes are considered independently of file
+order; invalid Translation documents reject the receive without applying a
+validated subset. Existing accepted Translations are not retroactively
+rejected when a target changes. Controller resolution and guarded current
+Ready follow admission; they never modify the target or apply localized
+content. See [Translation authoring](../storage-groups/translations.md) for
+eligible fields, limits and examples.
+
 Failures for individual resources are logged with operation, namespace, name, and conflict details where available. They do not block remaining resources and cannot reject a Git push that has already been accepted.
 
 If `old_commit_sha` is absent because an older git service called the API, admission falls back to the legacy full-tree snapshot path and logs a warning.
@@ -131,7 +143,7 @@ admission time, the git-service clamp is a defense-in-depth bound: it only
 takes effect if the ceiling itself is lowered after a repository's policy was
 set, or for repositories created before the ceiling existed.
 
-See [`push_limits`](../configuration.md#shared-push-size-ceiling) in the
+See [`push_limits`](../configuration.md#api-limits-and-shared-authentication) in the
 configuration reference for the full key/env-var table.
 
 ## Configuration reference
@@ -148,7 +160,7 @@ configuration reference for the full key/env-var table.
 Pre-receive schema validation and post-receive admission control run
 unconditionally on every push — both phases are always on, with no toggle and
 no way to reorder or disable them. See the full
-[gitstore-git-service configuration reference](../configuration.md#gitstore-git-service)
+[Git service configuration reference](../configuration.md#git-service)
 for every key above plus the shared `grpc_auth` and `log` settings.
 
 ## Metrics

@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS owner_reference_dependents (
     dependent_uid        text,
     name                 text,
     resource_version     text,
+    translation_coordination_version text,
+    translation_projection_retired boolean,
     PRIMARY KEY ((namespace, repository_id, owner_uid, block_owner_deletion), dependent_kind, dependent_uid)
 ) WITH CLUSTERING ORDER BY (dependent_kind ASC, dependent_uid ASC)
   AND gc_grace_seconds = 864000;
@@ -56,3 +58,14 @@ CREATE TABLE IF NOT EXISTS auth_session_revocations (
   jti text PRIMARY KEY,
   expires_at timestamp
 ) WITH gc_grace_seconds = 864000;
+
+CREATE TABLE IF NOT EXISTS repair_checkpoints_by_family (
+  family text,
+  version bigint,
+  fence bigint,
+  lease_holder text,
+  lease_expires timestamp,
+  checkpoint blob,
+  updated_at timestamp,
+  PRIMARY KEY (family)
+);

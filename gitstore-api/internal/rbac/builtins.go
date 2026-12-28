@@ -71,12 +71,13 @@ func ReleaseBuiltins() (*BuiltinSet, error) {
 		"cluster-admin": {rule([]string{"*"}, []string{"*"})},
 		"admin": {
 			rule(core, []string{"create", "read", "list", "watch", "update", "delete", "transfer"}),
-			rule([]string{"repository", "categoryTaxonomy", "product"}, []string{"purge"}), management,
+			rule([]string{"translation"}, write),
+			rule([]string{"repository", "categoryTaxonomy", "product", "productVariant", "collection"}, []string{"purge"}), management,
 			rule([]string{"role", "roleBinding"}, write),
 			rule([]string{"role/access-review"}, []string{"create"}),
 		},
-		"edit": {rule(core, write), management},
-		"view": {rule(core, read), management},
+		"edit": {rule(core, write), rule([]string{"translation"}, write), management},
+		"view": {rule(core, read), rule([]string{"translation"}, read), management},
 		"namespace-owner": {{
 			Resources: []string{"namespace"}, Verbs: []string{"read", "update", "delete", "transfer"},
 			When: []Condition{{Token: "owner"}},
@@ -86,9 +87,9 @@ func ReleaseBuiltins() (*BuiltinSet, error) {
 			When: []Condition{{Token: "subjectUsername"}, {Attr: "tier", Op: "eq", Value: &userTier}},
 		}},
 		"controller": {
-			rule([]string{"namespace", "repository", "categoryTaxonomy", "product", "file"}, read),
-			rule([]string{"namespace/status", "repository/status", "categoryTaxonomy/status", "product/status", "file/status"}, []string{"write"}),
-			rule([]string{"namespace", "repository", "categoryTaxonomy", "product"}, []string{"purge"}),
+			rule([]string{"namespace", "repository", "categoryTaxonomy", "product", "productVariant", "collection", "file", "translation"}, read),
+			rule([]string{"namespace/status", "repository/status", "categoryTaxonomy/status", "product/status", "productVariant/status", "collection/status", "collection/membership", "file/status", "translation/status"}, []string{"write"}),
+			rule([]string{"namespace", "repository", "categoryTaxonomy", "product", "productVariant", "collection"}, []string{"purge"}),
 			rule([]string{"namespace/system-repository"}, []string{"provision"}),
 			rule([]string{"repository"}, []string{"create"}),
 			rule([]string{"product/management"}, []string{"read", "list"}),
@@ -154,8 +155,12 @@ func ReleaseBuiltins() (*BuiltinSet, error) {
 		{"system:api-internal", "User", "system:api"},
 		{"public-reader", "Group", "system:unauthenticated"},
 	} {
+		subjects := []Subject{{Kind: binding.kind, Name: binding.subject}}
+		if binding.role == "public-reader" {
+			subjects = append(subjects, Subject{Kind: "Group", Name: "system:authenticated"})
+		}
 		spec, _ := json.Marshal(BindingSpec{RoleRef: RoleRef{Kind: ClusterRole, Name: binding.role},
-			Subjects: []Subject{{Kind: binding.kind, Name: binding.subject}}})
+			Subjects: subjects})
 		status, _ := json.Marshal(map[string]any{"resolved": map[string]any{"roleRef": map[string]string{"uid": builtinUID(ClusterRole, binding.role)}}})
 		b.resources = append(b.resources, &Resource{APIVersion: APIVersion, Kind: ClusterRoleBinding,
 			Metadata: Metadata{Name: binding.role, UID: builtinUID(ClusterRoleBinding, binding.role), Generation: 1},

@@ -13,7 +13,7 @@ container wiring and configuration.
   binary's optional `serve --roles` / `serve --all` flags. The default omits
   Storefront; endpoint-boundary fixtures must explicitly select `storefront`.
   GraphQL layout and deployment advertisements are independent settings;
-  see `../docs/runbooks/api-runtime-roles.md`. Do not infer public URLs from
+  see `../docs/api-runtime-roles.md`. Do not infer public URLs from
   local ports or add role-specific binaries/Makefile targets.
 
 - Use the root Makefile as the public interface and `make help` for current
@@ -31,10 +31,17 @@ container wiring and configuration.
   synchronized with supported behavior. Do not describe a proposed command
   as implemented.
 - Existing `make build`, `make test`, `make lint` and `make pr-ready` include
-  the pinned `shared/scylla-cdc-go` reader patch alongside the other Go modules.
+  `shared/lifecycle` and the pinned `shared/scylla-cdc-go` reader patch alongside
+  the other Go modules. Shared modules retain standalone `GOWORK=off` CI checks.
+- Default `make test` and `make pr-ready` include local Translation authoring,
+  read/watch and evidence-oracle regressions. Native deployment, capacity and
+  fault acceptance remain opt-in; those unit checks do not certify them.
 - `make test TARGET=datastore DATASTORE=scylla` serializes tagged packages
   sharing one Scylla fixture, not the concurrent writers within each test.
   Preserve that scheduling in the command-dispatch regression.
+  `SCYLLA_TEST_TIER=fast` (default, used by PR CI) skips the slow
+  `TestProductVariantNative*` suites and stops at the first failure;
+  `SCYLLA_TEST_TIER=full` runs everything and is the nightly CI tier.
 - Go formatting checks use each module's selected `go env GOROOT` formatter,
   not an unrelated `gofmt` on `PATH`; formatter errors must fail lint.
 - `make git`, `make api` and `make controller` run native services in the
@@ -64,9 +71,13 @@ container wiring and configuration.
   command does not transfer data. Read
   [../.claude/rules/scylla-migrations.md](../.claude/rules/scylla-migrations.md).
 - The default API image is shell-less and runs as UID/GID `65532:65532`.
-  Use its native `gitctl healthcheck`; shell-based credential initialization
-  explicitly selects `docker/api.Dockerfile`'s `debug` target as root. Keep
-  issuer key mounts API-only and readable only by the API identity.
+  Use its native `gitctl healthcheck` and separate offline `gitctl bootstrap
+  api|controller` commands. Compose preparation jobs use the same runtime image;
+  only API preparation mounts the issuer key. Enrollment writes a TOML identity
+  overlay loaded directly by the controller, with explicit `--replace-identity`
+  only for the development profile's recreated memdb identities. Native/remote
+  installations can prepare and enroll each component on its own host. Keep
+  existing keys and component-private mounts; add no bootstrap/debug image jobs.
 - `make clean TARGET=<git-data|controller-checkpoints> CONFIRM=1` removes
   selected local runtime state, never Docker volumes.
 - For capacity, profiling, chaos and owned-deployment helpers, read
@@ -84,15 +95,47 @@ container wiring and configuration.
   `CAPACITY_IDENTITY_CHAOS=1` additionally requires predeclared bounded fault
   windows, confirmed restart/recovery receipts and process-segmented counters;
   `USER_DIRECTORY_TEST_CHAOS=1` selects that opt-in owned driver.
-- Dynamic RBAC capacity remains unavailable: `CAPACITY_RBAC_WORKLOAD=1`
-  fails explicitly instead of falling back to a non-RBAC driver. The default
+- `CAPACITY_TRANSLATION_READINESS=1` selects authenticated exact-source reads
+  for `api/readiness`, currently diagnostic-only. It requires a protected
+  ten-namespace fixture and explicit ownership; never combine it with identity
+  mode. `CAPACITY_TRANSLATION_PUSHES=1` adds the automatically coordinated
+  bounded Git companion and shared preparation/load barrier. Thirty seconds
+  of read warmup include twenty verified pushes; fifteen seconds of read
+  cooldown and retained watches bracket the final original resource scrape.
+  Count preparation separately, retain source/target/history joins and measure
+  the complete unchanged offered window and its own latency distribution.
+  Preserve sub-second load timestamps when joining the precise preparation
+  barrier; whole-second truncation cannot prove the complete cooldown.
+  Neither read-only nor
+  connected diagnostic receipts certify sustained/fault/production acceptance.
+- `CAPACITY_RBAC_WORKLOAD=1` selects bounded owned native diagnostics or the
+  strict healthy-alpha runner in `api/readiness` and `namespace/watch`, with
+  `MODE=diagnostic|alpha`; production remains refused rather than falling back
+  to a non-RBAC driver. Alpha requires full 1,800-second Namespace writing,
+  1,860-second ordinary traffic, maximum root preamble, actual SDK bounds,
+  revision-joined percentile gates and independent sealed postflight. Require the
+  private seed/live-topology declarations documented in the capacity README.
+  The default
   test suite covers the local scheduler/oracle contracts; these are not native
   dataset, propagation or fault-recovery evidence.
-- `make chaos CHAOS_RBAC=1` requires an owned target and a predeclared fault
+  The selected RBAC Go driver has a four-hour outer lifetime for bounded
+  full-geometry setup plus load; individual operations, seed readback,
+  propagation and workload deadlines remain unchanged.
+- `make build TARGET=api|controller|git CAPACITY_BUILD_OUTPUT=<absolute-path>
+  CAPACITY_BUILD_RECEIPT=<absolute-path>` produces private source/artifact
+  receipts from a clean checkout. `CAPACITY_BUILD_KIND=owned-rbac` selects only
+  the existing owned API or controller test host; the default `release` recipe does not bypass
+  production activation. Matching source-identical receipts permit artifact
+  reuse; never adopt or overwrite an unreceipted/live binary. See the capacity
+  README for the complete private deployment/evidence contract.
+- `make chaos CHAOS_RBAC=1` or `CHAOS_TRANSLATION=1` requires an owned target
+  and a predeclared fault
   window of at most 30 seconds. Controller restart also requires an unchanged
   owned peer with non-overlapping writable checkpoint mounts. Journal-source
   pause affects all consumers, not one receiver; injector/restoration receipts
   never certify domain recovery. See [../tests/chaos/README.md](../tests/chaos/README.md).
+  The selectors cannot be combined. Translation API restart additionally
+  requires an unchanged owned API peer.
 
 ## Infrastructure command instructions
 
@@ -107,7 +150,7 @@ container wiring and configuration.
   opt-in because it needs OpenTofu and the pinned provider download; `TOFU_BIN`
   overrides the executable.
 - Provisioning prepares hosts and storage, not running application containers.
-  Follow `../docs/runbooks/digitalocean-provisioning.md` for runtime handoff,
+  Follow `../docs/digitalocean-provisioning.md` for runtime handoff,
   state protection, singleton Git fencing and retained-volume recovery.
 
 ## Signing and enrollment commands

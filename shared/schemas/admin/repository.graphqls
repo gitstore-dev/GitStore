@@ -281,7 +281,7 @@ input RepositoryResolvedStatusInput {
 }
 
 type UpdateRepositoryStatusPayload {
-  repository: Repository!
+  repository: Repository
 }
 
 input DeleteRepositoryInput {

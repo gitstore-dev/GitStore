@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS service_accounts_by_cluster_name (
     public_keys        text,
     enrollment_complete boolean,
     PRIMARY KEY ((name))
-);
+) WITH cdc = {'enabled': 'true', 'preimage': 'full', 'postimage': 'true', 'ttl': '1209600'};
 
 CREATE TABLE IF NOT EXISTS service_accounts_by_cluster_uid (
     uid uuid, name text, creation_timestamp timestamp,

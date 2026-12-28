@@ -412,11 +412,50 @@ fn format_rejection(errors: &[catalog_proto::ValidationError]) -> String {
             if e.file_path.is_empty() {
                 e.message.clone()
             } else {
-                format!("{}: {}", e.file_path, e.message)
+                let mut location = e.file_path.clone();
+                if let Some(region) = diagnostic_region(e) {
+                    location.push_str(&format!(":{}", region.start_line));
+                    if region.start_column != 0 {
+                        location.push_str(&format!(":{}", region.start_column));
+                    }
+                }
+                format!("{}: {}", location, e.message)
             }
         })
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+fn diagnostic_region(
+    error: &catalog_proto::ValidationError,
+) -> Option<&catalog_proto::DiagnosticRegion> {
+    let file = &error.file_path;
+    let valid_file = !file.is_empty()
+        && !file.contains(['\\', '\0', '\r', '\n'])
+        && file.as_bytes().get(1) != Some(&b':')
+        && file.split('/').all(|part| !matches!(part, "" | "." | ".."));
+    let region = error.region.as_ref()?;
+    if !valid_file
+        || region.start_line < 1
+        || region.start_column < 0
+        || region.end_line < 0
+        || region.end_column < 0
+    {
+        return None;
+    }
+    let end_line = if region.end_line == 0 {
+        region.start_line
+    } else {
+        region.end_line
+    };
+    if end_line < region.start_line
+        || (end_line == region.start_line
+            && region.end_column != 0
+            && region.end_column < region.start_column)
+    {
+        return None;
+    }
+    Some(region)
 }
 
 fn to_proto_blob(blob: ResourceBlob) -> ProtoBlob {
@@ -545,6 +584,144 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn test_translation_corpus_is_forwarded_without_semantic_parsing() {
+        let corpus: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../gitstore-api/internal/cataloggrpc/testdata/translation/corpus.json"
+        ))
+        .unwrap();
+        let mut blobs: Vec<_> = corpus["valid"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, source)| {
+                make_blob(
+                    &format!("translations/{name}.md"),
+                    source.as_str().unwrap().as_bytes(),
+                )
+            })
+            .collect();
+        for group in ["negative", "targetNegative"] {
+            for case in corpus[group].as_array().unwrap() {
+                let base = corpus["valid"][case["base"].as_str().unwrap()]
+                    .as_str()
+                    .unwrap();
+                let source = base.replacen(
+                    case["old"].as_str().unwrap(),
+                    case["new"].as_str().unwrap(),
+                    1,
+                );
+                blobs.push(make_blob(
+                    &format!("translations/{}.md", case["name"].as_str().unwrap()),
+                    source.as_bytes(),
+                ));
+            }
+        }
+        for (name, case) in corpus["deferred"].as_object().unwrap() {
+            let source = corpus["valid"][case["base"].as_str().unwrap()]
+                .as_str()
+                .unwrap()
+                .replacen(
+                    case["old"].as_str().unwrap(),
+                    case["new"].as_str().unwrap(),
+                    1,
+                );
+            blobs.push(make_blob(
+                &format!("translations/deferred-{name}.md"),
+                source.as_bytes(),
+            ));
+        }
+        let mut invalid_encoding = corpus["valid"]["product-combined"]
+            .as_str()
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        invalid_encoding.push(0xff);
+        blobs.push(make_blob("translations/invalid-utf8.md", &invalid_encoding));
+        let expected = blobs.clone();
+        let addr = start_mock_server(move |req| {
+            assert_eq!(req.repository_id, "translation-repository");
+            assert_eq!(req.trees.len(), 1);
+            assert_eq!(req.trees[0].proposed_blobs.len(), expected.len());
+            for (actual, expected) in req.trees[0].proposed_blobs.iter().zip(&expected) {
+                assert_eq!(actual.path, expected.path);
+                assert_eq!(actual.blob_oid, expected.blob_oid);
+                assert_eq!(actual.content, expected.content);
+            }
+            Ok(ValidateResourcesResponse {
+                accepted: true,
+                errors: vec![],
+            })
+        })
+        .await;
+        let handler = SchemaValidationHandler::connect(
+            &addr,
+            Duration::from_secs(5),
+            "translation-repository".into(),
+        )
+        .await
+        .unwrap()
+        .with_service_token("fixture-key");
+        let result = handler
+            .validate(&blobs, &HookContext::default())
+            .await
+            .unwrap();
+        assert!(matches!(result, AdmissionDecision::Accept));
+    }
+
+    #[tokio::test]
+    async fn test_translation_go_rejection_is_forwarded_unchanged() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/admission-rejection-golden.json"
+        ))
+        .unwrap();
+        let case = fixture["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == "translation_safe_diagnostics")
+            .unwrap();
+        let expected = case["expected"].as_str().unwrap().to_owned();
+        let errors = case["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|error| ValidationError {
+                region: None,
+                file_path: error["filePath"].as_str().unwrap().into(),
+                field: error["field"].as_str().unwrap().into(),
+                constraint: error["constraint"].as_str().unwrap().into(),
+                message: error["message"].as_str().unwrap().into(),
+            })
+            .collect::<Vec<_>>();
+        let addr = start_mock_server(move |_| {
+            Ok(ValidateResourcesResponse {
+                accepted: false,
+                errors: errors.clone(),
+            })
+        })
+        .await;
+        let handler = SchemaValidationHandler::connect(
+            &addr,
+            Duration::from_secs(5),
+            "translation-repository".into(),
+        )
+        .await
+        .unwrap()
+        .with_service_token("fixture-key");
+        let result = handler
+            .validate(
+                &[make_blob(
+                    "translations/de.md",
+                    b"---\nkind: Translation\n---\n",
+                )],
+                &HookContext::default(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(result, AdmissionDecision::Reject(message) if message == expected));
+    }
+
     // T010a: mock server returning accepted=true → Accept
     #[tokio::test]
     async fn test_accepted_response_returns_accept() {
@@ -587,6 +764,7 @@ mod tests {
             Ok(ValidateResourcesResponse {
                 accepted: false,
                 errors: vec![ValidationError {
+region: None,
                     file_path: "repositories/payments.md".into(),
                     field: "metadata.namespace".into(),
                     constraint: "authoring-target".into(),
@@ -647,6 +825,7 @@ mod tests {
                         vec![]
                     } else {
                         vec![ValidationError {
+                            region: None,
                             file_path: "files/product-hero.md".into(),
                             field: "spec.source.credentialsRef".into(),
                             constraint: "InvalidRef".into(),
@@ -691,12 +870,14 @@ mod tests {
                 accepted: false,
                 errors: vec![
                     ValidationError {
+                        region: None,
                         file_path: "products/p.md".into(),
                         field: "spec.title".into(),
                         constraint: "max=200".into(),
                         message: "spec.title exceeds maximum length of 200 characters".into(),
                     },
                     ValidationError {
+                        region: None,
                         file_path: "products/p.md".into(),
                         field: "status".into(),
                         constraint: "system-managed".into(),
@@ -980,6 +1161,7 @@ mod tests {
             Ok(ValidateResourcesResponse {
                 accepted: false,
                 errors: vec![ValidationError {
+                    region: None,
                     constraint: "RBAC_MANIFEST_INVALID".into(),
                     message: "invalid RBAC manifest".into(),
                     ..Default::default()
@@ -1254,6 +1436,7 @@ mod tests {
                 .expect("errors array")
                 .iter()
                 .map(|e| ValidationError {
+                    region: None,
                     file_path: e["filePath"].as_str().unwrap_or_default().to_string(),
                     field: e["field"].as_str().unwrap_or_default().to_string(),
                     constraint: e["constraint"].as_str().unwrap_or_default().to_string(),
@@ -1266,6 +1449,60 @@ mod tests {
                 "case {}",
                 case["name"]
             );
+        }
+    }
+
+    #[test]
+    fn source_regions_match_shared_fixtures_after_wire_roundtrip() {
+        use prost::Message;
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/admission-regions-golden.json"
+        ))
+        .unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let coordinate =
+                |name| i32::try_from(case["region"][name].as_i64().unwrap_or(0)).unwrap();
+            let error = ValidationError {
+                file_path: case["file"].as_str().unwrap().into(),
+                message: "safe".into(),
+                field: "spec.title".into(),
+                constraint: "required".into(),
+                region: case["region"]
+                    .as_object()
+                    .map(|_| catalog_proto::DiagnosticRegion {
+                        start_line: coordinate("startLine"),
+                        start_column: coordinate("startColumn"),
+                        end_line: coordinate("endLine"),
+                        end_column: coordinate("endColumn"),
+                    }),
+            };
+            let bytes = error.encode_to_vec();
+            let decoded = ValidationError::decode(bytes.as_slice()).unwrap();
+            let location = case["expectedLocation"].as_str().unwrap();
+            let expected = if location.is_empty() {
+                "safe".into()
+            } else {
+                format!("{}: safe", location)
+            };
+            let projected = diagnostic_region(&decoded)
+                .map(|region| {
+                    let mut fields = serde_json::Map::new();
+                    fields.insert("startLine".into(), region.start_line.into());
+                    for (name, value) in [
+                        ("startColumn", region.start_column),
+                        ("endLine", region.end_line),
+                        ("endColumn", region.end_column),
+                    ] {
+                        if value != 0 {
+                            fields.insert(name.into(), value.into());
+                        }
+                    }
+                    serde_json::Value::Object(fields)
+                })
+                .unwrap_or(serde_json::Value::Null);
+            assert_eq!(projected, case["expectedRegion"], "{}", case["name"]);
+            assert_eq!(format_rejection(&[decoded]), expected, "{}", case["name"]);
         }
     }
 }

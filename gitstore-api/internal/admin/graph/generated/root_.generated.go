@@ -22,23 +22,23 @@ func NewExecutableSchema(cfg Config) graphql.ExecutableSchema {
 type Config = graphql.Config[ResolverRoot, DirectiveRoot, ComplexityRoot]
 
 type ResolverRoot interface {
+	AdmissionReport() AdmissionReportResolver
 	Category() CategoryResolver
 	Collection() CollectionResolver
 	Mutation() MutationResolver
 	Product() ProductResolver
+	ProductVariant() ProductVariantResolver
 	Query() QueryResolver
+	ResolvedAdmissionReport() ResolvedAdmissionReportResolver
 	ServiceAccount() ServiceAccountResolver
 	Subscription() SubscriptionResolver
+	WatchEvent() WatchEventResolver
 }
 
 type DirectiveRoot struct {
 }
 
 type ComplexityRoot struct {
-	AccessReviewPayload struct {
-		SubjectAccessReview func(childComplexity int) int
-	}
-
 	ActorConnection struct {
 		Edges    func(childComplexity int) int
 		PageInfo func(childComplexity int) int
@@ -58,8 +58,118 @@ type ComplexityRoot struct {
 		Phase         func(childComplexity int) int
 	}
 
+	AdmissionDiagnostic struct {
+		Field   func(childComplexity int) int
+		File    func(childComplexity int) int
+		Level   func(childComplexity int) int
+		Message func(childComplexity int) int
+		Reason  func(childComplexity int) int
+		Region  func(childComplexity int) int
+	}
+
+	AdmissionDiagnosticConnection struct {
+		Edges    func(childComplexity int) int
+		PageInfo func(childComplexity int) int
+	}
+
+	AdmissionDiagnosticEdge struct {
+		Cursor func(childComplexity int) int
+		Node   func(childComplexity int) int
+	}
+
+	AdmissionDiagnosticRegion struct {
+		EndColumn   func(childComplexity int) int
+		EndLine     func(childComplexity int) int
+		StartColumn func(childComplexity int) int
+		StartLine   func(childComplexity int) int
+	}
+
+	AdmissionReport struct {
+		APIVersion func(childComplexity int) int
+		Body       func(childComplexity int) int
+		ID         func(childComplexity int) int
+		Kind       func(childComplexity int) int
+		Metadata   func(childComplexity int) int
+		Sarif      func(childComplexity int) int
+		Spec       func(childComplexity int) int
+		Status     func(childComplexity int) int
+	}
+
+	AdmissionReportConnection struct {
+		Edges    func(childComplexity int) int
+		PageInfo func(childComplexity int) int
+	}
+
+	AdmissionReportCounts struct {
+		Accepted              func(childComplexity int) int
+		Denied                func(childComplexity int) int
+		DiagnosticsIncomplete func(childComplexity int) int
+		DiagnosticsKnown      func(childComplexity int) int
+		DiagnosticsOmitted    func(childComplexity int) int
+		DiagnosticsRetained   func(childComplexity int) int
+		Failed                func(childComplexity int) int
+		NoOp                  func(childComplexity int) int
+		Planned               func(childComplexity int) int
+		Skipped               func(childComplexity int) int
+		Unresolved            func(childComplexity int) int
+	}
+
+	AdmissionReportEdge struct {
+		Cursor func(childComplexity int) int
+		Node   func(childComplexity int) int
+	}
+
+	AdmissionReportProducer struct {
+		Name    func(childComplexity int) int
+		Version func(childComplexity int) int
+	}
+
+	AdmissionReportSpec struct {
+		Attempt            func(childComplexity int) int
+		BatchID            func(childComplexity int) int
+		ExecutionID        func(childComplexity int) int
+		Phase              func(childComplexity int) int
+		PreviousAttemptRef func(childComplexity int) int
+		Producer           func(childComplexity int) int
+		RepositoryRef      func(childComplexity int) int
+		Target             func(childComplexity int) int
+	}
+
+	AdmissionReportStatus struct {
+		Conditions          func(childComplexity int) int
+		LastAppliedRevision func(childComplexity int) int
+		ObservedGeneration  func(childComplexity int) int
+		Resolved            func(childComplexity int) int
+	}
+
+	AdmissionReportTarget struct {
+		Commit         func(childComplexity int) int
+		InputDigest    func(childComplexity int) int
+		Origin         func(childComplexity int) int
+		PreviousCommit func(childComplexity int) int
+		Ref            func(childComplexity int) int
+		ScopeDigest    func(childComplexity int) int
+		SourceCursor   func(childComplexity int) int
+	}
+
+	AdmissionReportWatchEvent struct {
+		Name            func(childComplexity int) int
+		Namespace       func(childComplexity int) int
+		Report          func(childComplexity int) int
+		ResourceVersion func(childComplexity int) int
+		Type            func(childComplexity int) int
+	}
+
+	ApplyCollectionMembershipPayload struct {
+		RowsWritten func(childComplexity int) int
+	}
+
 	AssignUserGroupPayload struct {
 		Actor func(childComplexity int) int
+	}
+
+	BindTranslationTargetPayload struct {
+		Binding func(childComplexity int) int
 	}
 
 	CatalogObjectReference struct {
@@ -114,6 +224,11 @@ type ComplexityRoot struct {
 		Namespace       func(childComplexity int) int
 		ResourceVersion func(childComplexity int) int
 		Type            func(childComplexity int) int
+	}
+
+	ChoiceValueDefinition struct {
+		Key   func(childComplexity int) int
+		Title func(childComplexity int) int
 	}
 
 	ClusterRole struct {
@@ -198,17 +313,41 @@ type ComplexityRoot struct {
 		Node   func(childComplexity int) int
 	}
 
+	CollectionProductsConnection struct {
+		Edges               func(childComplexity int) int
+		EvaluatedGeneration func(childComplexity int) int
+		Evaluation          func(childComplexity int) int
+		PageInfo            func(childComplexity int) int
+		State               func(childComplexity int) int
+		TotalCount          func(childComplexity int) int
+	}
+
 	CollectionSpec struct {
-		Media    func(childComplexity int) int
-		Selector func(childComplexity int) int
-		Title    func(childComplexity int) int
+		Media     func(childComplexity int) int
+		Selector  func(childComplexity int) int
+		TargetRef func(childComplexity int) int
+		Title     func(childComplexity int) int
 	}
 
 	CollectionStatus struct {
 		Conditions          func(childComplexity int) int
 		LastAppliedRevision func(childComplexity int) int
+		MembershipAttempt   func(childComplexity int) int
 		ObservedGeneration  func(childComplexity int) int
 		Resolved            func(childComplexity int) int
+	}
+
+	CollectionTargetType struct {
+		APIVersion func(childComplexity int) int
+		Kind       func(childComplexity int) int
+	}
+
+	CollectionWatchEvent struct {
+		Collection      func(childComplexity int) int
+		Name            func(childComplexity int) int
+		Namespace       func(childComplexity int) int
+		ResourceVersion func(childComplexity int) int
+		Type            func(childComplexity int) int
 	}
 
 	CompleteCategoryDeletionPayload struct {
@@ -223,11 +362,19 @@ type ComplexityRoot struct {
 		ID func(childComplexity int) int
 	}
 
+	CompleteCollectionDeletionPayload struct {
+		ID func(childComplexity int) int
+	}
+
 	CompleteNamespaceDeletionPayload struct {
 		ID func(childComplexity int) int
 	}
 
 	CompleteProductDeletionPayload struct {
+		ID func(childComplexity int) int
+	}
+
+	CompleteProductVariantDeletionPayload struct {
 		ID func(childComplexity int) int
 	}
 
@@ -269,12 +416,20 @@ type ComplexityRoot struct {
 		ClusterRole func(childComplexity int) int
 	}
 
+	CreateCollectionPayload struct {
+		Collection func(childComplexity int) int
+	}
+
 	CreateNamespacePayload struct {
 		Namespace func(childComplexity int) int
 	}
 
 	CreateProductPayload struct {
 		Product func(childComplexity int) int
+	}
+
+	CreateProductVariantPayload struct {
+		ProductVariant func(childComplexity int) int
 	}
 
 	CreateRepositoryPayload struct {
@@ -337,6 +492,11 @@ type ComplexityRoot struct {
 		Outcome     func(childComplexity int) int
 	}
 
+	DeleteCollectionPayload struct {
+		Collection func(childComplexity int) int
+		Outcome    func(childComplexity int) int
+	}
+
 	DeleteNamespacePayload struct {
 		Namespace func(childComplexity int) int
 		Outcome   func(childComplexity int) int
@@ -345,6 +505,11 @@ type ComplexityRoot struct {
 	DeleteProductPayload struct {
 		Outcome func(childComplexity int) int
 		Product func(childComplexity int) int
+	}
+
+	DeleteProductVariantPayload struct {
+		Outcome        func(childComplexity int) int
+		ProductVariant func(childComplexity int) int
 	}
 
 	DeleteRepositoryPayload struct {
@@ -388,6 +553,16 @@ type ComplexityRoot struct {
 	FileChecksum struct {
 		Algorithm func(childComplexity int) int
 		Value     func(childComplexity int) int
+	}
+
+	FileConnection struct {
+		Edges    func(childComplexity int) int
+		PageInfo func(childComplexity int) int
+	}
+
+	FileEdge struct {
+		Cursor func(childComplexity int) int
+		Node   func(childComplexity int) int
 	}
 
 	FileImageProcessing struct {
@@ -441,6 +616,12 @@ type ComplexityRoot struct {
 		Enabled func(childComplexity int) int
 	}
 
+	InlineChoiceDefinition struct {
+		DataType func(childComplexity int) int
+		Title    func(childComplexity int) int
+		Values   func(childComplexity int) int
+	}
+
 	InventoryDefinition struct {
 		Managed           func(childComplexity int) int
 		Policy            func(childComplexity int) int
@@ -475,20 +656,26 @@ type ComplexityRoot struct {
 	}
 
 	Mutation struct {
+		ApplyCollectionMembership          func(childComplexity int, input model.ApplyCollectionMembershipInput) int
 		AssignUserGroup                    func(childComplexity int, input model.AssignUserGroupInput) int
+		BindTranslationTarget              func(childComplexity int, input model.BindTranslationTargetInput) int
 		CompleteCategoryDeletion           func(childComplexity int, input model.CompleteCategoryDeletionInput) int
 		CompleteClusterRoleBindingDeletion func(childComplexity int, input model.CompleteClusterRoleBindingDeletionInput) int
 		CompleteClusterRoleDeletion        func(childComplexity int, input model.CompleteClusterRoleDeletionInput) int
+		CompleteCollectionDeletion         func(childComplexity int, input model.CompleteCollectionDeletionInput) int
 		CompleteNamespaceDeletion          func(childComplexity int, input model.CompleteNamespaceDeletionInput) int
 		CompleteProductDeletion            func(childComplexity int, input model.CompleteProductDeletionInput) int
+		CompleteProductVariantDeletion     func(childComplexity int, input model.CompleteProductVariantDeletionInput) int
 		CompleteRepositoryDeletion         func(childComplexity int, input model.CompleteRepositoryDeletionInput) int
 		CompleteRoleBindingDeletion        func(childComplexity int, input model.CompleteRoleBindingDeletionInput) int
 		CompleteRoleDeletion               func(childComplexity int, input model.CompleteRoleDeletionInput) int
 		CreateCategory                     func(childComplexity int, input model.CreateCategoryInput) int
 		CreateClusterRole                  func(childComplexity int, input model.CreateClusterRoleInput) int
 		CreateClusterRoleBinding           func(childComplexity int, input model.CreateClusterRoleBindingInput) int
+		CreateCollection                   func(childComplexity int, input model.CreateCollectionInput) int
 		CreateNamespace                    func(childComplexity int, input model.CreateNamespaceInput) int
 		CreateProduct                      func(childComplexity int, input model.CreateProductInput) int
+		CreateProductVariant               func(childComplexity int, input model.CreateProductVariantInput) int
 		CreateRepository                   func(childComplexity int, input model.CreateRepositoryInput) int
 		CreateRole                         func(childComplexity int, input model.CreateRoleInput) int
 		CreateRoleBinding                  func(childComplexity int, input model.CreateRoleBindingInput) int
@@ -498,8 +685,10 @@ type ComplexityRoot struct {
 		DeleteCategory                     func(childComplexity int, input model.DeleteCategoryInput) int
 		DeleteClusterRole                  func(childComplexity int, input model.DeleteClusterRoleInput) int
 		DeleteClusterRoleBinding           func(childComplexity int, input model.DeleteClusterRoleBindingInput) int
+		DeleteCollection                   func(childComplexity int, input model.DeleteCollectionInput) int
 		DeleteNamespace                    func(childComplexity int, input model.DeleteNamespaceInput) int
 		DeleteProduct                      func(childComplexity int, input model.DeleteProductInput) int
+		DeleteProductVariant               func(childComplexity int, input model.DeleteProductVariantInput) int
 		DeleteRepository                   func(childComplexity int, input model.DeleteRepositoryInput) int
 		DeleteRole                         func(childComplexity int, input model.DeleteRoleInput) int
 		DeleteRoleBinding                  func(childComplexity int, input model.DeleteRoleBindingInput) int
@@ -523,15 +712,20 @@ type ComplexityRoot struct {
 		UpdateCategoryStatus               func(childComplexity int, input model.UpdateCategoryStatusInput) int
 		UpdateClusterRole                  func(childComplexity int, input model.UpdateClusterRoleInput) int
 		UpdateClusterRoleBinding           func(childComplexity int, input model.UpdateClusterRoleBindingInput) int
+		UpdateCollection                   func(childComplexity int, input model.UpdateCollectionInput) int
+		UpdateCollectionStatus             func(childComplexity int, input model.UpdateCollectionStatusInput) int
 		UpdateNamespace                    func(childComplexity int, input model.UpdateNamespaceInput) int
 		UpdateNamespaceStatus              func(childComplexity int, input model.UpdateNamespaceStatusInput) int
 		UpdateProduct                      func(childComplexity int, input model.UpdateProductInput) int
 		UpdateProductStatus                func(childComplexity int, input model.UpdateProductStatusInput) int
+		UpdateProductVariant               func(childComplexity int, input model.UpdateProductVariantInput) int
+		UpdateProductVariantStatus         func(childComplexity int, input model.UpdateProductVariantStatusInput) int
 		UpdateRepository                   func(childComplexity int, input model.UpdateRepositoryInput) int
 		UpdateRepositoryStatus             func(childComplexity int, input model.UpdateRepositoryStatusInput) int
 		UpdateResourceStatus               func(childComplexity int, input model.UpdateResourceStatusInput) int
 		UpdateRole                         func(childComplexity int, input model.UpdateRoleInput) int
 		UpdateRoleBinding                  func(childComplexity int, input model.UpdateRoleBindingInput) int
+		UpdateTranslationStatus            func(childComplexity int, input model.UpdateTranslationStatusInput) int
 		UpdateUser                         func(childComplexity int, input model.UpdateUserInput) int
 	}
 
@@ -677,9 +871,8 @@ type ComplexityRoot struct {
 	}
 
 	ProductOptionDefinition struct {
-		Name   func(childComplexity int) int
-		Title  func(childComplexity int) int
-		Values func(childComplexity int) int
+		Inline func(childComplexity int) int
+		Key    func(childComplexity int) int
 	}
 
 	ProductSpec struct {
@@ -735,6 +928,14 @@ type ComplexityRoot struct {
 		Resolved            func(childComplexity int) int
 	}
 
+	ProductVariantWatchEvent struct {
+		Name            func(childComplexity int) int
+		Namespace       func(childComplexity int) int
+		ProductVariant  func(childComplexity int) int
+		ResourceVersion func(childComplexity int) int
+		Type            func(childComplexity int) int
+	}
+
 	ProductWatchEvent struct {
 		Name            func(childComplexity int) int
 		Namespace       func(childComplexity int) int
@@ -757,33 +958,42 @@ type ComplexityRoot struct {
 	}
 
 	Query struct {
-		AccessReview        func(childComplexity int, input model.AccessReviewInput) int
-		Actor               func(childComplexity int, by model.ActorBy) int
-		Actors              func(childComplexity int, first *int32, after *string, last *int32, before *string) int
-		Categories          func(childComplexity int, namespace string, filter *model.CategoryFilterInput, first *int32, after *string, last *int32, before *string) int
-		Category            func(childComplexity int, by model.CategoryBy) int
-		ClusterRole         func(childComplexity int, by model.ClusterRoleBy) int
-		ClusterRoleBinding  func(childComplexity int, by model.ClusterRoleBindingBy) int
-		ClusterRoleBindings func(childComplexity int, first *int32, after *string, selector *model.LabelSelectorInput) int
-		ClusterRoles        func(childComplexity int, first *int32, after *string, selector *model.LabelSelectorInput) int
-		Collection          func(childComplexity int, by model.CollectionBy) int
-		Collections         func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string) int
-		File                func(childComplexity int, by model.FileBy) int
-		Namespace           func(childComplexity int, by model.NamespaceBy) int
-		Namespaces          func(childComplexity int, first *int32, after *string, last *int32, before *string) int
-		Node                func(childComplexity int, id string) int
-		Nodes               func(childComplexity int, ids []string) int
-		Product             func(childComplexity int, by model.ProductBy) int
-		ProductVariant      func(childComplexity int, by model.ProductVariantBy) int
-		ProductVariants     func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string) int
-		Products            func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string) int
-		Repositories        func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string) int
-		Repository          func(childComplexity int, by model.RepositoryBy) int
-		Role                func(childComplexity int, by model.RoleBy) int
-		RoleBinding         func(childComplexity int, by model.RoleBindingBy) int
-		RoleBindings        func(childComplexity int, namespace string, first *int32, after *string, selector *model.LabelSelectorInput) int
-		Roles               func(childComplexity int, namespace string, first *int32, after *string, selector *model.LabelSelectorInput) int
-		ServiceAccounts     func(childComplexity int, first *int32, after *string, last *int32, before *string) int
+		AccessReview                  func(childComplexity int, review model.AccessReviewInput) int
+		Actor                         func(childComplexity int, by model.ActorBy) int
+		Actors                        func(childComplexity int, first *int32, after *string, last *int32, before *string) int
+		AdmissionReport               func(childComplexity int, by model.AdmissionReportBy) int
+		AdmissionReports              func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string, query *string) int
+		Categories                    func(childComplexity int, namespace string, filter *model.CategoryFilterInput, first *int32, after *string, last *int32, before *string) int
+		Category                      func(childComplexity int, by model.CategoryBy) int
+		ClusterRole                   func(childComplexity int, by model.ClusterRoleBy) int
+		ClusterRoleBinding            func(childComplexity int, by model.ClusterRoleBindingBy) int
+		ClusterRoleBindings           func(childComplexity int, first *int32, after *string, selector *model.LabelSelectorInput) int
+		ClusterRoles                  func(childComplexity int, first *int32, after *string, selector *model.LabelSelectorInput) int
+		Collection                    func(childComplexity int, by model.CollectionBy) int
+		Collections                   func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string) int
+		File                          func(childComplexity int, by model.FileBy) int
+		Files                         func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string) int
+		Namespace                     func(childComplexity int, by model.NamespaceBy) int
+		Namespaces                    func(childComplexity int, first *int32, after *string, last *int32, before *string) int
+		Node                          func(childComplexity int, id string) int
+		Nodes                         func(childComplexity int, ids []string) int
+		Product                       func(childComplexity int, by model.ProductBy) int
+		ProductVariant                func(childComplexity int, by model.ProductVariantBy) int
+		ProductVariants               func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string) int
+		Products                      func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string) int
+		Repositories                  func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string) int
+		Repository                    func(childComplexity int, by model.RepositoryBy) int
+		Role                          func(childComplexity int, by model.RoleBy) int
+		RoleBinding                   func(childComplexity int, by model.RoleBindingBy) int
+		RoleBindings                  func(childComplexity int, namespace string, first *int32, after *string, selector *model.LabelSelectorInput) int
+		Roles                         func(childComplexity int, namespace string, first *int32, after *string, selector *model.LabelSelectorInput) int
+		ScanTranslationDependents     func(childComplexity int, target model.TranslationDependencyInput, limit *int32, continuation *string) int
+		ServiceAccounts               func(childComplexity int, first *int32, after *string, last *int32, before *string) int
+		Translation                   func(childComplexity int, by model.TranslationBy) int
+		TranslationBinding            func(childComplexity int, namespace string, name string) int
+		TranslationTargetObservation  func(childComplexity int, namespace string, apiVersion string, kind string, name string) int
+		TranslationValidationSnapshot func(childComplexity int, namespace string, name string, sourceID string, sourceVersion string) int
+		Translations                  func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string) int
 	}
 
 	RBACAttributeCondition struct {
@@ -817,9 +1027,10 @@ type ComplexityRoot struct {
 	}
 
 	RBACStatus struct {
-		Conditions         func(childComplexity int) int
-		ObservedGeneration func(childComplexity int) int
-		Resolved           func(childComplexity int) int
+		Conditions          func(childComplexity int) int
+		LastAppliedRevision func(childComplexity int) int
+		ObservedGeneration  func(childComplexity int) int
+		Resolved            func(childComplexity int) int
 	}
 
 	RBACSubject struct {
@@ -906,6 +1117,20 @@ type ComplexityRoot struct {
 		Staff func(childComplexity int) int
 	}
 
+	ResolvedAdmissionReport struct {
+		AcceptedAt          func(childComplexity int) int
+		CompletedAt         func(childComplexity int) int
+		Conclusion          func(childComplexity int) int
+		Counts              func(childComplexity int) int
+		Diagnostics         func(childComplexity int, first *int32, after *string, last *int32, before *string) int
+		DiagnosticsSnapshot func(childComplexity int) int
+		ExpiresAt           func(childComplexity int) int
+		ObservedAt          func(childComplexity int) int
+		StartedAt           func(childComplexity int) int
+		State               func(childComplexity int) int
+		Summary             func(childComplexity int) int
+	}
+
 	ResolvedCategoryDefinition struct {
 		Name func(childComplexity int) int
 		Path func(childComplexity int) int
@@ -920,6 +1145,7 @@ type ComplexityRoot struct {
 	}
 
 	ResolvedCollectionDefinition struct {
+		Evaluation  func(childComplexity int) int
 		MemberCount func(childComplexity int) int
 	}
 
@@ -975,6 +1201,12 @@ type ComplexityRoot struct {
 	ResolvedRepositoryDefinition struct {
 		StorageClass func(childComplexity int) int
 		StoragePath  func(childComplexity int) int
+	}
+
+	ResolvedTranslation struct {
+		CanonicalLocale     func(childComplexity int) int
+		Target              func(childComplexity int) int
+		ValidatedFieldPaths func(childComplexity int) int
 	}
 
 	ResourceOwner struct {
@@ -1062,8 +1294,8 @@ type ComplexityRoot struct {
 	}
 
 	SelectedOptionDefinition struct {
-		Name  func(childComplexity int) int
-		Value func(childComplexity int) int
+		OptionKey func(childComplexity int) int
+		ValueKey  func(childComplexity int) int
 	}
 
 	ServiceAccount struct {
@@ -1150,16 +1382,20 @@ type ComplexityRoot struct {
 	}
 
 	Subscription struct {
+		WatchAdmissionReports    func(childComplexity int, namespace *string, resourceVersion *string, query *string) int
 		WatchCategories          func(childComplexity int, namespace *string, selector *model.LabelSelectorInput, resourceVersion *string) int
 		WatchClusterRoleBindings func(childComplexity int, selector *model.LabelSelectorInput, resourceVersion *string) int
 		WatchClusterRoles        func(childComplexity int, selector *model.LabelSelectorInput, resourceVersion *string) int
+		WatchCollections         func(childComplexity int, namespace *string, selector *model.LabelSelectorInput, resourceVersion *string) int
 		WatchFiles               func(childComplexity int, namespace *string, selector *model.LabelSelectorInput, resourceVersion *string) int
 		WatchNamespaces          func(childComplexity int, selector *model.LabelSelectorInput, resourceVersion *string) int
+		WatchProductVariants     func(childComplexity int, namespace *string, selector *model.LabelSelectorInput, resourceVersion *string) int
 		WatchProducts            func(childComplexity int, namespace *string, selector *model.LabelSelectorInput, resourceVersion *string) int
 		WatchRepositories        func(childComplexity int, namespace *string, selector *model.LabelSelectorInput, resourceVersion *string) int
 		WatchResources           func(childComplexity int, kind string, namespace *string, selector *model.LabelSelectorInput, resourceVersion *string) int
 		WatchRoleBindings        func(childComplexity int, namespace *string, selector *model.LabelSelectorInput, resourceVersion *string) int
 		WatchRoles               func(childComplexity int, namespace *string, selector *model.LabelSelectorInput, resourceVersion *string) int
+		WatchTranslations        func(childComplexity int, namespace *string, selector *model.LabelSelectorInput, resourceVersion *string) int
 	}
 
 	SuspendUserPayload struct {
@@ -1197,6 +1433,113 @@ type ComplexityRoot struct {
 		Namespace func(childComplexity int) int
 	}
 
+	Translation struct {
+		APIVersion func(childComplexity int) int
+		Body       func(childComplexity int) int
+		ID         func(childComplexity int) int
+		Kind       func(childComplexity int) int
+		Metadata   func(childComplexity int) int
+		Spec       func(childComplexity int) int
+		Status     func(childComplexity int) int
+	}
+
+	TranslationBinding struct {
+		BindingVersion func(childComplexity int) int
+		BoundUID       func(childComplexity int) int
+		NamespaceUID   func(childComplexity int) int
+		ReferenceEpoch func(childComplexity int) int
+		SourceVersion  func(childComplexity int) int
+		TranslationID  func(childComplexity int) int
+	}
+
+	TranslationConnection struct {
+		Edges    func(childComplexity int) int
+		PageInfo func(childComplexity int) int
+	}
+
+	TranslationDependent struct {
+		ReferenceEpoch func(childComplexity int) int
+		SourceVersion  func(childComplexity int) int
+		TranslationID  func(childComplexity int) int
+	}
+
+	TranslationDependentScan struct {
+		Continuation func(childComplexity int) int
+		Items        func(childComplexity int) int
+	}
+
+	TranslationEdge struct {
+		Cursor func(childComplexity int) int
+		Node   func(childComplexity int) int
+	}
+
+	TranslationPatch struct {
+		FieldPath   func(childComplexity int) int
+		Translation func(childComplexity int) int
+	}
+
+	TranslationSpec struct {
+		Locale    func(childComplexity int) int
+		Patches   func(childComplexity int) int
+		TargetRef func(childComplexity int) int
+	}
+
+	TranslationStatus struct {
+		Conditions          func(childComplexity int) int
+		LastAppliedRevision func(childComplexity int) int
+		ObservedGeneration  func(childComplexity int) int
+		Resolved            func(childComplexity int) int
+	}
+
+	TranslationTargetEvidence struct {
+		APIVersion      func(childComplexity int) int
+		ContentDigest   func(childComplexity int) int
+		Generation      func(childComplexity int) int
+		Kind            func(childComplexity int) int
+		Name            func(childComplexity int) int
+		Namespace       func(childComplexity int) int
+		ResourceVersion func(childComplexity int) int
+		Revision        func(childComplexity int) int
+		UID             func(childComplexity int) int
+	}
+
+	TranslationTargetObservation struct {
+		Evidence     func(childComplexity int) int
+		NamespaceUID func(childComplexity int) int
+	}
+
+	TranslationValidationObservation struct {
+		Conditions          func(childComplexity int) int
+		LastAppliedRevision func(childComplexity int) int
+		ObservedGeneration  func(childComplexity int) int
+		Resolved            func(childComplexity int) int
+	}
+
+	TranslationValidationSnapshot struct {
+		Binding       func(childComplexity int) int
+		NamespaceUID  func(childComplexity int) int
+		Observation   func(childComplexity int) int
+		SourceDigest  func(childComplexity int) int
+		SourceID      func(childComplexity int) int
+		SourceVersion func(childComplexity int) int
+		Target        func(childComplexity int) int
+	}
+
+	TranslationValidationTarget struct {
+		Evidence  func(childComplexity int) int
+		Fields    func(childComplexity int) int
+		Namespace func(childComplexity int) int
+	}
+
+	TranslationWatchEvent struct {
+		Historical      func(childComplexity int) int
+		Name            func(childComplexity int) int
+		Namespace       func(childComplexity int) int
+		ResourceVersion func(childComplexity int) int
+		Translation     func(childComplexity int) int
+		Type            func(childComplexity int) int
+	}
+
 	UpdateCategoryPayload struct {
 		Category func(childComplexity int) int
 	}
@@ -1214,6 +1557,14 @@ type ComplexityRoot struct {
 		ClusterRole func(childComplexity int) int
 	}
 
+	UpdateCollectionPayload struct {
+		Collection func(childComplexity int) int
+	}
+
+	UpdateCollectionStatusPayload struct {
+		Collection func(childComplexity int) int
+	}
+
 	UpdateNamespacePayload struct {
 		Namespace func(childComplexity int) int
 	}
@@ -1228,6 +1579,14 @@ type ComplexityRoot struct {
 
 	UpdateProductStatusPayload struct {
 		Product func(childComplexity int) int
+	}
+
+	UpdateProductVariantPayload struct {
+		ProductVariant func(childComplexity int) int
+	}
+
+	UpdateProductVariantStatusPayload struct {
+		ProductVariant func(childComplexity int) int
 	}
 
 	UpdateRepositoryPayload struct {
@@ -1248,6 +1607,10 @@ type ComplexityRoot struct {
 
 	UpdateRolePayload struct {
 		Role func(childComplexity int) int
+	}
+
+	UpdateTranslationStatusPayload struct {
+		Translation func(childComplexity int) int
 	}
 
 	UpdateUserPayload struct {
@@ -1283,13 +1646,6 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 	ec := newExecutionContext(nil, e, nil)
 	_ = ec
 	switch typeName + "." + field {
-
-	case "AccessReviewPayload.subjectAccessReview":
-		if e.ComplexityRoot.AccessReviewPayload.SubjectAccessReview == nil {
-			break
-		}
-
-		return e.ComplexityRoot.AccessReviewPayload.SubjectAccessReview(childComplexity), true
 
 	case "ActorConnection.edges":
 		if e.ComplexityRoot.ActorConnection.Edges == nil {
@@ -1340,12 +1696,467 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.AdmissionControlDefaults.Phase(childComplexity), true
 
+	case "AdmissionDiagnostic.field":
+		if e.ComplexityRoot.AdmissionDiagnostic.Field == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnostic.Field(childComplexity), true
+
+	case "AdmissionDiagnostic.file":
+		if e.ComplexityRoot.AdmissionDiagnostic.File == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnostic.File(childComplexity), true
+
+	case "AdmissionDiagnostic.level":
+		if e.ComplexityRoot.AdmissionDiagnostic.Level == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnostic.Level(childComplexity), true
+
+	case "AdmissionDiagnostic.message":
+		if e.ComplexityRoot.AdmissionDiagnostic.Message == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnostic.Message(childComplexity), true
+
+	case "AdmissionDiagnostic.reason":
+		if e.ComplexityRoot.AdmissionDiagnostic.Reason == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnostic.Reason(childComplexity), true
+
+	case "AdmissionDiagnostic.region":
+		if e.ComplexityRoot.AdmissionDiagnostic.Region == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnostic.Region(childComplexity), true
+
+	case "AdmissionDiagnosticConnection.edges":
+		if e.ComplexityRoot.AdmissionDiagnosticConnection.Edges == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticConnection.Edges(childComplexity), true
+
+	case "AdmissionDiagnosticConnection.pageInfo":
+		if e.ComplexityRoot.AdmissionDiagnosticConnection.PageInfo == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticConnection.PageInfo(childComplexity), true
+
+	case "AdmissionDiagnosticEdge.cursor":
+		if e.ComplexityRoot.AdmissionDiagnosticEdge.Cursor == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticEdge.Cursor(childComplexity), true
+
+	case "AdmissionDiagnosticEdge.node":
+		if e.ComplexityRoot.AdmissionDiagnosticEdge.Node == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticEdge.Node(childComplexity), true
+
+	case "AdmissionDiagnosticRegion.endColumn":
+		if e.ComplexityRoot.AdmissionDiagnosticRegion.EndColumn == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticRegion.EndColumn(childComplexity), true
+
+	case "AdmissionDiagnosticRegion.endLine":
+		if e.ComplexityRoot.AdmissionDiagnosticRegion.EndLine == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticRegion.EndLine(childComplexity), true
+
+	case "AdmissionDiagnosticRegion.startColumn":
+		if e.ComplexityRoot.AdmissionDiagnosticRegion.StartColumn == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticRegion.StartColumn(childComplexity), true
+
+	case "AdmissionDiagnosticRegion.startLine":
+		if e.ComplexityRoot.AdmissionDiagnosticRegion.StartLine == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionDiagnosticRegion.StartLine(childComplexity), true
+
+	case "AdmissionReport.apiVersion":
+		if e.ComplexityRoot.AdmissionReport.APIVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.APIVersion(childComplexity), true
+
+	case "AdmissionReport.body":
+		if e.ComplexityRoot.AdmissionReport.Body == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.Body(childComplexity), true
+
+	case "AdmissionReport.id":
+		if e.ComplexityRoot.AdmissionReport.ID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.ID(childComplexity), true
+
+	case "AdmissionReport.kind":
+		if e.ComplexityRoot.AdmissionReport.Kind == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.Kind(childComplexity), true
+
+	case "AdmissionReport.metadata":
+		if e.ComplexityRoot.AdmissionReport.Metadata == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.Metadata(childComplexity), true
+
+	case "AdmissionReport.sarif":
+		if e.ComplexityRoot.AdmissionReport.Sarif == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.Sarif(childComplexity), true
+
+	case "AdmissionReport.spec":
+		if e.ComplexityRoot.AdmissionReport.Spec == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.Spec(childComplexity), true
+
+	case "AdmissionReport.status":
+		if e.ComplexityRoot.AdmissionReport.Status == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReport.Status(childComplexity), true
+
+	case "AdmissionReportConnection.edges":
+		if e.ComplexityRoot.AdmissionReportConnection.Edges == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportConnection.Edges(childComplexity), true
+
+	case "AdmissionReportConnection.pageInfo":
+		if e.ComplexityRoot.AdmissionReportConnection.PageInfo == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportConnection.PageInfo(childComplexity), true
+
+	case "AdmissionReportCounts.accepted":
+		if e.ComplexityRoot.AdmissionReportCounts.Accepted == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.Accepted(childComplexity), true
+
+	case "AdmissionReportCounts.denied":
+		if e.ComplexityRoot.AdmissionReportCounts.Denied == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.Denied(childComplexity), true
+
+	case "AdmissionReportCounts.diagnosticsIncomplete":
+		if e.ComplexityRoot.AdmissionReportCounts.DiagnosticsIncomplete == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.DiagnosticsIncomplete(childComplexity), true
+
+	case "AdmissionReportCounts.diagnosticsKnown":
+		if e.ComplexityRoot.AdmissionReportCounts.DiagnosticsKnown == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.DiagnosticsKnown(childComplexity), true
+
+	case "AdmissionReportCounts.diagnosticsOmitted":
+		if e.ComplexityRoot.AdmissionReportCounts.DiagnosticsOmitted == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.DiagnosticsOmitted(childComplexity), true
+
+	case "AdmissionReportCounts.diagnosticsRetained":
+		if e.ComplexityRoot.AdmissionReportCounts.DiagnosticsRetained == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.DiagnosticsRetained(childComplexity), true
+
+	case "AdmissionReportCounts.failed":
+		if e.ComplexityRoot.AdmissionReportCounts.Failed == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.Failed(childComplexity), true
+
+	case "AdmissionReportCounts.noOp":
+		if e.ComplexityRoot.AdmissionReportCounts.NoOp == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.NoOp(childComplexity), true
+
+	case "AdmissionReportCounts.planned":
+		if e.ComplexityRoot.AdmissionReportCounts.Planned == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.Planned(childComplexity), true
+
+	case "AdmissionReportCounts.skipped":
+		if e.ComplexityRoot.AdmissionReportCounts.Skipped == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.Skipped(childComplexity), true
+
+	case "AdmissionReportCounts.unresolved":
+		if e.ComplexityRoot.AdmissionReportCounts.Unresolved == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportCounts.Unresolved(childComplexity), true
+
+	case "AdmissionReportEdge.cursor":
+		if e.ComplexityRoot.AdmissionReportEdge.Cursor == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportEdge.Cursor(childComplexity), true
+
+	case "AdmissionReportEdge.node":
+		if e.ComplexityRoot.AdmissionReportEdge.Node == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportEdge.Node(childComplexity), true
+
+	case "AdmissionReportProducer.name":
+		if e.ComplexityRoot.AdmissionReportProducer.Name == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportProducer.Name(childComplexity), true
+
+	case "AdmissionReportProducer.version":
+		if e.ComplexityRoot.AdmissionReportProducer.Version == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportProducer.Version(childComplexity), true
+
+	case "AdmissionReportSpec.attempt":
+		if e.ComplexityRoot.AdmissionReportSpec.Attempt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.Attempt(childComplexity), true
+
+	case "AdmissionReportSpec.batchId":
+		if e.ComplexityRoot.AdmissionReportSpec.BatchID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.BatchID(childComplexity), true
+
+	case "AdmissionReportSpec.executionId":
+		if e.ComplexityRoot.AdmissionReportSpec.ExecutionID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.ExecutionID(childComplexity), true
+
+	case "AdmissionReportSpec.phase":
+		if e.ComplexityRoot.AdmissionReportSpec.Phase == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.Phase(childComplexity), true
+
+	case "AdmissionReportSpec.previousAttemptRef":
+		if e.ComplexityRoot.AdmissionReportSpec.PreviousAttemptRef == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.PreviousAttemptRef(childComplexity), true
+
+	case "AdmissionReportSpec.producer":
+		if e.ComplexityRoot.AdmissionReportSpec.Producer == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.Producer(childComplexity), true
+
+	case "AdmissionReportSpec.repositoryRef":
+		if e.ComplexityRoot.AdmissionReportSpec.RepositoryRef == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.RepositoryRef(childComplexity), true
+
+	case "AdmissionReportSpec.target":
+		if e.ComplexityRoot.AdmissionReportSpec.Target == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportSpec.Target(childComplexity), true
+
+	case "AdmissionReportStatus.conditions":
+		if e.ComplexityRoot.AdmissionReportStatus.Conditions == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportStatus.Conditions(childComplexity), true
+
+	case "AdmissionReportStatus.lastAppliedRevision":
+		if e.ComplexityRoot.AdmissionReportStatus.LastAppliedRevision == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportStatus.LastAppliedRevision(childComplexity), true
+
+	case "AdmissionReportStatus.observedGeneration":
+		if e.ComplexityRoot.AdmissionReportStatus.ObservedGeneration == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportStatus.ObservedGeneration(childComplexity), true
+
+	case "AdmissionReportStatus.resolved":
+		if e.ComplexityRoot.AdmissionReportStatus.Resolved == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportStatus.Resolved(childComplexity), true
+
+	case "AdmissionReportTarget.commit":
+		if e.ComplexityRoot.AdmissionReportTarget.Commit == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportTarget.Commit(childComplexity), true
+
+	case "AdmissionReportTarget.inputDigest":
+		if e.ComplexityRoot.AdmissionReportTarget.InputDigest == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportTarget.InputDigest(childComplexity), true
+
+	case "AdmissionReportTarget.origin":
+		if e.ComplexityRoot.AdmissionReportTarget.Origin == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportTarget.Origin(childComplexity), true
+
+	case "AdmissionReportTarget.previousCommit":
+		if e.ComplexityRoot.AdmissionReportTarget.PreviousCommit == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportTarget.PreviousCommit(childComplexity), true
+
+	case "AdmissionReportTarget.ref":
+		if e.ComplexityRoot.AdmissionReportTarget.Ref == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportTarget.Ref(childComplexity), true
+
+	case "AdmissionReportTarget.scopeDigest":
+		if e.ComplexityRoot.AdmissionReportTarget.ScopeDigest == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportTarget.ScopeDigest(childComplexity), true
+
+	case "AdmissionReportTarget.sourceCursor":
+		if e.ComplexityRoot.AdmissionReportTarget.SourceCursor == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportTarget.SourceCursor(childComplexity), true
+
+	case "AdmissionReportWatchEvent.name":
+		if e.ComplexityRoot.AdmissionReportWatchEvent.Name == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportWatchEvent.Name(childComplexity), true
+
+	case "AdmissionReportWatchEvent.namespace":
+		if e.ComplexityRoot.AdmissionReportWatchEvent.Namespace == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportWatchEvent.Namespace(childComplexity), true
+
+	case "AdmissionReportWatchEvent.report":
+		if e.ComplexityRoot.AdmissionReportWatchEvent.Report == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportWatchEvent.Report(childComplexity), true
+
+	case "AdmissionReportWatchEvent.resourceVersion":
+		if e.ComplexityRoot.AdmissionReportWatchEvent.ResourceVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportWatchEvent.ResourceVersion(childComplexity), true
+
+	case "AdmissionReportWatchEvent.type":
+		if e.ComplexityRoot.AdmissionReportWatchEvent.Type == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AdmissionReportWatchEvent.Type(childComplexity), true
+
+	case "ApplyCollectionMembershipPayload.rowsWritten":
+		if e.ComplexityRoot.ApplyCollectionMembershipPayload.RowsWritten == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ApplyCollectionMembershipPayload.RowsWritten(childComplexity), true
+
 	case "AssignUserGroupPayload.actor":
 		if e.ComplexityRoot.AssignUserGroupPayload.Actor == nil {
 			break
 		}
 
 		return e.ComplexityRoot.AssignUserGroupPayload.Actor(childComplexity), true
+
+	case "BindTranslationTargetPayload.binding":
+		if e.ComplexityRoot.BindTranslationTargetPayload.Binding == nil {
+			break
+		}
+
+		return e.ComplexityRoot.BindTranslationTargetPayload.Binding(childComplexity), true
 
 	case "CatalogObjectReference.apiVersion":
 		if e.ComplexityRoot.CatalogObjectReference.APIVersion == nil {
@@ -1582,6 +2393,20 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.CategoryWatchEvent.Type(childComplexity), true
+
+	case "ChoiceValueDefinition.key":
+		if e.ComplexityRoot.ChoiceValueDefinition.Key == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ChoiceValueDefinition.Key(childComplexity), true
+
+	case "ChoiceValueDefinition.title":
+		if e.ComplexityRoot.ChoiceValueDefinition.Title == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ChoiceValueDefinition.Title(childComplexity), true
 
 	case "ClusterRole.apiVersion":
 		if e.ComplexityRoot.ClusterRole.APIVersion == nil {
@@ -1889,6 +2714,48 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.CollectionEdge.Node(childComplexity), true
 
+	case "CollectionProductsConnection.edges":
+		if e.ComplexityRoot.CollectionProductsConnection.Edges == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionProductsConnection.Edges(childComplexity), true
+
+	case "CollectionProductsConnection.evaluatedGeneration":
+		if e.ComplexityRoot.CollectionProductsConnection.EvaluatedGeneration == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionProductsConnection.EvaluatedGeneration(childComplexity), true
+
+	case "CollectionProductsConnection.evaluation":
+		if e.ComplexityRoot.CollectionProductsConnection.Evaluation == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionProductsConnection.Evaluation(childComplexity), true
+
+	case "CollectionProductsConnection.pageInfo":
+		if e.ComplexityRoot.CollectionProductsConnection.PageInfo == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionProductsConnection.PageInfo(childComplexity), true
+
+	case "CollectionProductsConnection.state":
+		if e.ComplexityRoot.CollectionProductsConnection.State == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionProductsConnection.State(childComplexity), true
+
+	case "CollectionProductsConnection.totalCount":
+		if e.ComplexityRoot.CollectionProductsConnection.TotalCount == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionProductsConnection.TotalCount(childComplexity), true
+
 	case "CollectionSpec.media":
 		if e.ComplexityRoot.CollectionSpec.Media == nil {
 			break
@@ -1902,6 +2769,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.CollectionSpec.Selector(childComplexity), true
+
+	case "CollectionSpec.targetRef":
+		if e.ComplexityRoot.CollectionSpec.TargetRef == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionSpec.TargetRef(childComplexity), true
 
 	case "CollectionSpec.title":
 		if e.ComplexityRoot.CollectionSpec.Title == nil {
@@ -1924,6 +2798,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.CollectionStatus.LastAppliedRevision(childComplexity), true
 
+	case "CollectionStatus.membershipAttempt":
+		if e.ComplexityRoot.CollectionStatus.MembershipAttempt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionStatus.MembershipAttempt(childComplexity), true
+
 	case "CollectionStatus.observedGeneration":
 		if e.ComplexityRoot.CollectionStatus.ObservedGeneration == nil {
 			break
@@ -1937,6 +2818,55 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.CollectionStatus.Resolved(childComplexity), true
+
+	case "CollectionTargetType.apiVersion":
+		if e.ComplexityRoot.CollectionTargetType.APIVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionTargetType.APIVersion(childComplexity), true
+
+	case "CollectionTargetType.kind":
+		if e.ComplexityRoot.CollectionTargetType.Kind == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionTargetType.Kind(childComplexity), true
+
+	case "CollectionWatchEvent.collection":
+		if e.ComplexityRoot.CollectionWatchEvent.Collection == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionWatchEvent.Collection(childComplexity), true
+
+	case "CollectionWatchEvent.name":
+		if e.ComplexityRoot.CollectionWatchEvent.Name == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionWatchEvent.Name(childComplexity), true
+
+	case "CollectionWatchEvent.namespace":
+		if e.ComplexityRoot.CollectionWatchEvent.Namespace == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionWatchEvent.Namespace(childComplexity), true
+
+	case "CollectionWatchEvent.resourceVersion":
+		if e.ComplexityRoot.CollectionWatchEvent.ResourceVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionWatchEvent.ResourceVersion(childComplexity), true
+
+	case "CollectionWatchEvent.type":
+		if e.ComplexityRoot.CollectionWatchEvent.Type == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CollectionWatchEvent.Type(childComplexity), true
 
 	case "CompleteCategoryDeletionPayload.id":
 		if e.ComplexityRoot.CompleteCategoryDeletionPayload.ID == nil {
@@ -1959,6 +2889,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.CompleteClusterRoleDeletionPayload.ID(childComplexity), true
 
+	case "CompleteCollectionDeletionPayload.id":
+		if e.ComplexityRoot.CompleteCollectionDeletionPayload.ID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CompleteCollectionDeletionPayload.ID(childComplexity), true
+
 	case "CompleteNamespaceDeletionPayload.id":
 		if e.ComplexityRoot.CompleteNamespaceDeletionPayload.ID == nil {
 			break
@@ -1972,6 +2909,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.CompleteProductDeletionPayload.ID(childComplexity), true
+
+	case "CompleteProductVariantDeletionPayload.id":
+		if e.ComplexityRoot.CompleteProductVariantDeletionPayload.ID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CompleteProductVariantDeletionPayload.ID(childComplexity), true
 
 	case "CompleteRepositoryDeletionPayload.id":
 		if e.ComplexityRoot.CompleteRepositoryDeletionPayload.ID == nil {
@@ -2071,6 +3015,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.CreateClusterRolePayload.ClusterRole(childComplexity), true
 
+	case "CreateCollectionPayload.collection":
+		if e.ComplexityRoot.CreateCollectionPayload.Collection == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CreateCollectionPayload.Collection(childComplexity), true
+
 	case "CreateNamespacePayload.namespace":
 		if e.ComplexityRoot.CreateNamespacePayload.Namespace == nil {
 			break
@@ -2084,6 +3035,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.CreateProductPayload.Product(childComplexity), true
+
+	case "CreateProductVariantPayload.productVariant":
+		if e.ComplexityRoot.CreateProductVariantPayload.ProductVariant == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CreateProductVariantPayload.ProductVariant(childComplexity), true
 
 	case "CreateRepositoryPayload.repository":
 		if e.ComplexityRoot.CreateRepositoryPayload.Repository == nil {
@@ -2274,6 +3232,20 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.DeleteClusterRolePayload.Outcome(childComplexity), true
 
+	case "DeleteCollectionPayload.collection":
+		if e.ComplexityRoot.DeleteCollectionPayload.Collection == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeleteCollectionPayload.Collection(childComplexity), true
+
+	case "DeleteCollectionPayload.outcome":
+		if e.ComplexityRoot.DeleteCollectionPayload.Outcome == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeleteCollectionPayload.Outcome(childComplexity), true
+
 	case "DeleteNamespacePayload.namespace":
 		if e.ComplexityRoot.DeleteNamespacePayload.Namespace == nil {
 			break
@@ -2301,6 +3273,20 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.DeleteProductPayload.Product(childComplexity), true
+
+	case "DeleteProductVariantPayload.outcome":
+		if e.ComplexityRoot.DeleteProductVariantPayload.Outcome == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeleteProductVariantPayload.Outcome(childComplexity), true
+
+	case "DeleteProductVariantPayload.productVariant":
+		if e.ComplexityRoot.DeleteProductVariantPayload.ProductVariant == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeleteProductVariantPayload.ProductVariant(childComplexity), true
 
 	case "DeleteRepositoryPayload.outcome":
 		if e.ComplexityRoot.DeleteRepositoryPayload.Outcome == nil {
@@ -2434,6 +3420,34 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.FileChecksum.Value(childComplexity), true
+
+	case "FileConnection.edges":
+		if e.ComplexityRoot.FileConnection.Edges == nil {
+			break
+		}
+
+		return e.ComplexityRoot.FileConnection.Edges(childComplexity), true
+
+	case "FileConnection.pageInfo":
+		if e.ComplexityRoot.FileConnection.PageInfo == nil {
+			break
+		}
+
+		return e.ComplexityRoot.FileConnection.PageInfo(childComplexity), true
+
+	case "FileEdge.cursor":
+		if e.ComplexityRoot.FileEdge.Cursor == nil {
+			break
+		}
+
+		return e.ComplexityRoot.FileEdge.Cursor(childComplexity), true
+
+	case "FileEdge.node":
+		if e.ComplexityRoot.FileEdge.Node == nil {
+			break
+		}
+
+		return e.ComplexityRoot.FileEdge.Node(childComplexity), true
 
 	case "FileImageProcessing.variants":
 		if e.ComplexityRoot.FileImageProcessing.Variants == nil {
@@ -2603,6 +3617,27 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.HookToggle.Enabled(childComplexity), true
 
+	case "InlineChoiceDefinition.dataType":
+		if e.ComplexityRoot.InlineChoiceDefinition.DataType == nil {
+			break
+		}
+
+		return e.ComplexityRoot.InlineChoiceDefinition.DataType(childComplexity), true
+
+	case "InlineChoiceDefinition.title":
+		if e.ComplexityRoot.InlineChoiceDefinition.Title == nil {
+			break
+		}
+
+		return e.ComplexityRoot.InlineChoiceDefinition.Title(childComplexity), true
+
+	case "InlineChoiceDefinition.values":
+		if e.ComplexityRoot.InlineChoiceDefinition.Values == nil {
+			break
+		}
+
+		return e.ComplexityRoot.InlineChoiceDefinition.Values(childComplexity), true
+
 	case "InventoryDefinition.managed":
 		if e.ComplexityRoot.InventoryDefinition.Managed == nil {
 			break
@@ -2687,6 +3722,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.MediaDefinition.FileRef(childComplexity), true
 
+	case "Mutation.applyCollectionMembership":
+		if e.ComplexityRoot.Mutation.ApplyCollectionMembership == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_applyCollectionMembership_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.ApplyCollectionMembership(childComplexity, args["input"].(model.ApplyCollectionMembershipInput)), true
+
 	case "Mutation.assignUserGroup":
 		if e.ComplexityRoot.Mutation.AssignUserGroup == nil {
 			break
@@ -2698,6 +3745,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.AssignUserGroup(childComplexity, args["input"].(model.AssignUserGroupInput)), true
+
+	case "Mutation.bindTranslationTarget":
+		if e.ComplexityRoot.Mutation.BindTranslationTarget == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_bindTranslationTarget_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.BindTranslationTarget(childComplexity, args["input"].(model.BindTranslationTargetInput)), true
 
 	case "Mutation.completeCategoryDeletion":
 		if e.ComplexityRoot.Mutation.CompleteCategoryDeletion == nil {
@@ -2735,6 +3794,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.Mutation.CompleteClusterRoleDeletion(childComplexity, args["input"].(model.CompleteClusterRoleDeletionInput)), true
 
+	case "Mutation.completeCollectionDeletion":
+		if e.ComplexityRoot.Mutation.CompleteCollectionDeletion == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_completeCollectionDeletion_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.CompleteCollectionDeletion(childComplexity, args["input"].(model.CompleteCollectionDeletionInput)), true
+
 	case "Mutation.completeNamespaceDeletion":
 		if e.ComplexityRoot.Mutation.CompleteNamespaceDeletion == nil {
 			break
@@ -2758,6 +3829,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.CompleteProductDeletion(childComplexity, args["input"].(model.CompleteProductDeletionInput)), true
+
+	case "Mutation.completeProductVariantDeletion":
+		if e.ComplexityRoot.Mutation.CompleteProductVariantDeletion == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_completeProductVariantDeletion_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.CompleteProductVariantDeletion(childComplexity, args["input"].(model.CompleteProductVariantDeletionInput)), true
 
 	case "Mutation.completeRepositoryDeletion":
 		if e.ComplexityRoot.Mutation.CompleteRepositoryDeletion == nil {
@@ -2831,6 +3914,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.Mutation.CreateClusterRoleBinding(childComplexity, args["input"].(model.CreateClusterRoleBindingInput)), true
 
+	case "Mutation.createCollection":
+		if e.ComplexityRoot.Mutation.CreateCollection == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_createCollection_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.CreateCollection(childComplexity, args["input"].(model.CreateCollectionInput)), true
+
 	case "Mutation.createNamespace":
 		if e.ComplexityRoot.Mutation.CreateNamespace == nil {
 			break
@@ -2854,6 +3949,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.CreateProduct(childComplexity, args["input"].(model.CreateProductInput)), true
+
+	case "Mutation.createProductVariant":
+		if e.ComplexityRoot.Mutation.CreateProductVariant == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_createProductVariant_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.CreateProductVariant(childComplexity, args["input"].(model.CreateProductVariantInput)), true
 
 	case "Mutation.createRepository":
 		if e.ComplexityRoot.Mutation.CreateRepository == nil {
@@ -2963,6 +4070,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.Mutation.DeleteClusterRoleBinding(childComplexity, args["input"].(model.DeleteClusterRoleBindingInput)), true
 
+	case "Mutation.deleteCollection":
+		if e.ComplexityRoot.Mutation.DeleteCollection == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_deleteCollection_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.DeleteCollection(childComplexity, args["input"].(model.DeleteCollectionInput)), true
+
 	case "Mutation.deleteNamespace":
 		if e.ComplexityRoot.Mutation.DeleteNamespace == nil {
 			break
@@ -2986,6 +4105,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.DeleteProduct(childComplexity, args["input"].(model.DeleteProductInput)), true
+
+	case "Mutation.deleteProductVariant":
+		if e.ComplexityRoot.Mutation.DeleteProductVariant == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_deleteProductVariant_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.DeleteProductVariant(childComplexity, args["input"].(model.DeleteProductVariantInput)), true
 
 	case "Mutation.deleteRepository":
 		if e.ComplexityRoot.Mutation.DeleteRepository == nil {
@@ -3258,6 +4389,30 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.Mutation.UpdateClusterRoleBinding(childComplexity, args["input"].(model.UpdateClusterRoleBindingInput)), true
 
+	case "Mutation.updateCollection":
+		if e.ComplexityRoot.Mutation.UpdateCollection == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_updateCollection_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.UpdateCollection(childComplexity, args["input"].(model.UpdateCollectionInput)), true
+
+	case "Mutation.updateCollectionStatus":
+		if e.ComplexityRoot.Mutation.UpdateCollectionStatus == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_updateCollectionStatus_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.UpdateCollectionStatus(childComplexity, args["input"].(model.UpdateCollectionStatusInput)), true
+
 	case "Mutation.updateNamespace":
 		if e.ComplexityRoot.Mutation.UpdateNamespace == nil {
 			break
@@ -3305,6 +4460,30 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.UpdateProductStatus(childComplexity, args["input"].(model.UpdateProductStatusInput)), true
+
+	case "Mutation.updateProductVariant":
+		if e.ComplexityRoot.Mutation.UpdateProductVariant == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_updateProductVariant_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.UpdateProductVariant(childComplexity, args["input"].(model.UpdateProductVariantInput)), true
+
+	case "Mutation.updateProductVariantStatus":
+		if e.ComplexityRoot.Mutation.UpdateProductVariantStatus == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_updateProductVariantStatus_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.UpdateProductVariantStatus(childComplexity, args["input"].(model.UpdateProductVariantStatusInput)), true
 
 	case "Mutation.updateRepository":
 		if e.ComplexityRoot.Mutation.UpdateRepository == nil {
@@ -3365,6 +4544,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.UpdateRoleBinding(childComplexity, args["input"].(model.UpdateRoleBindingInput)), true
+
+	case "Mutation.updateTranslationStatus":
+		if e.ComplexityRoot.Mutation.UpdateTranslationStatus == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_updateTranslationStatus_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.UpdateTranslationStatus(childComplexity, args["input"].(model.UpdateTranslationStatusInput)), true
 
 	case "Mutation.updateUser":
 		if e.ComplexityRoot.Mutation.UpdateUser == nil {
@@ -3950,26 +5141,19 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.ProductLifecycleSpec.State(childComplexity), true
 
-	case "ProductOptionDefinition.name":
-		if e.ComplexityRoot.ProductOptionDefinition.Name == nil {
+	case "ProductOptionDefinition.inline":
+		if e.ComplexityRoot.ProductOptionDefinition.Inline == nil {
 			break
 		}
 
-		return e.ComplexityRoot.ProductOptionDefinition.Name(childComplexity), true
+		return e.ComplexityRoot.ProductOptionDefinition.Inline(childComplexity), true
 
-	case "ProductOptionDefinition.title":
-		if e.ComplexityRoot.ProductOptionDefinition.Title == nil {
+	case "ProductOptionDefinition.key":
+		if e.ComplexityRoot.ProductOptionDefinition.Key == nil {
 			break
 		}
 
-		return e.ComplexityRoot.ProductOptionDefinition.Title(childComplexity), true
-
-	case "ProductOptionDefinition.values":
-		if e.ComplexityRoot.ProductOptionDefinition.Values == nil {
-			break
-		}
-
-		return e.ComplexityRoot.ProductOptionDefinition.Values(childComplexity), true
+		return e.ComplexityRoot.ProductOptionDefinition.Key(childComplexity), true
 
 	case "ProductSpec.categoryRef":
 		if e.ComplexityRoot.ProductSpec.CategoryRef == nil {
@@ -4195,6 +5379,41 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.ProductVariantStatus.Resolved(childComplexity), true
 
+	case "ProductVariantWatchEvent.name":
+		if e.ComplexityRoot.ProductVariantWatchEvent.Name == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ProductVariantWatchEvent.Name(childComplexity), true
+
+	case "ProductVariantWatchEvent.namespace":
+		if e.ComplexityRoot.ProductVariantWatchEvent.Namespace == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ProductVariantWatchEvent.Namespace(childComplexity), true
+
+	case "ProductVariantWatchEvent.productVariant":
+		if e.ComplexityRoot.ProductVariantWatchEvent.ProductVariant == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ProductVariantWatchEvent.ProductVariant(childComplexity), true
+
+	case "ProductVariantWatchEvent.resourceVersion":
+		if e.ComplexityRoot.ProductVariantWatchEvent.ResourceVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ProductVariantWatchEvent.ResourceVersion(childComplexity), true
+
+	case "ProductVariantWatchEvent.type":
+		if e.ComplexityRoot.ProductVariantWatchEvent.Type == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ProductVariantWatchEvent.Type(childComplexity), true
+
 	case "ProductWatchEvent.name":
 		if e.ComplexityRoot.ProductWatchEvent.Name == nil {
 			break
@@ -4268,7 +5487,7 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			return 0, false
 		}
 
-		return e.ComplexityRoot.Query.AccessReview(childComplexity, args["input"].(model.AccessReviewInput)), true
+		return e.ComplexityRoot.Query.AccessReview(childComplexity, args["review"].(model.AccessReviewInput)), true
 
 	case "Query.actor":
 		if e.ComplexityRoot.Query.Actor == nil {
@@ -4293,6 +5512,30 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Query.Actors(childComplexity, args["first"].(*int32), args["after"].(*string), args["last"].(*int32), args["before"].(*string)), true
+
+	case "Query.admissionReport":
+		if e.ComplexityRoot.Query.AdmissionReport == nil {
+			break
+		}
+
+		args, err := ec.field_Query_admissionReport_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.AdmissionReport(childComplexity, args["by"].(model.AdmissionReportBy)), true
+
+	case "Query.admissionReports":
+		if e.ComplexityRoot.Query.AdmissionReports == nil {
+			break
+		}
+
+		args, err := ec.field_Query_admissionReports_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.AdmissionReports(childComplexity, args["namespace"].(string), args["first"].(*int32), args["after"].(*string), args["last"].(*int32), args["before"].(*string), args["query"].(*string)), true
 
 	case "Query.categories":
 		if e.ComplexityRoot.Query.Categories == nil {
@@ -4401,6 +5644,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Query.File(childComplexity, args["by"].(model.FileBy)), true
+
+	case "Query.files":
+		if e.ComplexityRoot.Query.Files == nil {
+			break
+		}
+
+		args, err := ec.field_Query_files_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.Files(childComplexity, args["namespace"].(string), args["first"].(*int32), args["after"].(*string), args["last"].(*int32), args["before"].(*string)), true
 
 	case "Query.namespace":
 		if e.ComplexityRoot.Query.Namespace == nil {
@@ -4570,6 +5825,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.Query.Roles(childComplexity, args["namespace"].(string), args["first"].(*int32), args["after"].(*string), args["selector"].(*model.LabelSelectorInput)), true
 
+	case "Query.scanTranslationDependents":
+		if e.ComplexityRoot.Query.ScanTranslationDependents == nil {
+			break
+		}
+
+		args, err := ec.field_Query_scanTranslationDependents_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.ScanTranslationDependents(childComplexity, args["target"].(model.TranslationDependencyInput), args["limit"].(*int32), args["continuation"].(*string)), true
+
 	case "Query.serviceAccounts":
 		if e.ComplexityRoot.Query.ServiceAccounts == nil {
 			break
@@ -4581,6 +5848,66 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Query.ServiceAccounts(childComplexity, args["first"].(*int32), args["after"].(*string), args["last"].(*int32), args["before"].(*string)), true
+
+	case "Query.translation":
+		if e.ComplexityRoot.Query.Translation == nil {
+			break
+		}
+
+		args, err := ec.field_Query_translation_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.Translation(childComplexity, args["by"].(model.TranslationBy)), true
+
+	case "Query.translationBinding":
+		if e.ComplexityRoot.Query.TranslationBinding == nil {
+			break
+		}
+
+		args, err := ec.field_Query_translationBinding_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.TranslationBinding(childComplexity, args["namespace"].(string), args["name"].(string)), true
+
+	case "Query.translationTargetObservation":
+		if e.ComplexityRoot.Query.TranslationTargetObservation == nil {
+			break
+		}
+
+		args, err := ec.field_Query_translationTargetObservation_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.TranslationTargetObservation(childComplexity, args["namespace"].(string), args["apiVersion"].(string), args["kind"].(string), args["name"].(string)), true
+
+	case "Query.translationValidationSnapshot":
+		if e.ComplexityRoot.Query.TranslationValidationSnapshot == nil {
+			break
+		}
+
+		args, err := ec.field_Query_translationValidationSnapshot_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.TranslationValidationSnapshot(childComplexity, args["namespace"].(string), args["name"].(string), args["sourceID"].(string), args["sourceVersion"].(string)), true
+
+	case "Query.translations":
+		if e.ComplexityRoot.Query.Translations == nil {
+			break
+		}
+
+		args, err := ec.field_Query_translations_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.Translations(childComplexity, args["namespace"].(string), args["first"].(*int32), args["after"].(*string), args["last"].(*int32), args["before"].(*string)), true
 
 	case "RBACAttributeCondition.attr":
 		if e.ComplexityRoot.RBACAttributeCondition.Attr == nil {
@@ -4693,6 +6020,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.RBACStatus.Conditions(childComplexity), true
+
+	case "RBACStatus.lastAppliedRevision":
+		if e.ComplexityRoot.RBACStatus.LastAppliedRevision == nil {
+			break
+		}
+
+		return e.ComplexityRoot.RBACStatus.LastAppliedRevision(childComplexity), true
 
 	case "RBACStatus.observedGeneration":
 		if e.ComplexityRoot.RBACStatus.ObservedGeneration == nil {
@@ -5002,6 +6336,88 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.ResendStaffInvitationPayload.Staff(childComplexity), true
 
+	case "ResolvedAdmissionReport.acceptedAt":
+		if e.ComplexityRoot.ResolvedAdmissionReport.AcceptedAt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.AcceptedAt(childComplexity), true
+
+	case "ResolvedAdmissionReport.completedAt":
+		if e.ComplexityRoot.ResolvedAdmissionReport.CompletedAt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.CompletedAt(childComplexity), true
+
+	case "ResolvedAdmissionReport.conclusion":
+		if e.ComplexityRoot.ResolvedAdmissionReport.Conclusion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.Conclusion(childComplexity), true
+
+	case "ResolvedAdmissionReport.counts":
+		if e.ComplexityRoot.ResolvedAdmissionReport.Counts == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.Counts(childComplexity), true
+
+	case "ResolvedAdmissionReport.diagnostics":
+		if e.ComplexityRoot.ResolvedAdmissionReport.Diagnostics == nil {
+			break
+		}
+
+		args, err := ec.field_ResolvedAdmissionReport_diagnostics_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.Diagnostics(childComplexity, args["first"].(*int32), args["after"].(*string), args["last"].(*int32), args["before"].(*string)), true
+
+	case "ResolvedAdmissionReport.diagnosticsSnapshot":
+		if e.ComplexityRoot.ResolvedAdmissionReport.DiagnosticsSnapshot == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.DiagnosticsSnapshot(childComplexity), true
+
+	case "ResolvedAdmissionReport.expiresAt":
+		if e.ComplexityRoot.ResolvedAdmissionReport.ExpiresAt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.ExpiresAt(childComplexity), true
+
+	case "ResolvedAdmissionReport.observedAt":
+		if e.ComplexityRoot.ResolvedAdmissionReport.ObservedAt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.ObservedAt(childComplexity), true
+
+	case "ResolvedAdmissionReport.startedAt":
+		if e.ComplexityRoot.ResolvedAdmissionReport.StartedAt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.StartedAt(childComplexity), true
+
+	case "ResolvedAdmissionReport.state":
+		if e.ComplexityRoot.ResolvedAdmissionReport.State == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.State(childComplexity), true
+
+	case "ResolvedAdmissionReport.summary":
+		if e.ComplexityRoot.ResolvedAdmissionReport.Summary == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedAdmissionReport.Summary(childComplexity), true
+
 	case "ResolvedCategoryDefinition.name":
 		if e.ComplexityRoot.ResolvedCategoryDefinition.Name == nil {
 			break
@@ -5050,6 +6466,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.ResolvedCategoryTaxonomy.ProductCount(childComplexity), true
+
+	case "ResolvedCollectionDefinition.evaluation":
+		if e.ComplexityRoot.ResolvedCollectionDefinition.Evaluation == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedCollectionDefinition.Evaluation(childComplexity), true
 
 	case "ResolvedCollectionDefinition.memberCount":
 		if e.ComplexityRoot.ResolvedCollectionDefinition.MemberCount == nil {
@@ -5267,6 +6690,27 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.ResolvedRepositoryDefinition.StoragePath(childComplexity), true
+
+	case "ResolvedTranslation.canonicalLocale":
+		if e.ComplexityRoot.ResolvedTranslation.CanonicalLocale == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedTranslation.CanonicalLocale(childComplexity), true
+
+	case "ResolvedTranslation.target":
+		if e.ComplexityRoot.ResolvedTranslation.Target == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedTranslation.Target(childComplexity), true
+
+	case "ResolvedTranslation.validatedFieldPaths":
+		if e.ComplexityRoot.ResolvedTranslation.ValidatedFieldPaths == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ResolvedTranslation.ValidatedFieldPaths(childComplexity), true
 
 	case "ResourceOwner.kind":
 		if e.ComplexityRoot.ResourceOwner.Kind == nil {
@@ -5562,19 +7006,19 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.SecretRef.Namespace(childComplexity), true
 
-	case "SelectedOptionDefinition.name":
-		if e.ComplexityRoot.SelectedOptionDefinition.Name == nil {
+	case "SelectedOptionDefinition.optionKey":
+		if e.ComplexityRoot.SelectedOptionDefinition.OptionKey == nil {
 			break
 		}
 
-		return e.ComplexityRoot.SelectedOptionDefinition.Name(childComplexity), true
+		return e.ComplexityRoot.SelectedOptionDefinition.OptionKey(childComplexity), true
 
-	case "SelectedOptionDefinition.value":
-		if e.ComplexityRoot.SelectedOptionDefinition.Value == nil {
+	case "SelectedOptionDefinition.valueKey":
+		if e.ComplexityRoot.SelectedOptionDefinition.ValueKey == nil {
 			break
 		}
 
-		return e.ComplexityRoot.SelectedOptionDefinition.Value(childComplexity), true
+		return e.ComplexityRoot.SelectedOptionDefinition.ValueKey(childComplexity), true
 
 	case "ServiceAccount.apiVersion":
 		if e.ComplexityRoot.ServiceAccount.APIVersion == nil {
@@ -5905,6 +7349,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.SubjectAccessReviewStatus.Revisions(childComplexity), true
 
+	case "Subscription.watchAdmissionReports":
+		if e.ComplexityRoot.Subscription.WatchAdmissionReports == nil {
+			break
+		}
+
+		args, err := ec.field_Subscription_watchAdmissionReports_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Subscription.WatchAdmissionReports(childComplexity, args["namespace"].(*string), args["resourceVersion"].(*string), args["query"].(*string)), true
+
 	case "Subscription.watchCategories":
 		if e.ComplexityRoot.Subscription.WatchCategories == nil {
 			break
@@ -5941,6 +7397,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.Subscription.WatchClusterRoles(childComplexity, args["selector"].(*model.LabelSelectorInput), args["resourceVersion"].(*string)), true
 
+	case "Subscription.watchCollections":
+		if e.ComplexityRoot.Subscription.WatchCollections == nil {
+			break
+		}
+
+		args, err := ec.field_Subscription_watchCollections_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Subscription.WatchCollections(childComplexity, args["namespace"].(*string), args["selector"].(*model.LabelSelectorInput), args["resourceVersion"].(*string)), true
+
 	case "Subscription.watchFiles":
 		if e.ComplexityRoot.Subscription.WatchFiles == nil {
 			break
@@ -5964,6 +7432,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Subscription.WatchNamespaces(childComplexity, args["selector"].(*model.LabelSelectorInput), args["resourceVersion"].(*string)), true
+
+	case "Subscription.watchProductVariants":
+		if e.ComplexityRoot.Subscription.WatchProductVariants == nil {
+			break
+		}
+
+		args, err := ec.field_Subscription_watchProductVariants_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Subscription.WatchProductVariants(childComplexity, args["namespace"].(*string), args["selector"].(*model.LabelSelectorInput), args["resourceVersion"].(*string)), true
 
 	case "Subscription.watchProducts":
 		if e.ComplexityRoot.Subscription.WatchProducts == nil {
@@ -6024,6 +7504,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Subscription.WatchRoles(childComplexity, args["namespace"].(*string), args["selector"].(*model.LabelSelectorInput), args["resourceVersion"].(*string)), true
+
+	case "Subscription.watchTranslations":
+		if e.ComplexityRoot.Subscription.WatchTranslations == nil {
+			break
+		}
+
+		args, err := ec.field_Subscription_watchTranslations_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Subscription.WatchTranslations(childComplexity, args["namespace"].(*string), args["selector"].(*model.LabelSelectorInput), args["resourceVersion"].(*string)), true
 
 	case "SuspendUserPayload.actor":
 		if e.ComplexityRoot.SuspendUserPayload.Actor == nil {
@@ -6144,6 +7636,440 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.TransferNamespaceOwnerPayload.Namespace(childComplexity), true
 
+	case "Translation.apiVersion":
+		if e.ComplexityRoot.Translation.APIVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Translation.APIVersion(childComplexity), true
+
+	case "Translation.body":
+		if e.ComplexityRoot.Translation.Body == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Translation.Body(childComplexity), true
+
+	case "Translation.id":
+		if e.ComplexityRoot.Translation.ID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Translation.ID(childComplexity), true
+
+	case "Translation.kind":
+		if e.ComplexityRoot.Translation.Kind == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Translation.Kind(childComplexity), true
+
+	case "Translation.metadata":
+		if e.ComplexityRoot.Translation.Metadata == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Translation.Metadata(childComplexity), true
+
+	case "Translation.spec":
+		if e.ComplexityRoot.Translation.Spec == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Translation.Spec(childComplexity), true
+
+	case "Translation.status":
+		if e.ComplexityRoot.Translation.Status == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Translation.Status(childComplexity), true
+
+	case "TranslationBinding.bindingVersion":
+		if e.ComplexityRoot.TranslationBinding.BindingVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationBinding.BindingVersion(childComplexity), true
+
+	case "TranslationBinding.boundUID":
+		if e.ComplexityRoot.TranslationBinding.BoundUID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationBinding.BoundUID(childComplexity), true
+
+	case "TranslationBinding.namespaceUID":
+		if e.ComplexityRoot.TranslationBinding.NamespaceUID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationBinding.NamespaceUID(childComplexity), true
+
+	case "TranslationBinding.referenceEpoch":
+		if e.ComplexityRoot.TranslationBinding.ReferenceEpoch == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationBinding.ReferenceEpoch(childComplexity), true
+
+	case "TranslationBinding.sourceVersion":
+		if e.ComplexityRoot.TranslationBinding.SourceVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationBinding.SourceVersion(childComplexity), true
+
+	case "TranslationBinding.translationID":
+		if e.ComplexityRoot.TranslationBinding.TranslationID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationBinding.TranslationID(childComplexity), true
+
+	case "TranslationConnection.edges":
+		if e.ComplexityRoot.TranslationConnection.Edges == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationConnection.Edges(childComplexity), true
+
+	case "TranslationConnection.pageInfo":
+		if e.ComplexityRoot.TranslationConnection.PageInfo == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationConnection.PageInfo(childComplexity), true
+
+	case "TranslationDependent.referenceEpoch":
+		if e.ComplexityRoot.TranslationDependent.ReferenceEpoch == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationDependent.ReferenceEpoch(childComplexity), true
+
+	case "TranslationDependent.sourceVersion":
+		if e.ComplexityRoot.TranslationDependent.SourceVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationDependent.SourceVersion(childComplexity), true
+
+	case "TranslationDependent.translationID":
+		if e.ComplexityRoot.TranslationDependent.TranslationID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationDependent.TranslationID(childComplexity), true
+
+	case "TranslationDependentScan.continuation":
+		if e.ComplexityRoot.TranslationDependentScan.Continuation == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationDependentScan.Continuation(childComplexity), true
+
+	case "TranslationDependentScan.items":
+		if e.ComplexityRoot.TranslationDependentScan.Items == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationDependentScan.Items(childComplexity), true
+
+	case "TranslationEdge.cursor":
+		if e.ComplexityRoot.TranslationEdge.Cursor == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationEdge.Cursor(childComplexity), true
+
+	case "TranslationEdge.node":
+		if e.ComplexityRoot.TranslationEdge.Node == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationEdge.Node(childComplexity), true
+
+	case "TranslationPatch.fieldPath":
+		if e.ComplexityRoot.TranslationPatch.FieldPath == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationPatch.FieldPath(childComplexity), true
+
+	case "TranslationPatch.translation":
+		if e.ComplexityRoot.TranslationPatch.Translation == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationPatch.Translation(childComplexity), true
+
+	case "TranslationSpec.locale":
+		if e.ComplexityRoot.TranslationSpec.Locale == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationSpec.Locale(childComplexity), true
+
+	case "TranslationSpec.patches":
+		if e.ComplexityRoot.TranslationSpec.Patches == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationSpec.Patches(childComplexity), true
+
+	case "TranslationSpec.targetRef":
+		if e.ComplexityRoot.TranslationSpec.TargetRef == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationSpec.TargetRef(childComplexity), true
+
+	case "TranslationStatus.conditions":
+		if e.ComplexityRoot.TranslationStatus.Conditions == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationStatus.Conditions(childComplexity), true
+
+	case "TranslationStatus.lastAppliedRevision":
+		if e.ComplexityRoot.TranslationStatus.LastAppliedRevision == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationStatus.LastAppliedRevision(childComplexity), true
+
+	case "TranslationStatus.observedGeneration":
+		if e.ComplexityRoot.TranslationStatus.ObservedGeneration == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationStatus.ObservedGeneration(childComplexity), true
+
+	case "TranslationStatus.resolved":
+		if e.ComplexityRoot.TranslationStatus.Resolved == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationStatus.Resolved(childComplexity), true
+
+	case "TranslationTargetEvidence.apiVersion":
+		if e.ComplexityRoot.TranslationTargetEvidence.APIVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationTargetEvidence.APIVersion(childComplexity), true
+
+	case "TranslationTargetEvidence.contentDigest":
+		if e.ComplexityRoot.TranslationTargetEvidence.ContentDigest == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationTargetEvidence.ContentDigest(childComplexity), true
+
+	case "TranslationTargetEvidence.generation":
+		if e.ComplexityRoot.TranslationTargetEvidence.Generation == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationTargetEvidence.Generation(childComplexity), true
+
+	case "TranslationTargetEvidence.kind":
+		if e.ComplexityRoot.TranslationTargetEvidence.Kind == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationTargetEvidence.Kind(childComplexity), true
+
+	case "TranslationTargetEvidence.name":
+		if e.ComplexityRoot.TranslationTargetEvidence.Name == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationTargetEvidence.Name(childComplexity), true
+
+	case "TranslationTargetEvidence.namespace":
+		if e.ComplexityRoot.TranslationTargetEvidence.Namespace == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationTargetEvidence.Namespace(childComplexity), true
+
+	case "TranslationTargetEvidence.resourceVersion":
+		if e.ComplexityRoot.TranslationTargetEvidence.ResourceVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationTargetEvidence.ResourceVersion(childComplexity), true
+
+	case "TranslationTargetEvidence.revision":
+		if e.ComplexityRoot.TranslationTargetEvidence.Revision == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationTargetEvidence.Revision(childComplexity), true
+
+	case "TranslationTargetEvidence.uid":
+		if e.ComplexityRoot.TranslationTargetEvidence.UID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationTargetEvidence.UID(childComplexity), true
+
+	case "TranslationTargetObservation.evidence":
+		if e.ComplexityRoot.TranslationTargetObservation.Evidence == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationTargetObservation.Evidence(childComplexity), true
+
+	case "TranslationTargetObservation.namespaceUID":
+		if e.ComplexityRoot.TranslationTargetObservation.NamespaceUID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationTargetObservation.NamespaceUID(childComplexity), true
+
+	case "TranslationValidationObservation.conditions":
+		if e.ComplexityRoot.TranslationValidationObservation.Conditions == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationValidationObservation.Conditions(childComplexity), true
+
+	case "TranslationValidationObservation.lastAppliedRevision":
+		if e.ComplexityRoot.TranslationValidationObservation.LastAppliedRevision == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationValidationObservation.LastAppliedRevision(childComplexity), true
+
+	case "TranslationValidationObservation.observedGeneration":
+		if e.ComplexityRoot.TranslationValidationObservation.ObservedGeneration == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationValidationObservation.ObservedGeneration(childComplexity), true
+
+	case "TranslationValidationObservation.resolved":
+		if e.ComplexityRoot.TranslationValidationObservation.Resolved == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationValidationObservation.Resolved(childComplexity), true
+
+	case "TranslationValidationSnapshot.binding":
+		if e.ComplexityRoot.TranslationValidationSnapshot.Binding == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationValidationSnapshot.Binding(childComplexity), true
+
+	case "TranslationValidationSnapshot.namespaceUID":
+		if e.ComplexityRoot.TranslationValidationSnapshot.NamespaceUID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationValidationSnapshot.NamespaceUID(childComplexity), true
+
+	case "TranslationValidationSnapshot.observation":
+		if e.ComplexityRoot.TranslationValidationSnapshot.Observation == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationValidationSnapshot.Observation(childComplexity), true
+
+	case "TranslationValidationSnapshot.sourceDigest":
+		if e.ComplexityRoot.TranslationValidationSnapshot.SourceDigest == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationValidationSnapshot.SourceDigest(childComplexity), true
+
+	case "TranslationValidationSnapshot.sourceID":
+		if e.ComplexityRoot.TranslationValidationSnapshot.SourceID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationValidationSnapshot.SourceID(childComplexity), true
+
+	case "TranslationValidationSnapshot.sourceVersion":
+		if e.ComplexityRoot.TranslationValidationSnapshot.SourceVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationValidationSnapshot.SourceVersion(childComplexity), true
+
+	case "TranslationValidationSnapshot.target":
+		if e.ComplexityRoot.TranslationValidationSnapshot.Target == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationValidationSnapshot.Target(childComplexity), true
+
+	case "TranslationValidationTarget.evidence":
+		if e.ComplexityRoot.TranslationValidationTarget.Evidence == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationValidationTarget.Evidence(childComplexity), true
+
+	case "TranslationValidationTarget.fields":
+		if e.ComplexityRoot.TranslationValidationTarget.Fields == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationValidationTarget.Fields(childComplexity), true
+
+	case "TranslationValidationTarget.namespace":
+		if e.ComplexityRoot.TranslationValidationTarget.Namespace == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationValidationTarget.Namespace(childComplexity), true
+
+	case "TranslationWatchEvent.historical":
+		if e.ComplexityRoot.TranslationWatchEvent.Historical == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationWatchEvent.Historical(childComplexity), true
+
+	case "TranslationWatchEvent.name":
+		if e.ComplexityRoot.TranslationWatchEvent.Name == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationWatchEvent.Name(childComplexity), true
+
+	case "TranslationWatchEvent.namespace":
+		if e.ComplexityRoot.TranslationWatchEvent.Namespace == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationWatchEvent.Namespace(childComplexity), true
+
+	case "TranslationWatchEvent.resourceVersion":
+		if e.ComplexityRoot.TranslationWatchEvent.ResourceVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationWatchEvent.ResourceVersion(childComplexity), true
+
+	case "TranslationWatchEvent.translation":
+		if e.ComplexityRoot.TranslationWatchEvent.Translation == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationWatchEvent.Translation(childComplexity), true
+
+	case "TranslationWatchEvent.type":
+		if e.ComplexityRoot.TranslationWatchEvent.Type == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TranslationWatchEvent.Type(childComplexity), true
+
 	case "UpdateCategoryPayload.category":
 		if e.ComplexityRoot.UpdateCategoryPayload.Category == nil {
 			break
@@ -6179,6 +8105,20 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.UpdateClusterRolePayload.ClusterRole(childComplexity), true
 
+	case "UpdateCollectionPayload.collection":
+		if e.ComplexityRoot.UpdateCollectionPayload.Collection == nil {
+			break
+		}
+
+		return e.ComplexityRoot.UpdateCollectionPayload.Collection(childComplexity), true
+
+	case "UpdateCollectionStatusPayload.collection":
+		if e.ComplexityRoot.UpdateCollectionStatusPayload.Collection == nil {
+			break
+		}
+
+		return e.ComplexityRoot.UpdateCollectionStatusPayload.Collection(childComplexity), true
+
 	case "UpdateNamespacePayload.namespace":
 		if e.ComplexityRoot.UpdateNamespacePayload.Namespace == nil {
 			break
@@ -6206,6 +8146,20 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.UpdateProductStatusPayload.Product(childComplexity), true
+
+	case "UpdateProductVariantPayload.productVariant":
+		if e.ComplexityRoot.UpdateProductVariantPayload.ProductVariant == nil {
+			break
+		}
+
+		return e.ComplexityRoot.UpdateProductVariantPayload.ProductVariant(childComplexity), true
+
+	case "UpdateProductVariantStatusPayload.productVariant":
+		if e.ComplexityRoot.UpdateProductVariantStatusPayload.ProductVariant == nil {
+			break
+		}
+
+		return e.ComplexityRoot.UpdateProductVariantStatusPayload.ProductVariant(childComplexity), true
 
 	case "UpdateRepositoryPayload.repository":
 		if e.ComplexityRoot.UpdateRepositoryPayload.Repository == nil {
@@ -6241,6 +8195,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.UpdateRolePayload.Role(childComplexity), true
+
+	case "UpdateTranslationStatusPayload.translation":
+		if e.ComplexityRoot.UpdateTranslationStatusPayload.Translation == nil {
+			break
+		}
+
+		return e.ComplexityRoot.UpdateTranslationStatusPayload.Translation(childComplexity), true
 
 	case "UpdateUserPayload.actor":
 		if e.ComplexityRoot.UpdateUserPayload.Actor == nil {
@@ -6322,23 +8283,32 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 	inputUnmarshalMap := graphql.BuildUnmarshalerMap(
 		ec.unmarshalInputAccessReviewInput,
 		ec.unmarshalInputActorBy,
+		ec.unmarshalInputAdmissionReportBy,
+		ec.unmarshalInputAdmissionReportNamespacePath,
+		ec.unmarshalInputApplyCollectionMembershipInput,
 		ec.unmarshalInputAssignUserGroupInput,
+		ec.unmarshalInputBindTranslationTargetInput,
 		ec.unmarshalInputCatalogObjectReferenceInput,
 		ec.unmarshalInputCategoryBy,
 		ec.unmarshalInputCategoryFilterInput,
 		ec.unmarshalInputCategoryNamespacePath,
 		ec.unmarshalInputCategorySpecInput,
+		ec.unmarshalInputChoiceValueDefinitionInput,
 		ec.unmarshalInputClusterRoleBindingBy,
 		ec.unmarshalInputClusterRoleBindingSpecInput,
 		ec.unmarshalInputClusterRoleBy,
 		ec.unmarshalInputClusterRoleSpecInput,
 		ec.unmarshalInputCollectionBy,
 		ec.unmarshalInputCollectionNamespacePath,
+		ec.unmarshalInputCollectionSpecInput,
+		ec.unmarshalInputCollectionTargetTypeInput,
 		ec.unmarshalInputCompleteCategoryDeletionInput,
 		ec.unmarshalInputCompleteClusterRoleBindingDeletionInput,
 		ec.unmarshalInputCompleteClusterRoleDeletionInput,
+		ec.unmarshalInputCompleteCollectionDeletionInput,
 		ec.unmarshalInputCompleteNamespaceDeletionInput,
 		ec.unmarshalInputCompleteProductDeletionInput,
+		ec.unmarshalInputCompleteProductVariantDeletionInput,
 		ec.unmarshalInputCompleteRepositoryDeletionInput,
 		ec.unmarshalInputCompleteRoleBindingDeletionInput,
 		ec.unmarshalInputCompleteRoleDeletionInput,
@@ -6346,8 +8316,10 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputCreateCategoryInput,
 		ec.unmarshalInputCreateClusterRoleBindingInput,
 		ec.unmarshalInputCreateClusterRoleInput,
+		ec.unmarshalInputCreateCollectionInput,
 		ec.unmarshalInputCreateNamespaceInput,
 		ec.unmarshalInputCreateProductInput,
+		ec.unmarshalInputCreateProductVariantInput,
 		ec.unmarshalInputCreateRepositoryInput,
 		ec.unmarshalInputCreateRoleBindingInput,
 		ec.unmarshalInputCreateRoleInput,
@@ -6357,16 +8329,21 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputDeleteCategoryInput,
 		ec.unmarshalInputDeleteClusterRoleBindingInput,
 		ec.unmarshalInputDeleteClusterRoleInput,
+		ec.unmarshalInputDeleteCollectionInput,
 		ec.unmarshalInputDeleteNamespaceInput,
 		ec.unmarshalInputDeleteProductInput,
+		ec.unmarshalInputDeleteProductVariantInput,
 		ec.unmarshalInputDeleteRepositoryInput,
 		ec.unmarshalInputDeleteRoleBindingInput,
 		ec.unmarshalInputDeleteRoleInput,
 		ec.unmarshalInputDeleteServiceAccountInput,
 		ec.unmarshalInputDeleteUserInput,
+		ec.unmarshalInputEligibilityDefinitionInput,
 		ec.unmarshalInputFileBy,
 		ec.unmarshalInputFileNamespacePath,
 		ec.unmarshalInputFileReferenceInput,
+		ec.unmarshalInputInlineChoiceDefinitionInput,
+		ec.unmarshalInputInventoryDefinitionInput,
 		ec.unmarshalInputIssueServiceAccountTokenInput,
 		ec.unmarshalInputLabelSelectorInput,
 		ec.unmarshalInputLabelSelectorRequirementInput,
@@ -6377,6 +8354,10 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputNamespaceRepositoryDefaultsInput,
 		ec.unmarshalInputNamespaceSpecInput,
 		ec.unmarshalInputObjectMetaInput,
+		ec.unmarshalInputPriceRuleConstraintInput,
+		ec.unmarshalInputPriceSetInput,
+		ec.unmarshalInputPriceTemplateInput,
+		ec.unmarshalInputPricingDefinitionInput,
 		ec.unmarshalInputProductBy,
 		ec.unmarshalInputProductLifecycleSpecInput,
 		ec.unmarshalInputProductNamespacePath,
@@ -6384,8 +8365,10 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputProductSpecInput,
 		ec.unmarshalInputProductVariantBy,
 		ec.unmarshalInputProductVariantNamespacePath,
+		ec.unmarshalInputProductVariantSpecInput,
 		ec.unmarshalInputProvisionNamespaceSystemRepositoryInput,
 		ec.unmarshalInputProvisionRepositoryStorageInput,
+		ec.unmarshalInputQuantityDefinitionInput,
 		ec.unmarshalInputRBACAttributeConditionInput,
 		ec.unmarshalInputRBACConditionInput,
 		ec.unmarshalInputRBACNamespacePath,
@@ -6403,34 +8386,49 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputResendStaffInvitationInput,
 		ec.unmarshalInputResolvedCategoryRefInput,
 		ec.unmarshalInputResolvedCategoryTaxonomyInput,
+		ec.unmarshalInputResolvedCollectionStatusInput,
 		ec.unmarshalInputResolvedProductStatusInput,
+		ec.unmarshalInputResolvedProductVariantStatusInput,
+		ec.unmarshalInputResolvedTranslationInput,
+		ec.unmarshalInputResolvedVariantProductInput,
 		ec.unmarshalInputResourceOwnerInput,
 		ec.unmarshalInputRoleBindingBy,
 		ec.unmarshalInputRoleBindingSpecInput,
 		ec.unmarshalInputRoleBy,
 		ec.unmarshalInputRoleSpecInput,
 		ec.unmarshalInputRotateServiceAccountKeyInput,
+		ec.unmarshalInputSelectedOptionDefinitionInput,
 		ec.unmarshalInputServiceAccountPublicKeyInput,
 		ec.unmarshalInputSetUserEmailDeliverabilityInput,
+		ec.unmarshalInputStrategyDefinitionInput,
 		ec.unmarshalInputSubjectAccessReviewPrincipalInput,
 		ec.unmarshalInputSubjectAccessReviewResourceRefInput,
 		ec.unmarshalInputSubjectAccessReviewSpecInput,
 		ec.unmarshalInputSuspendUserInput,
 		ec.unmarshalInputTokenRequestSpecInput,
 		ec.unmarshalInputTransferNamespaceOwnerInput,
+		ec.unmarshalInputTranslationBy,
+		ec.unmarshalInputTranslationDependencyInput,
+		ec.unmarshalInputTranslationNamespacePath,
+		ec.unmarshalInputTranslationTargetEvidenceInput,
 		ec.unmarshalInputUpdateCategoryInput,
 		ec.unmarshalInputUpdateCategoryStatusInput,
 		ec.unmarshalInputUpdateClusterRoleBindingInput,
 		ec.unmarshalInputUpdateClusterRoleInput,
+		ec.unmarshalInputUpdateCollectionInput,
+		ec.unmarshalInputUpdateCollectionStatusInput,
 		ec.unmarshalInputUpdateNamespaceInput,
 		ec.unmarshalInputUpdateNamespaceStatusInput,
 		ec.unmarshalInputUpdateProductInput,
 		ec.unmarshalInputUpdateProductStatusInput,
+		ec.unmarshalInputUpdateProductVariantInput,
+		ec.unmarshalInputUpdateProductVariantStatusInput,
 		ec.unmarshalInputUpdateRepositoryInput,
 		ec.unmarshalInputUpdateRepositoryStatusInput,
 		ec.unmarshalInputUpdateResourceStatusInput,
 		ec.unmarshalInputUpdateRoleBindingInput,
 		ec.unmarshalInputUpdateRoleInput,
+		ec.unmarshalInputUpdateTranslationStatusInput,
 		ec.unmarshalInputUpdateUserInput,
 	)
 	first := true
@@ -6524,6 +8522,154 @@ func newExecutionContext(
 }
 
 var sources = []*ast.Source{
+	{Name: "../../../../../shared/schemas/admin/admission_report.graphqls", Input: `"""
+A retained observation of one admission attempt. Completion describes admission,
+not Git ref acceptance or controller readiness. Reports are datastore-only and
+cannot be authored through Git. Producers are not activated by this read API.
+"""
+type AdmissionReport implements Node {
+  id: ID!
+  apiVersion: String!
+  kind: String!
+  metadata: ObjectMeta!
+  spec: AdmissionReportSpec!
+  status: AdmissionReportStatus!
+  body: String
+  """One complete SARIF 2.1.0 document for a retained terminal snapshot. Requires current report/repository read access; unavailable snapshots fail explicitly."""
+  sarif: JSON
+}
+
+type AdmissionReportSpec {
+  repositoryRef: CatalogObjectReference!
+  executionId: ID!
+  batchId: ID!
+  attempt: Int!
+  previousAttemptRef: CatalogObjectReference
+  phase: AdmissionReportPhase!
+  producer: AdmissionReportProducer!
+  target: AdmissionReportTarget!
+}
+enum AdmissionReportPhase { POST_RECEIVE }
+enum AdmissionReportTargetOrigin { COMMITTED_TRANSITION RECONCILIATION }
+type AdmissionReportProducer { name: String!, version: String! }
+type AdmissionReportTarget {
+  origin: AdmissionReportTargetOrigin!
+  ref: String!
+  commit: String
+  previousCommit: String
+  sourceCursor: String
+  inputDigest: String!
+  scopeDigest: String!
+}
+
+type AdmissionReportStatus {
+  observedGeneration: Int
+  lastAppliedRevision: String
+  conditions: [Condition!]!
+  resolved: ResolvedAdmissionReport!
+}
+enum AdmissionReportState { QUEUED IN_PROGRESS COMPLETED }
+enum AdmissionReportConclusion { SUCCESS FAILURE NEUTRAL SKIPPED TIMED_OUT }
+type ResolvedAdmissionReport {
+  state: AdmissionReportState!
+  conclusion: AdmissionReportConclusion
+  acceptedAt: DateTime!
+  startedAt: DateTime
+  completedAt: DateTime
+  observedAt: DateTime!
+  expiresAt: DateTime
+  summary: String!
+  counts: AdmissionReportCounts!
+  """Immutable terminal snapshot, or null when no snapshot was published."""
+  diagnosticsSnapshot: String
+  """Snapshot-pinned findings. Cursors are not permissions; reads recheck current access."""
+  diagnostics(first: Int, after: String, last: Int, before: String): AdmissionDiagnosticConnection!
+}
+type AdmissionReportCounts {
+  planned: Long!
+  accepted: Long!
+  noOp: Long!
+  denied: Long!
+  failed: Long!
+  skipped: Long!
+  unresolved: Long!
+  diagnosticsKnown: Long!
+  diagnosticsRetained: Int!
+  diagnosticsOmitted: Long!
+  diagnosticsIncomplete: Boolean!
+}
+
+enum AdmissionDiagnosticLevel { FAILURE WARNING NOTICE }
+"""A diagnostic value, not a globally addressable resource."""
+type AdmissionDiagnostic {
+  reason: String!
+  message: String!
+  level: AdmissionDiagnosticLevel!
+  file: String
+  field: String
+  region: AdmissionDiagnosticRegion
+}
+
+"""Producer-supplied 1-based lines and Unicode-code-point columns; endColumn is exclusive. Unknown coordinates are omitted."""
+type AdmissionDiagnosticRegion {
+  startLine: Int!
+  startColumn: Int
+  endLine: Int
+  endColumn: Int
+}
+type AdmissionDiagnosticEdge { cursor: String!, node: AdmissionDiagnostic! }
+type AdmissionDiagnosticConnection { edges: [AdmissionDiagnosticEdge!]!, pageInfo: PageInfo! }
+
+"""Selector for one AdmissionReport. Exactly one field must be set."""
+input AdmissionReportBy @oneOf {
+  """Look up by globally unique Relay ID."""
+  id: ID
+  """Look up by namespace identifier and metadata.name."""
+  namespacePath: AdmissionReportNamespacePath
+}
+
+input AdmissionReportNamespacePath {
+  namespace: String!
+  name: String!
+}
+
+extend type Query {
+  """
+  Read a retained attempt by ID or namespace/name. Requires admissionReport.read and
+  current source repository read access. Expired or deleted-scope reports are
+  unavailable.
+  """
+  admissionReport(by: AdmissionReportBy!): AdmissionReport
+  """
+  Discover reports in a fixed recent 24-hour window, or retained history with an
+  exact repository UID and commit/previousCommit conjunction in query. Optional
+  exact ref narrows that indexed route. Results use creation time and UID order.
+  Pages are bounded and may be empty with continuation. Cursors expire after
+  15 minutes and bind the namespace incarnation, caller and predicate.
+  Requires admissionReport.list and current report/repository read access.
+  """
+  admissionReports(namespace: String!, first: Int, after: String, last: Int, before: String, query: String): AdmissionReportConnection!
+}
+
+type AdmissionReportEdge { cursor: String!, node: AdmissionReport! }
+type AdmissionReportConnection { edges: [AdmissionReportEdge!]!, pageInfo: PageInfo! }
+type AdmissionReportWatchEvent {
+  type: WatchEventType!
+  namespace: String
+  name: String!
+  resourceVersion: String!
+  report: AdmissionReport
+}
+extend type Subscription {
+  """
+  Watch report summaries through the shared durable journal. Query is initially
+  blank-only. Omitted namespace requires explicit cluster-wide watch authority.
+  Every event is reauthorized; deleted, expired and bookmark objects are null.
+  Finding pages require their own current disclosure checks.
+  """
+  watchAdmissionReports(namespace: String, resourceVersion: String, query: String): AdmissionReportWatchEvent!
+}
+`, BuiltIn: false},
 	{Name: "../../../../../shared/schemas/admin/auth.graphqls", Input: `# Authentication Types and Mutations
 
 """OIDC-compatible token response."""
@@ -7073,9 +9219,79 @@ extend type Query {
   ): CollectionConnection!
 }
 
+extend type Mutation {
+  """
+  Create a Collection by committing its manifest to the namespace's
+  gitstore-system repository. Returns only this request's own admitted
+  revision; it does not wait for membership evaluation.
+  """
+  createCollection(input: CreateCollectionInput!): CreateCollectionPayload!
+
+  """
+  Update a Collection at its admitted source repository and path. An omitted
+  body preserves the current Markdown body; an empty string clears it.
+  metadata.resourceVersion is an optional precondition.
+  """
+  updateCollection(input: UpdateCollectionInput!): UpdateCollectionPayload!
+
+  """
+  Write controller-owned Collection status (MembersResolved, Ready and the
+  resolved member count) with optimistic concurrency. Controller-only: it never
+  touches the Git-authored spec, and an unchanged result does not advance
+  metadata.resourceVersion.
+  """
+  updateCollectionStatus(input: UpdateCollectionStatusInput!): UpdateCollectionStatusPayload!
+
+  """
+  Apply one bounded batch (at most 250 changes) of membership table rows for
+  the evaluation attempt allocated through updateCollectionStatus.
+  Controller-only: rows are derived state, so a batch for any other attempt, or
+  for a Collection whose UID no longer matches, is rejected before it writes.
+  A replayed batch writes nothing.
+  """
+  applyCollectionMembership(input: ApplyCollectionMembershipInput!): ApplyCollectionMembershipPayload!
+
+  """
+  Start or observe foreground Collection termination by removing the
+  Collection's manifest from Git. Returns TERMINATION_STARTED or
+  ALREADY_TERMINATING without waiting for final removal, which the controller
+  completes asynchronously. Never deletes or mutates Products.
+  """
+  deleteCollection(input: DeleteCollectionInput!): DeleteCollectionPayload!
+
+  """
+  Controller-only completion of a terminating Collection's foreground
+  deletion. Closes the Collection's blocking-dependent fence, repeats the
+  blocker check, removes only the controller's own finalizer and, once no
+  other finalizer remains, removes the Collection with its membership rows.
+  A replay for a removed or recreated Collection is idempotent.
+  """
+  completeCollectionDeletion(input: CompleteCollectionDeletionInput!): CompleteCollectionDeletionPayload!
+}
+
+extend type Subscription {
+  """
+  Durable Collection changes, resumable across API replicas within journal
+  retention. Capture the shared bootstrap bookmark before listing current state.
+  """
+  watchCollections(
+    namespace: String
+    selector: LabelSelectorInput
+    resourceVersion: String
+  ): CollectionWatchEvent!
+}
+
+type CollectionWatchEvent {
+  type: WatchEventType!
+  namespace: String
+  name: String!
+  resourceVersion: String!
+  collection: Collection
+}
+
 """
 A Collection is a namespace-scoped catalog resource that groups products via
-a declarative label selector. Defined by git push; mutations are not supported.
+a declarative label selector. Authored through git push or the create/update mutations.
 """
 type Collection implements Node {
   """
@@ -7114,14 +9330,21 @@ type Collection implements Node {
   body: String
 
   """
-  Paginated connection of products matched by this collection's label selector.
+  Paginated members of this collection, read from the membership the
+  controller published for ` + "`" + `status.resolved.evaluation` + "`" + ` (never a live selector
+  scan). A traversal started without a cursor reads the newest published
+  evaluation; every cursor pins its pages to that evaluation, so one traversal
+  is never mixed across evaluations. Pages are at most 250, ordered by Product
+  UID. Cursors expire 15 minutes after the traversal started.
+  Requires ` + "`" + `product.list` + "`" + ` in the Collection's namespace.
+  Errors: INVALID_CURSOR, CURSOR_EXPIRED, CURSOR_INVALIDATED.
   """
   products(
     first: Int
     after: String
     last: Int
     before: String
-  ): ProductConnection!
+  ): CollectionProductsConnection!
 }
 
 """
@@ -7140,9 +9363,155 @@ type CollectionSpec {
   selector: LabelSelector
 
   """
+  The resource type the selector applies to. Product is the only supported
+  type and is implied when this is absent. It identifies no individual
+  resource and never creates explicit membership.
+  """
+  targetRef: CollectionTargetType
+
+  """
   Media slots referencing File resources.
   """
   media: [MediaDefinition!]!
+}
+
+"""
+A resource type descriptor: an API version and kind, never an object reference.
+"""
+type CollectionTargetType {
+  """
+  Optional. When present, must be catalog.gitstore.dev/v1beta1.
+  """
+  apiVersion: String
+
+  """
+  Required. Only Product is supported.
+  """
+  kind: String!
+}
+
+input CollectionTargetTypeInput {
+  apiVersion: String
+  kind: String!
+}
+
+input CollectionSpecInput {
+  title: String!
+  selector: LabelSelectorInput
+  targetRef: CollectionTargetTypeInput
+  media: [MediaDefinitionInput!]
+}
+
+input CreateCollectionInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "Collection"
+  metadata: ObjectMetaInput!
+  spec: CollectionSpecInput!
+  body: String
+}
+
+input UpdateCollectionStatusInput {
+  name: String!
+  namespace: String!
+  resourceVersion: String!
+
+  """Null = unchanged. Set on every successful reconcile."""
+  observedGeneration: Int
+
+  """Null = unchanged, e.g. "main@sha1:a1b2c3d"."""
+  lastAppliedRevision: String
+
+  """Only the controller-owned MembersResolved and Ready conditions are accepted."""
+  conditions: [ConditionInput!]
+
+  """Null = unchanged."""
+  resolved: ResolvedCollectionStatusInput
+
+  """
+  Allocates the next membership evaluation number. It must exceed the number
+  allocated before; the resourceVersion precondition makes the allocation
+  exclusive. Null = unchanged.
+  """
+  membershipAttempt: Int
+}
+
+"""Controller-only resolved-status payload accepted by updateCollectionStatus."""
+input ResolvedCollectionStatusInput {
+  memberCount: Int!
+
+  """
+  The evaluation number memberCount and traversals refer to; it must be an
+  allocated membership attempt and never regresses.
+  """
+  evaluation: Int
+}
+
+type UpdateCollectionStatusPayload {
+  collection: Collection
+}
+
+input ApplyCollectionMembershipInput {
+  namespace: String!
+  name: String!
+
+  """Relay Node ID of the Collection the controller derived membership for."""
+  uid: ID!
+
+  """Must equal the attempt allocated in the Collection's status."""
+  evaluation: Int!
+
+  """Relay Node IDs of the Products that are members from this evaluation on."""
+  add: [ID!]! = []
+
+  """Relay Node IDs of the Products whose membership ends at this evaluation."""
+  remove: [ID!]! = []
+}
+
+type ApplyCollectionMembershipPayload {
+  """Rows written; 0 for a replayed batch."""
+  rowsWritten: Int!
+}
+
+input DeleteCollectionInput {
+  """Relay Node ID of the Collection to delete."""
+  id: ID!
+}
+
+type DeleteCollectionPayload {
+  """The Collection, now terminating."""
+  collection: Collection
+  outcome: ResourceDeletionOutcome!
+}
+
+input CompleteCollectionDeletionInput {
+  """Relay Node ID of the exact Collection incarnation being finalized."""
+  id: ID!
+  namespace: String!
+  name: String!
+
+  """Must equal the Collection's current metadata.resourceVersion."""
+  resourceVersion: String!
+}
+
+type CompleteCollectionDeletionPayload {
+  """ID of the removed Collection, absent when it was already removed."""
+  id: ID
+}
+
+input UpdateCollectionInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "Collection"
+  metadata: ObjectMetaInput!
+  spec: CollectionSpecInput!
+  body: String
+}
+
+type CreateCollectionPayload {
+  collection: Collection
+}
+
+type UpdateCollectionPayload {
+  collection: Collection
 }
 
 """
@@ -7212,9 +9581,16 @@ type CollectionStatus {
   conditions: [Condition!]!
 
   """
-  Resolved membership snapshot (cached hint; collection.products is authoritative).
+  Resolved membership snapshot: the count and evaluation the controller published.
   """
   resolved: ResolvedCollectionDefinition
+
+  """
+  The highest membership evaluation number allocated so far, published or not.
+  A controller allocates the next evaluation above it. Null before the first
+  allocation.
+  """
+  membershipAttempt: Int
 }
 
 """
@@ -7222,9 +9598,15 @@ Resolved membership information cached at last admission.
 """
 type ResolvedCollectionDefinition {
   """
-  Cached count of matching products at last admission.
+  Count of matching products at ` + "`" + `evaluation` + "`" + `.
   """
   memberCount: Int!
+
+  """
+  The membership evaluation memberCount and ` + "`" + `Collection.products` + "`" + ` traversals
+  started now refer to. Null until the first evaluation is published.
+  """
+  evaluation: Int
 }
 
 """
@@ -7242,6 +9624,66 @@ type CollectionConnection {
   edges: [CollectionEdge!]!
   pageInfo: PageInfo!
 }
+
+"""
+How far a Collection's published membership can be trusted.
+"""
+enum CollectionMembershipState {
+  """
+  No evaluation has been published yet; no members are served.
+  """
+  PENDING
+
+  """
+  The published evaluation covers the Collection's current generation.
+  """
+  COMPLETE
+
+  """
+  The selector changed after the published evaluation. Its members are served,
+  marked stale, until a newer evaluation is published.
+  """
+  STALE
+
+  """
+  The controller reported MembersResolved false. The last published
+  evaluation, if any, is served.
+  """
+  FAILED
+}
+
+"""
+Paginated membership of a Collection (Relay pattern) with the evaluation it
+was read at.
+"""
+type CollectionProductsConnection {
+  edges: [ProductEdge!]!
+  pageInfo: PageInfo!
+
+  """
+  Whether the published membership is complete, stale, failed or not yet
+  evaluated.
+  """
+  state: CollectionMembershipState!
+
+  """
+  The evaluation every page of this traversal reads. Null while PENDING.
+  A continuation keeps the evaluation its traversal started on, which can be
+  older than ` + "`" + `status.resolved.evaluation` + "`" + ` once a newer one is published.
+  """
+  evaluation: Int
+
+  """
+  The Collection spec generation the published evaluation covers.
+  """
+  evaluatedGeneration: Int
+
+  """
+  Members at ` + "`" + `evaluation` + "`" + `. Null unless ` + "`" + `evaluation` + "`" + ` is the newest published
+  evaluation (a pinned older evaluation has no published count).
+  """
+  totalCount: Int
+}
 `, BuiltIn: false},
 	{Name: "../../../../../shared/schemas/admin/file.graphqls", Input: `# File Resource — typed watch contract
 
@@ -7251,6 +9693,27 @@ extend type Query {
   This does not subscribe to events.
   """
   file(by: FileBy!): File
+
+  """
+  List persisted Files in a namespace with Relay cursor-based pagination.
+  """
+  files(
+    namespace: String!
+    first: Int
+    after: String
+    last: Int
+    before: String
+  ): FileConnection!
+}
+
+type FileConnection {
+  edges: [FileEdge!]!
+  pageInfo: PageInfo!
+}
+
+type FileEdge {
+  cursor: String!
+  node: File!
 }
 
 """
@@ -7615,7 +10078,7 @@ input UpdateNamespaceStatusInput {
 }
 
 type UpdateNamespaceStatusPayload {
-  namespace: Namespace!
+  namespace: Namespace
 }
 
 """
@@ -7896,9 +10359,23 @@ input FileReferenceInput {
 }
 
 input ProductOptionDefinitionInput {
-  name: String!
-  title: String
-  values: [String!]!
+  key: String!
+  inline: InlineChoiceDefinitionInput!
+}
+
+enum ProductOptionDataType {
+  CHOICE
+}
+
+input InlineChoiceDefinitionInput {
+  title: String!
+  dataType: ProductOptionDataType!
+  values: [ChoiceValueDefinitionInput!]!
+}
+
+input ChoiceValueDefinitionInput {
+  key: String!
+  title: String!
 }
 
 input CreateProductInput {
@@ -8044,9 +10521,19 @@ type FileReference {
 }
 
 type ProductOptionDefinition {
-  name: String!
-  title: String
-  values: [String!]!
+  key: String!
+  inline: InlineChoiceDefinition!
+}
+
+type InlineChoiceDefinition {
+  title: String!
+  dataType: ProductOptionDataType!
+  values: [ChoiceValueDefinition!]!
+}
+
+type ChoiceValueDefinition {
+  key: String!
+  title: String!
 }
 
 type ResolvedProductDefinition {
@@ -8102,7 +10589,176 @@ type ProductConnection {
 `, BuiltIn: false},
 	{Name: "../../../../../shared/schemas/admin/product_variant.graphqls", Input: `# ProductVariant Entity GraphQL Types (Kubernetes-style resource envelope)
 # ProductVariant is the purchasable SKU unit; Product is the non-sellable parent.
-# All writes are via git push; query resolvers serve the fully-hydrated datastore view.
+# Authored content is persisted through Git; status is API-managed.
+
+input ProductVariantSpecInput {
+  title: String!
+  """Omission preserves an assigned SKU on update; null requests removal."""
+  sku: String
+  productRef: CatalogObjectReferenceInput!
+  inventory: InventoryDefinitionInput
+  pricing: PricingDefinitionInput
+  selectedOptions: [SelectedOptionDefinitionInput!]
+  media: [MediaDefinitionInput!]
+}
+
+input InventoryDefinitionInput {
+  managed: Boolean! = false
+  policy: InventoryPolicy
+  stockLocationRefs: [CatalogObjectReferenceInput!]
+}
+
+input PricingDefinitionInput {
+  priceSet: PriceSetInput
+}
+
+input PriceSetInput {
+  name: String!
+  prices: [PriceTemplateInput!]
+}
+
+input PriceTemplateInput {
+  name: String!
+  validFromTime: DateTime
+  validUntilTime: DateTime
+  quantity: QuantityDefinitionInput
+  currencyCode: String!
+  """Exact authored decimal text, never a floating-point value."""
+  amount: String!
+  strategy: StrategyDefinitionInput!
+  priority: Int
+  eligibility: EligibilityDefinitionInput
+}
+
+input QuantityDefinitionInput {
+  min: Int! = 0
+  max: Int
+}
+
+input StrategyDefinitionInput {
+  type: String!
+}
+
+input EligibilityDefinitionInput {
+  operator: EligibilityOperator!
+  constraints: [PriceRuleConstraintInput!]
+}
+
+input PriceRuleConstraintInput {
+  name: String
+  expression: String!
+}
+
+input SelectedOptionDefinitionInput {
+  optionKey: String!
+  valueKey: String!
+}
+
+input CreateProductVariantInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "ProductVariant"
+  metadata: ObjectMetaInput!
+  spec: ProductVariantSpecInput!
+  """Null or empty creates an empty Markdown body."""
+  body: String
+}
+
+input UpdateProductVariantInput {
+  apiVersion: String! = "catalog.gitstore.dev/v1beta1"
+  kind: String! = "ProductVariant"
+  metadata: ObjectMetaInput!
+  spec: ProductVariantSpecInput!
+  """Omission preserves exact Markdown bytes; null or empty clears the body."""
+  body: String
+}
+
+extend type Mutation {
+  """Create a Variant in the namespace's implicit gitstore-system repository."""
+  createProductVariant(input: CreateProductVariantInput!): CreateProductVariantPayload!
+
+  """Update the canonical manifest at the admitted Variant's stored provenance."""
+  updateProductVariant(input: UpdateProductVariantInput!): UpdateProductVariantPayload!
+
+  """Start or observe foreground termination of the exact Variant incarnation."""
+  deleteProductVariant(input: DeleteProductVariantInput!): DeleteProductVariantPayload!
+
+  """
+  Merge controller-owned lifecycle status for an exact Variant incarnation and
+  resource version. Pricing is checked by the API even when no lifecycle fields
+  are supplied. Callers cannot attest pricing acceptance or compilation counts.
+  An unchanged valid result does not advance the resource version.
+  """
+  updateProductVariantStatus(input: UpdateProductVariantStatusInput!): UpdateProductVariantStatusPayload!
+
+  """
+  Complete foreground deletion of an exact terminating Variant incarnation.
+  Requires purge authority and a current resource version. Retained dependents,
+  foreign finalizers or unverified cleanup prevent final removal.
+  """
+  completeProductVariantDeletion(input: CompleteProductVariantDeletionInput!): CompleteProductVariantDeletionPayload!
+}
+
+input DeleteProductVariantInput {
+  """Opaque Admin ProductVariant ID; never a raw UID or source selector."""
+  id: ID!
+}
+
+type CreateProductVariantPayload {
+  productVariant: ProductVariant
+}
+
+type UpdateProductVariantPayload {
+  productVariant: ProductVariant
+}
+
+type DeleteProductVariantPayload {
+  productVariant: ProductVariant
+  outcome: ResourceDeletionOutcome!
+}
+
+input CompleteProductVariantDeletionInput {
+  """Opaque Admin ProductVariant ID identifying the exact incarnation."""
+  id: ID!
+  namespace: String!
+  name: String!
+  resourceVersion: String!
+}
+
+type CompleteProductVariantDeletionPayload {
+  id: ID!
+}
+
+input UpdateProductVariantStatusInput {
+  name: String!
+  namespace: String!
+  """Opaque Admin ProductVariant ID identifying the exact incarnation."""
+  id: ID!
+  resourceVersion: String!
+  observedGeneration: Int
+  lastAppliedRevision: String
+  """Only ProductResolved, OptionsAccepted and Ready are caller-owned."""
+  conditions: [ConditionInput!]
+  """
+  Omitted or null preserves resolution. Within a supplied object, a null product
+  clears lifecycle-owned resolution without removing unrelated summaries.
+  """
+  resolved: ResolvedProductVariantStatusInput
+}
+
+input ResolvedProductVariantStatusInput {
+  product: ResolvedVariantProductInput
+}
+
+input ResolvedVariantProductInput {
+  name: String!
+  """Opaque Admin Product ID, not a raw internal UID."""
+  uid: ID!
+  resourceVersion: String!
+}
+
+type UpdateProductVariantStatusPayload {
+  productVariant: ProductVariant
+}
 
 extend type Query {
   """
@@ -8120,6 +10776,26 @@ extend type Query {
     last: Int
     before: String
   ): ProductVariantConnection!
+}
+
+extend type Subscription {
+  """
+  Durable ProductVariant changes, resumable across API replicas within journal
+  retention. Capture the shared bootstrap bookmark before listing current state.
+  """
+  watchProductVariants(
+    namespace: String
+    selector: LabelSelectorInput
+    resourceVersion: String
+  ): ProductVariantWatchEvent!
+}
+
+type ProductVariantWatchEvent {
+  type: WatchEventType!
+  namespace: String
+  name: String!
+  resourceVersion: String!
+  productVariant: ProductVariant
 }
 
 """
@@ -8174,9 +10850,10 @@ type ProductVariantSpec {
   title: String!
 
   """
-  Stock-keeping unit: globally unique identifier for the variant within the namespace.
+  Optional exact namespace-scoped stock-keeping unit. Unassigned values expose
+  null; a non-empty assignment is unique and immutable.
   """
-  sku: String!
+  sku: String
 
   """
   Reference to the parent Product this variant belongs to.
@@ -8259,7 +10936,8 @@ type PriceSet {
   name: String!
 
   """
-  Ordered list of price templates. Evaluation order is determined by priority.
+  Authored list of price templates. Priority is retained as data; runtime pricing
+  evaluation is not provided.
   """
   prices: [PriceTemplate!]!
 }
@@ -8369,8 +11047,8 @@ enum EligibilityOperator {
 }
 
 """
-A single eligibility constraint expressed as a CEL expression.
-Syntax is validated at admission; runtime evaluation is performed by the pricing engine.
+A single Boolean CEL constraint checked against the supported static profile
+at admission. This does not evaluate pricing applicability.
 """
 type PriceRuleConstraint {
   """
@@ -8379,8 +11057,8 @@ type PriceRuleConstraint {
   name: String
 
   """
-  CEL expression evaluated against runtime cart context.
-  Must be syntactically valid CEL; validated at admission.
+  Boolean CEL expression checked statically at admission.
+  Only the supported region.code path is available; cart/customer context is not.
   """
   expression: String!
 }
@@ -8390,14 +11068,14 @@ A resolved name/value pair representing one product option selection.
 """
 type SelectedOptionDefinition {
   """
-  Option name, must match a name declared on the parent Product's options list.
+  Exact stable key of an option declared on the parent Product.
   """
-  name: String!
+  optionKey: String!
 
   """
-  Selected value for the named option.
+  Exact stable key of an offered choice under that option.
   """
-  value: String!
+  valueKey: String!
 }
 
 """
@@ -8435,7 +11113,7 @@ type ResolvedProductVariantDefinition {
   product: ResolvedProductRef
 
   """
-  Stable fingerprint of the selectedOptions combination (sorted name:value pairs).
+  Stable fingerprint of the canonical option-key and value-key pairs.
   """
   selectedOptionsHash: String
 
@@ -8639,6 +11317,7 @@ Controller-owned observation. A missing resolved link grants no authority.
 """
 type RBACStatus {
   observedGeneration: Int!
+  lastAppliedRevision: String
   conditions: [Condition!]!
   resolved: RBACResolvedRole
 }
@@ -8993,10 +11672,6 @@ input SubjectAccessReviewResourceRefInput {
   id: ID!
 }
 
-type AccessReviewPayload {
-  subjectAccessReview: SubjectAccessReview
-}
-
 """A non-persisted result evaluated against authoritative policy snapshots."""
 type SubjectAccessReview {
   apiVersion: String!
@@ -9041,7 +11716,7 @@ type SubjectAccessReviewRevision {
 
 extend type Query {
   """Requires scope review permission even when reviewing oneself."""
-  accessReview(input: AccessReviewInput!): AccessReviewPayload!
+  accessReview(review: AccessReviewInput!): SubjectAccessReview!
   role(by: RoleBy!): Role
   clusterRole(by: ClusterRoleBy!): ClusterRole
   roleBinding(by: RoleBindingBy!): RoleBinding
@@ -9378,7 +12053,7 @@ input RepositoryResolvedStatusInput {
 }
 
 type UpdateRepositoryStatusPayload {
-  repository: Repository!
+  repository: Repository
 }
 
 input DeleteRepositoryInput {
@@ -9516,7 +12191,8 @@ type Mutation {
 type Subscription {
   """
   Generic list-then-watch entry point for every kind with a durable watch
-  journal source: Namespace, Repository, CategoryTaxonomy, Product and File
+  journal source: Namespace, Repository, CategoryTaxonomy, Product,
+  ProductVariant, Collection and File
   today, and CRD-defined kinds once they register a source. Core kinds SHOULD prefer their dedicated per-kind subscription
   (e.g. watchCategories) for compile-time-typed payloads. A kind without a
   journal source is rejected with an UNSUPPORTED_KIND extension error
@@ -9525,8 +12201,8 @@ type Subscription {
   Behavior:
   - resourceVersion omitted/empty: no implicit "list" is performed —
     subscriptions deliver only a stream. Callers obtain the initial
-    list via the kind's existing list query and then open this
-    subscription with the resourceVersion returned by that list.
+    list via the kind's existing paginated query. Capture the shared bootstrap
+    bookmark before listing, then resume the subscription from that bookmark.
   - resourceVersion present but expired (older than server retention):
     the subscription terminates immediately with a WATCH_EXPIRED
     extension error instead of silently resuming from scratch.
@@ -9601,6 +12277,11 @@ input UpdateResourceStatusInput {
   kind: String!
   name: String!
   namespace: String!
+  """
+  Source lifetime UID, required and enforced for Translation. Other kinds
+  retain their existing status preconditions.
+  """
+  uid: ID
   resourceVersion: String!
   observedGeneration: Int
   lastAppliedRevision: String
@@ -10018,6 +12699,263 @@ extend type Mutation {
   deleteServiceAccount(input: DeleteServiceAccountInput!): DeleteServiceAccountPayload!
 }
 `, BuiltIn: false},
+	{Name: "../../../../../shared/schemas/admin/translation.graphqls", Input: `"""
+A Git-authored translation document. Validation never applies its text to the
+target. Runtime operations remain unavailable until admission is activated.
+"""
+type Translation implements Node {
+  id: ID!
+  apiVersion: String!
+  kind: String!
+  metadata: ObjectMeta!
+  spec: TranslationSpec!
+  body: String
+  status: TranslationStatus
+}
+
+type TranslationSpec {
+  locale: String!
+  targetRef: CatalogObjectReference!
+  patches: [TranslationPatch!]!
+}
+
+type TranslationPatch {
+  fieldPath: String!
+  translation: String!
+}
+
+"""
+Guarded current status. lastAppliedRevision identifies the Translation source
+successfully reconciled, including unresolved observations, not target changes.
+"""
+type TranslationStatus {
+  observedGeneration: Int!
+  lastAppliedRevision: String!
+  conditions: [Condition!]!
+  resolved: ResolvedTranslation
+}
+
+type ResolvedTranslation {
+  canonicalLocale: String
+  target: TranslationTargetEvidence
+  validatedFieldPaths: [String!]!
+}
+
+type TranslationTargetEvidence {
+  apiVersion: String!
+  kind: String!
+  namespace: String!
+  name: String!
+  uid: ID!
+  generation: Int!
+  revision: String!
+  resourceVersion: String!
+  contentDigest: String!
+}
+
+input TranslationBy @oneOf {
+  id: ID
+  namespacePath: TranslationNamespacePath
+}
+
+input TranslationNamespacePath {
+  namespace: String!
+  name: String!
+}
+
+type TranslationEdge {
+  cursor: String!
+  node: Translation!
+}
+
+type TranslationConnection {
+  edges: [TranslationEdge!]!
+  pageInfo: PageInfo!
+}
+
+type TranslationWatchEvent {
+  type: WatchEventType!
+  namespace: String
+  name: String!
+  resourceVersion: String!
+  translation: Translation
+  historical: Boolean!
+}
+
+extend type Subscription {
+  """Durable changes. Historical payloads do not advertise current Ready."""
+  watchTranslations(
+    namespace: String
+    selector: LabelSelectorInput
+    resourceVersion: String
+  ): TranslationWatchEvent!
+}
+
+input UpdateTranslationStatusInput {
+  name: String!
+  namespace: String!
+  """The source lifetime UID returned by Translation metadata."""
+  uid: ID!
+  resourceVersion: String!
+  observedGeneration: Int!
+  lastAppliedRevision: String!
+  conditions: [ConditionInput!]!
+  resolved: ResolvedTranslationInput
+}
+
+input ResolvedTranslationInput {
+  canonicalLocale: String
+  descriptorDigest: String!
+  sourceDigest: String!
+  target: TranslationTargetEvidenceInput
+  validatedFieldPaths: [String!]!
+}
+
+input TranslationTargetEvidenceInput {
+  apiVersion: String!
+  kind: String!
+  namespace: String!
+  name: String!
+  uid: ID!
+  generation: Int!
+  revision: String!
+  resourceVersion: String!
+  contentDigest: String!
+}
+
+type UpdateTranslationStatusPayload {
+  translation: Translation
+}
+
+"""Controller-only sticky reference state, separate from public status."""
+type TranslationBinding {
+  translationID: ID!
+  sourceVersion: String!
+  bindingVersion: String!
+  referenceEpoch: String!
+  namespaceUID: ID!
+  boundUID: ID
+}
+
+input BindTranslationTargetInput {
+  namespace: String!
+  name: String!
+  translationID: ID!
+  sourceVersion: String!
+  bindingVersion: String!
+  referenceEpoch: String!
+  targetUID: ID!
+}
+
+type BindTranslationTargetPayload {
+  binding: TranslationBinding!
+}
+
+input TranslationDependencyInput {
+  namespace: String!
+  namespaceUID: ID!
+  apiVersion: String!
+  kind: String!
+  name: String!
+  uid: ID
+}
+
+type TranslationDependent {
+  translationID: ID!
+  sourceVersion: String!
+  referenceEpoch: String!
+}
+
+"""One bounded controller scan turn, not a Relay resource connection."""
+type TranslationDependentScan {
+  items: [TranslationDependent!]!
+  """Opaque scan progress. Continue even when items is empty; null means exhausted."""
+  continuation: String
+}
+
+"""Controller-only source and target evidence from one bounded validation turn."""
+type TranslationValidationSnapshot {
+  sourceID: ID!
+  sourceVersion: String!
+  sourceDigest: String!
+  namespaceUID: ID!
+  binding: TranslationBinding!
+  target: TranslationValidationTarget
+  """Stored observation for controller convergence, not a claim of current target validity."""
+  observation: TranslationValidationObservation
+}
+
+"""Controller-only stored common status, including private validation fingerprints."""
+type TranslationValidationObservation {
+  observedGeneration: Int!
+  lastAppliedRevision: String!
+  conditions: [Condition!]!
+  resolved: JSON
+}
+
+type TranslationValidationTarget {
+  namespace: String!
+  evidence: TranslationTargetEvidence!
+  """Authorized raw spec fields with authored names; absent and null leaves are preserved."""
+  fields: JSON!
+}
+
+"""Controller-only thin material proof for classifying invalidation hints."""
+type TranslationTargetObservation {
+  namespaceUID: ID!
+  evidence: TranslationTargetEvidence!
+}
+
+extend type Query {
+  """Read a Translation by global ID or namespace and name."""
+  translation(by: TranslationBy!): Translation
+
+  """Namespace-bound paging, default 100 and maximum 256 per page."""
+  translations(
+    namespace: String!
+    first: Int
+    after: String
+    last: Int
+    before: String
+  ): TranslationConnection!
+
+  """Controller-only point observation without reading target spec or body."""
+  translationTargetObservation(
+    namespace: String!
+    apiVersion: String!
+    kind: String!
+    name: String!
+  ): TranslationTargetObservation!
+
+  """Controller-only source/version-fenced binding observation."""
+  translationBinding(namespace: String!, name: String!): TranslationBinding!
+
+  """Controller-only validation input; unavailable proof is an error, never target absence."""
+  translationValidationSnapshot(
+    namespace: String!
+    name: String!
+    sourceID: ID!
+    sourceVersion: String!
+  ): TranslationValidationSnapshot!
+
+  """Controller-only reverse-reference scan; hints are not authority or proof of target existence."""
+  scanTranslationDependents(
+    target: TranslationDependencyInput!
+    """Scan row budget, default and maximum 256; minimum 1. Probe limits also bound each turn."""
+    limit: Int
+    """Resume the same target and Namespace lifetime using the previous turn's continuation."""
+    continuation: String
+  ): TranslationDependentScan!
+}
+
+extend type Mutation {
+  """Bind the current reference epoch once, without changing source or status."""
+  bindTranslationTarget(input: BindTranslationTargetInput!): BindTranslationTargetPayload!
+
+  """Controller-only observation CAS; the response always uses the read guard."""
+  updateTranslationStatus(input: UpdateTranslationStatusInput!): UpdateTranslationStatusPayload!
+}
+`, BuiltIn: false},
 	{Name: "../../../../../shared/schemas/admin/user.graphqls", Input: `"""Shared identity and contact fields for externally managed human users."""
 interface User implements Actor & Node {
   id: ID!
@@ -10173,14 +13111,6 @@ var parsedSchema = gqlparser.MustLoadSchema(sources...)
 // Each function is generated once per unique object type, deduplicating the
 // switch statements that were previously inlined in every fieldContext_* function.
 
-func (ec *executionContext) childFields_AccessReviewPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-	switch field.Name {
-	case "subjectAccessReview":
-		return ec.fieldContext_AccessReviewPayload_subjectAccessReview(ctx, field)
-	}
-	return nil, fmt.Errorf("no field named %q was found under type AccessReviewPayload", field.Name)
-}
-
 func (ec *executionContext) childFields_ActorConnection(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "edges":
@@ -10219,12 +13149,232 @@ func (ec *executionContext) childFields_AdmissionControlDefaults(ctx context.Con
 	return nil, fmt.Errorf("no field named %q was found under type AdmissionControlDefaults", field.Name)
 }
 
+func (ec *executionContext) childFields_AdmissionDiagnostic(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "reason":
+		return ec.fieldContext_AdmissionDiagnostic_reason(ctx, field)
+	case "message":
+		return ec.fieldContext_AdmissionDiagnostic_message(ctx, field)
+	case "level":
+		return ec.fieldContext_AdmissionDiagnostic_level(ctx, field)
+	case "file":
+		return ec.fieldContext_AdmissionDiagnostic_file(ctx, field)
+	case "field":
+		return ec.fieldContext_AdmissionDiagnostic_field(ctx, field)
+	case "region":
+		return ec.fieldContext_AdmissionDiagnostic_region(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionDiagnostic", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionDiagnosticConnection(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "edges":
+		return ec.fieldContext_AdmissionDiagnosticConnection_edges(ctx, field)
+	case "pageInfo":
+		return ec.fieldContext_AdmissionDiagnosticConnection_pageInfo(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionDiagnosticConnection", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionDiagnosticEdge(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "cursor":
+		return ec.fieldContext_AdmissionDiagnosticEdge_cursor(ctx, field)
+	case "node":
+		return ec.fieldContext_AdmissionDiagnosticEdge_node(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionDiagnosticEdge", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionDiagnosticRegion(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "startLine":
+		return ec.fieldContext_AdmissionDiagnosticRegion_startLine(ctx, field)
+	case "startColumn":
+		return ec.fieldContext_AdmissionDiagnosticRegion_startColumn(ctx, field)
+	case "endLine":
+		return ec.fieldContext_AdmissionDiagnosticRegion_endLine(ctx, field)
+	case "endColumn":
+		return ec.fieldContext_AdmissionDiagnosticRegion_endColumn(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionDiagnosticRegion", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReport(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "id":
+		return ec.fieldContext_AdmissionReport_id(ctx, field)
+	case "apiVersion":
+		return ec.fieldContext_AdmissionReport_apiVersion(ctx, field)
+	case "kind":
+		return ec.fieldContext_AdmissionReport_kind(ctx, field)
+	case "metadata":
+		return ec.fieldContext_AdmissionReport_metadata(ctx, field)
+	case "spec":
+		return ec.fieldContext_AdmissionReport_spec(ctx, field)
+	case "status":
+		return ec.fieldContext_AdmissionReport_status(ctx, field)
+	case "body":
+		return ec.fieldContext_AdmissionReport_body(ctx, field)
+	case "sarif":
+		return ec.fieldContext_AdmissionReport_sarif(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReport", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReportConnection(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "edges":
+		return ec.fieldContext_AdmissionReportConnection_edges(ctx, field)
+	case "pageInfo":
+		return ec.fieldContext_AdmissionReportConnection_pageInfo(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportConnection", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReportCounts(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "planned":
+		return ec.fieldContext_AdmissionReportCounts_planned(ctx, field)
+	case "accepted":
+		return ec.fieldContext_AdmissionReportCounts_accepted(ctx, field)
+	case "noOp":
+		return ec.fieldContext_AdmissionReportCounts_noOp(ctx, field)
+	case "denied":
+		return ec.fieldContext_AdmissionReportCounts_denied(ctx, field)
+	case "failed":
+		return ec.fieldContext_AdmissionReportCounts_failed(ctx, field)
+	case "skipped":
+		return ec.fieldContext_AdmissionReportCounts_skipped(ctx, field)
+	case "unresolved":
+		return ec.fieldContext_AdmissionReportCounts_unresolved(ctx, field)
+	case "diagnosticsKnown":
+		return ec.fieldContext_AdmissionReportCounts_diagnosticsKnown(ctx, field)
+	case "diagnosticsRetained":
+		return ec.fieldContext_AdmissionReportCounts_diagnosticsRetained(ctx, field)
+	case "diagnosticsOmitted":
+		return ec.fieldContext_AdmissionReportCounts_diagnosticsOmitted(ctx, field)
+	case "diagnosticsIncomplete":
+		return ec.fieldContext_AdmissionReportCounts_diagnosticsIncomplete(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportCounts", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReportEdge(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "cursor":
+		return ec.fieldContext_AdmissionReportEdge_cursor(ctx, field)
+	case "node":
+		return ec.fieldContext_AdmissionReportEdge_node(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportEdge", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReportProducer(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "name":
+		return ec.fieldContext_AdmissionReportProducer_name(ctx, field)
+	case "version":
+		return ec.fieldContext_AdmissionReportProducer_version(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportProducer", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReportSpec(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "repositoryRef":
+		return ec.fieldContext_AdmissionReportSpec_repositoryRef(ctx, field)
+	case "executionId":
+		return ec.fieldContext_AdmissionReportSpec_executionId(ctx, field)
+	case "batchId":
+		return ec.fieldContext_AdmissionReportSpec_batchId(ctx, field)
+	case "attempt":
+		return ec.fieldContext_AdmissionReportSpec_attempt(ctx, field)
+	case "previousAttemptRef":
+		return ec.fieldContext_AdmissionReportSpec_previousAttemptRef(ctx, field)
+	case "phase":
+		return ec.fieldContext_AdmissionReportSpec_phase(ctx, field)
+	case "producer":
+		return ec.fieldContext_AdmissionReportSpec_producer(ctx, field)
+	case "target":
+		return ec.fieldContext_AdmissionReportSpec_target(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportSpec", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReportStatus(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "observedGeneration":
+		return ec.fieldContext_AdmissionReportStatus_observedGeneration(ctx, field)
+	case "lastAppliedRevision":
+		return ec.fieldContext_AdmissionReportStatus_lastAppliedRevision(ctx, field)
+	case "conditions":
+		return ec.fieldContext_AdmissionReportStatus_conditions(ctx, field)
+	case "resolved":
+		return ec.fieldContext_AdmissionReportStatus_resolved(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportStatus", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReportTarget(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "origin":
+		return ec.fieldContext_AdmissionReportTarget_origin(ctx, field)
+	case "ref":
+		return ec.fieldContext_AdmissionReportTarget_ref(ctx, field)
+	case "commit":
+		return ec.fieldContext_AdmissionReportTarget_commit(ctx, field)
+	case "previousCommit":
+		return ec.fieldContext_AdmissionReportTarget_previousCommit(ctx, field)
+	case "sourceCursor":
+		return ec.fieldContext_AdmissionReportTarget_sourceCursor(ctx, field)
+	case "inputDigest":
+		return ec.fieldContext_AdmissionReportTarget_inputDigest(ctx, field)
+	case "scopeDigest":
+		return ec.fieldContext_AdmissionReportTarget_scopeDigest(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportTarget", field.Name)
+}
+
+func (ec *executionContext) childFields_AdmissionReportWatchEvent(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "type":
+		return ec.fieldContext_AdmissionReportWatchEvent_type(ctx, field)
+	case "namespace":
+		return ec.fieldContext_AdmissionReportWatchEvent_namespace(ctx, field)
+	case "name":
+		return ec.fieldContext_AdmissionReportWatchEvent_name(ctx, field)
+	case "resourceVersion":
+		return ec.fieldContext_AdmissionReportWatchEvent_resourceVersion(ctx, field)
+	case "report":
+		return ec.fieldContext_AdmissionReportWatchEvent_report(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AdmissionReportWatchEvent", field.Name)
+}
+
+func (ec *executionContext) childFields_ApplyCollectionMembershipPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "rowsWritten":
+		return ec.fieldContext_ApplyCollectionMembershipPayload_rowsWritten(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type ApplyCollectionMembershipPayload", field.Name)
+}
+
 func (ec *executionContext) childFields_AssignUserGroupPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "actor":
 		return ec.fieldContext_AssignUserGroupPayload_actor(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type AssignUserGroupPayload", field.Name)
+}
+
+func (ec *executionContext) childFields_BindTranslationTargetPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "binding":
+		return ec.fieldContext_BindTranslationTargetPayload_binding(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type BindTranslationTargetPayload", field.Name)
 }
 
 func (ec *executionContext) childFields_CatalogObjectReference(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -10333,6 +13483,16 @@ func (ec *executionContext) childFields_CategoryWatchEvent(ctx context.Context, 
 		return ec.fieldContext_CategoryWatchEvent_category(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type CategoryWatchEvent", field.Name)
+}
+
+func (ec *executionContext) childFields_ChoiceValueDefinition(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "key":
+		return ec.fieldContext_ChoiceValueDefinition_key(ctx, field)
+	case "title":
+		return ec.fieldContext_ChoiceValueDefinition_title(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type ChoiceValueDefinition", field.Name)
 }
 
 func (ec *executionContext) childFields_ClusterRole(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -10499,12 +13659,32 @@ func (ec *executionContext) childFields_CollectionEdge(ctx context.Context, fiel
 	return nil, fmt.Errorf("no field named %q was found under type CollectionEdge", field.Name)
 }
 
+func (ec *executionContext) childFields_CollectionProductsConnection(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "edges":
+		return ec.fieldContext_CollectionProductsConnection_edges(ctx, field)
+	case "pageInfo":
+		return ec.fieldContext_CollectionProductsConnection_pageInfo(ctx, field)
+	case "state":
+		return ec.fieldContext_CollectionProductsConnection_state(ctx, field)
+	case "evaluation":
+		return ec.fieldContext_CollectionProductsConnection_evaluation(ctx, field)
+	case "evaluatedGeneration":
+		return ec.fieldContext_CollectionProductsConnection_evaluatedGeneration(ctx, field)
+	case "totalCount":
+		return ec.fieldContext_CollectionProductsConnection_totalCount(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type CollectionProductsConnection", field.Name)
+}
+
 func (ec *executionContext) childFields_CollectionSpec(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "title":
 		return ec.fieldContext_CollectionSpec_title(ctx, field)
 	case "selector":
 		return ec.fieldContext_CollectionSpec_selector(ctx, field)
+	case "targetRef":
+		return ec.fieldContext_CollectionSpec_targetRef(ctx, field)
 	case "media":
 		return ec.fieldContext_CollectionSpec_media(ctx, field)
 	}
@@ -10521,8 +13701,36 @@ func (ec *executionContext) childFields_CollectionStatus(ctx context.Context, fi
 		return ec.fieldContext_CollectionStatus_conditions(ctx, field)
 	case "resolved":
 		return ec.fieldContext_CollectionStatus_resolved(ctx, field)
+	case "membershipAttempt":
+		return ec.fieldContext_CollectionStatus_membershipAttempt(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type CollectionStatus", field.Name)
+}
+
+func (ec *executionContext) childFields_CollectionTargetType(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "apiVersion":
+		return ec.fieldContext_CollectionTargetType_apiVersion(ctx, field)
+	case "kind":
+		return ec.fieldContext_CollectionTargetType_kind(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type CollectionTargetType", field.Name)
+}
+
+func (ec *executionContext) childFields_CollectionWatchEvent(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "type":
+		return ec.fieldContext_CollectionWatchEvent_type(ctx, field)
+	case "namespace":
+		return ec.fieldContext_CollectionWatchEvent_namespace(ctx, field)
+	case "name":
+		return ec.fieldContext_CollectionWatchEvent_name(ctx, field)
+	case "resourceVersion":
+		return ec.fieldContext_CollectionWatchEvent_resourceVersion(ctx, field)
+	case "collection":
+		return ec.fieldContext_CollectionWatchEvent_collection(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type CollectionWatchEvent", field.Name)
 }
 
 func (ec *executionContext) childFields_CompleteCategoryDeletionPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -10549,6 +13757,14 @@ func (ec *executionContext) childFields_CompleteClusterRoleDeletionPayload(ctx c
 	return nil, fmt.Errorf("no field named %q was found under type CompleteClusterRoleDeletionPayload", field.Name)
 }
 
+func (ec *executionContext) childFields_CompleteCollectionDeletionPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "id":
+		return ec.fieldContext_CompleteCollectionDeletionPayload_id(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type CompleteCollectionDeletionPayload", field.Name)
+}
+
 func (ec *executionContext) childFields_CompleteNamespaceDeletionPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "id":
@@ -10563,6 +13779,14 @@ func (ec *executionContext) childFields_CompleteProductDeletionPayload(ctx conte
 		return ec.fieldContext_CompleteProductDeletionPayload_id(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type CompleteProductDeletionPayload", field.Name)
+}
+
+func (ec *executionContext) childFields_CompleteProductVariantDeletionPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "id":
+		return ec.fieldContext_CompleteProductVariantDeletionPayload_id(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type CompleteProductVariantDeletionPayload", field.Name)
 }
 
 func (ec *executionContext) childFields_CompleteRepositoryDeletionPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -10641,6 +13865,14 @@ func (ec *executionContext) childFields_CreateClusterRolePayload(ctx context.Con
 	return nil, fmt.Errorf("no field named %q was found under type CreateClusterRolePayload", field.Name)
 }
 
+func (ec *executionContext) childFields_CreateCollectionPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "collection":
+		return ec.fieldContext_CreateCollectionPayload_collection(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type CreateCollectionPayload", field.Name)
+}
+
 func (ec *executionContext) childFields_CreateNamespacePayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "namespace":
@@ -10655,6 +13887,14 @@ func (ec *executionContext) childFields_CreateProductPayload(ctx context.Context
 		return ec.fieldContext_CreateProductPayload_product(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type CreateProductPayload", field.Name)
+}
+
+func (ec *executionContext) childFields_CreateProductVariantPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "productVariant":
+		return ec.fieldContext_CreateProductVariantPayload_productVariant(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type CreateProductVariantPayload", field.Name)
 }
 
 func (ec *executionContext) childFields_CreateRepositoryPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -10747,6 +13987,16 @@ func (ec *executionContext) childFields_DeleteClusterRolePayload(ctx context.Con
 	return nil, fmt.Errorf("no field named %q was found under type DeleteClusterRolePayload", field.Name)
 }
 
+func (ec *executionContext) childFields_DeleteCollectionPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "collection":
+		return ec.fieldContext_DeleteCollectionPayload_collection(ctx, field)
+	case "outcome":
+		return ec.fieldContext_DeleteCollectionPayload_outcome(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type DeleteCollectionPayload", field.Name)
+}
+
 func (ec *executionContext) childFields_DeleteNamespacePayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "namespace":
@@ -10765,6 +14015,16 @@ func (ec *executionContext) childFields_DeleteProductPayload(ctx context.Context
 		return ec.fieldContext_DeleteProductPayload_outcome(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type DeleteProductPayload", field.Name)
+}
+
+func (ec *executionContext) childFields_DeleteProductVariantPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "productVariant":
+		return ec.fieldContext_DeleteProductVariantPayload_productVariant(ctx, field)
+	case "outcome":
+		return ec.fieldContext_DeleteProductVariantPayload_outcome(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type DeleteProductVariantPayload", field.Name)
 }
 
 func (ec *executionContext) childFields_DeleteRepositoryPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -10851,6 +14111,26 @@ func (ec *executionContext) childFields_FileChecksum(ctx context.Context, field 
 		return ec.fieldContext_FileChecksum_value(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type FileChecksum", field.Name)
+}
+
+func (ec *executionContext) childFields_FileConnection(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "edges":
+		return ec.fieldContext_FileConnection_edges(ctx, field)
+	case "pageInfo":
+		return ec.fieldContext_FileConnection_pageInfo(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type FileConnection", field.Name)
+}
+
+func (ec *executionContext) childFields_FileEdge(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "cursor":
+		return ec.fieldContext_FileEdge_cursor(ctx, field)
+	case "node":
+		return ec.fieldContext_FileEdge_node(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type FileEdge", field.Name)
 }
 
 func (ec *executionContext) childFields_FileImageProcessing(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -10953,6 +14233,18 @@ func (ec *executionContext) childFields_HookToggle(ctx context.Context, field gr
 		return ec.fieldContext_HookToggle_enabled(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type HookToggle", field.Name)
+}
+
+func (ec *executionContext) childFields_InlineChoiceDefinition(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "title":
+		return ec.fieldContext_InlineChoiceDefinition_title(ctx, field)
+	case "dataType":
+		return ec.fieldContext_InlineChoiceDefinition_dataType(ctx, field)
+	case "values":
+		return ec.fieldContext_InlineChoiceDefinition_values(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type InlineChoiceDefinition", field.Name)
 }
 
 func (ec *executionContext) childFields_InventoryDefinition(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -11305,12 +14597,10 @@ func (ec *executionContext) childFields_ProductLifecycleSpec(ctx context.Context
 
 func (ec *executionContext) childFields_ProductOptionDefinition(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
-	case "name":
-		return ec.fieldContext_ProductOptionDefinition_name(ctx, field)
-	case "title":
-		return ec.fieldContext_ProductOptionDefinition_title(ctx, field)
-	case "values":
-		return ec.fieldContext_ProductOptionDefinition_values(ctx, field)
+	case "key":
+		return ec.fieldContext_ProductOptionDefinition_key(ctx, field)
+	case "inline":
+		return ec.fieldContext_ProductOptionDefinition_inline(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type ProductOptionDefinition", field.Name)
 }
@@ -11421,6 +14711,22 @@ func (ec *executionContext) childFields_ProductVariantStatus(ctx context.Context
 	return nil, fmt.Errorf("no field named %q was found under type ProductVariantStatus", field.Name)
 }
 
+func (ec *executionContext) childFields_ProductVariantWatchEvent(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "type":
+		return ec.fieldContext_ProductVariantWatchEvent_type(ctx, field)
+	case "namespace":
+		return ec.fieldContext_ProductVariantWatchEvent_namespace(ctx, field)
+	case "name":
+		return ec.fieldContext_ProductVariantWatchEvent_name(ctx, field)
+	case "resourceVersion":
+		return ec.fieldContext_ProductVariantWatchEvent_resourceVersion(ctx, field)
+	case "productVariant":
+		return ec.fieldContext_ProductVariantWatchEvent_productVariant(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type ProductVariantWatchEvent", field.Name)
+}
+
 func (ec *executionContext) childFields_ProductWatchEvent(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "type":
@@ -11527,6 +14833,8 @@ func (ec *executionContext) childFields_RBACStatus(ctx context.Context, field gr
 	switch field.Name {
 	case "observedGeneration":
 		return ec.fieldContext_RBACStatus_observedGeneration(ctx, field)
+	case "lastAppliedRevision":
+		return ec.fieldContext_RBACStatus_lastAppliedRevision(ctx, field)
 	case "conditions":
 		return ec.fieldContext_RBACStatus_conditions(ctx, field)
 	case "resolved":
@@ -11703,6 +15011,34 @@ func (ec *executionContext) childFields_ResendStaffInvitationPayload(ctx context
 	return nil, fmt.Errorf("no field named %q was found under type ResendStaffInvitationPayload", field.Name)
 }
 
+func (ec *executionContext) childFields_ResolvedAdmissionReport(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "state":
+		return ec.fieldContext_ResolvedAdmissionReport_state(ctx, field)
+	case "conclusion":
+		return ec.fieldContext_ResolvedAdmissionReport_conclusion(ctx, field)
+	case "acceptedAt":
+		return ec.fieldContext_ResolvedAdmissionReport_acceptedAt(ctx, field)
+	case "startedAt":
+		return ec.fieldContext_ResolvedAdmissionReport_startedAt(ctx, field)
+	case "completedAt":
+		return ec.fieldContext_ResolvedAdmissionReport_completedAt(ctx, field)
+	case "observedAt":
+		return ec.fieldContext_ResolvedAdmissionReport_observedAt(ctx, field)
+	case "expiresAt":
+		return ec.fieldContext_ResolvedAdmissionReport_expiresAt(ctx, field)
+	case "summary":
+		return ec.fieldContext_ResolvedAdmissionReport_summary(ctx, field)
+	case "counts":
+		return ec.fieldContext_ResolvedAdmissionReport_counts(ctx, field)
+	case "diagnosticsSnapshot":
+		return ec.fieldContext_ResolvedAdmissionReport_diagnosticsSnapshot(ctx, field)
+	case "diagnostics":
+		return ec.fieldContext_ResolvedAdmissionReport_diagnostics(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type ResolvedAdmissionReport", field.Name)
+}
+
 func (ec *executionContext) childFields_ResolvedCategoryDefinition(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "name":
@@ -11733,6 +15069,8 @@ func (ec *executionContext) childFields_ResolvedCollectionDefinition(ctx context
 	switch field.Name {
 	case "memberCount":
 		return ec.fieldContext_ResolvedCollectionDefinition_memberCount(ctx, field)
+	case "evaluation":
+		return ec.fieldContext_ResolvedCollectionDefinition_evaluation(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type ResolvedCollectionDefinition", field.Name)
 }
@@ -11843,6 +15181,18 @@ func (ec *executionContext) childFields_ResolvedRepositoryDefinition(ctx context
 		return ec.fieldContext_ResolvedRepositoryDefinition_storageClass(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type ResolvedRepositoryDefinition", field.Name)
+}
+
+func (ec *executionContext) childFields_ResolvedTranslation(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "canonicalLocale":
+		return ec.fieldContext_ResolvedTranslation_canonicalLocale(ctx, field)
+	case "target":
+		return ec.fieldContext_ResolvedTranslation_target(ctx, field)
+	case "validatedFieldPaths":
+		return ec.fieldContext_ResolvedTranslation_validatedFieldPaths(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type ResolvedTranslation", field.Name)
 }
 
 func (ec *executionContext) childFields_ResourceOwner(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -12015,10 +15365,10 @@ func (ec *executionContext) childFields_SecretRef(ctx context.Context, field gra
 
 func (ec *executionContext) childFields_SelectedOptionDefinition(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
-	case "name":
-		return ec.fieldContext_SelectedOptionDefinition_name(ctx, field)
-	case "value":
-		return ec.fieldContext_SelectedOptionDefinition_value(ctx, field)
+	case "optionKey":
+		return ec.fieldContext_SelectedOptionDefinition_optionKey(ctx, field)
+	case "valueKey":
+		return ec.fieldContext_SelectedOptionDefinition_valueKey(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type SelectedOptionDefinition", field.Name)
 }
@@ -12259,6 +15609,220 @@ func (ec *executionContext) childFields_TransferNamespaceOwnerPayload(ctx contex
 	return nil, fmt.Errorf("no field named %q was found under type TransferNamespaceOwnerPayload", field.Name)
 }
 
+func (ec *executionContext) childFields_Translation(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "id":
+		return ec.fieldContext_Translation_id(ctx, field)
+	case "apiVersion":
+		return ec.fieldContext_Translation_apiVersion(ctx, field)
+	case "kind":
+		return ec.fieldContext_Translation_kind(ctx, field)
+	case "metadata":
+		return ec.fieldContext_Translation_metadata(ctx, field)
+	case "spec":
+		return ec.fieldContext_Translation_spec(ctx, field)
+	case "body":
+		return ec.fieldContext_Translation_body(ctx, field)
+	case "status":
+		return ec.fieldContext_Translation_status(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type Translation", field.Name)
+}
+
+func (ec *executionContext) childFields_TranslationBinding(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "translationID":
+		return ec.fieldContext_TranslationBinding_translationID(ctx, field)
+	case "sourceVersion":
+		return ec.fieldContext_TranslationBinding_sourceVersion(ctx, field)
+	case "bindingVersion":
+		return ec.fieldContext_TranslationBinding_bindingVersion(ctx, field)
+	case "referenceEpoch":
+		return ec.fieldContext_TranslationBinding_referenceEpoch(ctx, field)
+	case "namespaceUID":
+		return ec.fieldContext_TranslationBinding_namespaceUID(ctx, field)
+	case "boundUID":
+		return ec.fieldContext_TranslationBinding_boundUID(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TranslationBinding", field.Name)
+}
+
+func (ec *executionContext) childFields_TranslationConnection(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "edges":
+		return ec.fieldContext_TranslationConnection_edges(ctx, field)
+	case "pageInfo":
+		return ec.fieldContext_TranslationConnection_pageInfo(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TranslationConnection", field.Name)
+}
+
+func (ec *executionContext) childFields_TranslationDependent(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "translationID":
+		return ec.fieldContext_TranslationDependent_translationID(ctx, field)
+	case "sourceVersion":
+		return ec.fieldContext_TranslationDependent_sourceVersion(ctx, field)
+	case "referenceEpoch":
+		return ec.fieldContext_TranslationDependent_referenceEpoch(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TranslationDependent", field.Name)
+}
+
+func (ec *executionContext) childFields_TranslationDependentScan(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "items":
+		return ec.fieldContext_TranslationDependentScan_items(ctx, field)
+	case "continuation":
+		return ec.fieldContext_TranslationDependentScan_continuation(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TranslationDependentScan", field.Name)
+}
+
+func (ec *executionContext) childFields_TranslationEdge(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "cursor":
+		return ec.fieldContext_TranslationEdge_cursor(ctx, field)
+	case "node":
+		return ec.fieldContext_TranslationEdge_node(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TranslationEdge", field.Name)
+}
+
+func (ec *executionContext) childFields_TranslationPatch(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "fieldPath":
+		return ec.fieldContext_TranslationPatch_fieldPath(ctx, field)
+	case "translation":
+		return ec.fieldContext_TranslationPatch_translation(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TranslationPatch", field.Name)
+}
+
+func (ec *executionContext) childFields_TranslationSpec(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "locale":
+		return ec.fieldContext_TranslationSpec_locale(ctx, field)
+	case "targetRef":
+		return ec.fieldContext_TranslationSpec_targetRef(ctx, field)
+	case "patches":
+		return ec.fieldContext_TranslationSpec_patches(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TranslationSpec", field.Name)
+}
+
+func (ec *executionContext) childFields_TranslationStatus(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "observedGeneration":
+		return ec.fieldContext_TranslationStatus_observedGeneration(ctx, field)
+	case "lastAppliedRevision":
+		return ec.fieldContext_TranslationStatus_lastAppliedRevision(ctx, field)
+	case "conditions":
+		return ec.fieldContext_TranslationStatus_conditions(ctx, field)
+	case "resolved":
+		return ec.fieldContext_TranslationStatus_resolved(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TranslationStatus", field.Name)
+}
+
+func (ec *executionContext) childFields_TranslationTargetEvidence(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "apiVersion":
+		return ec.fieldContext_TranslationTargetEvidence_apiVersion(ctx, field)
+	case "kind":
+		return ec.fieldContext_TranslationTargetEvidence_kind(ctx, field)
+	case "namespace":
+		return ec.fieldContext_TranslationTargetEvidence_namespace(ctx, field)
+	case "name":
+		return ec.fieldContext_TranslationTargetEvidence_name(ctx, field)
+	case "uid":
+		return ec.fieldContext_TranslationTargetEvidence_uid(ctx, field)
+	case "generation":
+		return ec.fieldContext_TranslationTargetEvidence_generation(ctx, field)
+	case "revision":
+		return ec.fieldContext_TranslationTargetEvidence_revision(ctx, field)
+	case "resourceVersion":
+		return ec.fieldContext_TranslationTargetEvidence_resourceVersion(ctx, field)
+	case "contentDigest":
+		return ec.fieldContext_TranslationTargetEvidence_contentDigest(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TranslationTargetEvidence", field.Name)
+}
+
+func (ec *executionContext) childFields_TranslationTargetObservation(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "namespaceUID":
+		return ec.fieldContext_TranslationTargetObservation_namespaceUID(ctx, field)
+	case "evidence":
+		return ec.fieldContext_TranslationTargetObservation_evidence(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TranslationTargetObservation", field.Name)
+}
+
+func (ec *executionContext) childFields_TranslationValidationObservation(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "observedGeneration":
+		return ec.fieldContext_TranslationValidationObservation_observedGeneration(ctx, field)
+	case "lastAppliedRevision":
+		return ec.fieldContext_TranslationValidationObservation_lastAppliedRevision(ctx, field)
+	case "conditions":
+		return ec.fieldContext_TranslationValidationObservation_conditions(ctx, field)
+	case "resolved":
+		return ec.fieldContext_TranslationValidationObservation_resolved(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TranslationValidationObservation", field.Name)
+}
+
+func (ec *executionContext) childFields_TranslationValidationSnapshot(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "sourceID":
+		return ec.fieldContext_TranslationValidationSnapshot_sourceID(ctx, field)
+	case "sourceVersion":
+		return ec.fieldContext_TranslationValidationSnapshot_sourceVersion(ctx, field)
+	case "sourceDigest":
+		return ec.fieldContext_TranslationValidationSnapshot_sourceDigest(ctx, field)
+	case "namespaceUID":
+		return ec.fieldContext_TranslationValidationSnapshot_namespaceUID(ctx, field)
+	case "binding":
+		return ec.fieldContext_TranslationValidationSnapshot_binding(ctx, field)
+	case "target":
+		return ec.fieldContext_TranslationValidationSnapshot_target(ctx, field)
+	case "observation":
+		return ec.fieldContext_TranslationValidationSnapshot_observation(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TranslationValidationSnapshot", field.Name)
+}
+
+func (ec *executionContext) childFields_TranslationValidationTarget(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "namespace":
+		return ec.fieldContext_TranslationValidationTarget_namespace(ctx, field)
+	case "evidence":
+		return ec.fieldContext_TranslationValidationTarget_evidence(ctx, field)
+	case "fields":
+		return ec.fieldContext_TranslationValidationTarget_fields(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TranslationValidationTarget", field.Name)
+}
+
+func (ec *executionContext) childFields_TranslationWatchEvent(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "type":
+		return ec.fieldContext_TranslationWatchEvent_type(ctx, field)
+	case "namespace":
+		return ec.fieldContext_TranslationWatchEvent_namespace(ctx, field)
+	case "name":
+		return ec.fieldContext_TranslationWatchEvent_name(ctx, field)
+	case "resourceVersion":
+		return ec.fieldContext_TranslationWatchEvent_resourceVersion(ctx, field)
+	case "translation":
+		return ec.fieldContext_TranslationWatchEvent_translation(ctx, field)
+	case "historical":
+		return ec.fieldContext_TranslationWatchEvent_historical(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TranslationWatchEvent", field.Name)
+}
+
 func (ec *executionContext) childFields_UpdateCategoryPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "category":
@@ -12293,6 +15857,22 @@ func (ec *executionContext) childFields_UpdateClusterRolePayload(ctx context.Con
 	return nil, fmt.Errorf("no field named %q was found under type UpdateClusterRolePayload", field.Name)
 }
 
+func (ec *executionContext) childFields_UpdateCollectionPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "collection":
+		return ec.fieldContext_UpdateCollectionPayload_collection(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type UpdateCollectionPayload", field.Name)
+}
+
+func (ec *executionContext) childFields_UpdateCollectionStatusPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "collection":
+		return ec.fieldContext_UpdateCollectionStatusPayload_collection(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type UpdateCollectionStatusPayload", field.Name)
+}
+
 func (ec *executionContext) childFields_UpdateNamespacePayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "namespace":
@@ -12323,6 +15903,22 @@ func (ec *executionContext) childFields_UpdateProductStatusPayload(ctx context.C
 		return ec.fieldContext_UpdateProductStatusPayload_product(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type UpdateProductStatusPayload", field.Name)
+}
+
+func (ec *executionContext) childFields_UpdateProductVariantPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "productVariant":
+		return ec.fieldContext_UpdateProductVariantPayload_productVariant(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type UpdateProductVariantPayload", field.Name)
+}
+
+func (ec *executionContext) childFields_UpdateProductVariantStatusPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "productVariant":
+		return ec.fieldContext_UpdateProductVariantStatusPayload_productVariant(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type UpdateProductVariantStatusPayload", field.Name)
 }
 
 func (ec *executionContext) childFields_UpdateRepositoryPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -12363,6 +15959,14 @@ func (ec *executionContext) childFields_UpdateRolePayload(ctx context.Context, f
 		return ec.fieldContext_UpdateRolePayload_role(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type UpdateRolePayload", field.Name)
+}
+
+func (ec *executionContext) childFields_UpdateTranslationStatusPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "translation":
+		return ec.fieldContext_UpdateTranslationStatusPayload_translation(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type UpdateTranslationStatusPayload", field.Name)
 }
 
 func (ec *executionContext) childFields_UpdateUserPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {

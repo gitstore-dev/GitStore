@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -19,7 +20,6 @@ import (
 	catalogv1 "github.com/gitstore-dev/gitstore/api/gen/gitstore/catalog/v1"
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
-	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/allowall"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/anonymous"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/kratos"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/oidcjwt"
@@ -28,7 +28,6 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/serviceaccountassertion"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/serviceaccountjwt"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/staticusers"
-	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/userdirnone"
 	"github.com/gitstore-dev/gitstore/api/internal/cataloggrpc"
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
@@ -38,6 +37,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/health"
 	"github.com/gitstore-dev/gitstore/api/internal/notification"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
+	"github.com/gitstore-dev/gitstore/api/internal/repair"
 	apiruntime "github.com/gitstore-dev/gitstore/api/internal/runtime"
 	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
 	"github.com/gitstore-dev/gitstore/api/internal/wsregistry"
@@ -48,15 +48,15 @@ import (
 	"google.golang.org/grpc"
 )
 
-const version = "0.1.0-alpha.10" // x-release-please-version
+const version = "0.1.0-alpha.13" // x-release-please-version
 
 // defaultRateLimitPerSecond/defaultRateLimitBurst mirror config.Load's
-// api.rate_limit_per_second/api.rate_limit_burst defaults, used as a
+// api.rate_limit.per_second/api.rate_limit.burst defaults, used as a
 // fallback when NewGraphQLHandler is called directly with a zero value
 // (e.g. by tests that don't go through config.Load).
 const (
-	defaultRateLimitPerSecond = 50
-	defaultRateLimitBurst     = 100
+	defaultRateLimitPerSecond = 500
+	defaultRateLimitBurst     = 1000
 	namespaceWatchStopTimeout = 5 * time.Second
 )
 
@@ -72,21 +72,33 @@ type providerShutdowner interface {
 
 // Server is the composed API runtime.
 type Server struct {
-	cfg              *config.Config
-	log              *zap.Logger
-	store            datastore.Datastore
-	gitClient        *gitclient.Client
-	httpServers      []httpEndpoint
-	connections      *wsregistry.Registry
-	grpcServer       *grpc.Server
-	grpcListener     net.Listener
-	authReloader     authReloader
-	providerShutdown []providerShutdowner
-	namespaceWatch   *namespaceWatchRuntime
-	endpointCleanup  []func()
-	bootstrap        *bootstrapRuntime
-	roleReady        *roleReadiness
-	runtimeCancel    context.CancelFunc
+	cfg                                       *config.Config
+	log                                       *zap.Logger
+	store                                     datastore.Datastore
+	gitClient                                 *gitclient.Client
+	httpServers                               []httpEndpoint
+	connections                               *wsregistry.Registry
+	grpcServer                                *grpc.Server
+	grpcListener                              net.Listener
+	authReloader                              authReloader
+	providerShutdown                          []providerShutdowner
+	namespaceWatch                            *namespaceWatchRuntime
+	endpointCleanup                           []func()
+	bootstrap                                 *bootstrapRuntime
+	roleReady                                 *roleReadiness
+	runtimeCancel                             context.CancelFunc
+	targetMaintenanceDone                     chan struct{}
+	reportMaintenanceDone                     chan struct{}
+	serviceAccountProjectionMaintenanceDone   chan struct{}
+	categoryAncestorProjectionMaintenanceDone chan struct{}
+	categoryProductProjectionMaintenanceDone  chan struct{}
+	categoryTaxonomyLocatorMaintenanceDone    chan struct{}
+	repairEngine                              *repair.Engine
+	repairMetrics                             *repair.Metrics
+	repairFeedRunners                         []repair.FeedRunner
+	repairDone                                chan struct{}
+	repairFeedDone                            []chan struct{}
+	rbacEvidence                              *rbacRuntimeEvidence
 }
 
 type namespaceCDCRunner interface {
@@ -129,11 +141,77 @@ func namespaceWatchMetrics(runtime *namespaceWatchRuntime) *watchjournal.Metrics
 	return runtime.metrics
 }
 
+func buildRepairRuntime(store any, holder string) (*repair.Engine, []repair.FeedRunner, *repair.Metrics, error) {
+	var engine *repair.Engine
+	var metrics *repair.Metrics
+	var feeds []repair.FeedRunner
+	if provider, ok := store.(repair.Provider); ok {
+		checkpoints := provider.RepairCheckpointStore()
+		adapters := provider.RepairAdapters()
+		if checkpoints == nil || len(adapters) == 0 {
+			return nil, nil, nil, errors.New("datastore repair provider has no checkpoint store or adapters")
+		}
+		registry := &repair.Registry{}
+		for _, adapter := range adapters {
+			if err := registry.Register(adapter); err != nil {
+				return nil, nil, nil, fmt.Errorf("register repair adapter: %w", err)
+			}
+		}
+		var err error
+		engine, err = repair.NewEngine(checkpoints, registry, repair.DefaultConfig(holder))
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("create repair engine: %w", err)
+		}
+		metrics, err = repair.NewMetrics(otel.Meter("gitstore/repair"), engine)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("register repair metrics: %w", err)
+		}
+	}
+	if feedProvider, ok := store.(repair.FeedProvider); ok {
+		feeds = append(feeds, feedProvider.RepairFeedRunners()...)
+	}
+	if engine == nil && len(feeds) > 0 {
+		return nil, nil, nil, errors.New("datastore repair feed has no repair engine")
+	}
+	seen := make(map[string]struct{}, len(feeds))
+	feedFamilies := make(map[string]struct{}, len(feeds))
+	if engine != nil {
+		for _, family := range engine.Families() {
+			feedFamilies[family] = struct{}{}
+		}
+	}
+	for _, runner := range feeds {
+		if runner == nil || strings.TrimSpace(runner.Name()) == "" {
+			if metrics != nil {
+				_ = metrics.Close()
+			}
+			return nil, nil, nil, errors.New("datastore provided an invalid repair feed runner")
+		}
+		if _, exists := feedFamilies[runner.Name()]; !exists {
+			if metrics != nil {
+				_ = metrics.Close()
+			}
+			return nil, nil, nil, fmt.Errorf("repair feed %q has no registered repair family", runner.Name())
+		}
+		if _, exists := seen[runner.Name()]; exists {
+			if metrics != nil {
+				_ = metrics.Close()
+			}
+			return nil, nil, nil, fmt.Errorf("duplicate repair feed runner %q", runner.Name())
+		}
+		seen[runner.Name()] = struct{}{}
+	}
+	if provider, ok := store.(repair.CoverageGuardProvider); ok && engine != nil {
+		provider.SetRepairCoverageGuard(engine)
+	}
+	return engine, feeds, metrics, nil
+}
+
 func registerIdentityMailRoute(router *gin.Engine, cfg config.ApiConfig, runtime *providerRegistryRuntime) error {
 	if err := cfg.Notification.Validate(); err != nil {
 		return err
 	}
-	if cfg.Notification.Provider != "development" {
+	if cfg.Notification.Provider != "simple" {
 		return nil
 	}
 	provider, err := notification.NewDevelopment(cfg.Notification.Development.SMTPURI, cfg.Notification.Development.Sender, cfg.Notification.MaxConcurrent)
@@ -164,17 +242,21 @@ func registerIdentityMailRoute(router *gin.Engine, cfg config.ApiConfig, runtime
 
 // NewServer builds the API, Git HTTP, and catalog gRPC servers from config.
 func NewServer(cfg *config.Config, log *zap.Logger) (*Server, error) {
-	return newServer(cfg, log, false)
+	return newServer(cfg, log)
 }
 
-// The internal opt-in exercises the same lifecycle in owned acceptance tests.
-// Public construction remains gated until the rollout evidence is complete.
-func newServer(cfg *config.Config, log *zap.Logger, enableDynamic bool, runtimeOptions ...rbacRuntimeOptions) (*Server, error) {
+func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntimeOptions) (*Server, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("app: config is required")
 	}
 	if log == nil {
 		return nil, fmt.Errorf("app: logger is required")
+	}
+	translationActivation := cataloggrpc.TranslationActivation{
+		DescriptorDigest: cfg.Api.Translation.DescriptorDigest,
+	}
+	if err := translationActivation.Validate(); err != nil {
+		return nil, err
 	}
 	if err := cfg.Api.ValidateRuntime(); err != nil {
 		return nil, err
@@ -188,8 +270,11 @@ func newServer(cfg *config.Config, log *zap.Logger, enableDynamic bool, runtimeO
 	if len(cfg.Api.Roles) == 1 && cfg.Api.HasRole(config.RoleStorefront) {
 		return newStorefrontServer(cfg, log)
 	}
-	if cfg.Api.Auth.AuthZ.Provider == "opa" && !enableDynamic {
-		return nil, errors.New("opa authz provider is unavailable: production acceptance is pending")
+	if err := cfg.Api.Auth.OPA.ValidateProvider(cfg.Api.Auth.AuthZ.Provider); err != nil {
+		return nil, err
+	}
+	if cfg.Api.Auth.OPA.EvidenceDirectory != "" && len(runtimeOptions) > 0 && runtimeOptions[0].observeSnapshot != nil {
+		return nil, errors.New("configured RBAC evidence and an injected snapshot observer cannot both be selected")
 	}
 	constructed := false
 	var prepared *opa.Provider
@@ -215,12 +300,49 @@ func newServer(cfg *config.Config, log *zap.Logger, enableDynamic bool, runtimeO
 			}
 		}
 	}
+	evidence, log, err := newRBACRuntimeEvidence(cfg.Api.Auth.OPA.EvidenceDirectory, log)
+	if err != nil {
+		return nil, fmt.Errorf("open private RBAC evidence: %w", err)
+	}
+	defer func() {
+		if !constructed && evidence != nil {
+			_ = evidence.close()
+		}
+	}()
 	clock := apiruntime.SystemClock{}
 	instanceID := uuid.NewString()
 
 	rawStore, err := dsfactory.NewDatastore(cfg.Api.Datastore, log, cfg.Api.Watch.Journal)
 	if err != nil {
 		return nil, fmt.Errorf("create datastore: %w", err)
+	}
+	repairEngine, repairFeedRunners, repairMetrics, err := buildRepairRuntime(rawStore, instanceID)
+	if err != nil {
+		_ = rawStore.Close()
+		return nil, err
+	}
+	defer func() {
+		if !constructed && repairMetrics != nil {
+			_ = repairMetrics.Close()
+		}
+	}()
+	if cfg.Api.Datastore.Provider == "scylla" {
+		if repairEngine == nil || len(repairFeedRunners) == 0 {
+			_ = rawStore.Close()
+			return nil, errors.New("scylla datastore must provide durable repair adapters, checkpoints, and a private change feed")
+		}
+		seenFeeds := make(map[string]struct{}, len(repairFeedRunners))
+		for _, runner := range repairFeedRunners {
+			if runner == nil || strings.TrimSpace(runner.Name()) == "" {
+				_ = rawStore.Close()
+				return nil, errors.New("scylla datastore provided an invalid repair feed runner")
+			}
+			if _, exists := seenFeeds[runner.Name()]; exists {
+				_ = rawStore.Close()
+				return nil, fmt.Errorf("duplicate repair feed runner %q", runner.Name())
+			}
+			seenFeeds[runner.Name()] = struct{}{}
+		}
 	}
 	var namespaceWatch *namespaceWatchRuntime
 	var resourceJournal datastore.ResourceWatchJournal
@@ -275,7 +397,7 @@ func newServer(cfg *config.Config, log *zap.Logger, enableDynamic bool, runtimeO
 			namespaceWatch.catalogRunner = runner
 		}
 	}
-	store := datastore.NewInstrumentedDatastore(rawStore, cfg.Api.Datastore.Backend, log)
+	store := datastore.NewInstrumentedDatastore(rawStore, cfg.Api.Datastore.Provider, log)
 	ids := apiruntime.UUIDGenerator{}
 
 	gitClient, err := gitclient.NewClientWithAddr(cfg.Api.GitService.Uri, cfg.GrpcAuth.HmacSecret)
@@ -322,7 +444,9 @@ func newServer(cfg *config.Config, log *zap.Logger, enableDynamic bool, runtimeO
 		option := rbacRuntimeOptions{provider: prepared, prepare: func(ctx context.Context) error {
 			return ensureBootstrapResources(ctx, store, recovery, clock, ids, log)
 		}, observeOnly: !cfg.Api.HasRole(config.RoleAdmin) && !cfg.Api.HasRole(config.RoleCatalog)}
-		if len(runtimeOptions) > 0 {
+		if evidence != nil {
+			option.observeSnapshot = evidence.source.observe
+		} else if len(runtimeOptions) > 0 {
 			option.observeSnapshot = runtimeOptions[0].observeSnapshot
 		}
 		dynamic, err = newInitializedCanonicalRBACRuntime(context.Background(), store, resourceJournal, recovery, cfg.Api.Auth.OPA, log,
@@ -356,6 +480,17 @@ func newServer(cfg *config.Config, log *zap.Logger, enableDynamic bool, runtimeO
 			return namespaceWatchReadiness(ctx, namespaceWatch, clock.Now())
 		}
 	}
+	if repairEngine != nil {
+		journalReady := roleReady.journal
+		roleReady.journal = func(ctx context.Context) error {
+			if journalReady != nil {
+				if err := journalReady(ctx); err != nil {
+					return err
+				}
+			}
+			return repairEngine.CheckReady(ctx)
+		}
+	}
 
 	// The same admission runtime serves post-receive batches and synchronous
 	// GraphQL committed-manifest convergence. Build it before the GraphQL schema
@@ -372,6 +507,7 @@ func newServer(cfg *config.Config, log *zap.Logger, enableDynamic bool, runtimeO
 			RBACGitReader:         recoveryReader,
 			Logger:                log,
 			Clock:                 clock,
+			TranslationActivation: translationActivation,
 		})
 		if err != nil {
 			return nil, err
@@ -409,6 +545,7 @@ func newServer(cfg *config.Config, log *zap.Logger, enableDynamic bool, runtimeO
 			Clock:                        clock,
 			IDs:                          ids,
 			CommittedManifestAdmitter:    catalogServer,
+			TranslationActivation:        translationActivation,
 			RBACValidator:                validator,
 			ResourceJournal:              resourceJournal,
 			NamespaceWatch:               cfg.Api.Watch.Journal,
@@ -519,20 +656,24 @@ func newServer(cfg *config.Config, log *zap.Logger, enableDynamic bool, runtimeO
 	constructed = true
 
 	return &Server{
-		cfg:              cfg,
-		log:              log,
-		store:            store,
-		gitClient:        gitClient,
-		httpServers:      endpoints,
-		connections:      connections,
-		grpcServer:       grpcServer,
-		grpcListener:     grpcListener,
-		authReloader:     authReloader,
-		providerShutdown: providerShutdowns,
-		namespaceWatch:   namespaceWatch,
-		endpointCleanup:  endpointCleanup,
-		bootstrap:        bootstrap,
-		roleReady:        roleReady,
+		cfg:               cfg,
+		log:               log,
+		store:             store,
+		gitClient:         gitClient,
+		httpServers:       endpoints,
+		connections:       connections,
+		grpcServer:        grpcServer,
+		grpcListener:      grpcListener,
+		authReloader:      authReloader,
+		providerShutdown:  providerShutdowns,
+		namespaceWatch:    namespaceWatch,
+		repairEngine:      repairEngine,
+		repairMetrics:     repairMetrics,
+		repairFeedRunners: repairFeedRunners,
+		endpointCleanup:   endpointCleanup,
+		bootstrap:         bootstrap,
+		roleReady:         roleReady,
+		rbacEvidence:      evidence,
 	}, nil
 }
 
@@ -603,6 +744,7 @@ func buildProviderRegistryWithOPA(cfg *config.Config, store serviceAccountStore,
 	}
 	runtime := &providerRegistryRuntime{
 		cfg: cfg, store: store, log: log, revocations: revocations, registry: registry, shutdowns: shutdowns, preparedOPA: prepared,
+		evidenceDirectory: cfg.Api.Auth.OPA.EvidenceDirectory,
 	}
 	if len(journals) > 0 {
 		runtime.journal = journals[0]
@@ -623,6 +765,7 @@ type providerRegistryRuntime struct {
 	invalidateConnections func()
 	sendInvitation        func(context.Context, *auth.UserProfile, string) error
 	preparedOPA           *opa.Provider
+	evidenceDirectory     string
 }
 
 func (r *providerRegistryRuntime) setInvalidationHandler(handler func()) {
@@ -668,6 +811,9 @@ func (r *providerRegistryRuntime) Reload() (err error) {
 	}()
 	if r.closed {
 		return errors.New("auth provider registry is closed")
+	}
+	if r.cfg.Api.Auth.OPA.EvidenceDirectory != r.evidenceDirectory {
+		return errors.New("changing private RBAC evidence capture requires a controlled restart")
 	}
 	current := r.registry.AuthZ()
 	if current != nil && current.Name() != r.cfg.Api.Auth.AuthZ.Provider &&
@@ -718,7 +864,7 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 	// Build AuthN providers in chain order.
 	chain := cfg.Api.Auth.AuthN.Chain
 	if len(chain) == 0 {
-		chain = []string{"static-users", "anonymous"}
+		chain = []string{"simple", "anonymous"}
 	}
 
 	var authnProviders []auth.AuthNProvider
@@ -731,37 +877,35 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 	var staticUsersProvider *staticusers.StaticUsersProvider
 	for _, name := range chain {
 		switch name {
-		case "static-users":
+		case "simple":
 			p, err := staticusers.NewWithRevocationStore(cfg.Api.Auth, log, revocations)
 			if err != nil {
 				cleanup()
-				return nil, nil, fmt.Errorf("init static-users provider: %w", err)
+				return nil, nil, fmt.Errorf("init simple provider: %w", err)
 			}
 			staticUsersProvider = p
 			authnProviders = append(authnProviders, p)
 			shutdowns = append(shutdowns, p)
 		case "anonymous":
 			authnProviders = append(authnProviders, anonymous.New())
-		case "serviceaccount-assertion":
-			p, err := serviceaccountassertion.New(cfg.Api.Auth.ServiceAccount, store, log)
+		case "serviceaccount":
+			assertion, err := serviceaccountassertion.New(cfg.Api.Auth.ServiceAccount, store, log)
 			if err != nil {
 				cleanup()
-				return nil, nil, fmt.Errorf("init serviceaccount-assertion provider: %w", err)
+				return nil, nil, fmt.Errorf("init serviceaccount assertion provider: %w", err)
 			}
-			authnProviders = append(authnProviders, p)
-		case "serviceaccount-jwt":
-			p, err := serviceaccountjwt.New(cfg.Api.Auth.ServiceAccount, store, log)
+			jwt, err := serviceaccountjwt.New(cfg.Api.Auth.ServiceAccount, store, log)
 			if err != nil {
 				cleanup()
-				return nil, nil, fmt.Errorf("init serviceaccount-jwt provider: %w", err)
+				return nil, nil, fmt.Errorf("init serviceaccount JWT provider: %w", err)
 			}
-			authnProviders = append(authnProviders, p)
-			shutdowns = append(shutdowns, p)
-		case "oidc-jwt":
+			authnProviders = append(authnProviders, assertion, jwt)
+			shutdowns = append(shutdowns, jwt)
+		case "oidc":
 			p, err := oidcjwt.New(context.Background(), cfg.Api.Auth.OIDC, log)
 			if err != nil {
 				cleanup()
-				return nil, nil, fmt.Errorf("init oidc-jwt provider: %w", err)
+				return nil, nil, fmt.Errorf("init oidc provider: %w", err)
 			}
 			authnProviders = append(authnProviders, p)
 			shutdowns = append(shutdowns, p)
@@ -775,16 +919,14 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 	var authzProvider auth.AuthZProvider
 	var rbacProvider *rbaclocal.RBACLocalProvider
 	switch cfg.Api.Auth.AuthZ.Provider {
-	case "rbac-local":
+	case "simple":
 		p, err := rbaclocal.New(cfg.Api.Auth.RBACLocal, log)
 		if err != nil {
 			cleanup()
-			return nil, nil, fmt.Errorf("init rbac-local authz provider: %w", err)
+			return nil, nil, fmt.Errorf("init simple authz provider: %w", err)
 		}
 		authzProvider = p
 		rbacProvider = p
-	case "allow-all":
-		authzProvider = allowall.New(log)
 	case "opa":
 		if prepared == nil {
 			cleanup()
@@ -801,15 +943,17 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 
 	// Build UserDir provider.
 	var userdirProvider auth.UserDirProvider
-	switch cfg.Api.Auth.UserDir.Provider {
-	case "none", "":
-		userdirProvider = userdirnone.New()
-	case "static-users":
+	userdirName := cfg.Api.Auth.UserDir.Provider
+	if userdirName == "" {
+		userdirName = "simple"
+	}
+	switch userdirName {
+	case "simple":
 		if staticUsersProvider == nil {
 			p, err := staticusers.NewDirectory(cfg.Api.Auth.StaticUsers, log)
 			if err != nil {
 				cleanup()
-				return nil, nil, fmt.Errorf("init static-users directory: %w", err)
+				return nil, nil, fmt.Errorf("init simple user directory: %w", err)
 			}
 			staticUsersProvider = p
 		}
@@ -860,6 +1004,78 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 func (s *Server) Start() {
 	runCtx, runCancel := context.WithCancel(context.Background())
 	s.runtimeCancel = runCancel
+	if s.repairEngine != nil {
+		s.repairDone = make(chan struct{})
+		go func() {
+			defer close(s.repairDone)
+			if err := s.repairEngine.Run(runCtx, func(err error) {
+				s.log.Warn("automatic repair turn failed", zap.Error(err))
+			}); err != nil && !errors.Is(err, context.Canceled) {
+				s.log.Error("automatic repair scheduler stopped", zap.Error(err))
+			}
+		}()
+		for _, runner := range s.repairFeedRunners {
+			runner := runner
+			done := make(chan struct{})
+			s.repairFeedDone = append(s.repairFeedDone, done)
+			go func() {
+				defer close(done)
+				runRepairFeed(runCtx, runner, s.repairEngine, s.log)
+			}()
+		}
+	}
+	if capable, ok := s.store.(datastore.ServiceAccountProjectionMaintenanceCapable); ok {
+		if maintenance := capable.ServiceAccountProjectionMaintenanceStore(); maintenance != nil {
+			s.serviceAccountProjectionMaintenanceDone = make(chan struct{})
+			go func() {
+				defer close(s.serviceAccountProjectionMaintenanceDone)
+				runServiceAccountProjectionMaintenance(runCtx, maintenance, s.log)
+			}()
+		}
+	}
+	if capable, ok := s.store.(datastore.CategoryAncestorProjectionMaintenanceCapable); ok {
+		if maintenance := capable.CategoryAncestorProjectionMaintenanceStore(); maintenance != nil {
+			s.categoryAncestorProjectionMaintenanceDone = make(chan struct{})
+			go func() {
+				defer close(s.categoryAncestorProjectionMaintenanceDone)
+				runCategoryAncestorProjectionMaintenance(runCtx, maintenance, s.log)
+			}()
+		}
+	}
+	if capable, ok := s.store.(datastore.CategoryProductProjectionMaintenanceCapable); ok {
+		if maintenance := capable.CategoryProductProjectionMaintenanceStore(); maintenance != nil {
+			s.categoryProductProjectionMaintenanceDone = make(chan struct{})
+			go func() {
+				defer close(s.categoryProductProjectionMaintenanceDone)
+				runCategoryProductProjectionMaintenance(runCtx, maintenance, s.log)
+			}()
+		}
+	}
+	if capable, ok := s.store.(datastore.CategoryTaxonomyLocatorMaintenanceCapable); ok {
+		if maintenance := capable.CategoryTaxonomyLocatorMaintenanceStore(); maintenance != nil {
+			s.categoryTaxonomyLocatorMaintenanceDone = make(chan struct{})
+			go func() {
+				defer close(s.categoryTaxonomyLocatorMaintenanceDone)
+				runCategoryTaxonomyLocatorMaintenance(runCtx, maintenance, s.log)
+			}()
+		}
+	}
+	if maintenance, ok := s.store.(datastore.AdmissionReportMaintenanceCapable); ok {
+		s.reportMaintenanceDone = make(chan struct{})
+		go func() {
+			defer close(s.reportMaintenanceDone)
+			runAdmissionReportMaintenance(runCtx, maintenance, s.log)
+		}()
+	}
+	if capable, ok := s.store.(datastore.TranslationTargetMaintenanceCapable); ok {
+		if maintenance := capable.TranslationTargetMaintenanceStore(); maintenance != nil {
+			s.targetMaintenanceDone = make(chan struct{})
+			go func() {
+				defer close(s.targetMaintenanceDone)
+				runTranslationTargetMaintenance(runCtx, maintenance, s.log)
+			}()
+		}
+	}
 	if s.bootstrap != nil {
 		s.bootstrap.start()
 	}
@@ -914,6 +1130,63 @@ func (s *Server) Start() {
 	s.log.Info("Selected runtime listeners started; dependencies may still be recovering")
 }
 
+func channelsAsReadOnly(channels []chan struct{}) []<-chan struct{} {
+	result := make([]<-chan struct{}, len(channels))
+	for i, channel := range channels {
+		result[i] = channel
+	}
+	return result
+}
+
+func runRepairFeed(ctx context.Context, runner repair.FeedRunner, engine *repair.Engine, log *zap.Logger) {
+	delay := time.Second
+	for {
+		err := runner.RunRepairCDC(ctx, engine.Invalidate)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			log.Warn("private repair change feed exited; restarting", zap.String("feed", runner.Name()))
+		} else {
+			_ = engine.FeedFailed(runner.Name(), err)
+			feedError := err.Error()
+			if len(feedError) > 1024 {
+				feedError = feedError[:1024]
+			}
+			reason := "private repair feed stopped: " + feedError
+			for {
+				if invalidateErr := engine.Invalidate(ctx, runner.Name(), reason); invalidateErr == nil {
+					engine.FeedFailurePersisted(runner.Name())
+					break
+				} else if ctx.Err() != nil {
+					return
+				} else {
+					log.Warn("private repair change feed invalidation failed; readiness remains blocked",
+						zap.String("feed", runner.Name()), zap.Error(invalidateErr))
+				}
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				delay = min(30*time.Second, delay*2)
+			}
+			log.Warn("private repair change feed stopped; restarting after invalidation",
+				zap.String("feed", runner.Name()), zap.Error(err))
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay = min(30*time.Second, delay*2)
+	}
+}
+
 // Shutdown gracefully stops all network servers.
 func (s *Server) Shutdown(ctx context.Context) {
 	if s.connections != nil {
@@ -946,6 +1219,82 @@ func (s *Server) Close() {
 	if s.runtimeCancel != nil {
 		s.runtimeCancel()
 	}
+	categoryMaintenanceTimedOut := false
+	var categoryMaintenanceWait []<-chan struct{}
+	if s.serviceAccountProjectionMaintenanceDone != nil {
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-s.serviceAccountProjectionMaintenanceDone:
+		case <-timer.C:
+			s.log.Warn("ServiceAccount projection maintenance shutdown timed out")
+		}
+		timer.Stop()
+	}
+	for _, done := range append([]<-chan struct{}{s.repairDone}, channelsAsReadOnly(s.repairFeedDone)...) {
+		if done == nil {
+			continue
+		}
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-done:
+		case <-timer.C:
+			s.log.Warn("automatic repair shutdown timed out")
+			categoryMaintenanceTimedOut = true
+			categoryMaintenanceWait = append(categoryMaintenanceWait, done)
+		}
+		timer.Stop()
+	}
+	if s.categoryAncestorProjectionMaintenanceDone != nil {
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-s.categoryAncestorProjectionMaintenanceDone:
+		case <-timer.C:
+			s.log.Warn("Category ancestor projection maintenance shutdown timed out")
+			categoryMaintenanceTimedOut = true
+			categoryMaintenanceWait = append(categoryMaintenanceWait, s.categoryAncestorProjectionMaintenanceDone)
+		}
+		timer.Stop()
+	}
+	if s.categoryProductProjectionMaintenanceDone != nil {
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-s.categoryProductProjectionMaintenanceDone:
+		case <-timer.C:
+			s.log.Warn("Category product projection maintenance shutdown timed out")
+			categoryMaintenanceTimedOut = true
+			categoryMaintenanceWait = append(categoryMaintenanceWait, s.categoryProductProjectionMaintenanceDone)
+		}
+		timer.Stop()
+	}
+	if s.categoryTaxonomyLocatorMaintenanceDone != nil {
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-s.categoryTaxonomyLocatorMaintenanceDone:
+		case <-timer.C:
+			s.log.Warn("CategoryTaxonomy locator maintenance shutdown timed out")
+			categoryMaintenanceTimedOut = true
+			categoryMaintenanceWait = append(categoryMaintenanceWait, s.categoryTaxonomyLocatorMaintenanceDone)
+		}
+		timer.Stop()
+	}
+	if s.reportMaintenanceDone != nil {
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-s.reportMaintenanceDone:
+		case <-timer.C:
+			s.log.Warn("AdmissionReport maintenance shutdown timed out")
+		}
+		timer.Stop()
+	}
+	if s.targetMaintenanceDone != nil {
+		timer := time.NewTimer(namespaceWatchStopTimeout)
+		select {
+		case <-s.targetMaintenanceDone:
+		case <-timer.C:
+			s.log.Warn("Translation target maintenance shutdown timed out")
+		}
+		timer.Stop()
+	}
 	if s.bootstrap != nil {
 		s.bootstrap.close()
 	}
@@ -977,6 +1326,11 @@ func (s *Server) Close() {
 	if s.namespaceWatch != nil && s.namespaceWatch.metrics != nil {
 		_ = s.namespaceWatch.metrics.Close()
 	}
+	if s.repairMetrics != nil {
+		if err := s.repairMetrics.Close(); err != nil {
+			s.log.Warn("automatic repair metrics shutdown failed", zap.Error(err))
+		}
+	}
 	for _, p := range s.providerShutdown {
 		p.Shutdown()
 	}
@@ -987,7 +1341,22 @@ func (s *Server) Close() {
 		_ = s.gitClient.Close()
 	}
 	if s.store != nil {
-		_ = s.store.Close()
+		if categoryMaintenanceTimedOut {
+			store, done := s.store, categoryMaintenanceWait
+			go func() {
+				for _, maintenanceDone := range done {
+					<-maintenanceDone
+				}
+				_ = store.Close()
+			}()
+		} else {
+			_ = s.store.Close()
+		}
+	}
+	if s.rbacEvidence != nil {
+		if err := s.rbacEvidence.close(); err != nil {
+			s.log.Warn("private RBAC evidence failed to seal", zap.Error(err))
+		}
 	}
 }
 
