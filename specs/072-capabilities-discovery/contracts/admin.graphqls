@@ -53,39 +53,8 @@ type SelfSubjectAccessReviewStatus {
   resolved: SubjectAccessReviewStatus!
 }
 
-type DeploymentDiagnostics {
-  apiVersion: String!
-  kind: String!
-  metadata: ObjectMeta
-  status: DeploymentDiagnosticsStatus!
-}
-
-type DeploymentDiagnosticsStatus {
-  observedGeneration: Int
-  lastAppliedRevision: String
-  conditions: [Condition!]!
-  resolved: DeploymentDiagnosticsResolved!
-}
-
-type DeploymentDiagnosticsResolved {
-  softwareVersion: String!
-  buildRevision: String!
-  adminSchemaDigest: String!
-  publicationRevision: String
-  components: [DeploymentComponentHealth!]!
-  providers: DeploymentProviderSummary!
-}
-
-type DeploymentComponentHealth {
-  id: String!
-  conditions: [Condition!]!
-}
-
-type DeploymentProviderSummary {
-  authn: [String!]!
-  authz: String!
-  userdir: String!
-}
+# DeploymentDiagnostics and Query.deploymentDiagnostics are defined in
+# ../../../shared/schemas/admin/deployment_diagnostics.graphqls.
 
 type DeploymentConfiguration {
   apiVersion: String!
@@ -119,6 +88,5 @@ enum DeploymentConfigurationState {
 
 extend type Query {
   me: CurrentUser
-  deploymentDiagnostics: DeploymentDiagnostics
   deploymentConfiguration: DeploymentConfiguration
 }
