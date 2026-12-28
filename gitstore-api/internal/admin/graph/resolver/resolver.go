@@ -8,12 +8,14 @@ package resolver
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
 	"github.com/gitstore-dev/gitstore/api/internal/cataloggrpc"
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/health"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
 	apiruntime "github.com/gitstore-dev/gitstore/api/internal/runtime"
 	"github.com/gitstore-dev/gitstore/api/internal/validate"
@@ -45,6 +47,12 @@ type Resolver struct {
 	namespaceWatch               config.WatchJournalConfig
 	namespaceMetrics             *watchjournal.Metrics
 	serviceAccountAudience       string
+	softwareVersion              string
+	adminSchemaDigest            string
+	diagnosticsHealth            func(context.Context) map[string]health.Check
+	diagnosticsMu                sync.Mutex
+	diagnosticsReady             diagnosticObservation
+	diagnosticsComponents        map[string]diagnosticObservation
 	connectionRegistry           *wsregistry.Registry
 	rbacBuiltinsResources        []*rbac.Resource
 	rbacBuiltinDigest            string
@@ -76,6 +84,9 @@ type ResolverDeps struct {
 	// ServiceAccountAudience is the configured audience value for service
 	// account token issuance (spec 061).
 	ServiceAccountAudience       string
+	SoftwareVersion              string
+	AdminSchemaDigest            string
+	DiagnosticsHealth            func(context.Context) map[string]health.Check
 	ConnectionRegistry           *wsregistry.Registry
 	RBACValidator                *admission.RBACValidator
 	TranslationActivation        cataloggrpc.TranslationActivation
@@ -153,6 +164,9 @@ func NewResolver(deps ResolverDeps) (*Resolver, error) {
 		namespaceWatch:               deps.NamespaceWatch,
 		namespaceMetrics:             deps.NamespaceMetrics,
 		serviceAccountAudience:       deps.ServiceAccountAudience,
+		softwareVersion:              deps.SoftwareVersion,
+		adminSchemaDigest:            deps.AdminSchemaDigest,
+		diagnosticsHealth:            deps.DiagnosticsHealth,
 		connectionRegistry:           deps.ConnectionRegistry,
 		rbacBuiltinsResources:        builtinResources,
 		rbacBuiltinDigest:            builtins.Digest(),

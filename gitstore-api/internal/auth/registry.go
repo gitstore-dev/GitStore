@@ -155,6 +155,26 @@ func (r *ProviderRegistry) Diagnostics() ProviderDiagnostics {
 	return result
 }
 
+// ProviderIdentifiers omits policy and readiness callbacks and bounds enumeration.
+func (r *ProviderRegistry) ProviderIdentifiers() ProviderDiagnostics {
+	r.mu.RLock()
+	chain, authz, userdir := r.authnChain, r.authz, r.userdir
+	r.mu.RUnlock()
+	result := ProviderDiagnostics{}
+	if chain != nil {
+		for _, provider := range chain.providers[:min(len(chain.providers), 16)] {
+			result.AuthN = append(result.AuthN, provider.Name())
+		}
+	}
+	if authz != nil {
+		result.AuthZ = authz.Name()
+	}
+	if userdir != nil {
+		result.UserDir = userdir.Name()
+	}
+	return result
+}
+
 // EffectivePermissionChecker is an optional local-policy validation capability;
 // it does not change the runtime AuthZProvider contract or enumerate resources.
 type EffectivePermissionChecker interface {

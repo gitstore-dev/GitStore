@@ -1,0 +1,38 @@
+"""Read a bounded, redacted view of deployment health and provider identifiers."""
+type DeploymentDiagnostics {
+  apiVersion: String!
+  kind: String!
+  metadata: ObjectMeta
+  status: DeploymentDiagnosticsStatus!
+}
+
+type DeploymentDiagnosticsStatus {
+  observedGeneration: Int
+  lastAppliedRevision: String
+  conditions: [Condition!]!
+  resolved: DeploymentDiagnosticsResolved!
+}
+
+type DeploymentDiagnosticsResolved {
+  softwareVersion: String!
+  buildRevision: String!
+  adminSchemaDigest: String!
+  publicationRevision: String
+  components: [DeploymentComponentHealth!]!
+  providers: DeploymentProviderSummary!
+}
+
+type DeploymentComponentHealth {
+  id: String!
+  conditions: [Condition!]!
+}
+
+type DeploymentProviderSummary {
+  authn: [String!]!
+  authz: String!
+  userdir: String!
+}
+
+extend type Query {
+  deploymentDiagnostics: DeploymentDiagnostics
+}

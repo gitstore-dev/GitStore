@@ -8,6 +8,7 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/observability"
@@ -28,6 +29,7 @@ const (
 	StatusHealthy   Status = "healthy"
 	StatusDegraded  Status = "degraded"
 	StatusUnhealthy Status = "unhealthy"
+	StatusUnknown   Status = "unknown"
 )
 
 // HealthResponse represents the health check response
@@ -55,6 +57,7 @@ type Handler struct {
 	authorizationReady  func(context.Context) error
 	metricsHandler      http.Handler
 	metricsRegistration metric.Registration
+	diagnosticsRunning  atomic.Bool
 }
 
 // HandlerDeps contains dependencies for Handler.
@@ -155,6 +158,47 @@ func (h *Handler) Ready(c *gin.Context) {
 
 	c.Header("Content-Type", "application/json")
 	c.JSON(httpStatus, response)
+}
+
+// Diagnostics returns the same bounded component checks as /ready without
+// making an HTTP request to this process.
+func (h *Handler) Diagnostics(ctx context.Context) map[string]Check {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	unavailable := func() map[string]Check {
+		checks := map[string]Check{
+			"datastore": {Status: StatusUnknown, Message: "Health observation unavailable"},
+			"uptime":    {Status: StatusUnknown, Message: "Health observation unavailable"},
+		}
+		if h.resourceWatchReady != nil {
+			checks["resource_watch"] = Check{Status: StatusUnknown, Message: "Health observation unavailable"}
+		}
+		if h.authorizationReady != nil {
+			checks["authorization"] = Check{Status: StatusUnknown, Message: "Health observation unavailable"}
+		}
+		return checks
+	}
+	if ctx.Err() != nil || !h.diagnosticsRunning.CompareAndSwap(false, true) {
+		return unavailable()
+	}
+	result := make(chan map[string]Check, 1)
+	go func() {
+		// Retain the slot until every probe exits, even if it ignores cancellation.
+		checks := func() map[string]Check {
+			defer h.diagnosticsRunning.Store(false)
+			return h.performChecks(ctx)
+		}()
+		result <- checks
+	}()
+	select {
+	case checks := <-result:
+		if ctx.Err() != nil {
+			return unavailable()
+		}
+		return checks
+	case <-ctx.Done():
+		return unavailable()
+	}
 }
 
 func (h *Handler) performChecks(ctx context.Context) map[string]Check {
