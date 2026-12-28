@@ -2940,6 +2940,14 @@ func (ec *executionContext) marshalONamespace2ᚖgithubᚗcomᚋgitstoreᚑdev�
 	return ec._Namespace(ctx, sel, v)
 }
 
+func (ec *executionContext) unmarshalONamespaceBy2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐNamespaceBy(ctx context.Context, v any) (*model.NamespaceBy, error) {
+	if v == nil {
+		return nil, nil
+	}
+	res, err := ec.unmarshalInputNamespaceBy(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
 func (ec *executionContext) marshalONamespacePushPolicyDefaults2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐNamespacePushPolicyDefaults(ctx context.Context, sel ast.SelectionSet, v *model.NamespacePushPolicyDefaults) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null

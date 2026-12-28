@@ -8,8 +8,14 @@ package resolver
 import (
 	"context"
 
+	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/generated"
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
 )
+
+// SelfAccessReviews is the resolver for the selfAccessReviews field.
+func (r *currentUserResolver) SelfAccessReviews(ctx context.Context, obj *model.CurrentUser, reviews []*model.SelfSubjectAccessReviewInput) ([]*model.SelfSubjectAccessReview, error) {
+	return r.Resolver.selfAccessReviews(ctx, reviews)
+}
 
 // Login is the resolver for the login field.
 func (r *mutationResolver) Login(ctx context.Context, input model.LoginInput) (*model.LoginPayload, error) {
@@ -25,3 +31,13 @@ func (r *mutationResolver) Logout(ctx context.Context) (*model.LogoutPayload, er
 func (r *mutationResolver) RefreshToken(ctx context.Context, input model.RefreshTokenInput) (*model.RefreshTokenPayload, error) {
 	return r.Resolver.RefreshToken(ctx, input)
 }
+
+// Me is the resolver for the me field.
+func (r *queryResolver) Me(ctx context.Context) (*model.CurrentUser, error) {
+	return r.currentUser(ctx)
+}
+
+// CurrentUser returns generated.CurrentUserResolver implementation.
+func (r *Resolver) CurrentUser() generated.CurrentUserResolver { return &currentUserResolver{r} }
+
+type currentUserResolver struct{ *Resolver }

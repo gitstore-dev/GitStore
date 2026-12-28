@@ -31,10 +31,14 @@ type operationTransport struct {
 // operation admission select 429 before gqlgen emits its normal 200 envelope.
 type operationResponseWriter struct {
 	gin.ResponseWriter
-	status int
+	status       int
+	privateCache bool
 }
 
 func (w *operationResponseWriter) WriteHeader(status int) {
+	if w.privateCache {
+		w.Header().Set("Cache-Control", "private,no-store")
+	}
 	if w.status != 0 {
 		status = w.status
 	}
@@ -60,7 +64,9 @@ func newEndpointAdmission(kind string, limits config.GraphQLLimits) *endpointAdm
 }
 
 func rejectIngress(c *gin.Context, status int, code string) {
-	c.Header("Cache-Control", "no-store")
+	if c.Writer.Header().Get("Cache-Control") != "private,no-store" {
+		c.Header("Cache-Control", "no-store")
+	}
 	c.AbortWithStatusJSON(status, gin.H{"errors": []gin.H{{"message": http.StatusText(status), "extensions": gin.H{"code": code}}}})
 }
 
@@ -74,7 +80,11 @@ func (a *endpointAdmission) observeIngress() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		c.Header("Cache-Control", "no-store")
+		cacheControl := "no-store"
+		if a.kind == "admin" {
+			cacheControl = "private,no-store"
+		}
+		c.Header("Cache-Control", cacheControl)
 		c.Next()
 		if _, handled := c.Get(endpointAdmissionHandled); handled {
 			return
@@ -110,7 +120,7 @@ func (a *endpointAdmission) middleware() gin.HandlerFunc {
 		if ws && a.kind == "admin" {
 			transport = "websocket"
 		}
-		writer := &operationResponseWriter{ResponseWriter: c.Writer}
+		writer := &operationResponseWriter{ResponseWriter: c.Writer, privateCache: a.kind == "admin"}
 		c.Writer = writer
 		ctx := context.WithValue(c.Request.Context(), operationTransportKey{}, operationTransport{writer, ws})
 		if !ws {
