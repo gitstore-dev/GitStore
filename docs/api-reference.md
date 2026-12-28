@@ -355,10 +355,12 @@ for an explicit grant and wildcard behavior.
 
 The bounded, redacted result reports current component health conditions,
 software and build identity, a digest of the Admin schema and provider-plane
-identifiers. The provider identifiers do not expose policy, group membership,
-credentials or provider configuration and do not imply that a provider supports
-any particular feature. `apiVersion` identifies the resource contract, not the
-deployed software version.
+identifiers. The `git_transport` condition reports connectivity to the Git
+service, not the readiness of the Git service's own dependencies; an unavailable
+observation is `UNKNOWN`. The provider identifiers do not expose policy, group
+membership, credentials or provider configuration and do not imply that a
+provider supports any particular feature. `apiVersion` identifies the resource
+contract, not the deployed software version.
 
 Condition `lastTransitionTime` records when this API instance first observed
 the current status, or observed it change. It is not a persisted or

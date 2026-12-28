@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -194,6 +195,63 @@ func TestDeploymentDiagnosticsReportsActualAdminSchemaDigest(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, response.StatusCode, string(body))
 	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"adminSchemaDigest":"`+expected+`"}}}}}`, string(body))
+}
+
+func TestDeploymentDiagnosticsReportsGitTransportFailure(t *testing.T) {
+	env := newWebSocketTestEnvironment(t, time.Now().Add(time.Minute))
+	registry := auth.NewProviderRegistry(
+		auth.NewChainedAuthN(&webSocketAuthProvider{store: env.store, expiresAt: time.Now().Add(time.Minute)}),
+		allowall.New(zap.NewNop()), nil,
+	)
+	handler, err := NewGraphQLHandler(GraphQLHandlerDeps{
+		Store: env.store, Registry: registry, Logger: zap.NewNop(), IDs: apiruntime.NewSequenceIDGenerator(),
+		GitTransportReady: func(context.Context) error { return errors.New("private Git endpoint") },
+	})
+	require.NoError(t, err)
+	request := httptest.NewRequest(http.MethodPost, "/admin/graphql", strings.NewReader(
+		`{"query":"{ deploymentDiagnostics { status { conditions { type status } resolved { components { id conditions { status message } } } } } }"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer valid")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var body struct {
+		Data struct {
+			DeploymentDiagnostics struct {
+				Status struct {
+					Conditions []struct {
+						Type   string `json:"type"`
+						Status string `json:"status"`
+					} `json:"conditions"`
+					Resolved struct {
+						Components []struct {
+							ID         string `json:"id"`
+							Conditions []struct {
+								Status string `json:"status"`
+							} `json:"conditions"`
+						} `json:"components"`
+					} `json:"resolved"`
+				} `json:"status"`
+			} `json:"deploymentDiagnostics"`
+		} `json:"data"`
+		Errors []any `json:"errors"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	require.Empty(t, body.Errors, response.Body.String())
+	status := body.Data.DeploymentDiagnostics.Status
+	require.Len(t, status.Conditions, 1)
+	require.Equal(t, "Ready", status.Conditions[0].Type)
+	require.Equal(t, "FALSE", status.Conditions[0].Status)
+	found := false
+	for _, component := range status.Resolved.Components {
+		if component.ID == "git_transport" {
+			found = true
+			require.Len(t, component.Conditions, 1)
+			require.Equal(t, "FALSE", component.Conditions[0].Status)
+		}
+	}
+	require.True(t, found, response.Body.String())
+	require.NotContains(t, response.Body.String(), "private Git endpoint")
 }
 
 func TestAdminRejectsStorefrontIDsBeforeTypedLookup(t *testing.T) {

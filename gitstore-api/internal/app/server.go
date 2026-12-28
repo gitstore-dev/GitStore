@@ -532,12 +532,6 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 	}()
 	var httpEndpoints []httpEndpoint
 	if cfg.Api.HasRole(config.RoleAdmin) {
-		var resourceWatchReady func(context.Context) error
-		if namespaceWatch != nil {
-			resourceWatchReady = func(ctx context.Context) error {
-				return namespaceWatchReadiness(ctx, namespaceWatch, clock.Now())
-			}
-		}
 		gqlRouter, err := NewGraphQLHandler(GraphQLHandlerDeps{
 			ProvisionNamespaceRepository: provisionNamespace,
 			RegisterCleanup:              registerCleanup,
@@ -554,7 +548,9 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 			TranslationActivation:        translationActivation,
 			RBACValidator:                validator,
 			ResourceJournal:              resourceJournal,
-			ResourceWatchReady:           resourceWatchReady,
+			ResourceWatchReady:           roleReady.journal,
+			AuthorizationReady:           roleReady.authorization,
+			GitTransportReady:            gitClient.TransportReady,
 			NamespaceWatch:               cfg.Api.Watch.Journal,
 			NamespaceMetrics:             namespaceWatchMetrics(namespaceWatch),
 			ServiceAccountAudience:       cfg.Api.Auth.ServiceAccount.Audience,

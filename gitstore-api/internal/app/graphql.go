@@ -61,6 +61,8 @@ type GraphQLHandlerDeps struct {
 	TranslationActivation        cataloggrpc.TranslationActivation
 	ResourceJournal              datastore.ResourceWatchJournal
 	ResourceWatchReady           func(context.Context) error
+	AuthorizationReady           func(context.Context) error
+	GitTransportReady            func(context.Context) error
 	NamespaceWatch               config.WatchJournalConfig
 	NamespaceMetrics             *watchjournal.Metrics
 	// PushLimits is the shared static platform push-size ceiling; see
@@ -114,12 +116,8 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 		Version:            version,
 		Clock:              deps.Clock,
 		ResourceWatchReady: deps.ResourceWatchReady,
-		AuthorizationReady: func(ctx context.Context) error {
-			if deps.RBACValidator == nil || deps.RBACValidator.Ready == nil {
-				return nil
-			}
-			return deps.RBACValidator.Ready(ctx)
-		},
+		AuthorizationReady: deps.AuthorizationReady,
+		GitTransportReady:  deps.GitTransportReady,
 	})
 	connectionRegistry := deps.ConnectionRegistry
 	if connectionRegistry == nil {
