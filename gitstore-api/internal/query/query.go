@@ -21,6 +21,23 @@ type Registry string
 
 const AdmissionReports Registry = "AdmissionReport/v1"
 
+const (
+	AdmissionReportKind = "AdmissionReport"
+	repositoryUIDTerm   = "spec.repositoryRef.uid"
+	commitTerm          = "spec.target.commit"
+	previousCommitTerm  = "spec.target.previousCommit"
+	refTerm             = "spec.target.ref"
+)
+
+// SupportedTerms returns the vocabulary implemented by the query compiler.
+// Terms are usable only in the combinations accepted by Compile.
+func SupportedTerms(registry Registry) []string {
+	if registry != AdmissionReports {
+		return nil
+	}
+	return []string{repositoryUIDTerm, commitTerm, previousCommitTerm, refTerm}
+}
+
 type Plan struct{ RepositoryUID, RevisionField, Revision, Ref string }
 type Error struct{ Reason string }
 
@@ -80,13 +97,13 @@ func Compile(source string, registry Registry) (Plan, error) {
 		}
 		seen[field] = true
 		switch field {
-		case "spec.repositoryRef.uid":
+		case repositoryUIDTerm:
 			id, err := uuid.Parse(value)
 			if err != nil || id == uuid.Nil || id.String() != value {
 				return Plan{}, invalid("QUERY_SYNTAX_INVALID")
 			}
 			plan.RepositoryUID = value
-		case "spec.target.commit", "spec.target.previousCommit":
+		case commitTerm, previousCommitTerm:
 			b, err := hex.DecodeString(value)
 			if err != nil || (len(b) != 20 && len(b) != 32) || strings.ToLower(value) != value {
 				return Plan{}, invalid("QUERY_SYNTAX_INVALID")
@@ -95,7 +112,7 @@ func Compile(source string, registry Registry) (Plan, error) {
 				return Plan{}, invalid("QUERY_COMBINATION_UNSUPPORTED")
 			}
 			plan.RevisionField, plan.Revision = field, value
-		case "spec.target.ref":
+		case refTerm:
 			if len(value) > 1024 || !strings.HasPrefix(value, "refs/") || strings.ContainsAny(value, "\x00\r\n") {
 				return Plan{}, invalid("QUERY_SYNTAX_INVALID")
 			}

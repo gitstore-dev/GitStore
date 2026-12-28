@@ -1,0 +1,1718 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 GitStore contributors
+
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/gitstore-dev/gitstore/api/internal/auth"
+	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/staticusers"
+	"github.com/gitstore-dev/gitstore/api/internal/config"
+	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
+	"github.com/gitstore-dev/gitstore/api/internal/discovery"
+	"github.com/gitstore-dev/gitstore/api/internal/query"
+	"github.com/gitstore-dev/gitstore/api/internal/wsregistry"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+)
+
+func TestDiscoveryWithdrawalWithInvalidAuthentication(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Discovery = config.DiscoveryConfig{Enabled: true, ProfileID: "initial"}
+	store, err := memdb.New()
+	require.NoError(t, err)
+	registry, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	defer shutdowns[0].Shutdown()
+	active := registry.AuthN()
+	runtime, err := newDiscoveryRuntime(cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	dir := fmt.Sprintf("discovery-withdraw-auth-%d", os.Getpid())
+	require.NoError(t, os.Mkdir(dir, 0700))
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "config.toml")
+	server := &Server{cfg: cfg, discovery: runtime, authReloader: reloader, log: zap.NewNop(),
+		discoveryLoader: discoveryConfigLoader([]string{"--config-file", path}, cfg)}
+	for _, invalid := range []string{
+		"[api.authentication.oidc]\nclock_skew = 'private-invalid-marker'\n",
+		"[api.authentication.serviceaccount]\nmax_ttl = 'private-invalid-marker'\n",
+	} {
+		for _, enabled := range []bool{false, true} {
+			content := fmt.Sprintf("[api.discovery]\nenabled = %t\nprofile_id = 'next'\n%s", enabled, invalid)
+			require.NoError(t, os.WriteFile(path, []byte(content), 0600))
+			server.reloadOnSignal(make(chan uint64, 1))
+			require.Error(t, reloader.Reload())
+			require.Same(t, active, registry.AuthN(), "invalid authentication must not be staged")
+			response := httptest.NewRecorder()
+			runtime.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+			want := http.StatusNotFound
+			if enabled {
+				want = http.StatusServiceUnavailable
+			}
+			require.Equal(t, want, response.Code, "enabled=%t settings=%s", enabled, invalid)
+			require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+			require.NotContains(t, response.Body.String(), "private-invalid-marker")
+		}
+	}
+	require.Error(t, runtime.Update(config.DiscoveryConfig{Enabled: true, RequiredFeatures: []string{"unknown@1"}}))
+	require.Error(t, runtime.Withdraw(), "the publication floor remains invalid for readiness")
+	response := httptest.NewRecorder()
+	runtime.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusNotFound, response.Code)
+}
+
+func TestMalformedDiscoveryStartupFailsBeforeServerConstruction(t *testing.T) {
+	roleTestConfig(t)
+	dir := fmt.Sprintf("discovery-startup-%d", os.Getpid())
+	require.NoError(t, os.Mkdir(dir, 0700))
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "config.toml")
+	for _, setting := range []string{"enabled = 'invalid'", "enabled = true\nmax_age = 'invalid'"} {
+		require.NoError(t, os.WriteFile(path, []byte("[api.discovery]\n"+setting+"\n"), 0600))
+		cfg, err := config.LoadFrom(path)
+		require.Error(t, err)
+		require.Nil(t, cfg, "no usable configuration exists from which to construct a listener")
+	}
+}
+
+func TestRegistryReloadInvalidatesOnlyChangedAuthority(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.AuthN.Chain = []string{"simple", "anonymous"}
+	cfg.Api.Auth.StaticUsers.JWT.Secret = "test-authority-secret"
+	users, err := os.ReadFile(cfg.Api.Auth.StaticUsers.UsersFile)
+	require.NoError(t, err)
+	dir := fmt.Sprintf("discovery-authority-%d", os.Getpid())
+	require.NoError(t, os.Mkdir(dir, 0700))
+	defer os.RemoveAll(dir)
+	cfg.Api.Auth.StaticUsers.UsersFile = filepath.Join(dir, "users.yaml")
+	require.NoError(t, os.WriteFile(cfg.Api.Auth.StaticUsers.UsersFile, users, 0600))
+	store, err := memdb.New()
+	require.NoError(t, err)
+	_, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	defer shutdowns[0].Shutdown()
+	connections := wsregistry.New()
+	reloader.setInvalidationHandler(connections.Invalidate)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	generation := connections.Generation()
+	connections.RegisterGeneration(ctx, "principal:alice", cancel, generation)
+	next := *cfg
+	next.Api.Discovery = config.DiscoveryConfig{Enabled: true, ProfileID: "discovery-only"}
+	reloader.ApplyReloadConfig(&next)
+	require.NoError(t, reloader.Reload())
+	require.NoError(t, ctx.Err())
+	require.Equal(t, generation, connections.Generation())
+	next.Api.Auth.StaticUsers.JWT.Secret += "-rotated"
+	reloader.ApplyReloadConfig(&next)
+	require.NoError(t, reloader.Reload())
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.Greater(t, connections.Generation(), generation)
+	stale, staleCancel := context.WithCancel(t.Context())
+	defer staleCancel()
+	connections.RegisterGeneration(stale, "principal:in-flight", staleCancel, generation)
+	require.ErrorIs(t, stale.Err(), context.Canceled)
+	current, currentCancel := context.WithCancel(t.Context())
+	defer currentCancel()
+	generation = connections.Generation()
+	connections.RegisterGeneration(current, "principal:admin", currentCancel, generation)
+	changedUsers := strings.ReplaceAll(string(users), "Local administrator", "Changed administrator")
+	require.NotEqual(t, string(users), changedUsers)
+	require.NoError(t, os.WriteFile(cfg.Api.Auth.StaticUsers.UsersFile, []byte(changedUsers), 0600))
+	require.NoError(t, reloader.Reload())
+	require.ErrorIs(t, current.Err(), context.Canceled, "same-path user-directory changes invalidate principals")
+}
+
+func TestServiceAccountSigningKeyFileReloadRequiresRestart(t *testing.T) {
+	roleTestConfig(t)
+	// Explicit file sources, rather than startup environment injection, carry
+	// the API-only key in this deployment.
+	t.Setenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY", "")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN", "serviceaccount,anonymous")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE", filepath.Join("..", "..", "..", "config", "users.yaml"))
+	dir := fmt.Sprintf("discovery-signing-key-%d", os.Getpid())
+	require.NoError(t, os.Mkdir(dir, 0700))
+	defer os.RemoveAll(dir)
+	base, keyFile := filepath.Join(dir, "config.toml"), filepath.Join(dir, "key.toml")
+	require.NoError(t, os.WriteFile(base, []byte("[api.discovery]\nenabled = true\nprofile_id = 'initial'\n"), 0600))
+	oldKey, newKey := generateEd25519PEMForServerTest(t), generateEd25519PEMForServerTest(t)
+	writeKey := func(key string) {
+		require.NoError(t, os.WriteFile(keyFile, []byte("[api.authentication.serviceaccount]\nsigning_key = '''"+key+"'''\n"), 0600))
+	}
+	writeKey(oldKey)
+	cfg, err := config.LoadFromFiles([]string{base, keyFile})
+	require.NoError(t, err)
+	configureTestSimpleAuthZ(cfg)
+	configureTestSimpleUserDir(cfg)
+	registry, reloader, shutdowns, err := buildProviderRegistry(cfg, stubServiceAccountLookup{}, zap.NewNop(), nil)
+	require.NoError(t, err)
+	defer shutdowns[0].Shutdown()
+	active := registry.AuthN()
+	loader := discoveryConfigLoader([]string{"--config-file", base, "--config-file", keyFile}, cfg)
+	writeKey(newKey)
+	next, err := loader()
+	require.NoError(t, err)
+	require.Equal(t, newKey, next.Api.Auth.ServiceAccount.SigningKey)
+	reloader.ApplyReloadConfig(next)
+	err = reloader.Reload()
+	require.ErrorContains(t, err, "signing key requires a restart")
+	require.NotContains(t, err.Error(), newKey)
+	require.Same(t, active, registry.AuthN())
+	writeKey(oldKey)
+	next, err = loader()
+	require.NoError(t, err)
+	reloader.ApplyReloadConfig(next)
+	require.NoError(t, reloader.Reload())
+}
+
+func TestDiscoveryPublishesOwnerSearchVocabulary(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Roles = []string{config.RoleAdmin}
+	cfg.Api.Discovery = config.DiscoveryConfig{
+		Enabled: true, ProfileID: "test",
+		Search: []config.DiscoverySearch{{
+			Kind: "AdmissionReport",
+			SupportedTerms: []string{
+				"spec.repositoryRef.uid", "spec.target.commit",
+				"spec.target.previousCommit", "spec.target.ref",
+			},
+		}},
+	}
+	server, err := NewServer(cfg, zap.NewNop())
+	require.NoError(t, err)
+	defer server.Close()
+	server.bootstrap.complete.Store(true)
+	response := httptest.NewRecorder()
+	server.httpServers[0].server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusOK, response.Code)
+	var document struct {
+		Search     []discovery.Search    `json:"search"`
+		Extensions []discovery.Extension `json:"extensions"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &document))
+	require.Len(t, document.Search, 1)
+	require.Equal(t, "AdmissionReport", document.Search[0].Kind)
+	require.ElementsMatch(t, cfg.Api.Discovery.Search[0].SupportedTerms, document.Search[0].SupportedTerms)
+	require.Empty(t, document.Extensions)
+
+	repo := `spec.repositoryRef.uid:"2532ee43-adba-448d-b5af-582608af40fa"`
+	oid := strings.Repeat("a", 40)
+	examples := map[string]string{
+		"spec.repositoryRef.uid":     repo + ` spec.target.commit:"` + oid + `"`,
+		"spec.target.commit":         repo + ` spec.target.commit:"` + oid + `"`,
+		"spec.target.previousCommit": repo + ` spec.target.previousCommit:"` + oid + `"`,
+		"spec.target.ref":            repo + ` spec.target.commit:"` + oid + `" spec.target.ref:"refs/heads/main"`,
+	}
+	for _, term := range document.Search[0].SupportedTerms {
+		source, ok := examples[term]
+		require.True(t, ok, term)
+		_, err := query.Compile(source, query.AdmissionReports)
+		require.NoError(t, err, term)
+	}
+	_, err = query.Compile(`spec.target.commit:"`+oid+`"`, query.AdmissionReports)
+	require.Error(t, err, "terms do not imply unsupported standalone query combinations")
+
+	for _, search := range []config.DiscoverySearch{
+		{Kind: "AdmissionReport", SupportedTerms: []string{"semantic"}},
+		{Kind: "Product", SupportedTerms: []string{"name"}},
+		{Kind: "AdmissionReport"},
+	} {
+		settings := cfg.Api.Discovery
+		settings.Search = []config.DiscoverySearch{search}
+		require.Error(t, server.ReloadDiscovery(settings))
+	}
+	settings := cfg.Api.Discovery
+	settings.Extensions = []config.DiscoveryExtension{{ID: "placeholder", Version: "1.0.0", Enabled: true}}
+	require.Error(t, server.ReloadDiscovery(settings))
+}
+
+func TestAdminDiscoveryBootstrapAndManagementIsolation(t *testing.T) {
+	pending := true
+	discoveryCalls := 0
+	admissionCalls := 0
+	managementCalls := 0
+	management := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		managementCalls++
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	discovery := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		discoveryCalls++
+		w.WriteHeader(http.StatusOK)
+	})
+	pendingAdmission := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			admissionCalls++
+			next.ServeHTTP(w, r)
+		})
+	}
+	handler := adminDiscoveryHandler(management, discovery, pendingAdmission, func(context.Context) error {
+		if pending {
+			return errors.New("pending")
+		}
+
+		return nil
+	})
+
+	request := func(path string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		return response
+	}
+	response := request(discoveryPath)
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+	require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+	require.Equal(t, 0, discoveryCalls, "a pending request must not render the public document")
+	require.Equal(t, 1, admissionCalls, "pending requests must consume the independent admission budget")
+	require.Equal(t, http.StatusServiceUnavailable, request("/admin/graphql").Code)
+	require.Equal(t, 1, managementCalls)
+
+	pending = false
+	require.Equal(t, http.StatusOK, request(discoveryPath).Code)
+	require.Equal(t, 1, discoveryCalls)
+	require.Equal(t, http.StatusServiceUnavailable, request(discoveryPath+"/extra").Code)
+	require.Equal(t, 2, managementCalls)
+}
+
+func TestAdminDiscoveryBootstrapPendingConsumesIndependentAdmission(t *testing.T) {
+	discoveryHandler, err := discovery.New(discovery.Config{
+		Enabled: true, ProfileID: "test", RatePerSecond: 0.0001, Burst: 1, MaxConcurrent: 1,
+	})
+	require.NoError(t, err)
+	handler := adminDiscoveryHandler(http.NotFoundHandler(), discoveryHandler, discoveryHandler.AdmissionHandler, func(context.Context) error {
+		return errors.New("pending")
+	})
+	request := func() *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+		return response
+	}
+
+	require.Equal(t, http.StatusServiceUnavailable, request().Code)
+	overloaded := request()
+	require.Equal(t, http.StatusTooManyRequests, overloaded.Code)
+	require.Equal(t, "no-store", overloaded.Header().Get("Cache-Control"))
+}
+
+func TestAdminDiscoveryDoesNotProbeReadinessAfterBootstrap(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Roles = []string{config.RoleAdmin}
+	cfg.Api.Discovery = config.DiscoveryConfig{Enabled: true, ProfileID: "test"}
+	server, err := NewServer(cfg, zap.NewNop())
+	require.NoError(t, err)
+	defer server.Close()
+	handler := server.httpServers[0].server.Handler
+	request := func() *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+		return response
+	}
+	require.Equal(t, http.StatusServiceUnavailable, request().Code)
+	server.bootstrap.complete.Store(true)
+	server.roleReady.store = nil // Any request-time datastore readiness probe would panic.
+	server.roleReady.authorization = func(context.Context) error { return errors.New("unavailable") }
+	require.Equal(t, http.StatusOK, request().Code)
+}
+
+func TestAdminDiscoveryDisabledStillWaitsForBootstrap(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Roles = []string{config.RoleAdmin}
+	server, err := NewServer(cfg, zap.NewNop())
+	require.NoError(t, err)
+	defer server.Close()
+	handler := server.httpServers[0].server.Handler
+	request := func() *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+		return response
+	}
+	require.Equal(t, http.StatusServiceUnavailable, request().Code)
+	server.bootstrap.complete.Store(true)
+	response := request()
+	require.Equal(t, http.StatusNotFound, response.Code)
+	require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+}
+
+func TestDiscoveryReloadAndWithdrawalReplacePublicSnapshot(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Roles = []string{config.RoleAdmin}
+	cfg.Api.Discovery = config.DiscoveryConfig{Enabled: true, ProfileID: "first"}
+	server, err := NewServer(cfg, zap.NewNop())
+	require.NoError(t, err)
+	defer server.Close()
+	server.bootstrap.complete.Store(true)
+	handler := server.httpServers[0].server.Handler
+	request := func() *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+		return response
+	}
+
+	initial := request()
+	require.Equal(t, http.StatusOK, initial.Code)
+	require.NoError(t, server.ReloadDiscovery(config.DiscoveryConfig{Enabled: true, ProfileID: "second"}))
+	reloaded := request()
+	require.Equal(t, http.StatusOK, reloaded.Code)
+	require.NotEqual(t, initial.Header().Get("ETag"), reloaded.Header().Get("ETag"))
+
+	require.NoError(t, server.WithdrawDiscovery())
+	withdrawn := request()
+	require.Equal(t, http.StatusNotFound, withdrawn.Code)
+	require.Equal(t, "no-store", withdrawn.Header().Get("Cache-Control"))
+
+	require.Error(t, server.ReloadDiscovery(config.DiscoveryConfig{
+		Enabled: true, ProfileID: "second", RequiredFeatures: []string{"unknown@1"},
+	}))
+	invalid := request()
+	require.Equal(t, http.StatusServiceUnavailable, invalid.Code)
+	require.Equal(t, "no-store", invalid.Header().Get("Cache-Control"))
+	require.NoError(t, server.ReloadDiscovery(config.DiscoveryConfig{Enabled: true, ProfileID: "recovered"}))
+	require.Equal(t, http.StatusOK, request().Code)
+}
+
+func TestDiscoveryReloadDoesNotCancelSubscriptions(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Roles = []string{config.RoleAdmin}
+	server, err := NewServer(cfg, zap.NewNop())
+	require.NoError(t, err)
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server.connections.Register(context.Background(), "subscription", cancel)
+	generation := server.connections.Generation()
+	server.discoveryLoader = func() (*config.Config, error) { return cfg, nil }
+	server.reloadOnSignal(nil)
+	require.NoError(t, server.ReloadDiscovery(cfg.Api.Discovery))
+	require.NoError(t, server.ReloadDiscovery(config.DiscoveryConfig{Enabled: true, ProfileID: "replacement"}))
+	require.NoError(t, server.WithdrawDiscovery())
+	require.NoError(t, server.WithdrawDiscovery())
+	require.Error(t, server.ReloadDiscovery(config.DiscoveryConfig{Enabled: true, RequiredFeatures: []string{"unknown@1"}}))
+	require.Equal(t, generation, server.connections.Generation())
+	require.NoError(t, ctx.Err())
+	require.Equal(t, 1, server.connections.Count())
+}
+
+type testAuthReloader func() error
+
+func (f testAuthReloader) Reload() error { return f() }
+
+type blockingRegistryReloader struct {
+	*providerRegistryRuntime
+	reloaded chan error
+	release  chan struct{}
+}
+
+func (r *blockingRegistryReloader) Reload() error {
+	err := r.providerRegistryRuntime.Reload()
+	r.reloaded <- err
+	<-r.release
+	return err
+}
+
+func passwordDiscoverySettings() config.DiscoveryConfig {
+	return config.DiscoveryConfig{
+		Enabled: true, ProfileID: "test",
+		Providers: []config.DiscoveryProvider{{ID: "users", DisplayName: "Users", Kind: "STATIC_USERS",
+			Login: &config.DiscoveryPasswordLogin{Method: "PASSWORD", EndpointID: "admin", Operation: "login"}}},
+		Endpoints: []config.DiscoveryEndpoint{{ID: "admin", Role: "admin", Protocol: "graphql-over-http",
+			URL: "https://example.com/admin/graphql", Authentication: config.DiscoveryEndpointAuthentication{
+				AnonymousAccess: "OPERATION_DEPENDENT",
+				Credentials:     []config.DiscoveryCredential{{ProviderID: "users", Scheme: "BASIC", Deliveries: []string{"AUTHORIZATION_HEADER"}}},
+			}}},
+	}
+}
+
+func TestPasswordDiscoveryWaitsForLatestAuthReload(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.AuthN.Chain = []string{"simple", "anonymous"}
+	cfg.Api.Advertised.Admin = config.AdvertisedEndpoint{URI: "https://example.com/admin/graphql", Disclose: true}
+	cfg.Api.Discovery = passwordDiscoverySettings()
+	runtime, err := newDiscoveryRuntime(cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	started, release := make(chan struct{}, 2), make(chan error, 2)
+	server := &Server{cfg: cfg, log: zap.NewNop(), discovery: runtime}
+	server.authReloader = testAuthReloader(func() error { started <- struct{}{}; return <-release })
+	next := *cfg
+	server.discoveryLoader = func() (*config.Config, error) { return &next, nil }
+	requests := make(chan uint64, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); server.runAuthReloads(ctx, requests) }()
+	defer func() {
+		cancel()
+		release <- nil
+		release <- nil
+		<-done
+	}()
+	response := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+		return w
+	}
+
+	next.Api.Discovery = passwordDiscoverySettings()
+	next.Api.Discovery.ProfileID = "new"
+	next.Api.Discovery.Providers[0].ID = "new-users"
+	next.Api.Discovery.Endpoints[0].Authentication.Credentials[0].ProviderID = "new-users"
+	server.reloadOnSignal(requests)
+	<-started
+	require.Equal(t, http.StatusServiceUnavailable, response().Code)
+	next.Api.Discovery.ProfileID = "newest"
+	server.reloadOnSignal(requests)
+	release <- nil
+	<-started
+	require.Equal(t, http.StatusServiceUnavailable, response().Code, "an older completion must not publish")
+	release <- errors.New("authentication failed")
+	require.Eventually(t, func() bool { return errors.Is(runtime.Ready(), errDiscoveryAuthReload) }, time.Second, time.Millisecond)
+	require.Equal(t, http.StatusServiceUnavailable, response().Code)
+
+	server.reloadOnSignal(requests)
+	<-started
+	release <- nil
+	require.Eventually(t, func() bool { return runtime.Ready() == nil }, time.Second, time.Millisecond)
+	require.Contains(t, response().Body.String(), "newest")
+	require.Contains(t, response().Body.String(), "new-users")
+}
+
+func TestDiscoveryAuthzPolicyFailurePreservesStaticProvider(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.AuthN.Chain = []string{"simple", "anonymous"}
+	cfg.Api.Auth.StaticUsers.JWT.Secret = "test-secret"
+	cfg.Api.Advertised.Admin = config.AdvertisedEndpoint{URI: "https://example.com/admin/graphql", Disclose: true}
+	cfg.Api.Discovery = passwordDiscoverySettings()
+	policy, err := os.ReadFile(cfg.Api.Auth.RBACLocal.PolicyFile)
+	require.NoError(t, err)
+	users, err := os.ReadFile(cfg.Api.Auth.StaticUsers.UsersFile)
+	require.NoError(t, err)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "policy.yaml")
+	require.NoError(t, os.WriteFile(path, policy, 0600))
+	cfg.Api.Auth.RBACLocal.PolicyFile = path
+	usersPath := filepath.Join(dir, "users.yaml")
+	require.NoError(t, os.WriteFile(usersPath, users, 0600))
+	cfg.Api.Auth.StaticUsers.UsersFile = usersPath
+	store, err := memdb.New()
+	require.NoError(t, err)
+	_, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	defer func() {
+		for _, s := range shutdowns {
+			s.Shutdown()
+		}
+	}()
+	runtime, err := newDiscoveryRuntime(cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	before := httptest.NewRecorder()
+	runtime.ServeHTTP(before, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.NoError(t, os.WriteFile(path, []byte("invalid: ["), 0600))
+	epoch := runtime.beginAuthReload()
+	updated := cfg.Api.Discovery
+	updated.ProfileID = "after-policy-error"
+	updated.Providers = append([]config.DiscoveryProvider(nil), updated.Providers...)
+	updated.Providers[0].ID = "new-users"
+	updated.Endpoints = append([]config.DiscoveryEndpoint(nil), updated.Endpoints...)
+	updated.Endpoints[0].Authentication.Credentials = []config.DiscoveryCredential{{ProviderID: "new-users", Scheme: "BASIC", Deliveries: []string{"AUTHORIZATION_HEADER"}}}
+	require.ErrorIs(t, runtime.Update(updated), errDiscoveryAuthReload)
+	err = reloader.Reload()
+	require.ErrorIs(t, err, errAuthzReload)
+	require.ErrorIs(t, err, errAuthzUnchangedAuthN)
+	runtime.authReloadResult(epoch, err)
+	require.NoError(t, runtime.Ready())
+	w := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, discoveryPath, nil)
+	request.Header.Set("If-None-Match", before.Header().Get("ETag"))
+	runtime.ServeHTTP(w, request)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotEqual(t, before.Header().Get("ETag"), w.Header().Get("ETag"))
+	require.Contains(t, w.Body.String(), "after-policy-error")
+	require.Contains(t, w.Body.String(), "new-users")
+	require.NotContains(t, w.Body.String(), `"profileId":"test"`)
+
+	require.NoError(t, runtime.Update(updated))
+	require.NoError(t, os.WriteFile(path, policy, 0600))
+	epoch = runtime.beginAuthReload()
+	require.NoError(t, reloader.Reload())
+	runtime.authReloadResult(epoch, nil)
+	w = httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Contains(t, w.Body.String(), "after-policy-error")
+	require.Contains(t, w.Body.String(), "new-users")
+
+	require.NoError(t, os.WriteFile(usersPath, []byte("invalid: ["), 0600))
+	epoch = runtime.beginAuthReload()
+	err = reloader.Reload()
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errAuthzReload)
+	runtime.authReloadResult(epoch, err)
+	require.ErrorIs(t, runtime.Ready(), errDiscoveryAuthReload)
+}
+
+func TestAuthzFailureRebuildsCurrentDiscovery(t *testing.T) {
+	advertised := config.AdvertisedEndpoints{Admin: config.AdvertisedEndpoint{URI: "https://example.com/admin/graphql", Disclose: true}}
+	for _, tc := range []struct {
+		name     string
+		settings config.DiscoveryConfig
+		status   int
+		ready    bool
+	}{
+		{"removed provider", config.DiscoveryConfig{Enabled: true, ProfileID: "withdrawn"}, http.StatusOK, true},
+		{"disabled", config.DiscoveryConfig{}, http.StatusNotFound, true},
+		{"invalid", config.DiscoveryConfig{Enabled: true, RequiredFeatures: []string{"unknown@1"}}, http.StatusServiceUnavailable, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime, err := newDiscoveryRuntime(passwordDiscoverySettings(), advertised, []string{"simple", "anonymous"}, registeredDiscoveryCapabilities())
+			require.NoError(t, err)
+			epoch := runtime.beginAuthReload()
+			_ = runtime.Update(tc.settings)
+			runtime.authReloadResult(epoch, errAuthzUnchangedAuthN)
+			w := httptest.NewRecorder()
+			runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+			require.Equal(t, tc.status, w.Code)
+			require.Equal(t, tc.ready, runtime.Ready() == nil)
+			require.NotContains(t, w.Body.String(), `"id":"users"`)
+		})
+	}
+}
+
+func TestAuthzFailureWithMixedAuthN(t *testing.T) {
+	var issuer *httptest.Server
+	issuer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": issuer.URL, "jwks_uri": issuer.URL + "/keys"})
+	}))
+	defer issuer.Close()
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.AuthN.Chain = []string{"oidc", "simple", "serviceaccount", "anonymous"}
+	cfg.Api.Auth.OIDC = config.OIDCConfig{IssuerURI: issuer.URL, ClientID: "client"}
+	cfg.Api.Auth.StaticUsers.JWT.Secret = "secret-must-not-leak"
+	cfg.Api.Auth.ServiceAccount.SigningKey = generateEd25519PEMForServerTest(t)
+	users, err := os.ReadFile(cfg.Api.Auth.StaticUsers.UsersFile)
+	require.NoError(t, err)
+	usersPath := filepath.Join(t.TempDir(), "users.yaml")
+	require.NoError(t, os.WriteFile(usersPath, users, 0600))
+	cfg.Api.Auth.StaticUsers.UsersFile = usersPath
+	store, err := memdb.New()
+	require.NoError(t, err)
+	_, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	defer shutdowns[0].Shutdown()
+	cfg.Api.Auth.AuthZ.Provider = "unknown"
+	err = reloader.Reload()
+	require.ErrorIs(t, err, errAuthzUnchangedAuthN)
+	require.NotContains(t, err.Error(), cfg.Api.Auth.StaticUsers.JWT.Secret)
+	chain := append([]string(nil), cfg.Api.Auth.AuthN.Chain...)
+	cfg.Api.Auth.AuthN.Chain = []string{"simple", "anonymous"}
+	err = reloader.Reload()
+	require.ErrorIs(t, err, errAuthzReload)
+	require.NotErrorIs(t, err, errAuthzUnchangedAuthN)
+	cfg.Api.Auth.AuthN.Chain = chain
+	cfg.Api.Auth.OIDC.Audience = "different"
+	err = reloader.Reload()
+	require.ErrorIs(t, err, errAuthzReload)
+	require.NotErrorIs(t, err, errAuthzUnchangedAuthN)
+	require.NotContains(t, err.Error(), cfg.Api.Auth.ServiceAccount.SigningKey)
+	require.NotContains(t, err.Error(), cfg.Api.Auth.StaticUsers.JWT.Secret)
+	cfg.Api.Auth.OIDC.Audience = ""
+	originalIssuer := cfg.Api.Auth.ServiceAccount.Issuer
+	cfg.Api.Auth.ServiceAccount.Issuer = "changed"
+	err = reloader.Reload()
+	require.ErrorIs(t, err, errAuthzReload)
+	require.NotErrorIs(t, err, errAuthzUnchangedAuthN)
+	cfg.Api.Auth.ServiceAccount.Issuer = originalIssuer
+	changed := strings.Replace(string(users), "password_hash:", "password_hash: changed", 1)
+	require.NotEqual(t, string(users), changed)
+	require.NoError(t, os.WriteFile(usersPath, []byte(changed), 0600))
+	err = reloader.Reload()
+	require.ErrorIs(t, err, errAuthzReload)
+	require.NotErrorIs(t, err, errAuthzUnchangedAuthN)
+	require.NotContains(t, err.Error(), "password_hash")
+}
+
+func TestDiscoveryReloadIgnoresAuthorizationOnlyChanges(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.AuthN.Chain = []string{"simple", "anonymous"}
+	cfg.Api.Advertised.Admin = config.AdvertisedEndpoint{URI: "https://example.com/admin/graphql", Disclose: true}
+	cfg.Api.Discovery = passwordDiscoverySettings()
+	runtime, err := newDiscoveryRuntime(cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	next := *cfg
+	next.Api.Auth.AuthZ.Provider = "opa"
+	next.Api.Auth.RBACLocal.PolicyFile = "another-policy"
+	next.Api.Auth.OPA.EvidenceDirectory = "another-directory"
+	next.Api.Discovery.ProfileID = "updated"
+	server := &Server{cfg: cfg, discovery: runtime, discoveryLoader: func() (*config.Config, error) { return &next, nil }}
+	require.NoError(t, server.reloadDiscoveryConfig())
+	require.NoError(t, runtime.Ready())
+	w := httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), "updated")
+	require.Contains(t, w.Body.String(), `"id":"users"`)
+	store, err := memdb.New()
+	require.NoError(t, err)
+	roleCfg := cfg.Api
+	roleCfg.Roles = []string{config.RoleAdmin}
+	readiness := roleReadiness{cfg: roleCfg, store: store, discovery: runtime.Ready}
+	require.NotErrorIs(t, readiness.check(t.Context(), config.RoleAdmin), errDiscoveryInvalid)
+
+	next.Api.Auth.StaticUsers.JWT.Secret = "not-installed"
+	require.Error(t, server.reloadDiscoveryConfig())
+	require.Error(t, runtime.Ready())
+	require.ErrorIs(t, readiness.check(t.Context(), config.RoleAdmin), errDiscoveryInvalid)
+}
+
+func TestDiscoverySIGHUPAppliesLoadedAuthenticationConfig(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.AuthN.Chain = []string{"simple", "anonymous"}
+	cfg.Api.Auth.StaticUsers.JWT.Secret = "old-signing-secret"
+	cfg.Api.Advertised.Admin = config.AdvertisedEndpoint{URI: "https://example.com/admin/graphql", Disclose: true}
+	cfg.Api.Discovery = passwordDiscoverySettings()
+
+	store, err := memdb.New()
+	require.NoError(t, err)
+	registry, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	defer shutdowns[0].Shutdown()
+
+	runtime, err := newDiscoveryRuntime(cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	oldToken, _, err := registry.AuthN().IssueSession(t.Context(), "admin")
+	require.NoError(t, err)
+	next := *cfg
+	next.Api.Auth.StaticUsers.JWT.Secret = "new-signing-secret"
+	next.Api.Auth.AuthZ.Provider = "invalid-authorization"
+	server := &Server{
+		cfg: cfg, log: zap.NewNop(), discovery: runtime, authReloader: reloader,
+		discoveryLoader: func() (*config.Config, error) { return &next, nil },
+	}
+
+	requests := make(chan uint64, 1)
+	response := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+		return w
+	}
+	server.reloadOnSignal(requests)
+	require.Equal(t, http.StatusServiceUnavailable, response().Code)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); server.runAuthReloads(ctx, requests) }()
+	defer func() { cancel(); <-done }()
+	require.Eventually(t, func() bool { return runtime.Ready() == nil }, time.Second, time.Millisecond)
+	require.Equal(t, http.StatusOK, response().Code)
+
+	principal, decision, err := registry.AuthN().Authenticate(t.Context(), auth.AuthRequest{
+		Header: http.Header{"Authorization": {"Bearer " + oldToken}},
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, auth.OutcomeAllow, decision.Outcome)
+	require.Nil(t, principal)
+
+	newToken, _, err := registry.AuthN().IssueSession(t.Context(), "admin")
+	require.NoError(t, err)
+	require.NotEqual(t, oldToken, newToken)
+	principal, decision, err = registry.AuthN().Authenticate(t.Context(), auth.AuthRequest{
+		Header: http.Header{"Authorization": {"Bearer " + newToken}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, auth.OutcomeAllow, decision.Outcome)
+	require.Equal(t, "admin", principal.Subject)
+}
+
+func TestDiscoverySignalFailedAuthenticationWithdrawalAndRecovery(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.AuthN.Chain = []string{"simple", "anonymous"}
+	cfg.Api.Auth.StaticUsers.JWT.Secret = "old-signing-secret"
+	cfg.Api.Advertised.Admin = config.AdvertisedEndpoint{URI: "https://example.com/admin/graphql", Disclose: true}
+	cfg.Api.Discovery = passwordDiscoverySettings()
+	store, err := memdb.New()
+	require.NoError(t, err)
+	registry, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	defer shutdowns[0].Shutdown()
+	runtime, err := newDiscoveryRuntime(cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	oldToken, _, err := registry.AuthN().IssueSession(t.Context(), "admin")
+	require.NoError(t, err)
+	usersFile := cfg.Api.Auth.StaticUsers.UsersFile
+	next := *cfg
+	next.Api.Auth.StaticUsers.JWT.Secret = "new-signing-secret"
+	next.Api.Auth.StaticUsers.UsersFile = filepath.Join(usersFile, "missing-users.yaml")
+	server := &Server{cfg: cfg, log: zap.NewNop(), discovery: runtime, authReloader: reloader,
+		discoveryLoader: func() (*config.Config, error) { return &next, nil }}
+	requests := make(chan uint64, 1)
+	status := func() int {
+		w := httptest.NewRecorder()
+		runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+		return w.Code
+	}
+	finish := func() error {
+		epoch := <-requests
+		err := reloader.Reload()
+		runtime.authReloadResult(epoch, err)
+		return err
+	}
+
+	server.reloadOnSignal(requests)
+	require.Equal(t, http.StatusServiceUnavailable, status())
+	require.Error(t, finish())
+	require.Equal(t, http.StatusServiceUnavailable, status())
+	_, decision, err := registry.AuthN().Authenticate(t.Context(), auth.AuthRequest{
+		Header: http.Header{"Authorization": {"Bearer " + oldToken}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, auth.OutcomeAllow, decision.Outcome)
+
+	next.Api.Discovery.Enabled = false
+	server.reloadOnSignal(requests)
+	require.Equal(t, http.StatusNotFound, status())
+	require.Error(t, finish())
+	require.Equal(t, http.StatusNotFound, status())
+
+	next.Api.Discovery = passwordDiscoverySettings()
+	next.Api.Discovery.RequiredFeatures = []string{"invalid@1"}
+	next.Api.Auth.StaticUsers.UsersFile = usersFile
+	server.reloadOnSignal(requests)
+	require.Equal(t, http.StatusServiceUnavailable, status())
+	require.NoError(t, finish())
+	require.Equal(t, http.StatusServiceUnavailable, status())
+	_, decision, err = registry.AuthN().Authenticate(t.Context(), auth.AuthRequest{
+		Header: http.Header{"Authorization": {"Bearer " + oldToken}},
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, auth.OutcomeAllow, decision.Outcome, "invalid discovery must not retain old credentials")
+
+	next.Api.Discovery.RequiredFeatures = nil
+	server.reloadOnSignal(requests)
+	require.Equal(t, http.StatusServiceUnavailable, status())
+	require.NoError(t, finish())
+	require.Equal(t, http.StatusOK, status())
+	_, decision, err = registry.AuthN().Authenticate(t.Context(), auth.AuthRequest{
+		Header: http.Header{"Authorization": {"Bearer " + oldToken}},
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, auth.OutcomeAllow, decision.Outcome)
+
+	next.Api.Auth.AuthN.Chain = []string{"anonymous"}
+	server.reloadOnSignal(requests)
+	require.Equal(t, http.StatusServiceUnavailable, status())
+	require.NoError(t, finish())
+	require.Equal(t, http.StatusServiceUnavailable, status(), "a provider absent from the candidate chain must not be published")
+}
+
+func TestSignalWithdrawalDuringOIDCConstruction(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var issuer *httptest.Server
+	issuer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-release
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": issuer.URL, "jwks_uri": issuer.URL + "/keys"})
+	}))
+	defer issuer.Close()
+	cfg := roleTestConfig(t)
+	store, err := memdb.New()
+	require.NoError(t, err)
+	registry, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	defer shutdowns[0].Shutdown()
+	runtime, err := newDiscoveryRuntime(config.DiscoveryConfig{Enabled: true, ProfileID: "initial"}, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	next := *cfg
+	next.Api.Auth.AuthN.Chain = []string{"oidc", "anonymous"}
+	next.Api.Auth.OIDC = config.OIDCConfig{IssuerURI: issuer.URL, ClientID: "client"}
+	next.Api.Discovery = config.DiscoveryConfig{Enabled: true, ProfileID: "initial"}
+	server := &Server{cfg: cfg, log: zap.NewNop(), discovery: runtime, authReloader: reloader, discoveryLoader: func() (*config.Config, error) { return &next, nil }}
+	requests := make(chan uint64, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); server.runAuthReloads(ctx, requests) }()
+	var stop sync.Once
+	stopWorker := func() { stop.Do(func() { cancel(); close(release); <-done }) }
+	defer stopWorker()
+	server.reloadOnSignal(requests)
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("OIDC construction did not start")
+	}
+	next.Api.Discovery.Enabled = false
+	next.Api.Auth.AuthN.Chain = []string{"anonymous"}
+	withdrawn := make(chan struct{})
+	go func() { server.reloadOnSignal(requests); close(withdrawn) }()
+	select {
+	case <-withdrawn:
+	case <-time.After(time.Second):
+		t.Fatal("withdrawal blocked by provider construction")
+	}
+	w := httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusNotFound, w.Code)
+	stopWorker()
+	require.Nil(t, registry.AuthN().Provider("oidc-jwt"), "superseded construction must not replace the registry")
+}
+
+func TestReloadRejectsStartupBoundAuthenticationChanges(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.ServiceAccount.Audience = "startup"
+	store, err := memdb.New()
+	require.NoError(t, err)
+	_, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	defer shutdowns[0].Shutdown()
+	next := *cfg
+	next.Api.Auth.ServiceAccount.Audience = "changed"
+	reloader.ApplyReloadConfig(&next)
+	require.ErrorContains(t, reloader.Reload(), "audience")
+	next.Api.Auth.ServiceAccount.Audience = "startup"
+	next.Api.Auth.Kratos.WebhookURI = "http://localhost:9001"
+	reloader.ApplyReloadConfig(&next)
+	require.ErrorContains(t, reloader.Reload(), "webhook")
+}
+
+func TestMalformedDiscoveryStillReloadsValidAuthentication(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.AuthN.Chain = []string{"simple", "anonymous"}
+	cfg.Api.Auth.StaticUsers.JWT.Secret = "old-secret"
+	users, err := filepath.Abs(cfg.Api.Auth.StaticUsers.UsersFile)
+	require.NoError(t, err)
+	t.Setenv("GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN", "simple,anonymous")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE", users)
+	t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET", "new-secret")
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte("[api.discovery]\nenabled = 'invalid'\n"), 0600))
+	store, err := memdb.New()
+	require.NoError(t, err)
+	registry, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	defer shutdowns[0].Shutdown()
+	oldToken, _, err := registry.AuthN().IssueSession(t.Context(), "admin")
+	require.NoError(t, err)
+	runtime, err := newDiscoveryRuntime(config.DiscoveryConfig{Enabled: true, ProfileID: "initial"}, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	server := &Server{cfg: cfg, log: zap.NewNop(), discovery: runtime, authReloader: reloader, discoveryLoader: discoveryConfigLoader([]string{"--config-file", path}, cfg)}
+	requests := make(chan uint64, 1)
+	server.reloadOnSignal(requests)
+	epoch := <-requests
+	err = reloader.Reload()
+	runtime.authReloadResult(epoch, err)
+	require.NoError(t, err)
+	_, decision, err := registry.AuthN().Authenticate(t.Context(), auth.AuthRequest{Header: http.Header{"Authorization": {"Bearer " + oldToken}}})
+	require.NoError(t, err)
+	require.NotEqual(t, auth.OutcomeAllow, decision.Outcome)
+	w := httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+}
+
+func TestInvalidAuthLoadDiscardsPendingCandidate(t *testing.T) {
+	cfg := roleTestConfig(t)
+	store, err := memdb.New()
+	require.NoError(t, err)
+	registry, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	defer shutdowns[0].Shutdown()
+	next := *cfg
+	next.Api.Auth.AuthN.Chain = []string{"simple", "anonymous"}
+	next.Api.Auth.StaticUsers.JWT.Secret = "candidate"
+	reloader.ApplyReloadConfig(&next)
+	reloader.InvalidatePendingReload()
+	require.ErrorContains(t, reloader.Reload(), "configuration reload failed")
+	require.Nil(t, registry.AuthN().Provider("static-users"))
+}
+
+func TestOIDCConstructionHasDeadline(t *testing.T) {
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer issuer.Close()
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.AuthN.Chain = []string{"oidc"}
+	cfg.Api.Auth.OIDC = config.OIDCConfig{IssuerURI: issuer.URL, ClientID: "client"}
+	store, err := memdb.New()
+	require.NoError(t, err)
+	started := time.Now()
+	_, _, _, err = buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(started), 8*time.Second)
+}
+
+func TestDiscoverySignalWaitsForMatchingRegistryGeneration(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.AuthN.Chain = []string{"simple", "anonymous"}
+	cfg.Api.Auth.StaticUsers.JWT.Secret = "initial-secret"
+	cfg.Api.Advertised.Admin = config.AdvertisedEndpoint{URI: "https://example.com/admin/graphql", Disclose: true}
+	cfg.Api.Discovery = passwordDiscoverySettings()
+	store, err := memdb.New()
+	require.NoError(t, err)
+	registry, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	defer shutdowns[0].Shutdown()
+	runtime, err := newDiscoveryRuntime(cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	blocking := &blockingRegistryReloader{providerRegistryRuntime: reloader, reloaded: make(chan error, 2), release: make(chan struct{}, 2)}
+	next := *cfg
+	server := &Server{cfg: cfg, log: zap.NewNop(), discovery: runtime, authReloader: blocking,
+		discoveryLoader: func() (*config.Config, error) { return &next, nil }}
+	requests := make(chan uint64, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); server.runAuthReloads(ctx, requests) }()
+	defer func() { cancel(); close(blocking.release); <-done }()
+	status := func() int {
+		w := httptest.NewRecorder()
+		runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+		return w.Code
+	}
+
+	next.Api.Auth.StaticUsers.JWT.Secret = "first-secret"
+	server.reloadOnSignal(requests)
+	require.NoError(t, <-blocking.reloaded)
+	firstToken, _, err := registry.AuthN().IssueSession(t.Context(), "admin")
+	require.NoError(t, err)
+	next.Api.Auth.StaticUsers.JWT.Secret = "second-secret"
+	next.Api.Discovery.ProfileID = "latest"
+	server.reloadOnSignal(requests)
+	blocking.release <- struct{}{}
+	require.NoError(t, <-blocking.reloaded)
+	require.Equal(t, http.StatusServiceUnavailable, status())
+	blocking.release <- struct{}{}
+	require.Eventually(t, func() bool { return runtime.Ready() == nil }, time.Second, time.Millisecond)
+	require.Equal(t, http.StatusOK, status())
+	_, decision, err := registry.AuthN().Authenticate(t.Context(), auth.AuthRequest{
+		Header: http.Header{"Authorization": {"Bearer " + firstToken}},
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, auth.OutcomeAllow, decision.Outcome)
+}
+
+func TestDiscoveryMixedProviderFailureKeepsVerifiedStaticAuthentication(t *testing.T) {
+	var fail atomic.Bool
+	var issuer *httptest.Server
+	issuer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": issuer.URL, "jwks_uri": issuer.URL + "/keys"})
+	}))
+	defer issuer.Close()
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.AuthN.Chain = []string{"oidc", "simple", "anonymous"}
+	cfg.Api.Auth.OIDC = config.OIDCConfig{IssuerURI: issuer.URL, ClientID: "client"}
+	cfg.Api.Auth.StaticUsers.JWT.Secret = "private-signing-secret"
+	users, err := os.ReadFile(cfg.Api.Auth.StaticUsers.UsersFile)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "users.yaml")
+	require.NoError(t, os.WriteFile(path, users, 0600))
+	cfg.Api.Auth.StaticUsers.UsersFile = path
+	cfg.Api.Advertised.Admin = config.AdvertisedEndpoint{URI: "https://example.com/admin/graphql", Disclose: true}
+	cfg.Api.Discovery = passwordDiscoverySettings()
+	store, err := memdb.New()
+	require.NoError(t, err)
+	registry, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	defer shutdowns[0].Shutdown()
+	runtime, err := newDiscoveryRuntime(cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	authRequest := httptest.NewRequest(http.MethodGet, "/", nil)
+	authRequest.SetBasicAuth("admin", "admin123")
+	principal, decision, err := registry.AuthN().Authenticate(t.Context(), auth.AuthRequest{Header: authRequest.Header})
+	require.NoError(t, err)
+	require.Equal(t, auth.OutcomeAllow, decision.Outcome)
+	require.Equal(t, "admin", principal.Subject)
+	token, _, err := registry.AuthN().IssueSession(t.Context(), "admin")
+	require.NoError(t, err)
+	bearerRequest := auth.AuthRequest{Header: http.Header{"Authorization": {"Bearer " + token}}}
+	principal, decision, err = registry.AuthN().Authenticate(t.Context(), bearerRequest)
+	require.NoError(t, err)
+	require.Equal(t, auth.OutcomeAllow, decision.Outcome)
+	require.Equal(t, "admin", principal.Subject)
+	active := registry.AuthN().Provider("static-users")
+	fail.Store(true)
+	epoch := runtime.beginAuthReload()
+	updated := passwordDiscoverySettings()
+	updated.ProfileID = "reconciled"
+	require.ErrorIs(t, runtime.Update(updated), errDiscoveryAuthReload)
+	err = reloader.Reload()
+	require.ErrorIs(t, err, errUnchangedAuthN)
+	require.Same(t, active, registry.AuthN().Provider("static-users"))
+	runtime.authReloadResult(epoch, err)
+	require.NoError(t, runtime.Ready())
+	principal, decision, err = registry.AuthN().Authenticate(t.Context(), auth.AuthRequest{Header: authRequest.Header})
+	require.NoError(t, err)
+	require.Equal(t, auth.OutcomeAllow, decision.Outcome)
+	require.Equal(t, "admin", principal.Subject)
+	principal, decision, err = registry.AuthN().Authenticate(t.Context(), bearerRequest)
+	require.NoError(t, err)
+	require.Equal(t, auth.OutcomeAllow, decision.Outcome)
+	require.Equal(t, "admin", principal.Subject)
+	w := httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), "reconciled")
+	require.Contains(t, w.Body.String(), `"scheme":"BASIC"`)
+	require.NotContains(t, w.Body.String(), cfg.Api.Auth.StaticUsers.JWT.Secret)
+	require.NotContains(t, w.Body.String(), "password_hash")
+	require.NotContains(t, w.Body.String(), "$2a$")
+
+	expanded := cloneDiscoverySettings(updated)
+	expanded.Endpoints[0].Authentication.Credentials = append(expanded.Endpoints[0].Authentication.Credentials,
+		config.DiscoveryCredential{ProviderID: "users", Scheme: "BEARER", Deliveries: []string{"AUTHORIZATION_HEADER"}})
+	require.ErrorIs(t, runtime.Update(expanded), errDiscoveryAuthReload)
+	require.NoError(t, runtime.Update(updated))
+	unsupported := cloneDiscoverySettings(updated)
+	unsupported.Providers[0].Kind = "OIDC"
+	require.Error(t, runtime.Update(unsupported))
+	require.NoError(t, runtime.Update(updated))
+	changed := strings.Replace(string(users), "$2a$", "$2b$", 1)
+	require.NotEqual(t, string(users), changed)
+	require.NoError(t, os.WriteFile(path, []byte(changed), 0600))
+	epoch = runtime.beginAuthReload()
+	err = reloader.Reload()
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errUnchangedAuthN)
+	runtime.authReloadResult(epoch, err)
+	require.ErrorIs(t, runtime.Ready(), errDiscoveryAuthReload)
+	w = httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.NotContains(t, w.Body.String(), "$2b$")
+	require.NoError(t, os.WriteFile(path, users, 0600))
+	epoch = runtime.beginAuthReload()
+	err = reloader.Reload()
+	require.ErrorIs(t, err, errUnchangedAuthN)
+	runtime.authReloadResult(epoch, err)
+	require.NoError(t, runtime.Ready())
+	withoutProvider := config.DiscoveryConfig{Enabled: true, ProfileID: "no-provider"}
+	require.NoError(t, runtime.Update(withoutProvider))
+	w = httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotContains(t, w.Body.String(), `"id":"users"`)
+	require.ErrorIs(t, runtime.Update(updated), errDiscoveryAuthReload)
+}
+
+func TestDiscoveryReloadOwnsSettings(t *testing.T) {
+	settings := passwordDiscoverySettings()
+	advertised := config.AdvertisedEndpoints{Admin: config.AdvertisedEndpoint{URI: "https://example.com/admin/graphql", Disclose: true}}
+	runtime, err := newDiscoveryRuntime(settings, advertised, []string{"simple", "anonymous"}, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	epoch := runtime.beginAuthReload()
+	settings.Providers[0].ID = "mutated"
+	settings.Providers[0].Login.Operation = "mutated"
+	settings.Endpoints[0].Authentication.Credentials[0].ProviderID = "mutated"
+	runtime.authReloadResult(epoch, errAuthzUnchangedAuthN)
+	require.NoError(t, runtime.Ready())
+	w := httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"id":"users"`)
+	require.NotContains(t, w.Body.String(), "mutated")
+}
+
+func TestConcurrentDiscoveryAuthzReloadPublishesCoherentSnapshots(t *testing.T) {
+	settings := passwordDiscoverySettings()
+	settings.RatePerSecond, settings.Burst = 100000, 100000
+	advertised := config.AdvertisedEndpoints{Admin: config.AdvertisedEndpoint{URI: "https://example.com/admin/graphql", Disclose: true}}
+	runtime, err := newDiscoveryRuntime(settings, advertised, []string{"simple", "anonymous"}, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	problems := make(chan string, 400)
+	var readers sync.WaitGroup
+	for range 4 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for range 100 {
+				w := httptest.NewRecorder()
+				runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+				if w.Code == http.StatusServiceUnavailable {
+					continue
+				}
+				if w.Code != http.StatusOK {
+					problems <- fmt.Sprintf("unexpected status %d", w.Code)
+					continue
+				}
+				var document struct {
+					ProfileID      string `json:"profileId"`
+					Authentication struct {
+						Providers []struct {
+							ID string `json:"id"`
+						} `json:"providers"`
+					} `json:"authentication"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &document); err != nil ||
+					len(document.Authentication.Providers) != 1 ||
+					(document.ProfileID == "test" && document.Authentication.Providers[0].ID != "users") ||
+					(document.ProfileID == "updated" && document.Authentication.Providers[0].ID != "new-users") ||
+					(document.ProfileID != "test" && document.ProfileID != "updated") {
+					problems <- "mixed or invalid discovery snapshot"
+				}
+			}
+		}()
+	}
+	for range 50 {
+		epoch := runtime.beginAuthReload()
+		updated := passwordDiscoverySettings()
+		updated.RatePerSecond, updated.Burst = 100000, 100000
+		updated.ProfileID = "updated"
+		updated.Providers[0].ID = "new-users"
+		updated.Endpoints[0].Authentication.Credentials[0].ProviderID = "new-users"
+		require.ErrorIs(t, runtime.Update(updated), errDiscoveryAuthReload)
+		runtime.authReloadResult(epoch, errAuthzUnchangedAuthN)
+		require.NoError(t, runtime.Update(settings))
+	}
+	readers.Wait()
+	close(problems)
+	for problem := range problems {
+		t.Error(problem)
+	}
+}
+
+func TestAuthzFailureRequiresUnchangedLoadedCredentials(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.AuthN.Chain = []string{"simple", "anonymous"}
+	cfg.Api.Auth.StaticUsers.JWT.Secret = "test-secret"
+	dir := t.TempDir()
+	users, err := os.ReadFile(cfg.Api.Auth.StaticUsers.UsersFile)
+	require.NoError(t, err)
+	policy, err := os.ReadFile(cfg.Api.Auth.RBACLocal.PolicyFile)
+	require.NoError(t, err)
+	usersPath, policyPath := filepath.Join(dir, "users.yaml"), filepath.Join(dir, "policy.yaml")
+	require.NoError(t, os.WriteFile(usersPath, users, 0600))
+	require.NoError(t, os.WriteFile(policyPath, policy, 0600))
+	cfg.Api.Auth.StaticUsers.UsersFile, cfg.Api.Auth.RBACLocal.PolicyFile = usersPath, policyPath
+	store, err := memdb.New()
+	require.NoError(t, err)
+	_, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	defer shutdowns[0].Shutdown()
+	advertised := config.AdvertisedEndpoints{Admin: config.AdvertisedEndpoint{URI: "https://example.com/admin/graphql", Disclose: true}}
+	runtime, err := newDiscoveryRuntime(passwordDiscoverySettings(), advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(policyPath, []byte("invalid: ["), 0600))
+	err = reloader.Reload()
+	require.ErrorIs(t, err, errAuthzUnchangedAuthN)
+	// A valid file with the same usernames but a changed password hash must
+	// not be mistaken for the provider currently serving requests.
+	changed := strings.Replace(string(users), "password_hash:", "password_hash: changed", 1)
+	require.NotEqual(t, string(users), changed)
+	require.NoError(t, os.WriteFile(usersPath, []byte(changed), 0600))
+	epoch := runtime.beginAuthReload()
+	updated := passwordDiscoverySettings()
+	updated.ProfileID = "not-installed"
+	require.ErrorIs(t, runtime.Update(updated), errDiscoveryAuthReload)
+	err = reloader.Reload()
+	require.ErrorIs(t, err, errAuthzReload)
+	require.NotErrorIs(t, err, errAuthzUnchangedAuthN)
+	runtime.authReloadResult(epoch, err)
+	w := httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.NotContains(t, w.Body.String(), "not-installed")
+	require.NoError(t, os.WriteFile(usersPath, users, 0600))
+	cfg.Api.Auth.StaticUsers.JWT.Secret = "different-secret"
+	err = reloader.Reload()
+	require.ErrorIs(t, err, errAuthzReload)
+	require.NotErrorIs(t, err, errAuthzUnchangedAuthN)
+	cfg.Api.Auth.StaticUsers.JWT.Secret = "test-secret"
+	cfg.Api.Auth.UserDir.Provider = "kratos"
+	err = reloader.Reload()
+	require.ErrorIs(t, err, errAuthzReload)
+	require.NotErrorIs(t, err, errAuthzUnchangedAuthN)
+}
+
+func TestAuthorizationReloadFailureClassification(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.AuthN.Chain = []string{"simple", "anonymous"}
+	cfg.Api.Auth.StaticUsers.JWT.Secret = "test-secret"
+	store, err := memdb.New()
+	require.NoError(t, err)
+	_, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	defer shutdowns[0].Shutdown()
+	for _, tc := range []struct {
+		name   string
+		change func()
+	}{
+		{"unknown provider", func() { cfg.Api.Auth.AuthZ.Provider = "unknown" }},
+		{"invalid opa settings", func() { cfg.Api.Auth.OPA.WritesEnabled = true }},
+		{"opa transition", func() { cfg.Api.Auth.AuthZ.Provider = "opa" }},
+		{"evidence transition", func() { cfg.Api.Auth.OPA.EvidenceDirectory = "/private" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := cfg.Api.Auth
+			defer func() { cfg.Api.Auth = original }()
+			tc.change()
+			err := reloader.Reload()
+			require.ErrorIs(t, err, errAuthzReload)
+			require.ErrorIs(t, err, errAuthzUnchangedAuthN)
+		})
+	}
+}
+
+func TestStaleSuccessfulReloadInvalidatesRestorableDiscovery(t *testing.T) {
+	settings := passwordDiscoverySettings()
+	advertised := config.AdvertisedEndpoints{Admin: config.AdvertisedEndpoint{URI: "https://example.com/admin/graphql", Disclose: true}}
+	runtime, err := newDiscoveryRuntime(settings, advertised, []string{"simple", "anonymous"}, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	older := runtime.beginAuthReload()
+	newer := runtime.beginAuthReload()
+	runtime.authReloadResult(older, nil)
+	runtime.authReloadResult(newer, errAuthzUnchangedAuthN)
+	require.ErrorIs(t, runtime.Ready(), errDiscoveryAuthReload)
+	w := httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+}
+
+func TestDiscoveryImplicitSourceMustRemainPresent(t *testing.T) {
+	roleTestConfig(t)
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("config.toml", []byte("[api.discovery]\nenabled = true\nprofile_id = 'original'\n"), 0600))
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	require.True(t, filepath.IsAbs(cfg.ConfigFileUsed))
+	loader := discoveryConfigLoader(nil, cfg)
+	require.NoError(t, os.Remove("config.toml"))
+	_, err = loader()
+	require.Error(t, err)
+	runtime, err := newDiscoveryRuntime(cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	server := &Server{cfg: cfg, discovery: runtime, discoveryLoader: loader, log: zap.NewNop()}
+	server.reloadOnSignal(nil)
+	require.Error(t, runtime.Ready())
+	w := httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+}
+
+func TestDiscoveryFileReloadIsolatesAuthorization(t *testing.T) {
+	roleTestConfig(t)
+	dir := fmt.Sprintf("discovery-isolation-test-%d", os.Getpid())
+	require.NoError(t, os.Mkdir(dir, 0700))
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "config.toml")
+	write := func(content string) { require.NoError(t, os.WriteFile(path, []byte(content), 0600)) }
+	base := "[api.discovery]\nenabled = true\nprofile_id = 'initial'\n"
+	write(base)
+	cfg, err := config.LoadFrom(path)
+	require.NoError(t, err)
+	runtime, err := newDiscoveryRuntime(cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	server := &Server{cfg: cfg, discovery: runtime, discoveryLoader: discoveryConfigLoader([]string{"--config-file", path}, cfg), log: zap.NewNop()}
+	status := func() int {
+		w := httptest.NewRecorder()
+		runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+		return w.Code
+	}
+	badAuthz := "\n[api.authorization.opa]\nmax_staleness = 'invalid'\n"
+	write("[api.discovery]\nenabled = true\nprofile_id = 'changed'\n" + badAuthz)
+	_, err = config.LoadFrom(path)
+	require.Error(t, err, "normal server configuration must reject malformed authorization")
+	require.NoError(t, server.reloadDiscoveryConfig())
+	require.NoError(t, runtime.Ready())
+	require.Equal(t, http.StatusOK, status())
+	w := httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Contains(t, w.Body.String(), "changed")
+	write("[api.discovery]\nenabled = true\nprofile_id = 'validated'\n[api.authorization.opa]\nmax_staleness = '1h'\n")
+	_, err = config.LoadFrom(path)
+	require.Error(t, err, "normal server configuration must validate authorization bounds")
+	require.NoError(t, server.reloadDiscoveryConfig())
+	require.NoError(t, runtime.Ready())
+
+	write("[api.discovery]\nenabled = true\nprofile_id = 'changed'\nrequired_features = ['unsupported@1']\n" + badAuthz)
+	require.Error(t, server.reloadDiscoveryConfig())
+	require.Equal(t, http.StatusServiceUnavailable, status())
+
+	write("[api.discovery]\nenabled = 'not-a-bool'\n" + badAuthz)
+	require.Error(t, server.reloadDiscoveryConfig())
+	require.Equal(t, http.StatusServiceUnavailable, status())
+
+	write("[api.discovery]\nenabled = true\nprofile_id = 'changed'\n[api.authentication.oidc]\nclock_skew = 'invalid'\n" + badAuthz)
+	require.Error(t, server.reloadDiscoveryConfig())
+	require.Equal(t, http.StatusServiceUnavailable, status())
+
+	write("[api.discovery]\nenabled = true\nprofile_id = 'changed'\n[api.advertised.admin]\ndisclose = 'invalid'\n" + badAuthz)
+	require.Error(t, server.reloadDiscoveryConfig())
+	require.Equal(t, http.StatusServiceUnavailable, status())
+
+	write("[api.discovery]\nenabled = false\n" + badAuthz)
+	require.NoError(t, server.reloadDiscoveryConfig())
+	require.Equal(t, http.StatusNotFound, status())
+	write("[api.discovery]\nenabled = true\nprofile_id = 'changed'\n[api.advertised.admin]\ndisclose = true\n" + badAuthz)
+	require.Error(t, server.reloadDiscoveryConfig())
+	require.Equal(t, http.StatusServiceUnavailable, status())
+	require.NoError(t, os.Remove(path))
+	require.Error(t, server.reloadDiscoveryConfig())
+	require.Equal(t, http.StatusServiceUnavailable, status())
+}
+
+func TestDiscoveryFileReloadKeepsStaticCredentialsFailClosed(t *testing.T) {
+	roleTestConfig(t)
+	t.Setenv("GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN", "simple,anonymous")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET", "test-secret")
+	dir := fmt.Sprintf("discovery-static-test-%d", os.Getpid())
+	require.NoError(t, os.Mkdir(dir, 0700))
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "config.toml")
+	settings := `[api.discovery]
+enabled = true
+profile_id = "initial"
+[[api.discovery.providers]]
+id = "users"
+display_name = "Users"
+kind = "STATIC_USERS"
+`
+	require.NoError(t, os.WriteFile(path, []byte(settings), 0600))
+	cfg, err := config.LoadFrom(path)
+	require.NoError(t, err)
+	runtime, err := newDiscoveryRuntime(cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	server := &Server{cfg: cfg, discovery: runtime, discoveryLoader: discoveryConfigLoader([]string{"--config-file", path}, cfg), log: zap.NewNop()}
+	require.NoError(t, os.WriteFile(path, []byte(settings+"\n[api.authorization.opa]\nmax_staleness = 'bad'\n"), 0600))
+	epoch := runtime.beginAuthReload()
+	require.ErrorIs(t, server.reloadDiscoveryConfig(), errDiscoveryAuthReload)
+	runtime.authReloadResult(epoch, errors.New("authentication not verified"))
+	require.ErrorIs(t, runtime.Ready(), errDiscoveryAuthReload)
+	require.NoError(t, os.WriteFile(path, []byte("[api.discovery]\nenabled = false\n[api.authorization.opa]\nmax_staleness = 'bad'\n"), 0600))
+	require.NoError(t, server.reloadDiscoveryConfig())
+	runtime.authReloadResult(runtime.beginAuthReload(), errors.New("authentication not verified"))
+	w := httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusNotFound, w.Code)
+}
+
+func TestDiscoveryFileReloadChangesPublicDisclosure(t *testing.T) {
+	roleTestConfig(t)
+	dir := fmt.Sprintf("discovery-disclosure-test-%d", os.Getpid())
+	require.NoError(t, os.Mkdir(dir, 0700))
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "config.toml")
+	base := `[api.advertised.admin]
+uri = "https://example.com/admin/graphql"
+disclose = true
+[api.discovery]
+enabled = true
+profile_id = "test"
+`
+	require.NoError(t, os.WriteFile(path, []byte(base), 0600))
+	cfg, err := config.LoadFrom(path)
+	require.NoError(t, err)
+	runtime, err := newDiscoveryRuntime(cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	server := &Server{cfg: cfg, discovery: runtime, discoveryLoader: discoveryConfigLoader([]string{"--config-file", path}, cfg)}
+	addition := `
+[[api.discovery.endpoints]]
+id = "admin"
+role = "admin"
+protocol = "graphql-over-http"
+url = "https://example.com/admin/graphql"
+[api.discovery.endpoints.authentication]
+anonymous_access = "OPERATION_DEPENDENT"
+[api.authorization.opa]
+max_staleness = "bad"
+`
+	require.NoError(t, os.WriteFile(path, []byte(base+addition), 0600))
+	require.NoError(t, server.reloadDiscoveryConfig())
+	w := httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), "https://example.com/admin/graphql")
+	require.NoError(t, os.WriteFile(path, []byte(base+"[api.authorization.opa]\nmax_staleness = 'bad'\n"), 0600))
+	require.NoError(t, server.reloadDiscoveryConfig())
+	w = httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotContains(t, w.Body.String(), "https://example.com/admin/graphql")
+}
+
+func TestDiscoveryFileReloadHonorsOverlayAndEnvironment(t *testing.T) {
+	roleTestConfig(t)
+	dir := fmt.Sprintf("discovery-precedence-test-%d", os.Getpid())
+	require.NoError(t, os.Mkdir(dir, 0700))
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	base, overlay := filepath.Join(dir, "base.toml"), filepath.Join(dir, "overlay.toml")
+	require.NoError(t, os.WriteFile(base, []byte("[api.discovery]\nenabled = true\nprofile_id = 'base'\n"), 0600))
+	require.NoError(t, os.WriteFile(overlay, []byte("[api.discovery]\nprofile_id = 'overlay'\n[api.authorization.opa]\nrebuild_workers = 'invalid'\n"), 0600))
+	loader := discoveryConfigLoader([]string{"--config-file", base, "--config-file", overlay}, nil)
+	cfg, err := loader()
+	require.NoError(t, err)
+	require.Equal(t, "overlay", cfg.Api.Discovery.ProfileID)
+	t.Setenv("GITSTORE_API__DISCOVERY__PROFILE_ID", "environment")
+	cfg, err = loader()
+	require.NoError(t, err)
+	require.Equal(t, "environment", cfg.Api.Discovery.ProfileID)
+	t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__REBUILD_WORKERS", "2")
+	_, err = config.LoadFromFiles([]string{base, overlay})
+	require.NoError(t, err, "environment must override the malformed file value")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__OPA__REBUILD_WORKERS", "invalid")
+	_, err = config.LoadFromFiles([]string{base, overlay})
+	require.Error(t, err)
+	_, err = loader()
+	require.NoError(t, err, "malformed authorization environment must not block discovery")
+	t.Setenv("GITSTORE_API__DISCOVERY__ENABLED", "invalid")
+	_, err = loader()
+	require.Error(t, err)
+	require.NoError(t, os.Remove(overlay))
+	_, err = loader()
+	require.Error(t, err)
+}
+
+func TestDiscoverySignalReloadWhileAuthenticationBlocked(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Discovery = config.DiscoveryConfig{Enabled: true, ProfileID: "initial"}
+	runtime, err := newDiscoveryRuntime(cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	server := &Server{cfg: cfg, log: zap.NewNop(), discovery: runtime}
+	server.authReloader = testAuthReloader(func() error {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+			<-release
+		}
+		return nil
+	})
+	next := *cfg
+	server.discoveryLoader = func() (*config.Config, error) { return &next, nil }
+	requests := make(chan uint64, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer close(finished)
+		server.runAuthReloads(ctx, requests)
+	}()
+	response := func() int {
+		w := httptest.NewRecorder()
+		runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+		return w.Code
+	}
+
+	next.Api.Discovery.Enabled = false
+	server.reloadOnSignal(requests)
+	require.Equal(t, http.StatusNotFound, response())
+	<-entered
+	next.Api.Discovery = config.DiscoveryConfig{Enabled: true, ProfileID: "new", RequiredFeatures: []string{"invalid@1"}}
+	server.reloadOnSignal(requests)
+	require.Equal(t, http.StatusServiceUnavailable, response())
+	next.Api.Discovery = config.DiscoveryConfig{Enabled: true, ProfileID: "new"}
+	next.Api.Auth.AuthN.Chain = []string{"changed"}
+	server.reloadOnSignal(requests)
+	require.Equal(t, http.StatusServiceUnavailable, response(), "changed auth dependencies must not republish stale bindings")
+	cancel()
+	close(release)
+	<-finished
+}
+
+func TestFailedAuthReloadWithdrawsPasswordBinding(t *testing.T) {
+	settings := passwordDiscoverySettings()
+	advertised := config.AdvertisedEndpoints{Admin: config.AdvertisedEndpoint{URI: "https://example.com/admin/graphql", Disclose: true}}
+	runtime, err := newDiscoveryRuntime(settings, advertised, []string{"simple", "anonymous"}, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	server := &Server{log: zap.NewNop(), discovery: runtime, authReloader: testAuthReloader(func() error { return errors.New("failed") })}
+	requests := make(chan uint64, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go server.runAuthReloads(ctx, requests)
+	requests <- runtime.beginAuthReload()
+	require.Eventually(t, func() bool { return runtime.Ready() != nil }, time.Second, time.Millisecond)
+	w := httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.NotContains(t, w.Body.String(), "users")
+	require.ErrorIs(t, runtime.Update(settings), errDiscoveryAuthReload)
+	runtime.invalidateConfig()
+	runtime.authReloadResult(runtime.beginAuthReload(), nil)
+	require.Error(t, runtime.Ready(), "auth recovery must not republish a rejected discovery configuration")
+	require.NoError(t, runtime.Update(settings))
+	require.NoError(t, runtime.Ready())
+	w = httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	epoch := runtime.beginAuthReload()
+	runtime.authReloadResult(epoch, errors.New("failed again"))
+	runtime.authReloadResult(epoch, nil)
+	require.NoError(t, runtime.Ready(), "successful auth recovery should restore a valid configuration")
+	require.NoError(t, runtime.Withdraw())
+	runtime.authReloadResult(runtime.beginAuthReload(), errors.New("failed while disabled"))
+	w = httptest.NewRecorder()
+	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusNotFound, w.Code)
+	settings.Providers[0].Login = nil
+	require.ErrorIs(t, runtime.Update(settings), errDiscoveryAuthReload, "BASIC credentials must also fail closed without a login operation")
+}
+
+func TestInvalidDiscoveryFailsClosedAndBlocksReadiness(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Roles = []string{config.RoleAdmin}
+	cfg.Api.Discovery = config.DiscoveryConfig{
+		Enabled: true, ProfileID: "test", RequiredFeatures: []string{"admin.self-access-review@1"},
+	}
+
+	server, err := NewServer(cfg, zap.NewNop())
+	require.NoError(t, err)
+	defer server.Close()
+	server.bootstrap.complete.Store(true)
+	server.roleReady.store = nil
+	for _, path := range []string{discoveryPath, "/ready", "/ready/admin"} {
+		response := httptest.NewRecorder()
+		server.httpServers[0].server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, http.StatusServiceUnavailable, response.Code, path)
+		if path == discoveryPath {
+			require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+		}
+	}
+}
+
+func TestDiscoveryIsNotMountedOnStorefront(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Roles = []string{config.RoleStorefront}
+	cfg.Api.Discovery = config.DiscoveryConfig{Enabled: true, ProfileID: "test"}
+	server, err := NewServer(cfg, zap.NewNop())
+	require.NoError(t, err)
+	defer server.Close()
+	response := httptest.NewRecorder()
+	server.httpServers[0].server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusNotFound, response.Code)
+}
+
+func TestDiscoveryFloorEnforcedOnAllRolesEvenWhenDisabled(t *testing.T) {
+	for _, role := range []string{config.RoleAdmin, config.RoleCatalog, config.RoleSmartHTTP, config.RoleStorefront} {
+		t.Run(role, func(t *testing.T) {
+			cfg := roleTestConfig(t)
+			cfg.Api.Roles = []string{role}
+			cfg.Api.Discovery = config.DiscoveryConfig{RequiredFeatures: []string{"unknown@1"}}
+			server, err := NewServer(cfg, zap.NewNop())
+			require.NoError(t, err)
+			defer server.Close()
+			require.Error(t, server.discovery.Ready())
+			require.ErrorIs(t, server.roleReady.check(t.Context(), role), errDiscoveryInvalid)
+			for _, endpoint := range server.httpServers {
+				response := httptest.NewRecorder()
+				endpoint.server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ready/"+role, nil))
+				require.Equal(t, http.StatusServiceUnavailable, response.Code)
+				require.Contains(t, response.Body.String(), errDiscoveryInvalid.Error())
+			}
+			require.NoError(t, server.ReloadDiscovery(config.DiscoveryConfig{RequiredFeatures: []string{"discovery@1"}}))
+			require.NoError(t, server.discovery.Ready())
+			for _, endpoint := range server.httpServers {
+				if endpoint.name == "admin" {
+					continue
+				}
+				response := httptest.NewRecorder()
+				endpoint.server.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+				require.Equal(t, http.StatusNotFound, response.Code)
+			}
+		})
+	}
+}
+
+func TestDiscoverySIGHUPReload(t *testing.T) {
+	if os.Getenv("GITSTORE_DISCOVERY_SIGNAL_CHILD") == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestDiscoverySIGHUPReload$")
+		cmd.Env = append(os.Environ(), "GITSTORE_DISCOVERY_SIGNAL_CHILD=1")
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(output))
+		return
+	}
+
+	dir := fmt.Sprintf("discovery-reload-test-%d", os.Getpid())
+	require.NoError(t, os.Mkdir(dir, 0700))
+	defer os.RemoveAll(dir)
+	base, overlay := filepath.Join(dir, "base.toml"), filepath.Join(dir, "overlay.toml")
+	require.NoError(t, os.WriteFile(base, []byte("[api.discovery]\nenabled = true\nprofile_id = 'base'\n"), 0600))
+	writeOverlay := func(contents string) {
+		require.NoError(t, os.WriteFile(overlay, []byte(contents), 0600))
+	}
+	writeOverlay("[api.discovery]\nprofile_id = 'first'\n")
+	roleCfg := roleTestConfig(t)
+	loader := discoveryConfigLoader([]string{"serve", "--config-file", base, "--config-file=" + overlay}, nil)
+	cfg, err := config.LoadFromFiles([]string{base, overlay})
+	require.NoError(t, err)
+	cfg.Api.Roles = []string{config.RoleAdmin}
+	cfg.Api.AdminPort = roleCfg.Api.AdminPort
+	cfg.Api.Auth.RBACLocal.PolicyFile = roleCfg.Api.Auth.RBACLocal.PolicyFile
+	cfg.Api.Auth.StaticUsers.UsersFile = roleCfg.Api.Auth.StaticUsers.UsersFile
+	server, err := NewServer(cfg, zap.NewNop())
+	require.NoError(t, err)
+	defer server.Close()
+	// Match the unchanged active startup state while retaining real file reloads.
+	server.discoveryLoader = func() (*config.Config, error) {
+		loaded, err := loader()
+		if err == nil {
+			loaded.Api.Roles = cfg.Api.Roles
+			loaded.Api.Auth.RBACLocal.PolicyFile = cfg.Api.Auth.RBACLocal.PolicyFile
+			loaded.Api.Auth.StaticUsers.UsersFile = cfg.Api.Auth.StaticUsers.UsersFile
+		}
+		return loaded, err
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	server.authReloader = testAuthReloader(func() error {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+		}
+		<-release
+		return nil
+	})
+	server.Start()
+	server.bootstrap.complete.Store(true)
+	client := &http.Client{Timeout: time.Second}
+	url := "http://" + server.httpServers[0].listener.Addr().String() + discoveryPath
+	fetch := func() (int, string) {
+		response, err := client.Get(url)
+		if err != nil {
+			return 0, ""
+		}
+		defer response.Body.Close()
+		return response.StatusCode, response.Header.Get("ETag")
+	}
+	request := func() int { code, _ := fetch(); return code }
+	etag := func() string { _, tag := fetch(); return tag }
+	old := etag()
+	signal := func() { require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGHUP)) }
+	writeOverlay("[api.discovery]\nprofile_id = 'second'\n")
+	signal()
+	require.Eventually(t, func() bool { return etag() != old && request() == http.StatusOK }, 3*time.Second, 10*time.Millisecond)
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("authentication reload did not start")
+	}
+	close(release)
+	writeOverlay("[api.discovery\ninvalid")
+	signal()
+	require.Eventually(t, func() bool { return request() == http.StatusServiceUnavailable && server.discovery.Ready() != nil }, 3*time.Second, 10*time.Millisecond)
+	writeOverlay("[api.discovery]\nprofile_id = 'recovered'\n")
+	signal()
+	require.Eventually(t, func() bool { return request() == http.StatusOK && server.discovery.Ready() == nil }, 3*time.Second, 10*time.Millisecond)
+	writeOverlay("[api.discovery]\nprofile_id = 'unsafe'\n[api.advertised.admin]\ndisclose = true\n")
+	signal()
+	require.Eventually(t, func() bool { return request() == http.StatusServiceUnavailable && server.discovery.Ready() != nil }, 3*time.Second, 10*time.Millisecond)
+	writeOverlay("[api.discovery]\nrequired_features = ['unsupported@1']\n")
+	signal()
+	require.Eventually(t, func() bool {
+		err := server.discovery.Ready()
+		return request() == http.StatusServiceUnavailable && err != nil && err.Error() == "unsupported or duplicate required feature"
+	}, 3*time.Second, 10*time.Millisecond)
+	writeOverlay("[api.discovery]\nenabled = false\n")
+	signal()
+	require.Eventually(t, func() bool { return request() == http.StatusNotFound && server.discovery.Ready() == nil }, 3*time.Second, 10*time.Millisecond)
+}

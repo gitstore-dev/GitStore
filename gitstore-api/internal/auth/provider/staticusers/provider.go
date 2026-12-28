@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -99,6 +100,23 @@ func NewWithRevocationStore(cfg config.AuthConfig, logger *zap.Logger, revocatio
 }
 func (p *StaticUsersProvider) Name() string { return "static-users" }
 func (p *StaticUsersProvider) Shutdown()    {}
+
+// SameAuthentication reports whether two providers have the same loaded
+// authentication material without exposing that material to callers.
+func (p *StaticUsersProvider) SameAuthentication(other *StaticUsersProvider) bool {
+	if p == nil || other == nil {
+		return false
+	}
+	p.mu.RLock()
+	users := maps.Clone(p.users)
+	p.mu.RUnlock()
+	other.mu.RLock()
+	equal := maps.Equal(users, other.users)
+	other.mu.RUnlock()
+	return equal && string(p.jwtSecret) == string(other.jwtSecret) &&
+		p.jwtIssuer == other.jwtIssuer && p.jwtDuration == other.jwtDuration &&
+		p.refreshGrace == other.refreshGrace
+}
 func (p *StaticUsersProvider) Capabilities() auth.Capability {
 	if len(p.jwtSecret) == 0 {
 		return auth.CapUserLookup

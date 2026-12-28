@@ -114,14 +114,16 @@ func TestWorkloadConsumerReloadStartsFreshAndCancelsOldProvider(t *testing.T) {
 	require.Eventually(t, func() bool { return invalidations.Load() == 1 }, time.Second, 10*time.Millisecond)
 	cfg.Api.Auth.UserDir.Provider = "simple"
 	require.NoError(t, reloader.Reload())
+	require.EqualValues(t, 2, invalidations.Load(), "directory replacement invalidates active principals")
 	require.Error(t, first.StartServiceAccountConsumer(journal, store), "reload must shut down the previous consumer")
 	create("while-disabled")
 	cfg.Api.Auth.UserDir.Provider = "kratos"
 	require.NoError(t, reloader.Reload())
+	require.EqualValues(t, 3, invalidations.Load(), "restoring the directory invalidates active principals")
 	second := registry.UserDir().(*kratos.Provider)
 	require.NotSame(t, first, second)
 	receive(create("after-reload"))
-	require.Eventually(t, func() bool { return invalidations.Load() == 2 }, time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return invalidations.Load() == 4 }, time.Second, 10*time.Millisecond)
 	shutdowns[0].Shutdown()
 	require.Error(t, second.StartServiceAccountConsumer(journal, store), "server shutdown must stop the replacement consumer")
 }

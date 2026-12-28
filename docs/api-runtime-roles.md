@@ -110,6 +110,60 @@ TLS termination and path-prefix removal without stripping the GraphQL path.
 Advertising a cross-origin endpoint does not authorize credential forwarding;
 configure credential audiences and login flows separately.
 
+## Public discovery
+
+When enabled, `GET` and `HEAD /.well-known/gitstore` are served only by an
+Admin process. A deployment without Admin has no discovery fallback on
+Storefront or Smart HTTP. Give clients the complete externally reachable
+discovery URL, including any proxy prefix; discovery does not infer public
+addresses from request or forwarded headers.
+
+Configure explicit public endpoint addresses and credential bindings as
+described in the [configuration reference](configuration.md#public-discovery).
+The existing `api.advertised.*.disclose` flags remain authoritative. If Admin
+disclosure is false, its HTTP and WebSocket addresses and dependent password
+login reference are omitted. Storefront is not published while it is a
+placeholder. Git templates contain `{namespace}` and `{repository}`; encode
+each value as one path segment and reject values containing `/`.
+
+Discovery is anonymous: credentials do not change its document. It has its
+own rate and concurrency limits. A valid response has an ETag and a public
+cache lifetime of at most 60 seconds; `If-None-Match` permits a 304. Disabled
+discovery returns 404/no-store; invalid publication returns 503/no-store.
+While Admin bootstrap is pending, discovery also returns 503/no-store.
+After bootstrap, datastore or authorization readiness failure alone does not
+invalidate a valid discovery snapshot. Failure before the listener binds
+leaves the endpoint unreachable.
+
+On SIGHUP, each API process independently reloads its discovery settings and
+atomically replaces its local publication. An invalid reload or a configuration
+load failure withdraws the previous document: discovery returns 503/no-store
+and selected roles become unready. Disabling discovery withdraws it with
+404/no-store after bootstrap, provided the required feature floor is valid.
+If authorization reload fails but authentication is confirmed unchanged,
+the current validated discovery settings are published rather than restoring
+an older document. A failed or unconfirmed authentication reload keeps
+password-backed discovery unavailable with 503/no-store until a successful
+reload verifies the credentials; the previous authentication provider
+configuration remains active meanwhile.
+Withdrawal replaces the local snapshot but does not wait for writes already
+in progress. A previously selected 200 or 304 can arrive afterward; a late 304
+can renew a cached document's freshness. Waiting the original cache lifetime
+after withdrawal alone is insufficient. Safe removal requires bounded or
+drained in-flight responses and caches, followed by the applicable cache
+lifetime from the last possible old response. Unknown clients or intermediaries
+may prevent establishing that bound, so retain the advertised service when
+that guarantee is required. See the
+[runbook](runbooks/api-runtime-roles.md#reload-or-withdraw-discovery)
+for rollout, verification, and recovery.
+
+To publish discovery without publishing Admin, keep the direct Admin listener
+private and allowlist only the discovery path and intended `GET`, `HEAD`, and
+`OPTIONS` methods at the public proxy, including any prefix rewrite. Check
+from an external network that the discovery URL works, public Admin GraphQL
+and other Admin paths fail, and the direct listener cannot be reached. The
+route itself does not provide this network isolation.
+
 Compare the `endpoint_config_digest` startup log value across replicas before
 routing traffic. A mismatch means deployment configuration differs; correct
 it before rollout. The digest covers advertised URLs and disclosure flags, not

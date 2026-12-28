@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 GitStore contributors
+
+package discovery
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func testConfig() Config {
+	return Config{
+		Enabled: true, ProfileID: "test", Disclosure: Disclosure{Admin: "https://example.test/admin/graphql"},
+		Endpoints:      []Endpoint{{ID: "admin", Role: RoleAdmin, Protocol: "graphql-over-http", URL: "https://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT", Credentials: []Credential{{ProviderID: "users", Scheme: "BASIC", Deliveries: []string{"AUTHORIZATION_HEADER"}}}}}},
+		Providers:      []Provider{{ID: "users", Kind: "STATIC_USERS", DisplayName: "Users", Login: &PasswordLogin{Method: "PASSWORD", EndpointID: "admin", Operation: "login"}}},
+		AllowedOrigins: []string{"https://client.test"},
+	}
+}
+
+func request(h *Handler, method string, headers map[string]string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, "http://server/.well-known/gitstore", nil)
+	for k, v := range headers {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestHTTPAndSnapshot(t *testing.T) {
+	c := testConfig()
+	h, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := request(h, "GET", map[string]string{"Origin": "https://client.test", "Authorization": "secret", "Cookie": "session=private", "X-Forwarded-Host": "evil.test"})
+	if first.Code != 200 || first.Header().Get("Access-Control-Allow-Origin") != "https://client.test" || first.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("unexpected response: %#v", first.Result())
+	}
+	anonymous := request(h, "GET", map[string]string{"Origin": "https://client.test", "Authorization": "Bearer different", "Cookie": "session=other", "X-Forwarded-Host": "other.test"})
+	if anonymous.Body.String() != first.Body.String() || anonymous.Header().Get("ETag") != first.Header().Get("ETag") || anonymous.Header().Get("Vary") != "Origin" {
+		t.Fatal("credentials or forwarded headers changed the public representation")
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(first.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(first.Body.String(), "secret") || strings.Contains(first.Body.String(), "evil.test") || doc["revision"] == nil {
+		t.Fatalf("invalid projection: %s", first.Body.String())
+	}
+	revision := doc["revision"].(string)
+	delete(doc, "revision")
+	canonical, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(canonical)
+	if revision != "sha256:"+hex.EncodeToString(digest[:]) || first.Header().Get("ETag") != `"`+revision+`"` {
+		t.Fatalf("revision and strong ETag do not identify the canonical document: revision=%q etag=%q", revision, first.Header().Get("ETag"))
+	}
+	etag := first.Header().Get("ETag")
+	if got := request(h, "GET", map[string]string{"If-None-Match": "W/" + etag}); got.Code != 304 || got.Body.Len() != 0 {
+		t.Fatalf("conditional: %d %q", got.Code, got.Body.String())
+	}
+	if got := request(h, "HEAD", nil); got.Code != 200 || got.Body.Len() != 0 || got.Header().Get("ETag") != etag {
+		t.Fatal("incorrect HEAD")
+	}
+	if got := request(h, "OPTIONS", map[string]string{"Origin": "https://client.test"}); got.Code != 204 || got.Header().Get("Access-Control-Allow-Methods") == "" || got.Header().Get("Access-Control-Allow-Credentials") != "" {
+		t.Fatal("incorrect preflight")
+	}
+	if got := request(h, "OPTIONS", map[string]string{"Origin": "https://evil.test"}); got.Code != 204 || got.Header().Get("Access-Control-Allow-Origin") != "" || got.Header().Get("Access-Control-Allow-Methods") != "" {
+		t.Fatal("unconfigured origin received preflight permission")
+	}
+	if got := request(h, "GET", map[string]string{"Origin": "https://evil.test"}); got.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatal("unexpected CORS permission")
+	}
+	// Input storage is not retained by the published snapshot.
+	c.Endpoints[0].URL = "https://evil.test"
+	c.Endpoints[0].Authentication.Credentials[0].ProviderID = "mutated"
+	if got := request(h, "GET", nil); got.Body.String() != first.Body.String() {
+		t.Fatal("snapshot mutated")
+	}
+	if err := h.Update(c); err == nil {
+		t.Fatal("invalid reload accepted")
+	}
+	if got := request(h, "GET", map[string]string{"If-None-Match": etag}); got.Code != 503 || got.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("invalid reload served old bytes")
+	}
+	c.Enabled = false
+	if err := h.Update(c); err != nil {
+		t.Fatal(err)
+	}
+	if got := request(h, "GET", nil); got.Code != 404 || got.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("disabled route")
+	}
+}
+
+func TestCacheTTLRevalidationAndETagChange(t *testing.T) {
+	c := testConfig()
+	c.MaxAge = 1
+	h, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := request(h, http.MethodGet, nil)
+	if first.Code != http.StatusOK || first.Header().Get("Cache-Control") != "public,max-age=1,must-revalidate" {
+		t.Fatalf("unexpected cache lifetime: %d %q", first.Code, first.Header().Get("Cache-Control"))
+	}
+
+	time.Sleep(1100 * time.Millisecond)
+	revalidated := request(h, http.MethodGet, map[string]string{"If-None-Match": first.Header().Get("ETag")})
+	if revalidated.Code != http.StatusNotModified || revalidated.Body.Len() != 0 {
+		t.Fatalf("expired cache did not revalidate: %d %q", revalidated.Code, revalidated.Body.String())
+	}
+
+	c.ProfileID = "changed"
+	if err := h.Update(c); err != nil {
+		t.Fatal(err)
+	}
+	changed := request(h, http.MethodGet, map[string]string{"If-None-Match": first.Header().Get("ETag")})
+	if changed.Code != http.StatusOK || changed.Header().Get("ETag") == first.Header().Get("ETag") {
+		t.Fatal("changed public representation returned a stale validator")
+	}
+}
+
+func TestCacheTTLBounds(t *testing.T) {
+	for _, maxAge := range []int{-1, 61} {
+		c := testConfig()
+		c.MaxAge = maxAge
+		if _, err := New(c); err == nil {
+			t.Errorf("invalid max-age %d was accepted", maxAge)
+		}
+	}
+}
+
+func TestDisclosureAndBindings(t *testing.T) {
+	c := testConfig()
+	c.Disclosure.Admin = ""
+	h, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(h, http.MethodGet, nil).Body.String()
+	if strings.Contains(body, "example.test") || strings.Contains(body, `"login"`) || strings.Contains(body, `"endpointId"`) {
+		t.Fatalf("undisclosed endpoint leaked: %s", body)
+	}
+	for _, bad := range []func(*Config){
+		func(c *Config) { c.Endpoints[0].Authentication.Credentials[0].Deliveries = []string{"COOKIE"} },
+		func(c *Config) { c.Endpoints[0].Authentication.Credentials[0].ProviderID = "unknown" },
+		func(c *Config) {
+			c.Endpoints[0].Authentication.Credentials = append(c.Endpoints[0].Authentication.Credentials, c.Endpoints[0].Authentication.Credentials[0])
+		},
+		func(c *Config) { c.Endpoints = append(c.Endpoints, c.Endpoints[0]) },
+		func(c *Config) { c.RequiredFeatures = []string{"admin.self-access-review@1"} },
+		func(c *Config) {
+			c.Features = []string{"admin.self-access-review@1"}
+			c.RequiredFeatures = c.Features
+		},
+		func(c *Config) { c.Endpoints[0].URL = "https://user:pass@example.test/admin/graphql" },
+	} {
+		c := testConfig()
+		bad(&c)
+		if _, err := New(c); err == nil {
+			t.Fatalf("invalid configuration accepted: %+v", c)
+		}
+	}
+}
+
+func TestGitDisclosureCannotAliasUndisclosedAdminEndpoint(t *testing.T) {
+	c := testConfig()
+	adminURL := c.Endpoints[0].URL
+	c.Disclosure.Admin = ""
+	c.Disclosure.Git = adminURL
+	c.Endpoints = append(c.Endpoints, Endpoint{
+		ID: "git", Role: RoleGit, Protocol: "git-smart-http",
+		URLTemplate: adminURL + "/{namespace}/{repository}",
+		Variables:   []string{"namespace", "repository"},
+		Authentication: EndpointAuthentication{
+			AnonymousAccess: "OPERATION_DEPENDENT",
+		},
+	})
+	if _, err := New(c); err == nil {
+		t.Fatal("git endpoint aliasing undisclosed admin endpoint accepted")
+	}
+}
+
+func TestCredentialIdentitySetHasCanonicalOrder(t *testing.T) {
+	c := testConfig()
+	first := c.Endpoints[0].Authentication.Credentials[0]
+	second := Credential{ProviderID: "users", Scheme: "BEARER", Deliveries: []string{"AUTHORIZATION_HEADER"}}
+	c.Endpoints[0].Authentication.Credentials = []Credential{first, second}
+	h, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := request(h, http.MethodGet, nil)
+
+	c.Endpoints[0].Authentication.Credentials = []Credential{second, first}
+	if err := h.Update(c); err != nil {
+		t.Fatal(err)
+	}
+	if next := request(h, http.MethodGet, nil); next.Header().Get("ETag") != initial.Header().Get("ETag") || next.Body.String() != initial.Body.String() {
+		t.Fatal("equivalent credential identity sets are not canonical")
+	}
+}
+
+func TestFeatureFloorAndCanonicalRevision(t *testing.T) {
+	c := testConfig()
+	c.Features = []string{"discovery@1"}
+	c.RequiredFeatures = []string{"discovery@1"}
+	h, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := request(h, "GET", nil)
+	if err := h.Update(c); err != nil {
+		t.Fatal(err)
+	}
+	if next := request(h, "GET", nil); next.Header().Get("ETag") != first.Header().Get("ETag") || next.Body.String() != first.Body.String() {
+		t.Fatal("equivalent snapshots are not canonical")
+	}
+	c.ProfileID = "changed"
+	if err := h.Update(c); err != nil {
+		t.Fatal(err)
+	}
+	if next := request(h, "GET", map[string]string{"If-None-Match": first.Header().Get("ETag")}); next.Code != 200 || next.Header().Get("ETag") == first.Header().Get("ETag") {
+		t.Fatal("changed snapshot returned stale validator")
+	}
+}
+
+func TestAggregateAdmissionAndConcurrency(t *testing.T) {
+	c := testConfig()
+	c.Burst = 2
+	c.RatePerSecond = 0.001
+	c.MaxConcurrent = 1
+	h, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !h.admit() {
+		t.Fatal("first admission rejected")
+	}
+	if got := request(h, "GET", nil); got.Code != 429 || got.Header().Get("Retry-After") != "1" {
+		t.Fatal("concurrency limit not enforced")
+	}
+	h.release()
+	if got := request(h, "GET", map[string]string{"X-Forwarded-For": "1.1.1.1"}); got.Code != 200 {
+		t.Fatal("second token rejected")
+	}
+	if got := request(h, "GET", map[string]string{"X-Forwarded-For": "2.2.2.2"}); got.Code != 429 {
+		t.Fatal("aggregate limit bypassed")
+	}
+}
+
+func TestAggregateAdmissionMiddleware(t *testing.T) {
+	c := testConfig()
+	c.Burst = 1
+	c.RatePerSecond = 0.001
+	h, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	called := 0
+	pending := h.AdmissionHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called++
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	first := httptest.NewRecorder()
+	pending.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/", nil))
+	second := httptest.NewRecorder()
+	pending.ServeHTTP(second, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if first.Code != http.StatusServiceUnavailable || second.Code != http.StatusTooManyRequests || called != 1 {
+		t.Fatalf("aggregate admission was bypassed: first=%d second=%d called=%d", first.Code, second.Code, called)
+	}
+}
+
+func TestProtocolAliasesAndGitTemplate(t *testing.T) {
+	c := testConfig()
+	c.Disclosure.Git = "https://example.test/platform/git"
+	c.Endpoints = append(c.Endpoints,
+		Endpoint{ID: "ws", Role: RoleAdmin, Protocol: "graphql-transport-ws", URL: "wss://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT", Credentials: []Credential{{ProviderID: "users", Scheme: "BEARER", Deliveries: []string{"CONNECTION_INIT_AUTHORIZATION"}}}}},
+		Endpoint{ID: "git", Role: RoleGit, Protocol: "git-smart-http", URLTemplate: "https://example.test/platform/git/{namespace}/{repository}", Variables: []string{"namespace", "repository"}, Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"}},
+	)
+	h, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := request(h, "GET", nil).Body.String(); !strings.Contains(body, "wss://example.test") || !strings.Contains(body, "{namespace}/{repository}") {
+		t.Fatal("configured protocols missing")
+	}
+	c.Disclosure.Admin = ""
+	if err := h.Update(c); err != nil {
+		t.Fatal(err)
+	}
+	if body := request(h, "GET", nil).Body.String(); strings.Contains(body, "/admin/graphql") || strings.Contains(body, `"login"`) || !strings.Contains(body, `"git"`) {
+		t.Fatalf("incorrect alias disclosure: %s", body)
+	}
+	c.Endpoints[2].URLTemplate = "https://example.test/platform/git/{namespace}/{repository}/{other}"
+	if err := h.Update(c); err == nil {
+		t.Fatal("ambiguous template accepted")
+	}
+}

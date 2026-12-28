@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/99designs/gqlgen/graphql/handler/transport"
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/resolver"
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/allowall"
@@ -38,6 +39,38 @@ const (
 type webSocketAuthProvider struct {
 	store     datastore.Datastore
 	expiresAt time.Time
+}
+
+type blockedWebSocketAuthentication struct {
+	*webSocketAuthProvider
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p *blockedWebSocketAuthentication) Authenticate(context.Context, auth.AuthRequest) (*auth.Principal, auth.Decision, error) {
+	close(p.entered)
+	<-p.release
+	return &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, auth.Allow(p.Name(), "valid"), nil
+}
+
+func TestWebSocketRejectsAuthenticationStartedBeforeRegistryInvalidation(t *testing.T) {
+	provider := &blockedWebSocketAuthentication{
+		webSocketAuthProvider: &webSocketAuthProvider{}, entered: make(chan struct{}), release: make(chan struct{}),
+	}
+	registry := auth.NewProviderRegistry(auth.NewChainedAuthN(provider), allowall.New(zap.NewNop()), nil)
+	connections := wsregistry.New()
+	init := webSocketInitFunc(registry, connections, nil)
+	result := make(chan error, 1)
+	go func() {
+		_, _, err := init(t.Context(), transport.InitPayload{"Authorization": "Bearer valid"})
+		result <- err
+	}()
+	<-provider.entered
+	registry.Swap(auth.NewChainedAuthN(&webSocketAuthProvider{}), registry.AuthZ(), nil)
+	connections.Invalidate()
+	close(provider.release)
+	require.ErrorContains(t, <-result, "unauthorized")
+	require.Zero(t, connections.Count())
 }
 
 func (p *webSocketAuthProvider) Name() string { return "serviceaccount-jwt" }
