@@ -573,6 +573,7 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 				return deploymentConfigurationObservation(discoveryRuntime, cfg.Api.Notification)
 			},
 			PublicationRevision:    discoveryRuntime.handler.PublicationRevision,
+			MetadataRefresh:        discoveryRuntime.metadataRefreshSummary,
 			GitTransportReady:      gitClient.TransportReady,
 			NamespaceWatch:         cfg.Api.Watch.Journal,
 			NamespaceMetrics:       namespaceWatchMetrics(namespaceWatch),

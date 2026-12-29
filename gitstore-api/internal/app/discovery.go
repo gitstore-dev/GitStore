@@ -272,6 +272,15 @@ func (r *discoveryRuntime) Start(ctx context.Context) {
 	})
 }
 
+func (r *discoveryRuntime) metadataRefreshSummary() (discovery.MetadataRefreshSummary, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.err != nil || r.configReloadFailed {
+		return discovery.MetadataRefreshSummary{}, false
+	}
+	return r.metadata.RefreshSummary(), true
+}
+
 func (r *discoveryRuntime) refreshMetadata() {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -68,6 +68,7 @@ type GraphQLHandlerDeps struct {
 	GitTransportReady            func(context.Context) error
 	ConfigurationObservation     func() resolver.ConfigurationObservation
 	PublicationRevision          func() (string, bool)
+	MetadataRefresh              func() (discovery.MetadataRefreshSummary, bool)
 	NamespaceWatch               config.WatchJournalConfig
 	NamespaceMetrics             *watchjournal.Metrics
 	// PushLimits is the shared static platform push-size ceiling; see
@@ -212,6 +213,7 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 		DiagnosticsHealth:            diagnosticsHealth.Diagnostics,
 		ConfigurationObservation:     deps.ConfigurationObservation,
 		PublicationRevision:          deps.PublicationRevision,
+		MetadataRefresh:              deps.MetadataRefresh,
 		ConnectionRegistry:           connectionRegistry,
 	})
 	if err != nil {

@@ -12,10 +12,87 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestMetadataRefreshSummaryLifecycle(t *testing.T) {
+	var requests atomic.Int32
+	var fail atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if fail.Load() {
+			http.Error(w, "private upstream error", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"issuer": serverIssuer(r)})
+	}))
+	defer server.Close()
+	var nanos atomic.Int64
+	start := time.Now()
+	nanos.Store(start.UnixNano())
+	fetcher := NewMetadataFetcher()
+	fetcher.now = func() time.Time { return time.Unix(0, nanos.Load()) }
+	manager := NewMetadataManager(fetcher)
+	source := localMetadataSource(server.URL)
+	if err := manager.Configure([]MetadataSource{source}); err != nil {
+		t.Fatal(err)
+	}
+	assert := func(want MetadataRefreshSummary) {
+		t.Helper()
+		if got := manager.RefreshSummary(); got != want {
+			t.Fatalf("summary = %+v, want %+v", got, want)
+		}
+	}
+	assert(MetadataRefreshSummary{Configured: 1, Pending: 1})
+	fail.Store(true)
+	manager.fetchOne(context.Background(), source.ID)
+	assert(MetadataRefreshSummary{Configured: 1, Pending: 1, Failed: 1})
+	fail.Store(false)
+	manager.fetchOne(context.Background(), source.ID)
+	assert(MetadataRefreshSummary{Configured: 1, Fresh: 1})
+	fail.Store(true)
+	manager.fetchOne(context.Background(), source.ID)
+	assert(MetadataRefreshSummary{Configured: 1, Fresh: 1, Failed: 1})
+	nanos.Store(start.Add(metadataValidity).UnixNano())
+	assert(MetadataRefreshSummary{Configured: 1, Expired: 1, Failed: 1})
+	fail.Store(false)
+	manager.fetchOne(context.Background(), source.ID)
+	assert(MetadataRefreshSummary{Configured: 1, Fresh: 1})
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	manager.fetchOne(cancelled, source.ID)
+	assert(MetadataRefreshSummary{Configured: 1, Fresh: 1})
+	before := requests.Load()
+	var readers sync.WaitGroup
+	for range 8 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for range 100 {
+				manager.RefreshSummary()
+			}
+		}()
+	}
+	for range 10 {
+		manager.fetchOne(context.Background(), source.ID)
+	}
+	readers.Wait()
+	if got := requests.Load(); got != before+10 {
+		t.Fatalf("summary unexpectedly fetched metadata: requests = %d, want %d", got, before+10)
+	}
+	if err := manager.Configure(nil); err != nil {
+		t.Fatal(err)
+	}
+	assert(MetadataRefreshSummary{})
+	if err := manager.Configure([]MetadataSource{source}); err != nil {
+		t.Fatal(err)
+	}
+	assert(MetadataRefreshSummary{Configured: 1, Pending: 1})
+}
 
 type staticResolver []net.IPAddr
 

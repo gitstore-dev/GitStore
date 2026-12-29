@@ -584,6 +584,7 @@ type ComplexityRoot struct {
 		AdminSchemaDigest   func(childComplexity int) int
 		BuildRevision       func(childComplexity int) int
 		Components          func(childComplexity int) int
+		MetadataRefresh     func(childComplexity int) int
 		Providers           func(childComplexity int) int
 		PublicationRevision func(childComplexity int) int
 		SoftwareVersion     func(childComplexity int) int
@@ -594,6 +595,15 @@ type ComplexityRoot struct {
 		LastAppliedRevision func(childComplexity int) int
 		ObservedGeneration  func(childComplexity int) int
 		Resolved            func(childComplexity int) int
+	}
+
+	DeploymentMetadataRefresh struct {
+		Configured func(childComplexity int) int
+		Degraded   func(childComplexity int) int
+		Expired    func(childComplexity int) int
+		Failed     func(childComplexity int) int
+		Fresh      func(childComplexity int) int
+		Pending    func(childComplexity int) int
 	}
 
 	DeploymentProviderSummary struct {
@@ -3622,6 +3632,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.DeploymentDiagnosticsResolved.Components(childComplexity), true
 
+	case "DeploymentDiagnosticsResolved.metadataRefresh":
+		if e.ComplexityRoot.DeploymentDiagnosticsResolved.MetadataRefresh == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentDiagnosticsResolved.MetadataRefresh(childComplexity), true
+
 	case "DeploymentDiagnosticsResolved.providers":
 		if e.ComplexityRoot.DeploymentDiagnosticsResolved.Providers == nil {
 			break
@@ -3670,6 +3687,48 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.DeploymentDiagnosticsStatus.Resolved(childComplexity), true
+
+	case "DeploymentMetadataRefresh.configured":
+		if e.ComplexityRoot.DeploymentMetadataRefresh.Configured == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentMetadataRefresh.Configured(childComplexity), true
+
+	case "DeploymentMetadataRefresh.degraded":
+		if e.ComplexityRoot.DeploymentMetadataRefresh.Degraded == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentMetadataRefresh.Degraded(childComplexity), true
+
+	case "DeploymentMetadataRefresh.expired":
+		if e.ComplexityRoot.DeploymentMetadataRefresh.Expired == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentMetadataRefresh.Expired(childComplexity), true
+
+	case "DeploymentMetadataRefresh.failed":
+		if e.ComplexityRoot.DeploymentMetadataRefresh.Failed == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentMetadataRefresh.Failed(childComplexity), true
+
+	case "DeploymentMetadataRefresh.fresh":
+		if e.ComplexityRoot.DeploymentMetadataRefresh.Fresh == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentMetadataRefresh.Fresh(childComplexity), true
+
+	case "DeploymentMetadataRefresh.pending":
+		if e.ComplexityRoot.DeploymentMetadataRefresh.Pending == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentMetadataRefresh.Pending(childComplexity), true
 
 	case "DeploymentProviderSummary.authn":
 		if e.ComplexityRoot.DeploymentProviderSummary.Authn == nil {
@@ -10258,8 +10317,19 @@ type DeploymentDiagnosticsResolved {
   buildRevision: String!
   adminSchemaDigest: String!
   publicationRevision: String
+  metadataRefresh: DeploymentMetadataRefresh
   components: [DeploymentComponentHealth!]!
   providers: DeploymentProviderSummary!
+}
+
+"""Local, redacted counts of configured metadata refresh sources."""
+type DeploymentMetadataRefresh {
+  configured: Int!
+  fresh: Int!
+  expired: Int!
+  pending: Int!
+  failed: Int!
+  degraded: Boolean!
 }
 
 type DeploymentComponentHealth {
@@ -14763,6 +14833,8 @@ func (ec *executionContext) childFields_DeploymentDiagnosticsResolved(ctx contex
 		return ec.fieldContext_DeploymentDiagnosticsResolved_adminSchemaDigest(ctx, field)
 	case "publicationRevision":
 		return ec.fieldContext_DeploymentDiagnosticsResolved_publicationRevision(ctx, field)
+	case "metadataRefresh":
+		return ec.fieldContext_DeploymentDiagnosticsResolved_metadataRefresh(ctx, field)
 	case "components":
 		return ec.fieldContext_DeploymentDiagnosticsResolved_components(ctx, field)
 	case "providers":
@@ -14783,6 +14855,24 @@ func (ec *executionContext) childFields_DeploymentDiagnosticsStatus(ctx context.
 		return ec.fieldContext_DeploymentDiagnosticsStatus_resolved(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type DeploymentDiagnosticsStatus", field.Name)
+}
+
+func (ec *executionContext) childFields_DeploymentMetadataRefresh(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "configured":
+		return ec.fieldContext_DeploymentMetadataRefresh_configured(ctx, field)
+	case "fresh":
+		return ec.fieldContext_DeploymentMetadataRefresh_fresh(ctx, field)
+	case "expired":
+		return ec.fieldContext_DeploymentMetadataRefresh_expired(ctx, field)
+	case "pending":
+		return ec.fieldContext_DeploymentMetadataRefresh_pending(ctx, field)
+	case "failed":
+		return ec.fieldContext_DeploymentMetadataRefresh_failed(ctx, field)
+	case "degraded":
+		return ec.fieldContext_DeploymentMetadataRefresh_degraded(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type DeploymentMetadataRefresh", field.Name)
 }
 
 func (ec *executionContext) childFields_DeploymentProviderSummary(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {

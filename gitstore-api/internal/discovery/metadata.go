@@ -467,6 +467,37 @@ func (m *MetadataManager) Observation(id string) MetadataObservation {
 	return cloneObservation(value)
 }
 
+// MetadataRefreshSummary is a redacted snapshot of local refresh state.
+type MetadataRefreshSummary struct {
+	Configured int
+	Fresh      int
+	Expired    int
+	Pending    int
+	Failed     int
+}
+
+func (m *MetadataManager) RefreshSummary() MetadataRefreshSummary {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.fetcher.now()
+	summary := MetadataRefreshSummary{Configured: len(m.sources)}
+	for id := range m.sources {
+		value := m.values[id]
+		switch {
+		case value.Metadata == nil:
+			summary.Pending++
+		case value.FreshUntil.After(now):
+			summary.Fresh++
+		default:
+			summary.Expired++
+		}
+		if m.failures[id] > 0 {
+			summary.Failed++
+		}
+	}
+	return summary
+}
+
 func (m *MetadataManager) worker(ctx context.Context) {
 	for {
 		select {
@@ -548,7 +579,7 @@ func (m *MetadataManager) fetchOne(ctx context.Context, id string) {
 
 	m.mu.Lock()
 	delete(m.inflight, id)
-	if current, ok := m.sources[id]; ok && sameMetadataSource(source, current) {
+	if current, ok := m.sources[id]; ok && sameMetadataSource(source, current) && ctx.Err() == nil {
 		now := m.fetcher.now()
 		if err == nil {
 			m.values[id] = cloneObservation(observation)

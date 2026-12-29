@@ -392,6 +392,7 @@ query {
         buildRevision
         adminSchemaDigest
         publicationRevision
+        metadataRefresh { configured fresh expired pending failed degraded }
         components { id conditions { type status lastTransitionTime reason message } }
         providers { authn authz userdir }
       }
@@ -435,10 +436,15 @@ and later reappears, its first new observation starts a new interval.
 
 `publicationRevision` identifies this instance's current usable discovery
 document. It is null when discovery is disabled, invalid or its metadata has
-expired and the snapshot has not yet been refreshed. Discovery and
-metadata-refresh health are not observed by this query; their absence does not
-establish that a feature is disabled or healthy. Diagnostics permission does
-not grant access to configuration.
+expired and the snapshot has not yet been refreshed. `metadataRefresh` reports
+local aggregate source counts without fetching providers: `fresh`, `expired`,
+and `pending` partition `configured`; `failed` counts sources whose latest
+refresh failed and may overlap any of those counts. A failed refresh can retain
+fresh metadata until expiry. `degraded` is true if any source is pending,
+expired, or failed. A null observation means it is unavailable, including
+when discovery configuration is invalid, not healthy or disabled. No source
+addresses or credentials are returned. Diagnostics
+permission does not grant access to configuration.
 
 ### admissionReport
 

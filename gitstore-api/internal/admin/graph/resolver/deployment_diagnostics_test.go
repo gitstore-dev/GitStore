@@ -22,6 +22,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/allowall"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/rbaclocal"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
+	"github.com/gitstore-dev/gitstore/api/internal/discovery"
 	"github.com/gitstore-dev/gitstore/api/internal/health"
 	"github.com/gitstore-dev/gitstore/api/internal/middleware/security"
 	"github.com/stretchr/testify/require"
@@ -37,6 +38,27 @@ func (c *diagnosticTestClock) set(t time.Time) { c.nanos.Store(t.UnixNano()) }
 type countingAllowAll struct {
 	auth.AuthZProvider
 	calls atomic.Int32
+}
+
+func TestDeploymentDiagnosticsMetadataRefreshAuthorization(t *testing.T) {
+	var calls atomic.Int32
+	provider := &deploymentDiagnosticsProvider{granted: map[string]bool{}}
+	root := deploymentDiagnosticsRoot(t, provider, func(deps *ResolverDeps) {
+		deps.MetadataRefresh = func() (discovery.MetadataRefreshSummary, bool) {
+			calls.Add(1)
+			return discovery.MetadataRefreshSummary{Configured: 2, Fresh: 1, Expired: 1, Failed: 1}, true
+		}
+	})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+	result, err := root.DeploymentDiagnostics(ctx)
+	require.Error(t, err)
+	require.Nil(t, result)
+	require.Zero(t, calls.Load())
+	provider.granted["deployment.diagnostics.read"] = true
+	result, err = root.DeploymentDiagnostics(ctx)
+	require.NoError(t, err)
+	require.Equal(t, &model.DeploymentMetadataRefresh{Configured: 2, Fresh: 1, Expired: 1, Failed: 1, Degraded: true}, result.Status.Resolved.MetadataRefresh)
+	require.EqualValues(t, 1, calls.Load())
 }
 
 func (p *countingAllowAll) Authorize(ctx context.Context, principal *auth.Principal, action string, resource auth.ResourceContext) (auth.Decision, error) {
@@ -68,6 +90,10 @@ func TestDeploymentDiagnosticsRequiresAuthenticatedPrincipalBeforeAuthorization(
 				deps.DiagnosticsHealth = func(context.Context) map[string]health.Check {
 					probes.Add(1)
 					return nil
+				}
+				deps.MetadataRefresh = func() (discovery.MetadataRefreshSummary, bool) {
+					probes.Add(1)
+					return discovery.MetadataRefreshSummary{}, true
 				}
 			})
 			ctx := context.Background()

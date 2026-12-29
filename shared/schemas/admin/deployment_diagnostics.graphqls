@@ -18,8 +18,19 @@ type DeploymentDiagnosticsResolved {
   buildRevision: String!
   adminSchemaDigest: String!
   publicationRevision: String
+  metadataRefresh: DeploymentMetadataRefresh
   components: [DeploymentComponentHealth!]!
   providers: DeploymentProviderSummary!
+}
+
+"""Local, redacted counts of configured metadata refresh sources."""
+type DeploymentMetadataRefresh {
+  configured: Int!
+  fresh: Int!
+  expired: Int!
+  pending: Int!
+  failed: Int!
+  degraded: Boolean!
 }
 
 type DeploymentComponentHealth {

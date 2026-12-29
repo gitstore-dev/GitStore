@@ -1187,6 +1187,7 @@ type DeploymentDiagnosticsResolved struct {
 	BuildRevision       string                       `json:"buildRevision"`
 	AdminSchemaDigest   string                       `json:"adminSchemaDigest"`
 	PublicationRevision *string                      `json:"publicationRevision,omitempty"`
+	MetadataRefresh     *DeploymentMetadataRefresh   `json:"metadataRefresh,omitempty"`
 	Components          []*DeploymentComponentHealth `json:"components"`
 	Providers           *DeploymentProviderSummary   `json:"providers"`
 }
@@ -1196,6 +1197,16 @@ type DeploymentDiagnosticsStatus struct {
 	LastAppliedRevision *string                        `json:"lastAppliedRevision,omitempty"`
 	Conditions          []*Condition                   `json:"conditions"`
 	Resolved            *DeploymentDiagnosticsResolved `json:"resolved"`
+}
+
+// Local, redacted counts of configured metadata refresh sources.
+type DeploymentMetadataRefresh struct {
+	Configured int32 `json:"configured"`
+	Fresh      int32 `json:"fresh"`
+	Expired    int32 `json:"expired"`
+	Pending    int32 `json:"pending"`
+	Failed     int32 `json:"failed"`
+	Degraded   bool  `json:"degraded"`
 }
 
 type DeploymentProviderSummary struct {
