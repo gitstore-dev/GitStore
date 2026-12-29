@@ -28,7 +28,7 @@
 
 - [x] All functional requirements have clear acceptance criteria
 - [x] User scenarios cover primary flows
-- [x] Feature meets measurable outcomes defined in Success Criteria
+- [ ] Feature meets measurable outcomes defined in Success Criteria
 - [x] No implementation details leak into specification
 
 ## Notes
@@ -38,7 +38,11 @@
 - Existing API/protocol names, error extension paths, and repository-mandated capacity commands are contract constraints and source evidence, not a prescribed implementation stack or new wire schema. User-visible stories explain their purpose; exact response fields and transport remain planning work.
 - Coverage: Story 1 and SC-001 cover FR-001 through FR-005; Story 2 and SC-002 cover FR-006 through FR-010; Story 4 covers FR-011 and FR-018 through FR-020; Story 3 and SC-003 cover FR-013 through FR-017. FR-012 and FR-021 are covered by rollout/cache edge cases, PR-001, and SC-005; FR-022 is an implementation documentation deliverable.
 - PR-001 through PR-007 and SC-005 through SC-007 define replica, isolation, bounded-load, overload, and recovery acceptance. Numeric targets are explicitly proposed and unmeasured. New discovery/self-review capacity probes are not represented as already implemented.
-- No application code changed. This checklist validates specification readiness, not feature implementation or production qualification.
+- The original specification-readiness review changed no application code.
+  The integrated branch now contains implementation, but that is not evidence
+  of complete feature acceptance or production qualification. The measurable
+  outcomes item remains open pending the final integrated checks and applicable
+  qualification; other checked items assess specification quality only.
 - Revalidated after adding client identity alternatives: Story 2 scenarios 6–7, FR-008/FR-023/FR-024, and SC-002 distinguish pre-registration, RFC 7591 registration, client metadata URL identities, and complementary RFC 8707 resource selection. Planning must select supported methods and pin any adopted draft revision; the spec does not require all alternatives or assume device-flow interoperability.
 - Revalidated for FR-025/SC-008: initial delivery must follow existing contract-family conventions, including versioned self-review requests, and include normal-path convention/no-effect/parity checks. The plan must promote rather than permanently duplicate proposed SDL; generated-source freshness is not treated as semantic conformance.
 - Corrected top-level contract coverage: apiVersion/kind/metadata on all new root object types; exclusive spec/status or direct-body placement; #40 Condition/resolved new status types; softwareVersion distinct from contract apiVersion; existing decision evidence reused under resolved. Computed projections must not fabricate persisted metadata or reconciliation facts. Structural AST validation is required in addition to SDL syntax validation.
@@ -48,3 +52,11 @@
 - Selector simplification removes name/create and tier/visibility inputs; missing proposal facts produce REVIEW_CONTEXT_REQUIRED, never a fabricated decision. #589 supplies descriptive query arguments/direct returns. FR-027/SC-009 add endpoint credential-use bindings referencing shared login profiles, with handler/scheme/audience compatibility fixtures.
 
 - Review cleanup: direct versioned input list, no key/check wrapper; namespacePath versus inNamespace distinguishes resource/context; targetRef reuses CatalogObjectReference instead of loose namespace/ID/name fields. Indexed errors preserve batch correlation.
+
+- Integrated reconciliation (2026-12-29): configuration tasks T044/T045 and
+  T047–T049 have unchanged implementation/contract coverage with existing
+  passing verification evidence. T050 remains implemented. T017/T023/T046 and
+  T051–T053 remain open for latest transport/integration checks, finalized
+  lower-PR contract/documentation reconciliation and the full default gate.
+  See [the task reconciliation](../tasks.md#integrated-evidence-reconciliation-2026-12-29)
+  for exact remaining obligations; no unrun test is represented as passing.

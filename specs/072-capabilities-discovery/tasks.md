@@ -115,16 +115,63 @@ qualification. T023 remains open until the full default `make pr-ready` passes.
 
 ### PR E — protected configuration and integrated completion (after A–D)
 
-- [ ] T044 [P] [US4] Add configuration tests for separate grants, denial before collection, redaction, missing/disabled states, bounds and preserved extensions in `gitstore-api/internal/admin/graph/resolver/deployment_configuration_test.go`.
-- [ ] T045 [P] [US4] Add configuration envelope/classification, no-effects and negative drift tests in `gitstore-api/internal/admin/graph/resolver/deployment_configuration_contract_test.go`.
+- [X] T044 [P] [US4] Add configuration tests for separate grants, denial before collection, redaction, missing/disabled states, bounds and preserved extensions in `gitstore-api/internal/admin/graph/resolver/deployment_configuration_test.go`.
+- [X] T045 [P] [US4] Add configuration envelope/classification, no-effects and negative drift tests in `gitstore-api/internal/admin/graph/resolver/deployment_configuration_contract_test.go`.
 - [ ] T046 [P] [US4] Add integrated tests for selected-provider self-review advertisement, supported/unsupported selectors, B/C observations in D, public/protected isolation and end-to-end flows in `tests/integration/capabilities_discovery_test.go`.
-- [ ] T047 [US4] Add only `deployment.configuration.read` and its static validation in `shared/schemas/authorization-actions.json`, then run `make generate TARGET=authz` and include generated outputs.
-- [ ] T048 [US4] Promote only configuration SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/`, replace the planning fragment with a pointer and regenerate GraphQL sources.
-- [ ] T049 [US4] Implement bounded allowlisted configuration state and presence indicators with authorization before collection, independent of diagnostics permission, in `gitstore-api/internal/admin/graph/resolver/deployment_configuration.go`.
+- [X] T047 [US4] Add only `deployment.configuration.read` and its static validation in `shared/schemas/authorization-actions.json`, then run `make generate TARGET=authz` and include generated outputs.
+- [X] T048 [US4] Promote only configuration SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/`, replace the planning fragment with a pointer and regenerate GraphQL sources.
+- [X] T049 [US4] Implement bounded allowlisted configuration state and presence indicators with authorization before collection, independent of diagnostics permission, in `gitstore-api/internal/admin/graph/resolver/deployment_configuration.go`.
 - [x] T050 [US4] Connect A provider capability to B publication floor and D diagnostics to real B/C observations without fabricating state in `gitstore-api/internal/discovery/` and `gitstore-api/internal/admin/graph/resolver/`.
 - [ ] T051 [US4] Verify all new root operations/input families are classified and enforce shared type, status, context, registry-to-implementation and negative drift checks in the normal test path under `gitstore-api/internal/admin/graph/resolver/`.
 - [ ] T052 [US4] Document configuration permission, safe fields, integrated discovery and operator/client use in `docs/configuration.md`, `docs/authorization.md` and `docs/api-reference.md`.
 - [ ] T053 [US4] Run focused integrated authorization, discovery and schema tests, `graphify update .`, and full default `make pr-ready` for PR E from `Makefile`.
+
+### Integrated evidence reconciliation (2026-12-29)
+
+T044, T045 and T049 are supported by the existing passing
+`TestDeploymentConfiguration*` results: independent and wildcard grants,
+deny-before-observation, expired credentials/provider errors, redaction,
+conditions and missing/disabled states, bounded concurrent collection and
+deadlines, schema/envelope negative drift, invalid-query no-effects and
+preserved admission extensions. These configuration tests and implementation
+remain unchanged from the integrated configuration baseline.
+
+T047 and T048 have committed authorization catalogs and GraphQL generated
+outputs in `7a4a9be4`; the existing verification evidence includes authorization
+catalog verification and passing configuration schema/grant contracts. The
+planning SDL now points to the authoritative shared schema. These are
+configuration-slice completions, not a claim that the latest integrated branch
+passed the full default suite. T050 retains its completed provider-bound floor
+and actual publication/metadata observation wiring; deployed qualification is
+still outstanding.
+
+Remaining obligations:
+
+- **T046:** run the latest probe and its new gate/metric parsing regressions,
+  including race checks, against an exclusively owned, ready two-API deployment
+  with actual distinct process identities, selected-provider grants and matching
+  OIDC metadata. The previous deployed probe skipped; no owned deployment was
+  started. Reconcile `discoveryUrl` to `discoveryUri`, `callback` to `callbacks`,
+  and changed OIDC configuration/enums after the lower PR is finalized, then
+  rerun combined checks. Do not integrate its moving revision.
+- **T051:** verify the final combined root/input classification, shared
+  metadata/status/context and registry-to-implementation checks, including
+  negative drift, in the normal test path after lower-PR reconciliation.
+  Configuration-only historical checks do not certify all current families.
+- **T052:** reconcile the configuration and client/operator documentation with
+  the finalized OIDC URI, registered-client callbacks and enum contracts; then
+  review integrated discovery guidance for supported behavior.
+- **T053:** execute the focused integrated authorization/discovery/schema and
+  race checks and full default `make pr-ready` on the final integrated branch.
+  Graph refreshes and earlier configuration-baseline suite results do not
+  substitute for this gate.
+- **T017/T023:** execute the latest WebSocket transport assertions and finish
+  the OIDC focused/default verification gate. They remain unchecked.
+
+No Go or toolchain commands were run during this reconciliation. Current
+permission restrictions prevent the outstanding executions; none is recorded
+as a pass. Metadata expiry/recovery, real mixed-version rollout and retained
+load remain the separately scoped T056–T058 production qualification.
 
 ## Phase 7 — Final completion and deferred production qualification
 
