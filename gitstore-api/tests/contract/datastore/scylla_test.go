@@ -21,10 +21,12 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
+	"github.com/gitstore-dev/gitstore/api/internal/diagnostic"
 	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gocql/gocql"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 var (
@@ -197,8 +199,12 @@ func newScyllaDatastoreInKeyspace(t *testing.T, keyspace string) datastore.Datas
 }
 
 func newScyllaDatastoreWithMigration(t *testing.T, keyspace string, autoMigrate bool) datastore.Datastore {
+	return newScyllaDatastoreWithMigrationAndLogger(t, keyspace, autoMigrate, zap.NewNop())
+}
+
+func newScyllaDatastoreWithMigrationAndLogger(t *testing.T, keyspace string, autoMigrate bool, logger *zap.Logger) datastore.Datastore {
 	t.Helper()
-	store, err := scylla.New(scyllaTestConfig(keyspace, autoMigrate), zap.NewNop())
+	store, err := scylla.New(scyllaTestConfig(keyspace, autoMigrate), logger)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	maintenance := store.(datastore.CategoryTaxonomyLocatorMaintenanceCapable).CategoryTaxonomyLocatorMaintenanceStore()
@@ -267,11 +273,13 @@ func TestPaginationScylla(t *testing.T) {
 }
 
 func TestProductVariantSKUScylla(t *testing.T) {
-	RunProductVariantSKUContract(t, newScyllaDatastore(t))
+	logger := diagnostic.NewProductVariantSourceReadBudgetTestLogger(zapcore.Lock(os.Stderr))
+	RunProductVariantSKUContract(t, newScyllaDatastoreWithMigrationAndLogger(t, sharedScyllaKeyspace(t), false, logger))
 }
 
 func TestProductVariantMutationSKUScylla(t *testing.T) {
-	RunProductVariantMutationSKUContract(t, newScyllaDatastore(t))
+	logger := diagnostic.NewProductVariantSourceReadBudgetTestLogger(zapcore.Lock(os.Stderr))
+	RunProductVariantMutationSKUContract(t, newScyllaDatastoreWithMigrationAndLogger(t, sharedScyllaKeyspace(t), false, logger))
 }
 
 func TestProductVariantClaimRaceScylla(t *testing.T) {
