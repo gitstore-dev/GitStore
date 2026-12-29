@@ -158,14 +158,14 @@ func metadataExpired(s *snapshot, now time.Time) bool {
 
 // PublicationRevision reports the current usable snapshot without fetching metadata.
 func (h *Handler) PublicationRevision() (string, bool) {
-	return h.publicationRevisionAt(time.Now())
+	return h.publicationRevisionAt(time.Now)
 }
 
-func (h *Handler) publicationRevisionAt(now time.Time) (string, bool) {
+func (h *Handler) publicationRevisionAt(now func() time.Time) (string, bool) {
 	h.updateMu.RLock()
 	defer h.updateMu.RUnlock()
 	s := h.current.Load()
-	if s == nil || !s.valid || !s.enabled || metadataExpired(s, now) {
+	if s == nil || !s.valid || !s.enabled || metadataExpired(s, now()) {
 		return "", false
 	}
 	return strings.Trim(s.etag, `"`), true

@@ -46,7 +46,7 @@ func TestPublicationRevisionTracksCurrentSnapshot(t *testing.T) {
 	if !ok || `"`+revision+`"` != response.Header().Get("ETag") {
 		t.Fatalf("revision %q, available %t, ETag %q", revision, ok, response.Header().Get("ETag"))
 	}
-	if _, ok := handler.publicationRevisionAt(config.Providers[0].MetadataFreshUntil); ok {
+	if _, ok := handler.publicationRevisionAt(func() time.Time { return config.Providers[0].MetadataFreshUntil }); ok {
 		t.Fatal("expired metadata reported a stale publication revision")
 	}
 	config.Enabled = false
@@ -63,6 +63,35 @@ func TestPublicationRevisionTracksCurrentSnapshot(t *testing.T) {
 	}
 	if _, ok := handler.PublicationRevision(); ok {
 		t.Fatal("invalid publication retained a revision")
+	}
+}
+
+func TestPublicationRevisionChecksExpiryAfterAcquiringSnapshotLock(t *testing.T) {
+	config := testOIDCDiscoveryConfig()
+	config.Providers[0].MetadataFreshUntil = time.Now().Add(time.Minute)
+	handler, err := New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler.updateMu.Lock()
+	clockCalled := make(chan struct{})
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := handler.publicationRevisionAt(func() time.Time {
+			close(clockCalled)
+			return config.Providers[0].MetadataFreshUntil
+		})
+		done <- ok
+	}()
+	select {
+	case <-clockCalled:
+		handler.updateMu.Unlock()
+		t.Fatal("snapshot time was sampled before the lock was acquired")
+	case <-time.After(30 * time.Millisecond):
+	}
+	handler.updateMu.Unlock()
+	if <-done {
+		t.Fatal("expired metadata reported a stale publication revision")
 	}
 }
 
