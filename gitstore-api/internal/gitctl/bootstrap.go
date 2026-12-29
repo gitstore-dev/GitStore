@@ -305,10 +305,10 @@ func (o *bootstrapOutput) publish(data []byte, uid, gid int) error {
 		if err := f.Chown(uid, gid); err != nil {
 			return err
 		}
-		if o.public {
-			if err := f.Chmod(0644); err != nil {
-				return err
-			}
+	}
+	if o.public {
+		if err := f.Chmod(0644); err != nil {
+			return err
 		}
 	}
 	if err := f.Sync(); err != nil {

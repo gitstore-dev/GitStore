@@ -92,6 +92,10 @@ func TestBootstrapPublishesMatchingPublicKey(t *testing.T) {
 		if code, output := bootstrapCommand(args...); code != 0 {
 			t.Fatal(output)
 		}
+		// The first publish must already be readable: the API starts right after it.
+		if info, err := os.Stat(public); err != nil || info.Mode().Perm() != 0644 {
+			t.Fatal("public key must be readable by the API")
+		}
 	}
 	privatePEM, err := os.ReadFile(key)
 	if err != nil {
@@ -112,9 +116,6 @@ func TestBootstrapPublishesMatchingPublicKey(t *testing.T) {
 	expected, err := x509.MarshalPKIXPublicKey(signer.Public())
 	if err != nil || !bytes.Equal(block.Bytes, expected) {
 		t.Fatal("published public key does not match private key")
-	}
-	if info, err := os.Stat(public); err != nil || info.Mode().Perm() != 0644 {
-		t.Fatal("public key must be readable by the API")
 	}
 	withWhitespace := append(bytes.Clone(publicPEM), '\n')
 	if err := os.WriteFile(public, withWhitespace, 0644); err != nil {
