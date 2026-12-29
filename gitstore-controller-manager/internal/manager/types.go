@@ -47,6 +47,9 @@ type ReconcilerRegistration struct {
 	Disk           *checkpoint.DiskStore
 	RelatedEnqueue func(context.Context, WorkItemKey) error
 	ResyncInterval time.Duration
+	// RequeueQuarantinedOnResync opts a kind into bounded poison-page replay
+	// whenever its existing periodic wildcard resync runs.
+	RequeueQuarantinedOnResync bool
 
 	// OnSuccess is called after a work item reconciles successfully. A
 	// list-watch runner can use it to remove completed work from its durable

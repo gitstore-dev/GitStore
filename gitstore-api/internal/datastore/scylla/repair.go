@@ -817,9 +817,8 @@ func expectedProjections(resource AuthoritativeResource) (result []ProjectionRec
 	}
 	switch resource.Kind {
 	case "ServiceAccount":
-		uid, bucket := base, base
-		uid.Table, bucket.Table = "service_accounts_by_cluster_uid", "service_accounts_by_cluster_bucket"
-		return []ProjectionRecord{uid, bucket}
+		base.Table = "service_accounts_by_cluster_bucket"
+		return []ProjectionRecord{base}
 	case "Namespace":
 		name, bucket := base, base
 		name.Table = "namespaces_by_name"
@@ -1353,7 +1352,6 @@ func (s *scyllaProjectionRepairStore) Snapshot(ctx context.Context) (ProjectionS
 	}{
 		{repositoryResourcesTable, "repository_id,shard,kind,uid,namespace,name,creation_timestamp,translation_coordination_version,translation_projection_retired", rowUID},
 		{"files_by_name", "namespace,name,uid,creation_timestamp", rowUID},
-		{"service_accounts_by_cluster_uid", "uid,name,creation_timestamp", rowUID},
 		{"service_accounts_by_cluster_bucket", "bucket,uid,name,creation_timestamp", rowUID},
 		{"files_by_uid", "uid,namespace,creation_timestamp", rowUID},
 		{"namespaces_by_name", "name,uid", rowUID},
@@ -1740,7 +1738,7 @@ func (s *scyllaProjectionRepairStore) insertProjection(ctx context.Context, row 
 	var args []any
 	switch row.Table {
 	case "service_accounts_by_cluster_uid":
-		statement, args = "INSERT INTO service_accounts_by_cluster_uid (uid,name,creation_timestamp) VALUES (?,?,?) IF NOT EXISTS", []any{uid, row.Name, row.CreationTimestamp}
+		return false, fmt.Errorf("%w: ServiceAccount UID reservations cannot be reconstructed as projections", datastore.ErrConflict)
 	case "service_accounts_by_cluster_bucket":
 		statement, args = "INSERT INTO service_accounts_by_cluster_bucket (bucket,creation_timestamp,uid,name) VALUES (?,?,?,?) IF NOT EXISTS", []any{row.Bucket, row.CreationTimestamp, uid, row.Name}
 	case "namespaces_by_name":
@@ -1786,7 +1784,7 @@ func (s *scyllaProjectionRepairStore) updateProjection(ctx context.Context, befo
 	var args []any
 	switch after.Table {
 	case "service_accounts_by_cluster_uid":
-		statement, args = "UPDATE service_accounts_by_cluster_uid SET name=?,creation_timestamp=? WHERE uid=? IF name=? AND creation_timestamp=?", []any{after.Name, after.CreationTimestamp, uid, before.Name, before.CreationTimestamp}
+		return false, fmt.Errorf("%w: ServiceAccount UID reservations cannot be rewritten as projections", datastore.ErrConflict)
 	case "service_accounts_by_cluster_bucket":
 		statement, args = "UPDATE service_accounts_by_cluster_bucket SET name=? WHERE bucket=? AND creation_timestamp=? AND uid=? IF name=?", []any{after.Name, before.Bucket, before.CreationTimestamp, uid, before.Name}
 	case "namespaces_by_name":
@@ -1822,7 +1820,7 @@ func (s *scyllaProjectionRepairStore) deleteProjection(ctx context.Context, row 
 	var args []any
 	switch row.Table {
 	case "service_accounts_by_cluster_uid":
-		statement, args = "DELETE FROM service_accounts_by_cluster_uid WHERE uid=? IF name=? AND creation_timestamp=?", []any{uid, row.Name, row.CreationTimestamp}
+		return false, fmt.Errorf("%w: ServiceAccount UID reservations cannot be deleted as projections", datastore.ErrConflict)
 	case "service_accounts_by_cluster_bucket":
 		statement, args = "DELETE FROM service_accounts_by_cluster_bucket WHERE bucket=? AND creation_timestamp=? AND uid=? IF name=?", []any{row.Bucket, row.CreationTimestamp, uid, row.Name}
 	case "namespaces_by_name":
@@ -1868,11 +1866,14 @@ func (s *scyllaProjectionRepairStore) CompleteServiceAccountEnrollments(ctx cont
 		if row.UID.String() != account.UID || row.ResourceVersion != account.ResourceVersion || !row.CreationTimestamp.Equal(account.CreationTimestamp) {
 			return datastore.ErrConflict
 		}
+		if row.EnrollmentToken == (gocql.UUID{}) {
+			return fmt.Errorf("%w: incomplete ServiceAccount has no enrollment fence", datastore.ErrConflict)
+		}
 		reservation, err := store.serviceAccountUIDReservation(ctx, row.UID)
 		if err != nil {
 			return err
 		}
-		if reservation.Name != row.Name || !reservation.CreationTimestamp.Equal(row.CreationTimestamp) {
+		if !sameServiceAccountReservation(row, reservation) {
 			return datastore.ErrConflict
 		}
 		if err := store.insertServiceAccountListingProjection(ctx, row); err != nil {

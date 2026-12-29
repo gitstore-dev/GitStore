@@ -1195,7 +1195,7 @@ func (a *Authorize) authorizeActorNodeField(ctx context.Context, fc *graphql.Fie
 			if kind == "Customer" {
 				expected = auth.ProfileCustomer
 			}
-			if node.profile != nil && ((kind != "username" && (node.profile.Subject != uid || node.profile.Kind != expected)) ||
+			if node.profile != nil && ((kind != "username" && (node.profile.Metadata == nil || node.profile.Metadata.UID != uid || node.profile.Kind != expected)) ||
 				(kind == "username" && node.profile.Kind != auth.ProfileStaff && node.profile.Kind != auth.ProfileCustomer)) {
 				node.profile, lookupErr = nil, auth.ErrProfileNotFound
 			}

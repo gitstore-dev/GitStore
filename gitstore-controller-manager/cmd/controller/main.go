@@ -172,12 +172,15 @@ func relationIndex(kind, namespace, name string) string {
 	return kind + "/" + namespace + "\x00" + name
 }
 
+const opaqueIDProjectionVersion = "opaque-graph-identities-v1"
+
 func newDiskRunner[T any](kind string, watcher listwatch.ListWatcher[T], store *checkpoint.DiskStore, cfg *config.Config, log *zap.Logger, key func(T) types.WorkItemKey, revision func(T) string) *listwatch.Runner[T] {
 	return &listwatch.Runner[T]{
 		Kind: kind, ListWatcher: watcher, Disk: store, Cache: cache.New[T](),
 		KeyFunc: key, RevisionFunc: revision, Log: log,
-		WaitForWatchBookmark: true,
-		MaxBackoff:           cfg.Controller.Watch.MaxBackoff,
+		DiskProjectionVersion: opaqueIDProjectionVersion,
+		WaitForWatchBookmark:  true,
+		MaxBackoff:            cfg.Controller.Watch.MaxBackoff,
 	}
 }
 
@@ -248,7 +251,8 @@ func registerDiskRunner[T any](ctx context.Context, runners *sync.WaitGroup, mgr
 	if err := mgr.Register(manager.ReconcilerRegistration{
 		Kind: runner.Kind, Reconciler: reconciler, Cache: runner.Cache, Disk: runner.Disk,
 		RelatedEnqueue: related, ResyncInterval: resync,
-		MaxAttempts: cfg.Controller.Reconcile.MaxAttempts, StallThreshold: cfg.Controller.Reconcile.StallThreshold,
+		RequeueQuarantinedOnResync: runner.RequeueQuarantinedOnResync,
+		MaxAttempts:                cfg.Controller.Reconcile.MaxAttempts, StallThreshold: cfg.Controller.Reconcile.StallThreshold,
 	}); err != nil {
 		return err
 	}
@@ -269,18 +273,102 @@ func (metadataObserver) Reconcile(context.Context, types.WorkItemKey) types.Reco
 	return types.ResultOK()
 }
 
-func prepareTranslationSource(client *translationcontroller.GraphQLClient) func(context.Context, translationcontroller.Resource, *checkpoint.DiskItem) error {
+func translationNamespaceFallback(source translationcontroller.Resource, cause error, log *zap.Logger) []string {
+	if log == nil {
+		log = zap.NewNop()
+	}
+	index, err := translationcontroller.NamespaceDependencyIndex(source.Metadata.Namespace)
+	if err != nil {
+		log.Error("Translation dependency indexes unavailable; no safe fallback index",
+			zap.String("namespace", source.Metadata.Namespace),
+			zap.String("name", source.Metadata.Name),
+			zap.Error(cause),
+			zap.Error(err))
+		return nil
+	}
+	log.Error("Translation dependency indexes unavailable; using namespace-only fallback",
+		zap.String("namespace", source.Metadata.Namespace),
+		zap.String("name", source.Metadata.Name),
+		zap.Error(cause))
+	return []string{index}
+}
+
+func prepareTranslationSource(client *translationcontroller.GraphQLClient, log *zap.Logger) func(context.Context, translationcontroller.Resource, *checkpoint.DiskItem) error {
+	if log == nil {
+		log = zap.NewNop()
+	}
 	return func(ctx context.Context, source translationcontroller.Resource, item *checkpoint.DiskItem) error {
 		binding, err := client.GetBinding(ctx, source.Metadata.Namespace, source.Metadata.Name)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err != nil || binding == nil || binding.TranslationID != source.Metadata.UID || binding.SourceVersion != source.Metadata.ResourceVersion {
+		// Private bindings only add UID indexes. On any non-cancellation lookup
+		// failure, retain the safe source-authored indexes and let reconciliation
+		// retry the lookup instead of blocking the list.
+		if err != nil {
+			if !errors.Is(err, types.ErrNotFound) {
+				log.Warn("Translation binding unavailable while preparing checkpoint indexes",
+					zap.String("namespace", source.Metadata.Namespace),
+					zap.String("name", source.Metadata.Name),
+					zap.Error(err))
+			}
+			binding = nil
+		} else if binding == nil || binding.TranslationID != source.Metadata.UID || binding.SourceVersion != source.Metadata.ResourceVersion {
 			binding = nil
 		}
-		item.Indexes, err = translationcontroller.SourceDependencyIndexes(source, binding)
+		indexes, indexErr := translationcontroller.SourceDependencyIndexes(source, binding)
+		if indexErr != nil {
+			item.Indexes = translationNamespaceFallback(source, indexErr, log)
+			return nil
+		}
+		item.Indexes = indexes
+		return nil
+	}
+}
+
+func refreshTranslationSourceIndexes(ctx context.Context, store *checkpoint.DiskStore, source translationcontroller.Resource, binding *translationcontroller.BindingState, log *zap.Logger) error {
+	if store == nil {
+		return errors.New("translation: missing checkpoint store for index refresh")
+	}
+	key := types.WorkItemKey{Kind: "Translation", Namespace: source.Metadata.Namespace, Name: source.Metadata.Name}
+	generation, _, err := store.Active(ctx)
+	if err != nil {
 		return err
 	}
+	item, found, _, err := store.Read(ctx, key)
+	if err != nil || !found {
+		return err
+	}
+	var current translationcontroller.Resource
+	if err := json.Unmarshal(item.Value, &current); err != nil {
+		return fmt.Errorf("translation: decode checkpoint for index refresh: %w", err)
+	}
+	if item.Version != source.Metadata.ResourceVersion ||
+		current.Metadata.UID != source.Metadata.UID ||
+		current.Metadata.ResourceVersion != source.Metadata.ResourceVersion {
+		return nil
+	}
+	indexes, err := translationcontroller.SourceDependencyIndexes(source, binding)
+	if err != nil {
+		indexes = translationNamespaceFallback(source, err, log)
+	}
+	applied, err := store.CompareIndexes(ctx, generation, item, indexes)
+	if err != nil {
+		return err
+	}
+	if !applied {
+		activeGeneration, _, activeErr := store.Active(ctx)
+		if activeErr != nil {
+			return activeErr
+		}
+		if activeGeneration != generation {
+			return checkpoint.ErrSnapshotInProgress
+		}
+		// The item changed after the fenced read. Its watch/snapshot publication
+		// owns the newer projection; never overwrite it with this stale reconcile.
+		return nil
+	}
+	return nil
 }
 
 func targetHandoffHook[T any](handoff *translationcontroller.TargetHandoff, project func(T) translationcontroller.TargetHint) func(context.Context, *T, *T) error {
@@ -472,8 +560,9 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 		func(source translationcontroller.Resource) types.WorkItemKey {
 			return types.WorkItemKey{Kind: "Translation", Namespace: source.Metadata.Namespace, Name: source.Metadata.Name}
 		}, func(source translationcontroller.Resource) string { return source.Metadata.ResourceVersion })
-	translationRunner.PrepareDiskItem = prepareTranslationSource(translationClient)
+	translationRunner.PrepareDiskItem = prepareTranslationSource(translationClient, log)
 	translationRunner.RequeueUnchanged = true
+	translationRunner.RequeueQuarantinedOnResync = true
 	for _, kind := range []string{"Collection", "File"} {
 		watcher, err := listwatch.NewTranslationTargetListWatcher(client, kind)
 		if err != nil {
@@ -604,7 +693,10 @@ func registerDiskControllersWithFeatures(ctx context.Context, runners *sync.Wait
 	}
 	registrations = append(registrations, func() error {
 		return registerDiskRunner(ctx, runners, mgr, translationRunner,
-			translationcontroller.NewReconcilerWithLookup(translationRunner.Lookup, translationClient, translationClient), cfg, related)
+			translationcontroller.NewReconcilerWithLookup(translationRunner.Lookup, translationClient, translationClient).
+				WithIndexRefresher(func(ctx context.Context, source translationcontroller.Resource, binding *translationcontroller.BindingState) error {
+					return refreshTranslationSourceIndexes(ctx, stores["Translation"], source, binding, log)
+				}), cfg, related)
 	})
 	registrations = append(registrations, func() error {
 		products := collectioncontroller.DiskProducts{Store: product.Disk, Synced: product.Cache.HasSynced,

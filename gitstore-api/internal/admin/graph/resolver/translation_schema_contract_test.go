@@ -22,6 +22,20 @@ func TestTranslationDependentScanSchemaContract(t *testing.T) {
 	require.Len(t, schema.Types["TranslationDependentScan"].Fields, 2)
 	require.Nil(t, schema.Query.Fields.ForName("translationDependents"))
 	require.Nil(t, schema.Types["TranslationDependentPage"])
+	for typeName, fields := range map[string]map[string]string{
+		"TranslationTargetEvidence":      {"uid": "ID!"},
+		"TranslationTargetEvidenceInput": {"uid": "ID!"},
+		"TranslationBinding":             {"translationID": "ID!", "namespaceUID": "ID!", "boundUID": "ID"},
+		"BindTranslationTargetInput":     {"translationID": "ID!", "targetUID": "ID!"},
+		"TranslationDependencyInput":     {"namespaceUID": "ID!", "uid": "ID"},
+		"TranslationDependent":           {"translationID": "ID!"},
+		"TranslationValidationSnapshot":  {"sourceID": "ID!", "namespaceUID": "ID!"},
+		"TranslationTargetObservation":   {"namespaceUID": "ID!"},
+	} {
+		for field, shape := range fields {
+			requireGraphQLField(t, schema, typeName, field, shape)
+		}
+	}
 }
 
 func TestTranslationSchemaContract(t *testing.T) {

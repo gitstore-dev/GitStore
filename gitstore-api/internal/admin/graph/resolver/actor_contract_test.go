@@ -355,6 +355,7 @@ func TestSourceServiceAccountConnectionWorksWithoutDirectoryAndScopesCursors(t *
 	first, err := query.ServiceAccounts(t.Context(), new(int32(1)), nil, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, first.Edges, 1)
+	require.Equal(t, first.Edges[0].Node.ID, first.Edges[0].Node.Metadata.UID)
 	require.True(t, first.PageInfo.HasNextPage)
 	next, err := query.ServiceAccounts(t.Context(), new(int32(1)), first.PageInfo.EndCursor, nil, nil)
 	require.NoError(t, err)
@@ -375,9 +376,11 @@ func TestUnifiedActorHydrationSkipsOrphansWithoutRebindingNames(t *testing.T) {
 	h := newServiceAccountResolverHarness(t)
 	created, err := h.resolver.CreateServiceAccount(serviceAccountAdminContext(), serviceAccountCreateInput(t, "", "reused", "key"))
 	require.NoError(t, err)
+	account, err := h.store.GetServiceAccountBySubject(t.Context(), "reused")
+	require.NoError(t, err)
 	directory := &actorContractDirectory{page: &auth.ActorPage{Edges: []auth.ActorEdge{
 		{Cursor: "stale", Profile: &auth.UserProfile{Username: "reused", Kind: auth.ProfileServiceAccount, ServiceAccountUID: "deleted-uid"}},
-		{Cursor: "current", Profile: &auth.UserProfile{Username: "reused", Kind: auth.ProfileServiceAccount, ServiceAccountUID: created.ServiceAccount.Metadata.UID}},
+		{Cursor: "current", Profile: &auth.UserProfile{Username: "reused", Kind: auth.ProfileServiceAccount, ServiceAccountUID: account.UID}},
 	}}}
 	h.resolver.registry = auth.NewProviderRegistry(nil, h.authz, directory)
 	query := &queryResolver{h.resolver}
@@ -416,6 +419,8 @@ func TestHumanUserFragmentAndServiceAccountGroupsOverGraphQL(t *testing.T) {
 	h := newServiceAccountResolverHarness(t)
 	account, err := h.resolver.CreateServiceAccount(serviceAccountAdminContext(), serviceAccountCreateInput(t, "", "alice", "key"))
 	require.NoError(t, err)
+	storedAccount, err := h.store.GetServiceAccountBySubject(t.Context(), "alice")
+	require.NoError(t, err)
 	directory := &actorGroupDirectory{actorContractDirectory: &actorContractDirectory{profiles: []*auth.UserProfile{{
 		Subject: "human-uid", Username: "alice", DisplayName: "Human Alice", Kind: auth.ProfileStaff, Lifecycle: auth.ActorActive,
 		Metadata: &auth.DirectoryMetadata{UID: "human-uid", Name: "alice", Generation: 1, ResourceVersion: "1"},
@@ -434,11 +439,12 @@ func TestHumanUserFragmentAndServiceAccountGroupsOverGraphQL(t *testing.T) {
 		server.ServeHTTP(response, request)
 		return response
 	}
-	response := execute(fmt.Sprintf(`{actor(by:{username:"alice"}){... on User{fullName metadata{name}}} node(id:%q){... on ServiceAccount{groups}}}`, account.ServiceAccount.ID))
+	response := execute(fmt.Sprintf(`{actor(by:{username:"alice"}){... on User{fullName metadata{name}}} node(id:%q){id ... on ServiceAccount{metadata{uid} groups}}}`, account.ServiceAccount.ID))
 	require.NotContains(t, response.Body.String(), `"errors"`)
 	require.Contains(t, response.Body.String(), `"fullName":"Human Alice"`)
 	require.Contains(t, response.Body.String(), `"groups":["system:group:ci","system:serviceaccounts"]`)
-	require.Equal(t, account.ServiceAccount.Metadata.UID, directory.groupUID)
+	require.Contains(t, response.Body.String(), `"uid":"`+account.ServiceAccount.ID+`"`)
+	require.Equal(t, storedAccount.UID, directory.groupUID)
 	directory.profiles = append(directory.profiles, &auth.UserProfile{
 		Subject: "customer-uid", Username: "bob", DisplayName: "Customer Bob", Kind: auth.ProfileCustomer, Lifecycle: auth.ActorActive,
 		Metadata: &auth.DirectoryMetadata{UID: "customer-uid", Name: "bob", Generation: -1, ResourceVersion: "-1"},

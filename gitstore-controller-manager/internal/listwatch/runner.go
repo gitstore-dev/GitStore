@@ -62,6 +62,9 @@ type Runner[T any] struct {
 	DiskIndexes        func(T) []string
 	DiskRelated        func(T) []types.WorkItemKey
 	DiskRelatedVersion func(T) string
+	// DiskProjectionVersion forces one safe relist when a persisted projection
+	// contract changes, then records the version for later checkpoint resumes.
+	DiskProjectionVersion string
 	// PrepareDiskItem may enrich bounded indexes before a list page or watch
 	// event is persisted. Errors preserve the previous projection and cursor.
 	PrepareDiskItem func(context.Context, T, *checkpoint.DiskItem) error
@@ -91,6 +94,9 @@ type Runner[T any] struct {
 	// Durable watches validate resume asynchronously. Do not release recovered
 	// work until a bookmark has actually been consumed from the resumed stream.
 	WaitForWatchBookmark bool
+	// RequeueQuarantinedOnResync lets a runner's manager replay quarantined
+	// durable work during its existing periodic wildcard resync.
+	RequeueQuarantinedOnResync bool
 
 	// ResyncInterval, when non-zero, periodically re-enqueues every key
 	// currently in Cache regardless of whether it changed. This lets a
@@ -381,9 +387,22 @@ func (r *Runner[T]) runDisk(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if active == 0 {
+	needsSnapshot := active == 0
+	if r.DiskProjectionVersion != "" {
+		version, err := r.Disk.ReadHint(ctx, "list-projection-version")
+		if err != nil {
+			return err
+		}
+		needsSnapshot = needsSnapshot || string(version) != r.DiskProjectionVersion
+	}
+	if needsSnapshot {
 		if err := r.listToDisk(ctx, lw); err != nil {
 			return err
+		}
+		if r.DiskProjectionVersion != "" {
+			if err := r.Disk.WriteHint(ctx, "list-projection-version", []byte(r.DiskProjectionVersion)); err != nil {
+				return err
+			}
 		}
 	} else {
 		if err := r.Disk.DiscardStaging(ctx); err != nil {

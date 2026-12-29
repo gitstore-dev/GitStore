@@ -2,6 +2,10 @@
 
 ## Rotate the enrolled key
 
+This procedure is for dynamically enrolled ServiceAccounts. Configuration-managed
+local accounts require the explicit replacement procedure in the
+[controller authentication runbook](controller-auth.md#rotate-or-revoke-credentials).
+
 Resolve the active file from the deployed controller configuration:
 `<controller.secret_providers.bootstrap.base_path>/<controller.serviceaccount.key_ref.name>.json`.
 Use the effective deployed values, including environment overrides; neither
@@ -129,20 +133,20 @@ For file mode, the active record path is derived from the effective deployed
 not the deployed target. ServiceAccounts are cluster-scoped; do not configure
 a namespace.
 
-The local native-service setup is:
+For a separately enrolled local account, the native-service setup is:
 
 ```bash
 make secret TARGET=signing-key
 make enroll-controller-serviceaccount
-make controller
+make controller CONTROLLER_SERVICEACCOUNT_UID=
 ```
 
 Use the same `CONTROLLER_*` overrides across those commands. Generation
 preserves matching material and refuses a differing existing record; it does
 not rotate an active key. `make controller` only consumes the record and
-enrolled UID. `make dev` handles local generation and enrollment automatically;
-these workflows use development fixtures and are not deployed rotation
-procedures.
+enrolled UID. The default `make dev` account is configuration-managed and
+must use the replacement procedure instead. These workflows use development
+fixtures and are not deployed rotation procedures.
 
 If resolution fails, a previously issued token remains usable only until
 expiry; the controller then becomes unready. Restore the complete valid record

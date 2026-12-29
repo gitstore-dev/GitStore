@@ -30,6 +30,31 @@ func TestServiceAccountIdentityPublicationIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestServiceAccountIdentityPreservesOpaqueValue(t *testing.T) {
+	const uid = "Z2lkOi8vR2l0U3RvcmUvU2VydmljZUFjY291bnQvYQ=="
+	for _, format := range []string{"env", "toml"} {
+		t.Run(format, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "identity")
+			if err := writeEnrollmentIdentity(path, uid, format); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := parseEnrollmentIdentity(data, format)
+			if err != nil || got != uid {
+				t.Fatalf("identity changed: %q, %v", got, err)
+			}
+		})
+	}
+	for _, uid := range []string{"", "uid\nEVIL=x", "uid\"bad", "uid;bad"} {
+		if validServiceAccountUID(uid) {
+			t.Fatalf("accepted unsafe identity %q", uid)
+		}
+	}
+}
+
 func TestEnrollServiceAccountRejectsRemovedNamespaceFlag(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := runEnrollServiceAccount([]string{"--namespace", "legacy"}, &stdout, &stderr)
@@ -197,6 +222,7 @@ func TestEnrollServiceAccountBootstrapsAdminSessionAndWritesIdentity(t *testing.
 	const (
 		adminPassword = "admin-password-must-not-be-printed"
 		accessToken   = "access-token-must-not-be-printed"
+		uid           = "Z2lkOi8vR2l0U3RvcmUvU2VydmljZUFjY291bnQvYQ=="
 	)
 	var requests int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -218,7 +244,7 @@ func TestEnrollServiceAccountBootstrapsAdminSessionAndWritesIdentity(t *testing.
 		if got := request.Header.Get("Authorization"); got != "Bearer "+accessToken {
 			t.Errorf("Authorization = %q, want access token", got)
 		}
-		_, _ = w.Write([]byte(`{"data":{"createServiceAccount":{"serviceAccount":{"metadata":{"uid":"service-account-uid"}}}}}`))
+		_, _ = w.Write([]byte(`{"data":{"createServiceAccount":{"serviceAccount":{"metadata":{"uid":"` + uid + `"}}}}}`))
 	}))
 	defer server.Close()
 
@@ -238,7 +264,7 @@ func TestEnrollServiceAccountBootstrapsAdminSessionAndWritesIdentity(t *testing.
 	}
 	if got, err := os.ReadFile(identityPath); err != nil {
 		t.Fatalf("read identity: %v", err)
-	} else if string(got) != "GITSTORE_CONTROLLER__SERVICEACCOUNT__UID=service-account-uid\n" {
+	} else if string(got) != "GITSTORE_CONTROLLER__SERVICEACCOUNT__UID="+uid+"\n" {
 		t.Errorf("identity file = %q", got)
 	}
 	output := stdout.String() + stderr.String()

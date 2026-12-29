@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/cache"
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/graphqlclient"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/status"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/types"
 	contract "github.com/gitstore-dev/gitstore/translation"
@@ -38,15 +39,23 @@ type ValidationClient interface {
 	BindTarget(context.Context, string, string, *BindingState, string) (*BindingState, error)
 }
 
+type IndexRefresher func(context.Context, Resource, *BindingState) error
+
 type Reconciler struct {
 	lookup       cache.LookupFunc[Resource]
 	validation   ValidationClient
 	statusClient status.StatusClient
+	refreshIndex IndexRefresher
 	metrics      *metrics
 }
 
 func NewReconcilerWithLookup(lookup cache.LookupFunc[Resource], validation ValidationClient, statusClient status.StatusClient) *Reconciler {
 	return &Reconciler{lookup: lookup, validation: validation, statusClient: statusClient, metrics: defaultMetrics}
+}
+
+func (r *Reconciler) WithIndexRefresher(refresh IndexRefresher) *Reconciler {
+	r.refreshIndex = refresh
+	return r
 }
 
 type validationResolved struct {
@@ -87,7 +96,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, key types.WorkItemKey) (resu
 		return types.ResultOK()
 	}
 	if err := current.Validate(); err != nil || current.Metadata.Namespace != key.Namespace || current.Metadata.Name != key.Name {
-		return types.ResultTransient(errors.New("translation: invalid source projection"))
+		return types.ResultTerminal(errors.New("translation: invalid source projection"))
 	}
 	if current.Metadata.DeletionTimestamp != nil {
 		return types.ResultOK()
@@ -109,7 +118,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, key types.WorkItemKey) (resu
 	}
 	if snapshot == nil || snapshot.SourceDigest == "" || snapshot.NamespaceUID == "" || snapshot.Binding.validate() != nil ||
 		snapshot.Binding.NamespaceUID != snapshot.NamespaceUID {
-		return types.ResultTransient(errors.New("translation: incomplete validation snapshot"))
+		return types.ResultTransient(fmt.Errorf("translation: incomplete validation snapshot: %w", types.ErrInconsistentSnapshot))
 	}
 	if snapshot.SourceID != current.Metadata.UID || snapshot.SourceVersion != current.Metadata.ResourceVersion ||
 		snapshot.Binding.TranslationID != current.Metadata.UID || snapshot.Binding.SourceVersion != current.Metadata.ResourceVersion {
@@ -138,7 +147,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, key types.WorkItemKey) (resu
 			identity.APIVersion != spec.TargetRef.APIVersion || identity.Kind != spec.TargetRef.Kind ||
 			identity.Name != spec.TargetRef.Name || identity.UID == "" || observed.ResourceVersion == "" ||
 			observed.Generation < 1 || observed.ContentDigest == "":
-			return types.ResultTransient(errors.New("translation: contradictory target snapshot"))
+			return types.ResultTransient(fmt.Errorf("translation: contradictory target snapshot: %w", types.ErrInconsistentSnapshot))
 		case observed.Terminating:
 			reason = "TargetTerminating"
 		case snapshot.Binding.BoundUID != nil && *snapshot.Binding.BoundUID != identity.UID:
@@ -170,8 +179,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, key types.WorkItemKey) (resu
 					bound.SourceVersion != current.Metadata.ResourceVersion || bound.ReferenceEpoch != observation.ReferenceEpoch ||
 					bound.NamespaceUID != observation.NamespaceUID ||
 					bound.BoundUID == nil || *bound.BoundUID != identity.UID {
-					return types.ResultTransient(errors.New("translation: binding acknowledgement changed identity"))
+					return types.ResultTransient(fmt.Errorf("translation: binding acknowledgement changed identity: %w", types.ErrInconsistentSnapshot))
 				}
+				snapshot.Binding = bound
 			}
 			if err != nil {
 				reason = validationReason(err)
@@ -182,6 +192,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, key types.WorkItemKey) (resu
 				APIVersion: identity.APIVersion, Kind: identity.Kind, Namespace: key.Namespace, Name: identity.Name, UID: identity.UID,
 				ResourceVersion: observed.ResourceVersion, Generation: observed.Generation, Revision: observed.Revision, ContentDigest: observed.ContentDigest,
 			}
+		}
+	}
+	if r.refreshIndex != nil {
+		if err := r.refreshIndex(ctx, current, snapshot.Binding); err != nil {
+			return types.ResultTransient(fmt.Errorf("translation: refresh dependency indexes: %w", err))
 		}
 	}
 	if ctx.Err() != nil {
@@ -220,6 +235,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, key types.WorkItemKey) (resu
 func reconciliationFailure(err error) types.ReconcileResult {
 	if errors.Is(err, types.ErrConflict) {
 		return types.ResultAfter(100 * time.Millisecond)
+	}
+	if graphqlclient.IsImmutableInputError(err) {
+		return types.ResultTerminal(err)
 	}
 	return types.ResultTransient(err)
 }

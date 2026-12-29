@@ -594,6 +594,16 @@ func translationSourceToGraphQL(source *datastore.Translation) (*model.Translati
 	if json.Unmarshal(source.Spec, spec) != nil || spec.TargetRef == nil || spec.Locale == "" {
 		return nil, translationReadUnavailable()
 	}
+	if spec.TargetRef.UID != nil {
+		if spec.TargetRef.Kind == nil {
+			return nil, translationReadUnavailable()
+		}
+		uid, err := encodeTranslationTargetUID(*spec.TargetRef.Kind, *spec.TargetRef.UID)
+		if err != nil {
+			return nil, translationReadUnavailable(err)
+		}
+		spec.TargetRef.UID = &uid
+	}
 	if spec.Patches == nil {
 		spec.Patches = []*model.TranslationPatch{}
 	}
@@ -648,10 +658,9 @@ func translationGuardedToGraphQL(source *datastore.Translation, observed *catalo
 			if target.Generation < 1 || target.Generation > math.MaxInt32 {
 				return nil, translationReadUnavailable()
 			}
-			status.Resolved.Target = &model.TranslationTargetEvidence{
-				APIVersion: target.APIVersion, Kind: target.Kind, Namespace: target.Namespace, Name: target.Name,
-				UID: target.UID, Generation: int32(target.Generation), Revision: target.Revision,
-				ResourceVersion: target.ResourceVersion, ContentDigest: target.ContentDigest,
+			status.Resolved.Target, err = translationTargetEvidenceModel(*target)
+			if err != nil {
+				return nil, translationReadUnavailable(err)
 			}
 		}
 	}
@@ -731,7 +740,21 @@ func (r *Resolver) writeTranslationStatus(ctx context.Context, input model.Updat
 		status.Conditions = mergeProductConditions(status.Conditions, toConditions(input.Conditions))
 	}
 	if input.Resolved != nil {
-		raw, err := json.Marshal(input.Resolved)
+		resolvedRaw, err := json.Marshal(input.Resolved)
+		resolvedInput := map[string]any{}
+		if err != nil || json.Unmarshal(resolvedRaw, &resolvedInput) != nil {
+			return nil, admission.NewError(admission.CodeBadUserInput, "INVALID_RESOLVED", "invalid Translation resolved status").ToGQLError()
+		}
+		if targetInput, ok := resolvedInput["target"].(map[string]any); ok {
+			kind, kindOK := targetInput["kind"].(string)
+			uid, uidOK := targetInput["uid"].(string)
+			targetUID, err := decodeTranslationTargetUID(kind, uid)
+			if !kindOK || !uidOK || err != nil {
+				return nil, admission.NewError(admission.CodeBadUserInput, "INVALID_RESOLVED", "invalid Translation resolved status").ToGQLError()
+			}
+			targetInput["uid"] = targetUID
+		}
+		raw, err := json.Marshal(resolvedInput)
 		if err != nil || len(raw) > translation.MaxDocumentBytes {
 			return nil, admission.NewError(admission.CodeBadUserInput, "INVALID_RESOLVED", "invalid Translation resolved status").ToGQLError()
 		}

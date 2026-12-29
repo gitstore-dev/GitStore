@@ -25,6 +25,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
 	"github.com/gitstore-dev/gitstore/api/internal/discovery"
+	"github.com/gitstore-dev/gitstore/api/internal/nodeid"
 	"github.com/gitstore-dev/gitstore/api/internal/query"
 	"github.com/gitstore-dev/gitstore/api/internal/wsregistry"
 	"github.com/stretchr/testify/require"
@@ -180,7 +181,8 @@ func TestServiceAccountSigningKeyFileReloadRequiresRestart(t *testing.T) {
 	// the API-only key in this deployment.
 	t.Setenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY", "")
 	t.Setenv("GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN", "serviceaccount,anonymous")
-	t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE", filepath.Join("..", "..", "..", "config", "users.yaml"))
+	usersFile := testSimpleUsersFile(t)
+	t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE", usersFile)
 	dir := fmt.Sprintf("discovery-signing-key-%d", os.Getpid())
 	require.NoError(t, os.Mkdir(dir, 0700))
 	defer os.RemoveAll(dir)
@@ -194,7 +196,7 @@ func TestServiceAccountSigningKeyFileReloadRequiresRestart(t *testing.T) {
 	cfg, err := config.LoadFromFiles([]string{base, keyFile})
 	require.NoError(t, err)
 	configureTestSimpleAuthZ(cfg)
-	configureTestSimpleUserDir(cfg)
+	cfg.Api.Auth.StaticUsers.UsersFile = usersFile
 	registry, reloader, shutdowns, err := buildProviderRegistry(cfg, stubServiceAccountLookup{}, zap.NewNop(), nil)
 	require.NoError(t, err)
 	defer shutdowns[0].Shutdown()
@@ -246,7 +248,13 @@ func TestDiscoveryPublishesOwnerSearchVocabulary(t *testing.T) {
 	require.ElementsMatch(t, cfg.Api.Discovery.Search[0].SupportedTerms, document.Search[0].SupportedTerms)
 	require.Empty(t, document.Extensions)
 
-	repo := `spec.repositoryRef.uid:"2532ee43-adba-448d-b5af-582608af40fa"`
+	const repoUID = "2532ee43-adba-448d-b5af-582608af40fa"
+	repoID := nodeid.Encode("Repository", repoUID)
+	decodeRepositoryID := func(id string) (string, error) {
+		require.Equal(t, repoID, id)
+		return repoUID, nil
+	}
+	repo := `spec.repositoryRef.uid:"` + repoID + `"`
 	oid := strings.Repeat("a", 40)
 	examples := map[string]string{
 		"spec.repositoryRef.uid":     repo + ` spec.target.commit:"` + oid + `"`,
@@ -257,10 +265,10 @@ func TestDiscoveryPublishesOwnerSearchVocabulary(t *testing.T) {
 	for _, term := range document.Search[0].SupportedTerms {
 		source, ok := examples[term]
 		require.True(t, ok, term)
-		_, err := query.Compile(source, query.AdmissionReports)
+		_, err := query.Compile(source, query.AdmissionReports, decodeRepositoryID)
 		require.NoError(t, err, term)
 	}
-	_, err = query.Compile(`spec.target.commit:"`+oid+`"`, query.AdmissionReports)
+	_, err = query.Compile(`spec.target.commit:"`+oid+`"`, query.AdmissionReports, decodeRepositoryID)
 	require.Error(t, err, "terms do not imply unsupported standalone query combinations")
 
 	for _, search := range []config.DiscoverySearch{
@@ -705,13 +713,13 @@ func TestAuthzFailureWithMixedAuthN(t *testing.T) {
 	require.ErrorIs(t, err, errAuthzReload)
 	require.NotErrorIs(t, err, errAuthzUnchangedAuthN)
 	cfg.Api.Auth.ServiceAccount.Issuer = originalIssuer
-	changed := strings.Replace(string(users), "password_hash:", "password_hash: changed", 1)
+	changed := withChangedPasswordHash(t, users)
 	require.NotEqual(t, string(users), changed)
 	require.NoError(t, os.WriteFile(usersPath, []byte(changed), 0600))
 	err = reloader.Reload()
 	require.ErrorIs(t, err, errAuthzReload)
 	require.NotErrorIs(t, err, errAuthzUnchangedAuthN)
-	require.NotContains(t, err.Error(), "password_hash")
+	require.NotContains(t, err.Error(), "passwordHash")
 }
 
 func TestDiscoveryReloadIgnoresAuthorizationOnlyChanges(t *testing.T) {
@@ -1138,7 +1146,7 @@ func TestDiscoveryMixedProviderFailureKeepsVerifiedStaticAuthentication(t *testi
 	require.Contains(t, w.Body.String(), "reconciled")
 	require.Contains(t, w.Body.String(), `"scheme":"BASIC"`)
 	require.NotContains(t, w.Body.String(), cfg.Api.Auth.StaticUsers.JWT.Secret)
-	require.NotContains(t, w.Body.String(), "password_hash")
+	require.NotContains(t, w.Body.String(), "passwordHash")
 	require.NotContains(t, w.Body.String(), "$2a$")
 
 	expanded := cloneDiscoverySettings(updated)
@@ -1281,7 +1289,7 @@ func TestAuthzFailureRequiresUnchangedLoadedCredentials(t *testing.T) {
 	require.ErrorIs(t, err, errAuthzUnchangedAuthN)
 	// A valid file with the same usernames but a changed password hash must
 	// not be mistaken for the provider currently serving requests.
-	changed := strings.Replace(string(users), "password_hash:", "password_hash: changed", 1)
+	changed := withChangedPasswordHash(t, users)
 	require.NotEqual(t, string(users), changed)
 	require.NoError(t, os.WriteFile(usersPath, []byte(changed), 0600))
 	epoch := runtime.beginAuthReload()

@@ -129,6 +129,8 @@ func TestAdmissionReportHTTPDisclosureAndSnapshots(t *testing.T) {
 			}
 			id, err := resolver.EncodeNodeID("AdmissionReport", uid)
 			require.NoError(t, err)
+			repositoryID, err := resolver.EncodeNodeID("Repository", r.Spec.RepositoryRef.UID)
+			require.NoError(t, err)
 			for _, field := range []string{"admissionReport", "admissionReportByName", "node", "nodes"} {
 				probe.reads = 0
 				selection := `id ... on AdmissionReport { apiVersion kind metadata {name namespace uid generation resourceVersion owner {kind name}} spec {executionId batchId attempt repositoryRef {apiVersion name namespace uid} target {commit inputDigest}} status {observedGeneration conditions {type} resolved {state conclusion counts {planned unresolved}}}}`
@@ -162,6 +164,11 @@ func TestAdmissionReportHTTPDisclosureAndSnapshots(t *testing.T) {
 					require.Contains(t, response.Body.String(), `"apiVersion":"admission.gitstore.dev/v1beta1"`)
 					require.Contains(t, response.Body.String(), `"apiVersion":"gitstore.dev/v1beta1"`)
 					require.Contains(t, response.Body.String(), `"kind":"SERVICE_ACCOUNT"`)
+					require.Contains(t, response.Body.String(), `"id":"`+id+`"`)
+					require.Contains(t, response.Body.String(), `"uid":"`+id+`"`)
+					require.Contains(t, response.Body.String(), `"uid":"`+repositoryID+`"`)
+					require.NotContains(t, response.Body.String(), `"uid":"`+r.UID+`"`)
+					require.NotContains(t, response.Body.String(), `"uid":"`+r.Spec.RepositoryRef.UID+`"`)
 				} else {
 					require.NotEmpty(t, result.Errors, response.Body.String())
 					require.NotContains(t, response.Body.String(), r.Spec.ExecutionID)
@@ -181,6 +188,8 @@ func TestAdmissionReportNamedSelectorsAndOneOf(t *testing.T) {
 	r := reportForHarness(t, h)
 	id, err := resolver.EncodeNodeID("AdmissionReport", r.UID)
 	require.NoError(t, err)
+	wrongKindID, err := resolver.EncodeNodeID("Repository", r.UID)
+	require.NoError(t, err)
 	validPath := map[string]any{"namespace": r.Namespace, "name": r.Name}
 	for _, tc := range []struct {
 		name  string
@@ -191,6 +200,8 @@ func TestAdmissionReportNamedSelectorsAndOneOf(t *testing.T) {
 		{"empty", map[string]any{}, 0, ""},
 		{"null-id", map[string]any{"id": nil}, 0, ""},
 		{"both", map[string]any{"id": id, "namespacePath": validPath}, 0, ""},
+		{"raw-id", map[string]any{"id": r.UID}, 0, "BAD_USER_INPUT"},
+		{"wrong-kind-id", map[string]any{"id": wrongKindID}, 0, "BAD_USER_INPUT"},
 		{"null-extra-field", map[string]any{"id": id, "namespacePath": nil}, 0, ""},
 		{"null-extra-id", map[string]any{"id": nil, "namespacePath": validPath}, 0, ""},
 		{"blank-namespace", map[string]any{"namespacePath": map[string]any{"namespace": " ", "name": r.Name}}, 0, ""},

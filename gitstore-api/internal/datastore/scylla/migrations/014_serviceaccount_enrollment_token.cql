@@ -1,0 +1,2 @@
+ALTER TABLE service_accounts_by_cluster_name ADD enrollment_token uuid;
+ALTER TABLE service_accounts_by_cluster_uid ADD enrollment_token uuid;

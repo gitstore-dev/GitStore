@@ -20,8 +20,11 @@ services:
       - ./config/policy.yaml:/etc/gitstore/policy.yaml:ro
       - ./config/users.yaml:/etc/gitstore/users.yaml:ro
       - api-serviceaccount-issuer-key:/run/secrets:ro
+      - controller-serviceaccount-public-keys:/etc/.gitstore/public-keys:ro
     depends_on:
       credential-bootstrap:
+        condition: service_completed_successfully
+      controller-credential-bootstrap:
         condition: service_completed_successfully
 
   controller-manager:
@@ -30,15 +33,12 @@ services:
       - /app/controller-manager
       - --config-file
       - /etc/gitstore/gitstore.toml
-      - --config-file
-      - /run/controller-bootstrap/serviceaccount.toml
     volumes:
       - ${CONFIG_FILE:-./config/config.toml}:/etc/gitstore/gitstore.toml:ro
       - controller-checkpoints:/var/lib/gitstore/checkpoints
       - controller-serviceaccount-secrets:/run/secrets:ro
-      - controller-serviceaccount-identity:/run/controller-bootstrap:ro
     depends_on:
-      serviceaccount-enrollment:
+      controller-credential-bootstrap:
         condition: service_completed_successfully
 
   credential-bootstrap:
@@ -82,50 +82,15 @@ services:
       - /run/controller-secrets/gitstore-controller-manager-signing-key.json
       - --key-id
       - controller-key
+      - --public-key-path
+      - /run/controller-public-keys/controller.pem
     volumes:
       - controller-serviceaccount-secrets:/run/controller-secrets
+      - controller-serviceaccount-public-keys:/run/controller-public-keys
     network_mode: none
-
-  serviceaccount-enrollment:
-    profiles: [local]
-    image: ghcr.io/gitstore-dev/api
-    build:
-      context: .
-      dockerfile: docker/api.Dockerfile
-    user: "0:0"
-    environment:
-      GITSTORE_BOOTSTRAP_ADMIN_USERNAME: ${GITSTORE_BOOTSTRAP_ADMIN_USERNAME:-admin}
-      GITSTORE_BOOTSTRAP_ADMIN_PASSWORD: ${GITSTORE_BOOTSTRAP_ADMIN_PASSWORD:-admin123}
-    command:
-      - /app/api
-      - gitctl
-      - enroll-serviceaccount
-      - --api-url
-      - http://api:4000/admin/graphql
-      - --name
-      - gitstore-controller-manager
-      - --key-id
-      - controller-key
-      - --replace-existing-key
-      - --private-key-path
-      - /run/controller-secrets/.controller-enrollment-key
-      - --identity-output-path
-      - /run/controller-bootstrap/serviceaccount.toml
-      - --identity-output-format
-      - toml
-      # memdb creates a new UID after restart; retain keys and explicitly rebind identity.
-      - --replace-identity
-    depends_on:
-      api:
-        condition: service_healthy
-      controller-credential-bootstrap:
-        condition: service_completed_successfully
-    networks:
-      - gitstore-network
-    volumes:
-      - controller-serviceaccount-secrets:/run/controller-secrets:ro
-      - controller-serviceaccount-identity:/run/controller-bootstrap
 
 volumes:
   controller-checkpoints:
+    driver: local
+  controller-serviceaccount-public-keys:
     driver: local

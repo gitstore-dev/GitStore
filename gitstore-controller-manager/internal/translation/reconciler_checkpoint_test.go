@@ -24,9 +24,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const (
+	fixtureTranslationID = "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDAw"
+	fixtureNamespaceID   = "Z2lkOi8vR2l0U3RvcmUvTmFtZXNwYWNlLzEyM2U0NTY3LWU4OWItMTJkMy1hNDU2LTQyNjYxNDE3NDAwMQ=="
+	fixtureProductID     = "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdC8xMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2MTQxNzQwMDI="
+)
+
 func TestReconcilerQuarantineSurvivesReplacementAndUnchangedColdRelist(t *testing.T) {
 	key := types.WorkItemKey{Kind: "Translation", Namespace: "shop", Name: "fr"}
-	source := translation.Resource{Metadata: translation.Metadata{UID: "source-id", Namespace: key.Namespace,
+	source := translation.Resource{Metadata: translation.Metadata{UID: fixtureTranslationID, Namespace: key.Namespace,
 		Name: key.Name, ResourceVersion: "1", Generation: 1, Revision: "accepted"},
 		Spec: json.RawMessage(`{"locale":"fr","targetRef":{"apiVersion":"catalog.gitstore.dev/v1beta1","kind":"Product","name":"laptop"},"patches":[{"fieldPath":"spec.title","translation":"Titre"}]}`),
 		Body: "exact\r\n"}
@@ -50,19 +56,19 @@ func TestReconcilerQuarantineSurvivesReplacementAndUnchangedColdRelist(t *testin
 		case strings.Contains(request.Query, "translationValidationSnapshot("):
 			field = "translationValidationSnapshot"
 			value = map[string]any{
-				"sourceID": "source-id", "sourceVersion": "2", "sourceDigest": "source-digest", "namespaceUID": "namespace-uid",
-				"binding": map[string]any{"translationID": "source-id", "sourceVersion": "2", "bindingVersion": "1",
-					"referenceEpoch": "epoch", "namespaceUID": "namespace-uid", "boundUID": "target-uid"},
+				"sourceID": fixtureTranslationID, "sourceVersion": "2", "sourceDigest": "source-digest", "namespaceUID": fixtureNamespaceID,
+				"binding": map[string]any{"translationID": fixtureTranslationID, "sourceVersion": "2", "bindingVersion": "1",
+					"referenceEpoch": "epoch", "namespaceUID": fixtureNamespaceID, "boundUID": fixtureProductID},
 				"target": map[string]any{"namespace": "shop", "fields": map[string]any{"title": "Laptop"},
 					"evidence": map[string]any{"apiVersion": "catalog.gitstore.dev/v1beta1", "kind": "Product",
-						"namespace": "shop", "name": "laptop", "uid": "target-uid", "generation": 1,
+						"namespace": "shop", "name": "laptop", "uid": fixtureProductID, "generation": 1,
 						"resourceVersion": "1", "contentDigest": "material"}},
 			}
 		case strings.Contains(request.Query, "updateTranslationStatus("):
 			input := request.Variables["input"].(map[string]any)
 			require.Equal(t, "2", input["resourceVersion"])
 			require.Equal(t, float64(2), input["observedGeneration"])
-			require.Equal(t, "source-id", input["uid"])
+			require.Equal(t, fixtureTranslationID, input["uid"])
 			require.Equal(t, "TRUE", input["conditions"].([]any)[0].(map[string]any)["status"])
 			writes.Add(1)
 			field = "updateTranslationStatus"
@@ -157,13 +163,13 @@ func TestReconcilerQuarantineSurvivesReplacementAndUnchangedColdRelist(t *testin
 func TestReconcilerDiskReplicasRetainConflictsAndResumeFanout(t *testing.T) {
 	key := types.WorkItemKey{Kind: "Translation", Namespace: "acme", Name: "title"}
 	source := translation.Resource{
-		Metadata: translation.Metadata{UID: "source-id", Namespace: key.Namespace, Name: key.Name,
+		Metadata: translation.Metadata{UID: fixtureTranslationID, Namespace: key.Namespace, Name: key.Name,
 			ResourceVersion: "3", Generation: 2, Revision: "accepted-source"},
 		Spec: json.RawMessage(`{"locale":"iw-IL","targetRef":{"apiVersion":"catalog.gitstore.dev/v1beta1","kind":"Product","name":"laptop"},"patches":[{"fieldPath":"spec.title","translation":"Titre"}]}`),
 		Body: "exact source\r\n",
 	}
-	target := translation.DependencyTarget{NamespaceUID: "namespace-uid", APIVersion: "catalog.gitstore.dev/v1beta1",
-		Kind: "Product", Name: "laptop", UID: "target-uid"}
+	target := translation.DependencyTarget{NamespaceUID: fixtureNamespaceID, APIVersion: "catalog.gitstore.dev/v1beta1",
+		Kind: "Product", Name: "laptop", UID: fixtureProductID}
 	var mu sync.Mutex
 	writes, conflicts, binds := 0, 0, 0
 	var boundUID *string

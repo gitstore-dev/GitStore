@@ -48,8 +48,12 @@ func (r *Resolver) rbacProvenance(ctx context.Context, kind rbac.Kind, metadata 
 	if err := r.authorizeRBACRead(ctx, kind, "read", namespace, metadata.Name); err != nil {
 		return nil, err
 	}
+	uid, err := decodeNodeIDAs(string(kind), metadata.UID)
+	if err != nil {
+		return nil, rbacUnavailableError()
+	}
 	for _, builtin := range r.rbacBuiltinsResources {
-		if builtin.Kind == kind && builtin.Metadata.UID == metadata.UID && builtin.Metadata.Name == metadata.Name &&
+		if builtin.Kind == kind && builtin.Metadata.UID == uid && builtin.Metadata.Name == metadata.Name &&
 			*metadata.Revision == r.rbacBuiltinDigest {
 			return &rbacProvenance{BuiltinName: builtin.Metadata.Name, BuiltinDigest: r.rbacBuiltinDigest}, nil
 		}
@@ -70,7 +74,7 @@ func (r *Resolver) rbacProvenance(ctx context.Context, kind rbac.Kind, metadata 
 	if err != nil {
 		return nil, err
 	}
-	resource, err := store.GetRBACByUID(ctx, metadata.UID)
+	resource, err := store.GetRBACByUID(ctx, uid)
 	if err != nil || resource == nil || resource.Kind != kind || resource.Metadata.Namespace != namespace ||
 		resource.Metadata.Name != metadata.Name || resource.Metadata.Revision != *metadata.Revision {
 		return nil, rbacUnavailableError()
@@ -115,7 +119,7 @@ func (r *Resolver) rbacProvenance(ctx context.Context, kind rbac.Kind, metadata 
 		return nil, rbacUnavailableError()
 	}
 	authoredAt := time.Unix(provenance.AuthorTimeUnix, 0).UTC()
-	r.logger.Info("rbac source inspected", zap.String("kind", string(kind)), zap.String("uid", metadata.UID),
+	r.logger.Info("rbac source inspected", zap.String("kind", string(kind)), zap.String("uid", uid),
 		zap.String("revision", *metadata.Revision), zap.String("change_commit", provenance.ChangeCommitSha),
 		zap.String("git_author", provenance.AuthorName))
 	return &rbacProvenance{RepositoryRef: repository.Namespace + "/" + repository.Name,
@@ -154,9 +158,11 @@ func rbacInputResource(kind rbac.Kind, version, discriminator string, metadata *
 	if kind == rbac.RoleBinding && metadata.Name == rbac.ManagedBindingName {
 		// Callers hold the opaque Namespace ID; storage and admission use the raw UID.
 		if id, ok := annotations[rbac.ManagedNamespaceUIDAnnotation]; ok {
-			if uid, err := decodeNodeIDAs(nodeKindNamespace, id); err == nil {
-				annotations[rbac.ManagedNamespaceUIDAnnotation] = uid
+			uid, err := decodeNodeIDAs(nodeKindNamespace, id)
+			if err != nil {
+				return nil, err
 			}
+			annotations[rbac.ManagedNamespaceUIDAnnotation] = uid
 		}
 	}
 	switch input := spec.(type) {
@@ -792,12 +798,37 @@ func rbacResourceToGraphQL(resource *rbac.Resource) (model.Node, error) {
 	metadata := &model.ObjectMeta{OwnerReferences: []*model.OwnerReference{}, Finalizers: []string{},
 		CreationTimestamp: time.Unix(0, 0).UTC()}
 	exposed := resource.Metadata
+	exposed.UID = id
 	if uid, ok := exposed.Annotations[rbac.ManagedNamespaceUIDAnnotation]; ok &&
 		resource.Kind == rbac.RoleBinding && exposed.Name == rbac.ManagedBindingName {
-		// Mirror of the input translation: the raw UID never leaves the API.
-		if id, err := EncodeNodeID(nodeKindNamespace, uid); err == nil {
-			exposed.Annotations = maps.Clone(exposed.Annotations)
-			exposed.Annotations[rbac.ManagedNamespaceUIDAnnotation] = id
+		namespaceID, err := EncodeNodeID(nodeKindNamespace, uid)
+		if err != nil {
+			return nil, err
+		}
+		exposed.Annotations = maps.Clone(exposed.Annotations)
+		exposed.Annotations[rbac.ManagedNamespaceUIDAnnotation] = namespaceID
+	}
+	if len(exposed.OwnerReferences) > 0 {
+		var owners []struct {
+			APIVersion         string `json:"apiVersion"`
+			Kind               string `json:"kind"`
+			Name               string `json:"name"`
+			UID                string `json:"uid"`
+			BlockOwnerDeletion bool   `json:"blockOwnerDeletion"`
+		}
+		if err := json.Unmarshal(exposed.OwnerReferences, &owners); err != nil {
+			return nil, err
+		}
+		for i := range owners {
+			ownerID, err := EncodeNodeID(owners[i].Kind, owners[i].UID)
+			if err != nil {
+				return nil, err
+			}
+			owners[i].UID = ownerID
+		}
+		exposed.OwnerReferences, err = json.Marshal(owners)
+		if err != nil {
+			return nil, err
 		}
 	}
 	data, err := json.Marshal(exposed)
@@ -885,7 +916,11 @@ func rbacResourceToGraphQL(resource *rbac.Resource) (model.Node, error) {
 		return nil, err
 	}
 	if resolvedUID != "" {
-		status.Resolved = &model.RBACResolvedRole{RoleUID: resolvedUID, RoleKind: ref.Kind, RoleName: ref.Name}
+		roleID, err := EncodeNodeID(string(spec.RoleRef.Kind), resolvedUID)
+		if err != nil {
+			return nil, err
+		}
+		status.Resolved = &model.RBACResolvedRole{RoleUID: roleID, RoleKind: ref.Kind, RoleName: ref.Name}
 	}
 	switch resource.Kind {
 	case rbac.RoleBinding:

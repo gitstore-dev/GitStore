@@ -19,6 +19,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
+	"github.com/gitstore-dev/gitstore/api/internal/nodeid"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -127,7 +128,7 @@ func validAssertionClaims(subject, uid string) assertionClaims {
 			ExpiresAt: jwt.NewNumericDate(now.Add(30 * time.Second)),
 			ID:        "jti-" + subject,
 		},
-		ServiceAccountUID: uid,
+		ServiceAccountUID: nodeid.Encode("ServiceAccount", uid),
 	}
 }
 
@@ -157,7 +158,23 @@ func TestServiceAccountAssertion_RoundTrip_Allow(t *testing.T) {
 	require.NotNil(t, principal)
 	assert.Equal(t, subject, principal.Subject)
 	assert.Equal(t, providerName, principal.AuthMethod)
+	assert.Equal(t, sa.UID, principal.ServiceAccountUID)
+}
 
+func TestServiceAccountAssertionRejectsNonOpaqueOrWrongKindUID(t *testing.T) {
+	priv, pubDER := generateEd25519Keypair(t)
+	subject := datastore.ServiceAccountSubject("manager")
+	sa := testServiceAccount("manager", "f56ad288-e5c8-4e51-9ba9-661dd6003bba", "key-1", pubDER)
+	p := newTestProvider(t, &stubLookup{accounts: map[string]*datastore.ServiceAccount{"manager": sa}})
+	for _, uid := range []string{sa.UID, nodeid.Encode("Product", sa.UID), nodeid.Encode("ServiceAccount", "other")} {
+		claims := validAssertionClaims(subject, sa.UID)
+		claims.ServiceAccountUID = uid
+		token := signAssertion(t, priv, "key-1", assertionTyp, claims)
+		principal, decision, err := p.Authenticate(t.Context(), bearerRequest(token))
+		require.NoError(t, err)
+		require.Nil(t, principal)
+		require.Equal(t, auth.OutcomeDeny, decision.Outcome)
+	}
 }
 
 func TestServiceAccountAssertion_NoBearerToken_Challenge(t *testing.T) {

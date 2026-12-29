@@ -47,6 +47,7 @@ type Resolver struct {
 	namespaceWatch               config.WatchJournalConfig
 	namespaceMetrics             *watchjournal.Metrics
 	serviceAccountAudience       string
+	serviceAccountDeletionGuard  func(*datastore.ServiceAccount, func() error) error
 	softwareVersion              string
 	adminSchemaDigest            string
 	diagnosticsHealth            func(context.Context) map[string]health.Check
@@ -84,6 +85,7 @@ type ResolverDeps struct {
 	// ServiceAccountAudience is the configured audience value for service
 	// account token issuance (spec 061).
 	ServiceAccountAudience       string
+	ServiceAccountDeletionGuard  func(*datastore.ServiceAccount, func() error) error
 	SoftwareVersion              string
 	AdminSchemaDigest            string
 	DiagnosticsHealth            func(context.Context) map[string]health.Check
@@ -164,6 +166,7 @@ func NewResolver(deps ResolverDeps) (*Resolver, error) {
 		namespaceWatch:               deps.NamespaceWatch,
 		namespaceMetrics:             deps.NamespaceMetrics,
 		serviceAccountAudience:       deps.ServiceAccountAudience,
+		serviceAccountDeletionGuard:  deps.ServiceAccountDeletionGuard,
 		softwareVersion:              deps.SoftwareVersion,
 		adminSchemaDigest:            deps.AdminSchemaDigest,
 		diagnosticsHealth:            deps.DiagnosticsHealth,

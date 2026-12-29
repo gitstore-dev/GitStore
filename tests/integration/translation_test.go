@@ -5,7 +5,6 @@ package integration
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -20,6 +19,15 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
+)
+
+const (
+	translationIntegrationNamespaceID    = "Z2lkOi8vR2l0U3RvcmUvTmFtZXNwYWNlLzEyM2U0NTY3LWU4OWItMTJkMy1hNDU2LTQyNjYxNDE3NDAwMQ=="
+	translationIntegrationSourceID       = "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDAw"
+	translationIntegrationProductID      = "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdC8xMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2MTQxNzQwMDI="
+	translationIntegrationCategoryID     = "Z2lkOi8vR2l0U3RvcmUvQ2F0ZWdvcnkvMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDAz"
+	translationIntegrationVariantID      = "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdFZhcmlhbnQvMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDA0"
+	translationIntegrationPriorVariantID = "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdFZhcmlhbnQvMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDA1"
 )
 
 func TestTranslationAuthoringExamplesMatchIngestedCorpus(t *testing.T) {
@@ -103,7 +111,7 @@ func TestTranslationIntegrationEmptyNamespaceFollowsBoundedRelayProgress(t *test
 						more, cursor = false, nil
 					}
 				case "authored-source":
-					edges = []any{map[string]any{"node": map[string]any{"metadata": map[string]string{"uid": "existing"}}}}
+					edges = []any{map[string]any{"node": map[string]any{"metadata": map[string]string{"uid": translationIntegrationSourceID}}}}
 				case "missing-cursor":
 					cursor = nil
 				case "unending-progress":
@@ -130,7 +138,7 @@ func TestTranslationIntegrationEmptyNamespaceFollowsBoundedRelayProgress(t *test
 }
 
 func TestTranslationIntegrationTargetSnapshotJoinsPublicIdentityAndCurrentSource(t *testing.T) {
-	const uid = "11111111-1111-4111-8111-111111111111"
+	const uid = translationIntegrationCategoryID
 	const revision = "main@sha1:accepted-target"
 	source := []byte("---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: CategoryTaxonomy\nmetadata:\n  name: computers\n  namespace: translation-owned\nspec:\n  title: Computers\n---\n\nOriginal category body.\n")
 	for _, current := range []bool{false, true} {
@@ -148,14 +156,14 @@ func TestTranslationIntegrationTargetSnapshotJoinsPublicIdentityAndCurrentSource
 				var data any
 				if strings.Contains(request.Query, "translationTargetObservation") {
 					data = map[string]any{"translationTargetObservation": map[string]any{
-						"namespaceUID": "namespace", "evidence": map[string]any{
+						"namespaceUID": translationIntegrationNamespaceID, "evidence": map[string]any{
 							"uid": uid, "generation": 1, "revision": revision, "contentDigest": "content-digest",
 						},
 					}}
 				} else {
 					data = map[string]any{"target": map[string]any{
 						"metadata": map[string]any{
-							"uid":        base64.StdEncoding.EncodeToString([]byte("gid://GitStore/Category/" + uid)),
+							"uid":        uid,
 							"generation": 1, "revision": revision,
 						},
 						"body": "\nOriginal category body.\n",
@@ -633,18 +641,18 @@ func TestTranslationIntegrationHelperRejectsReboundVariantIdentityFromFake(t *te
 		var data any
 		if strings.Contains(request.Query, "translationTargetObservation") {
 			data = map[string]any{"translationTargetObservation": map[string]any{
-				"namespaceUID": "namespace", "evidence": map[string]any{
-					"uid": "replacement", "generation": 1, "revision": "revision-replacement", "contentDigest": "digest-replacement",
+				"namespaceUID": translationIntegrationNamespaceID, "evidence": map[string]any{
+					"uid": translationIntegrationVariantID, "generation": 1, "revision": "revision-replacement", "contentDigest": "digest-replacement",
 				},
 			}}
 		} else {
-			uid, revision := "replacement", "revision-replacement"
+			uid, revision := translationIntegrationVariantID, "revision-replacement"
 			if publicReads.Add(1) == 1 {
-				uid, revision = "replaced", "revision-replaced"
+				uid, revision = translationIntegrationPriorVariantID, "revision-replaced"
 			}
 			data = map[string]any{"target": map[string]any{
 				"metadata": map[string]any{
-					"uid":        base64.StdEncoding.EncodeToString([]byte("gid://GitStore/ProductVariant/" + uid)),
+					"uid":        uid,
 					"generation": 1, "revision": revision,
 				},
 				"body": "\n" + body,
@@ -660,6 +668,6 @@ func TestTranslationIntegrationHelperRejectsReboundVariantIdentityFromFake(t *te
 	require.False(t, found, "a read of the replaced Variant must not join the replacement's controller evidence")
 	sample, found := readTranslationIntegrationTarget(t, fixture, fixture, server.URL, source)
 	require.True(t, found)
-	require.Equal(t, "replacement", sample.UID)
+	require.Equal(t, translationIntegrationVariantID, sample.UID)
 	require.Equal(t, "revision-replacement", sample.Revision)
 }

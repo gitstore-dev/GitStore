@@ -84,11 +84,19 @@ func SourceDependencyIndexes(source Resource, binding *BindingState) ([]string, 
 	return append(indexes, authoritative...), nil
 }
 
+func NamespaceDependencyIndex(namespace string) (string, error) {
+	if namespace == "" || len(namespace) > 2048 || !utf8.ValidString(namespace) {
+		return "", errors.New("translation: invalid namespace dependency")
+	}
+	return namespaceDependencyIndex(namespace), nil
+}
+
 func QueueNamespaceChange(ctx context.Context, pending fanoutRequester, namespace string) error {
-	if namespace == "" || len(namespace) > 2048 || !utf8.ValidString(namespace) || pending == nil {
+	index, err := NamespaceDependencyIndex(namespace)
+	if err != nil || pending == nil {
 		return errors.New("translation: invalid namespace invalidation")
 	}
-	return pending.RequestCoalescedFanout(ctx, namespaceDependencyIndex(namespace))
+	return pending.RequestCoalescedFanout(ctx, index)
 }
 
 func (h *TargetHandoff) Change(ctx context.Context, previous, current *TargetHint) error {

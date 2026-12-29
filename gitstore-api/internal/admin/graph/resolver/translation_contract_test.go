@@ -225,7 +225,7 @@ func TestTranslationBodyOnlyReadPreservesPinsAndAbsentPatches(t *testing.T) {
 	require.Empty(t, value.Spec.Patches, "body-only documents must still satisfy the non-null GraphQL patch list")
 	require.Equal(t, "File", *value.Spec.TargetRef.Kind)
 	require.Equal(t, source.Namespace, *value.Spec.TargetRef.Namespace)
-	require.Equal(t, pin, *value.Spec.TargetRef.UID, "authored pin identity must not be rewritten")
+	require.Equal(t, mustEncodeNodeID(nodeKindFile, pin), *value.Spec.TargetRef.UID, "authored pins are returned as opaque target IDs")
 	require.Equal(t, "7", *value.Spec.TargetRef.ResourceVersion)
 	require.Equal(t, source.Body, *value.Body)
 	require.NotNil(t, value.Status)

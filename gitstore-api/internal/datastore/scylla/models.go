@@ -176,13 +176,13 @@ var (
 			"creation_timestamp", "uid", "name",
 			"generation", "resource_version",
 			"creation_actor", "update_timestamp", "update_actor",
-			"deletion_timestamp", "disabled", "public_keys", "enrollment_complete",
+			"deletion_timestamp", "disabled", "public_keys", "enrollment_complete", "enrollment_token",
 		},
 		PartKey: []string{"name"},
 	})
 	ServiceAccountByUID = table.New(table.Metadata{
 		Name:    "service_accounts_by_cluster_uid",
-		Columns: []string{"uid", "name", "creation_timestamp"},
+		Columns: []string{"uid", "name", "creation_timestamp", "enrollment_token"},
 		PartKey: []string{"uid"},
 	})
 	ServiceAccountByBucket = table.New(table.Metadata{

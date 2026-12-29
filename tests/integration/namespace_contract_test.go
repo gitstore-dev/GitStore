@@ -317,10 +317,10 @@ func main() {
 	}
 	usersFile := filepath.Join(os.TempDir(), fmt.Sprintf("gitstore-namespace-contract-users-%d.yaml", os.Getpid()))
 	userHash := string(hash)
-	usersYAML := "version: v1\nusers:\n" +
-		"  - username: admin\n    password_hash: \"" + userHash + "\"\n" +
-		"  - username: alice\n    password_hash: \"" + userHash + "\"\n" +
-		"  - username: bob\n    password_hash: \"" + userHash + "\"\n"
+	usersYAML := "apiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers:\n" +
+		"  admin:\n    id: 00000000-0000-4000-8000-000000000001\n    kind: Staff\n    passwordHash: \"" + userHash + "\"\n    fullName: Admin\n    primaryEmail: admin@example.com\n" +
+		"  alice:\n    id: 00000000-0000-4000-8000-000000000002\n    kind: Staff\n    passwordHash: \"" + userHash + "\"\n    fullName: Alice\n    primaryEmail: alice@example.com\n" +
+		"  bob:\n    id: 00000000-0000-4000-8000-000000000003\n    kind: Staff\n    passwordHash: \"" + userHash + "\"\n    fullName: Bob\n    primaryEmail: bob@example.com\n"
 	if err := os.WriteFile(usersFile, []byte(usersYAML), 0600); err != nil {
 		panic(err)
 	}

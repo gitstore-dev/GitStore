@@ -4,22 +4,31 @@
 package query
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/gitstore-dev/gitstore/api/internal/nodeid"
 	"github.com/stretchr/testify/require"
 )
 
 func TestAdmissionReportExactPlan(t *testing.T) {
 	repo := "2532ee43-adba-448d-b5af-582608af40fa"
+	repoID := nodeid.Encode("Repository", repo)
+	decodeRepositoryID := func(id string) (string, error) {
+		if id != repoID {
+			return "", errors.New("invalid repository ID")
+		}
+		return repo, nil
+	}
 	oid := strings.Repeat("a", 40)
-	a, err := Compile(`spec.repositoryRef.uid:"`+repo+`" spec.target.commit:"`+oid+`"`, AdmissionReports)
+	a, err := Compile(`spec.repositoryRef.uid:"`+repoID+`" spec.target.commit:"`+oid+`"`, AdmissionReports, decodeRepositoryID)
 	require.NoError(t, err)
-	b, err := Compile(`spec.repositoryRef.uid:"`+repo+`" AND spec.target.commit:"`+oid+`"`, AdmissionReports)
+	b, err := Compile(`spec.repositoryRef.uid:"`+repoID+`" AND spec.target.commit:"`+oid+`"`, AdmissionReports, decodeRepositoryID)
 	require.NoError(t, err)
 	require.Equal(t, a, b)
-	for _, q := range []string{`spec.target.commit:"` + oid + `"`, `spec.repositoryRef.uid:"` + repo + `" OR spec.target.commit:"` + oid + `"`, `spec.title:"private"`, strings.Repeat("x", 8193), `spec.repositoryRef.uid:"bad" spec.target.commit:"` + oid + `"`, `spec.repositoryRef.uid:"` + repo + `" spec.target.commit:"` + oid + `" spec.target.commit:"` + oid + `"`} {
-		_, err := Compile(q, AdmissionReports)
+	for _, q := range []string{`spec.target.commit:"` + oid + `"`, `spec.repositoryRef.uid:"` + repoID + `" OR spec.target.commit:"` + oid + `"`, `spec.title:"private"`, strings.Repeat("x", 8193), `spec.repositoryRef.uid:"bad" spec.target.commit:"` + oid + `"`, `spec.repositoryRef.uid:"` + repoID + `" spec.target.commit:"` + oid + `" spec.target.commit:"` + oid + `"`, `spec.repositoryRef.uid:"` + repo + `" spec.target.commit:"` + oid + `"`} {
+		_, err := Compile(q, AdmissionReports, decodeRepositoryID)
 		require.Error(t, err, q)
 		require.NotContains(t, err.Error(), "private")
 	}

@@ -98,7 +98,7 @@ not supported.
 | `make build` | Build the Rust service and all six Go service/shared modules. |
 | `make test` | Default `TARGET=all`: check generated authorization catalogs and both GraphQL schemas, run shell/contract checks and Rust tests, then Go module tests with race detection and coverage. Includes local capacity-contract regressions, not deployed capacity scenarios. |
 | `make test TARGET=datastore` | Backend-neutral/memdb datastore contracts; no external database needed. |
-| `make test TARGET=datastore DATASTORE=scylla SCYLLA_TEST_ADDR=127.0.0.1:9042` | Tagged datastore contracts against reachable Scylla; does not start Scylla. |
+| `make test TARGET=datastore DATASTORE=scylla SCYLLA_TEST_ADDR=127.0.0.1:9042` | Tagged datastore contracts and configured ServiceAccount lifecycle against reachable Scylla; does not start Scylla. |
 | `make lint` | Check Rust formatting/Clippy, Go formatting, `go vet` and Staticcheck. Reports formatting problems rather than rewriting source. |
 | `make pr-ready` | Run lint, build, the full default test suite, license checks and credential checks before creating a PR. |
 

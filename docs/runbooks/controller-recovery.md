@@ -31,6 +31,10 @@ before tuning concurrency. If the queue grows while workers are idle, check
 cache synchronization and watch readiness. For widespread failures, restore
 the shared dependency first; pending work should then drain automatically.
 Do not treat additional controller replicas as a guaranteed throughput fix.
+Translation's incomplete or contradictory validation snapshots retry with
+persisted jittered backoff from 250 ms up to 30 seconds, then continue at the
+bounded cadence until the snapshot is consistent. This retry has no lifetime
+attempt cap.
 
 Category moves and Product changes can legitimately fan out into work for
 affected categories. Retain the Product checkpoint across replacement so former
@@ -73,7 +77,15 @@ back to an unreplayable stream.
 
 Quarantine follows an immediate terminal reconcile failure or exhausted
 transient retries. It persists across replacement on the same per-replica
-checkpoint volume; periodic resync does not clear it.
+checkpoint volume. Periodic resync normally preserves quarantined work.
+Translation opts into bounded replay of quarantined transient failures during
+its periodic wildcard resync so a repaired binding or API dependency can recover
+without a source or target edit. Terminal failures, such as invalid source data
+or exhausted storage budgets, remain quarantined. Other kinds retain all
+quarantines until an operator requeues them. Translation quarantines created
+before explicit classification are replayed once; the resulting terminal or
+recoverable classification is persisted so a legacy terminal failure is not
+replayed on later resyncs.
 
 ### Inspect
 
@@ -102,7 +114,10 @@ resources. Report and fix that cause rather than repeatedly requeuing.
 ### Recover
 
 Fix invalid desired state through the normal push/API path, or restore the
-failed dependency. Only then requeue the affected item:
+failed dependency. Retryable transient Translation quarantines are replayed
+automatically on the next periodic wildcard resync; terminal Translation
+quarantines remain until the source is corrected or an operator requeues them.
+For other kinds, requeue the affected item only after restoring the cause:
 
 ```text
 POST /controller/v1/poison/<namespace>/<Kind>/<name>/requeue
