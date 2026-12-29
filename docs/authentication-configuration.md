@@ -185,8 +185,9 @@ requires it. These credentials must not be shared with the Git service or
 controller-manager. Configure the required shared API/Git gRPC HMAC secret as
 `GITSTORE_GRPC_AUTH__HMAC_SECRET`. Kratos `timeout` is a request deadline
 limited to two seconds; the sample uses that maximum. Scylla `hosts`, `keyspace`
-and `tls` are the configured connection fields; add `username` and `password`
-through secrets when the cluster requires them.
+and `tls` are configured connection fields. Scylla credentials are optional;
+for password-authenticated clusters, set `username` (which activates password
+authentication) and its corresponding `password` using secret sources.
 
 `anonymous` is last so it cannot shadow credential providers. Remove it if the
 deployment does not intentionally need an anonymous principal; anonymous
