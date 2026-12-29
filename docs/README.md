@@ -32,7 +32,8 @@ proposed designs and historical plans are not supported-feature references.
 ## Operators
 
 - [Configuration reference](configuration.md)
-- [Public discovery provider configuration](oidc-discovery.md): local and production examples for the simple and OIDC providers
+- [Local and production API authentication profiles](authentication-configuration.md):
+  implemented provider inventory and local/production configuration
 - [API runtime roles and deployment endpoints](api-runtime-roles.md)
 - [DigitalOcean infrastructure reference](digitalocean-provisioning.md)
 - [API runtime role operations](runbooks/api-runtime-roles.md)

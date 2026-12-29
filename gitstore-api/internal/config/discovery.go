@@ -73,6 +73,8 @@ type DiscoveryClientProfile struct {
 	Scopes                  []string                       `mapstructure:"scopes"`
 	TokenEndpointAuthMethod string                         `mapstructure:"token_endpoint_auth_method"`
 	Callbacks               []DiscoveryCallbackConstraints `mapstructure:"callbacks"`
+	// LegacyCallback detects the former singular key so it can be rejected.
+	LegacyCallback          *DiscoveryCallbackConstraints  `mapstructure:"callback"`
 	ResourceTarget          *DiscoveryResourceTarget       `mapstructure:"resource_target"`
 	Flows                   []string                       `mapstructure:"flows"`
 }
@@ -127,6 +129,13 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 		MaxAge: int(c.MaxAge / time.Second), RatePerSecond: c.RatePerSecond, Burst: c.Burst, MaxConcurrent: c.MaxConcurrent,
 		Registered: registered,
 	}
+	for _, provider := range c.Providers {
+		for _, profile := range provider.Profiles {
+			if profile.LegacyCallback != nil {
+				return d, fmt.Errorf("api.discovery.providers[].profiles[].callback is unsupported; configure callbacks[]")
+			}
+		}
+	}
 	if !c.Enabled {
 		return d, nil
 	}
@@ -146,8 +155,11 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 	if len(c.Providers) > 16 {
 		return d, fmt.Errorf("api.discovery supports at most 16 providers")
 	}
-	for _, p := range c.Providers {
+	for providerIndex, p := range c.Providers {
 		kind := p.Kind
+		if err := validateDiscoveryEnum(fmt.Sprintf("api.discovery.providers[%d].kind", providerIndex), kind, "simple", "oidc"); err != nil {
+			return d, err
+		}
 		entry := discovery.Provider{ID: p.ID, DisplayName: p.DisplayName, Kind: contractEnum(kind)}
 		switch kind {
 		case "simple":
@@ -163,7 +175,33 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 				ID: p.ID, DiscoveryURI: oidcDiscoveryURI(oidc.IssuerURI), IssuerURI: oidc.IssuerURI,
 				ExpectedAudience: expectedAudience, ApprovedHosts: slices.Clone(p.ApprovedHosts), AllowLocalHTTP: c.AllowLocalHTTP,
 			}
-			for _, profile := range p.Profiles {
+			for profileIndex, profile := range p.Profiles {
+				profilePath := fmt.Sprintf("api.discovery.providers[%d].profiles[%d].", providerIndex, profileIndex)
+				for _, value := range []struct {
+					field   string
+					value   string
+					allowed []string
+				}{
+					{"application_kind", profile.ApplicationKind, []string{"native", "browser", "confidential"}},
+					{"bootstrap_method", profile.BootstrapMethod, []string{"pre_registered"}},
+					{"token_endpoint_auth_method", profile.TokenEndpointAuthMethod, []string{"none", "client_secret_basic", "private_key_jwt"}},
+				} {
+					if err := validateDiscoveryEnum(profilePath+value.field, value.value, value.allowed...); err != nil {
+						return d, err
+					}
+				}
+				for flowIndex, flow := range profile.Flows {
+					field := fmt.Sprintf("%sflows[%d]", profilePath, flowIndex)
+					if err := validateDiscoveryEnum(field, flow, "authorization_code_pkce", "device_authorization"); err != nil {
+						return d, err
+					}
+				}
+				for callbackIndex, callback := range profile.Callbacks {
+					field := fmt.Sprintf("%scallbacks[%d].kind", profilePath, callbackIndex)
+					if err := validateDiscoveryEnum(field, callback.Kind, "loopback", "https"); err != nil {
+						return d, err
+					}
+				}
 				if len(profile.Callbacks) > 16 {
 					return d, fmt.Errorf("api.discovery OIDC client profile supports at most 16 callbacks")
 				}
@@ -247,6 +285,13 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 		d.Search = append(d.Search, discovery.Search{Kind: search.Kind, SupportedTerms: search.SupportedTerms})
 	}
 	return d, nil
+}
+
+func validateDiscoveryEnum(field, value string, allowed ...string) error {
+	if slices.Contains(allowed, value) {
+		return nil
+	}
+	return fmt.Errorf("%s must be one of [%s] in lowercase (got %q)", field, strings.Join(allowed, ", "), value)
 }
 
 func contractEnum(value string) string {
