@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -340,6 +342,137 @@ func TestCapabilitiesDiscoveryOwnedPrerequisitesRequireRBACOptIn(t *testing.T) {
 	}
 }
 
+// The optional control endpoint belongs to an exclusively owned loopback issuer.
+// This exercises the real fifteen-minute validity window, not a simulated clock.
+func TestCapabilitiesDiscoveryMetadataLifecycleIntegration(t *testing.T) {
+	controlOrigin := os.Getenv("CAPABILITIES_DISCOVERY_TEST_METADATA_CONTROL_ORIGIN")
+	if os.Getenv("CAPABILITIES_DISCOVERY_TEST_RUN") != "1" || controlOrigin == "" {
+		t.Skip("owned metadata lifecycle fixture not selected")
+	}
+	require.NoError(t, capabilitiesDiscoveryOwnedPrerequisites(
+		os.Getenv("CAPABILITIES_DISCOVERY_TEST_OWNED_DEPLOYMENT"),
+		os.Getenv("RBAC_TEST_RUN"), os.Getenv("RBAC_TEST_OWNED_DEPLOYMENT")))
+	control, err := capabilitiesMetadataControlURL(controlOrigin)
+	require.NoError(t, err)
+	fixture := ownedRBACNativeFixture(t)
+	client := &http.Client{
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	setAvailable := func(ctx context.Context, available bool) error {
+		body := fmt.Sprintf(`{"available":%t}`, available)
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, control, strings.NewReader(body))
+		if err != nil {
+			return err
+		}
+		request.Header.Set("Content-Type", "application/json")
+		response, err := client.Do(request)
+		if err != nil {
+			return err
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return fmt.Errorf("owned metadata control returned status %d", response.StatusCode)
+		}
+		return nil
+	}
+	require.NoError(t, setAvailable(t.Context(), true))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		require.NoError(t, setAvailable(ctx, true), "restore only the owned issuer")
+	})
+	initial := make(map[string]capabilitiesDiscoveryDocument)
+	for _, api := range fixture.apis {
+		document, _, _, _ := capabilitiesReadOIDCObservation(t, fixture, client, api,
+			strings.TrimRight(api, "/")+"/.well-known/gitstore")
+		initial[api] = document
+	}
+	require.NoError(t, setAvailable(t.Context(), false))
+	started := time.Now()
+	waitFor := func(stage string, timeout time.Duration, accepts func(capabilitiesMetadataRefresh, capabilitiesDiscoveryDocument, []byte) bool) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			for _, api := range fixture.apis {
+				document, body, _, err := capabilitiesFetchDiscovery(t.Context(), client,
+					strings.TrimRight(api, "/")+"/.well-known/gitstore", nil)
+				if err != nil || document.SelfAccessReview == nil ||
+					document.SelfAccessReview.Feature != capabilitiesDiscoveryFeature {
+					return false
+				}
+				response, err := capabilitiesFetchGraphQL(t.Context(), client, api, fixture.token, capabilitiesDiagnosticsQuery)
+				if err != nil || response.Status != http.StatusOK || len(response.Errors) != 0 {
+					return false
+				}
+				var data struct {
+					Diagnostics *capabilitiesDeploymentDiagnostics `json:"deploymentDiagnostics"`
+				}
+				if json.Unmarshal(response.Data, &data) != nil || data.Diagnostics == nil {
+					return false
+				}
+				resolved := data.Diagnostics.Status.Resolved
+				if resolved.MetadataRefresh == nil || resolved.PublicationRevision == nil ||
+					*resolved.PublicationRevision != document.Revision ||
+					!accepts(*resolved.MetadataRefresh, document, body) {
+					return false
+				}
+				before, _ := json.Marshal(initial[api].SelfAccessReview)
+				after, _ := json.Marshal(document.SelfAccessReview)
+				if !bytes.Equal(before, after) {
+					return false
+				}
+			}
+			return true
+		}, timeout, 2*time.Second, "both actual API processes must reach metadata lifecycle stage "+stage)
+		t.Logf("metadata lifecycle %s observed on both processes after %s", stage, time.Since(started).Round(time.Second))
+	}
+	waitFor("failed refresh retaining fresh metadata", 6*time.Minute,
+		func(state capabilitiesMetadataRefresh, document capabilitiesDiscoveryDocument, _ []byte) bool {
+			return state.Configured == 1 && state.Fresh == 1 && state.Failed == 1 &&
+				state.Expired == 0 && state.Degraded && capabilitiesAvailableOIDCProviders(document) == 1
+		})
+	waitFor("expired", 16*time.Minute,
+		func(state capabilitiesMetadataRefresh, document capabilitiesDiscoveryDocument, body []byte) bool {
+			return state.Configured == 1 && state.Fresh == 0 && state.Expired == 1 &&
+				state.Degraded && capabilitiesAvailableOIDCProviders(document) == 0 &&
+				bytes.Contains(body, []byte(`"reason":"METADATA_EXPIRED"`))
+		})
+	require.NoError(t, setAvailable(t.Context(), true))
+	waitFor("recovered", 6*time.Minute,
+		func(state capabilitiesMetadataRefresh, document capabilitiesDiscoveryDocument, _ []byte) bool {
+			return state.Configured == 1 && state.Fresh == 1 && state.Failed == 0 &&
+				state.Expired == 0 && !state.Degraded && capabilitiesAvailableOIDCProviders(document) == 1
+		})
+}
+
+func capabilitiesMetadataControlURL(origin string) (string, error) {
+	value, err := url.Parse(origin)
+	if err != nil {
+		return "", err
+	}
+	ip := net.ParseIP(value.Hostname())
+	if value.Scheme != "http" || ip == nil || !ip.IsLoopback() || value.User != nil ||
+		value.Host == "" || value.Path != "" || value.RawQuery != "" || value.Fragment != "" || value.Opaque != "" {
+		return "", fmt.Errorf("metadata control must be a credential-free HTTP loopback origin")
+	}
+	return value.String() + "/control", nil
+}
+
+func TestCapabilitiesDiscoveryMetadataControlRequiresOwnedLoopbackOrigin(t *testing.T) {
+	for _, origin := range []string{"http://127.0.0.1:18444", "http://[::1]:18444"} {
+		control, err := capabilitiesMetadataControlURL(origin)
+		require.NoError(t, err)
+		require.Equal(t, origin+"/control", control)
+	}
+	for _, origin := range []string{
+		"https://127.0.0.1", "http://issuer.example", "http://192.168.1.1",
+		"http://user:secret@127.0.0.1", "http://127.0.0.1/control",
+		"http://127.0.0.1?token=secret", "http://127.0.0.1#fragment",
+	} {
+		_, err := capabilitiesMetadataControlURL(origin)
+		require.Error(t, err)
+	}
+}
 func capabilitiesDiscoveryOwnedPrerequisites(discoveryOwned, rbacRun, rbacOwned string) error {
 	for _, prerequisite := range []struct {
 		name  string

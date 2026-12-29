@@ -239,7 +239,7 @@ func TestOIDCDiscoveryDocumentationTOMLIsValid(t *testing.T) {
 	require.NoError(t, v.Unmarshal(&cfg))
 	policy := AdvertisedEndpoints{Admin: AdvertisedEndpoint{URI: "https://shop.example.com/platform/admin/graphql", Disclose: true}}
 	publication, err := cfg.Api.Discovery.Publication(policy, []string{"oidc", "anonymous"}, discovery.Registry{}, OIDCConfig{
-		IssuerURI: "https://id.example.com", Audience: "https://api.example.com/gitstore",
+		IssuerURI: "https://id.example.net/tenant/", Audience: "https://api.example.net/gitstore",
 	})
 	require.NoError(t, err)
 	_, err = discovery.New(publication)
