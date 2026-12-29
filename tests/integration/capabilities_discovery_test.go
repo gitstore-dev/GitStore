@@ -52,11 +52,15 @@ type capabilitiesDiscoveryDocument struct {
 	} `json:"endpoints"`
 	Authentication struct {
 		Providers []struct {
-			ID            string          `json:"id"`
-			Kind          string          `json:"kind"`
-			MetadataState string          `json:"metadataState"`
-			DiscoveryURL  string          `json:"discoveryUrl"`
-			Metadata      json.RawMessage `json:"metadata"`
+			ID             string          `json:"id"`
+			Kind           string          `json:"kind"`
+			MetadataState  string          `json:"metadataState"`
+			DiscoveryURI   string          `json:"discoveryUri"`
+			Metadata       json.RawMessage `json:"metadata"`
+			ClientProfiles []struct {
+				ID        string            `json:"id"`
+				Callbacks []json.RawMessage `json:"callbacks"`
+			} `json:"clientProfiles"`
 		} `json:"providers"`
 	} `json:"authentication"`
 	SelfAccessReview *struct {
@@ -216,6 +220,31 @@ func TestCapabilitiesDiscoveryProtectedAndMetadataIntegration(t *testing.T) {
 		require.Equal(t, metadata.Degraded, metadata.Expired > 0 || metadata.Pending > 0 || metadata.Failed > 0)
 		require.GreaterOrEqual(t, capabilitiesAvailableOIDCProviders(document), 1,
 			"the owned fixture must publish validated OIDC metadata")
+		require.NotContains(t, string(body), `"discoveryUrl"`)
+		require.NotContains(t, string(body), `"callback":`)
+		for _, provider := range document.Authentication.Providers {
+			if provider.Kind != "OIDC" || provider.MetadataState != "AVAILABLE" {
+				continue
+			}
+			var metadata struct {
+				Issuer string `json:"issuer"`
+			}
+			require.NoError(t, json.Unmarshal(provider.Metadata, &metadata))
+			require.NotEmpty(t, metadata.Issuer)
+			require.Equal(t, strings.TrimRight(metadata.Issuer, "/")+"/.well-known/openid-configuration", provider.DiscoveryURI,
+				"public discovery URI must derive from the selected verifier's validated issuer")
+			for _, profile := range provider.ClientProfiles {
+				require.NotEmpty(t, profile.ID)
+				for _, callback := range profile.Callbacks {
+					var descriptor struct {
+						Kind string `json:"kind"`
+					}
+					require.NoError(t, json.Unmarshal(callback, &descriptor))
+					require.Contains(t, []string{"LOOPBACK", "HTTPS"}, descriptor.Kind,
+						"lowercase configuration must retain the public contract's callback enum values")
+				}
+			}
+		}
 		require.GreaterOrEqual(t, metadata.Fresh, 1,
 			"diagnostics must observe at least one fresh metadata source")
 		require.Equal(t, http.StatusOK, diagnostics.Status)
@@ -560,11 +589,36 @@ func capabilitiesAvailableOIDCProviders(document capabilitiesDiscoveryDocument) 
 	available := 0
 	for _, provider := range document.Authentication.Providers {
 		if provider.Kind == "OIDC" && provider.MetadataState == "AVAILABLE" && len(provider.Metadata) > 0 &&
-			string(provider.Metadata) != "null" && provider.DiscoveryURL != "" {
+			string(provider.Metadata) != "null" && provider.DiscoveryURI != "" {
 			available++
 		}
 	}
 	return available
+}
+
+func TestCapabilitiesDiscoveryOIDCURIAndCallbacksContract(t *testing.T) {
+	var document capabilitiesDiscoveryDocument
+	require.NoError(t, json.Unmarshal([]byte(`{"authentication":{"providers":[{
+		"kind":"OIDC","metadataState":"AVAILABLE",
+		"discoveryUri":"https://issuer.example/.well-known/openid-configuration",
+		"metadata":{"issuer":"https://issuer.example"},
+		"clientProfiles":[{"id":"browser","callbacks":[
+			{"kind":"HTTPS","uri":"https://client.example/callback"},
+			{"kind":"HTTPS","uri":"https://client.example/alternate"}
+		]}]
+	}]}}`), &document))
+	require.Equal(t, 1, capabilitiesAvailableOIDCProviders(document))
+	require.Len(t, document.Authentication.Providers[0].ClientProfiles, 1)
+	require.Len(t, document.Authentication.Providers[0].ClientProfiles[0].Callbacks, 2)
+
+	document = capabilitiesDiscoveryDocument{}
+	require.NoError(t, json.Unmarshal([]byte(`{"authentication":{"providers":[{
+		"kind":"OIDC","metadataState":"AVAILABLE",
+		"discoveryUrl":"https://issuer.example/.well-known/openid-configuration",
+		"metadata":{"issuer":"https://issuer.example"}
+	}]}}`), &document))
+	require.Zero(t, capabilitiesAvailableOIDCProviders(document),
+		"the legacy discoveryUrl field must not satisfy the integrated fixture contract")
 }
 
 func capabilitiesRequireNoCredentialLeak(t *testing.T, body, token string) {

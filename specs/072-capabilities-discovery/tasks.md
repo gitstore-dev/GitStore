@@ -151,16 +151,18 @@ Remaining obligations:
   including race checks, against an exclusively owned, ready two-API deployment
   with actual distinct process identities, selected-provider grants and matching
   OIDC metadata. The previous deployed probe skipped; no owned deployment was
-  started. Reconcile `discoveryUrl` to `discoveryUri`, `callback` to `callbacks`,
-  and changed OIDC configuration/enums after the lower PR is finalized, then
-  rerun combined checks. Do not integrate its moving revision.
+  started. The finalized lower commit `7f8180d2` is now integrated, with
+  `discoveryUri`, registered-client `callbacks`, verifier-derived issuer and
+  lowercase configuration enums. The probe is updated to those contracts;
+  execute it and rerun combined checks before recording completion.
 - **T051:** verify the final combined root/input classification, shared
   metadata/status/context and registry-to-implementation checks, including
   negative drift, in the normal test path after lower-PR reconciliation.
   Configuration-only historical checks do not certify all current families.
-- **T052:** reconcile the configuration and client/operator documentation with
-  the finalized OIDC URI, registered-client callbacks and enum contracts; then
-  review integrated discovery guidance for supported behavior.
+- **T052:** review the merged configuration and client/operator documentation
+  for the finalized OIDC URI, registered-client callbacks and enum contracts,
+  including retained selected-provider floor guidance. The merge resolves the
+  overlapping reference section, but final integrated review remains open.
 - **T053:** execute the focused integrated authorization/discovery/schema and
   race checks and full default `make pr-ready` on the final integrated branch.
   Graph refreshes and earlier configuration-baseline suite results do not
