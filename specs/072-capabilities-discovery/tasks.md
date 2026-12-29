@@ -54,7 +54,7 @@ There is no blocking shared runtime foundation. Contracts in `contracts/` are th
 - [X] T014 [P] [US2] Add metadata fetcher tests for pinned issuer, DNS/dial/rebinding and private-address validation, local-development exceptions, zero redirects, body/time bounds, retries, queue/workers, cancellation and recovery in `gitstore-api/internal/discovery/metadata_test.go`.
 - [X] T015 [P] [US2] Add profile tests for explicit client identity bootstrap, PKCE/callback constraints, public versus confidential clients, attested grants, independent RFC 8707 resource targets and unsupported DCR/CIMD/device cases in `gitstore-api/internal/discovery/profiles_test.go`.
 - [X] T016 [P] [US2] Add expiry/304, stale observation, unrelated-provider availability and no remote fetch on request tests in `gitstore-api/internal/discovery/profiles_test.go` and `gitstore-api/internal/discovery/http_test.go`.
-- [ ] T017 [P] [US2] Test real OIDC Bearer delivery to Git and GraphQL HTTP/WebSocket, incompatible scheme/audience and rejection of OIDC token as Basic password in `gitstore-api/internal/githttp/handler_test.go` and `gitstore-api/internal/app/server_websocket_test.go`.
+- [X] T017 [P] [US2] Test real OIDC Bearer delivery to Git and GraphQL HTTP/WebSocket, incompatible scheme/audience and rejection of OIDC token as Basic password in `gitstore-api/internal/githttp/handler_test.go` and `gitstore-api/internal/app/server_websocket_test.go`.
 
 ### Implementation
 
@@ -69,8 +69,12 @@ T017 covers local HTTP listeners, the configured OIDC verifier and Git
 smart-HTTP authentication, using a stub Git backend. WebSocket checks assert
 the current `graphql-transport-ws` rejection close and the `graphql-ws`
 unauthorized payload; distinct upgrade and init subjects verify the init
-identity. The follow-up checks await execution. This is not deployed
-qualification. T023 remains open until the full default `make pr-ready` passes.
+identity. After integrating finalized lower commit `f8cbe587`, the complete
+OIDC/WebSocket selection passed with `-race -count=1` across the OIDC provider,
+application and Git HTTP packages, including both WebSocket protocols,
+upgrade/init identity, wrong audience/scheme and Basic-password rejection.
+This is not deployed qualification. T023 remains open until the full default
+readiness gate passes; installed-tool equivalents must not reinstall staticcheck.
 
 ## Phase 5 — US3: Check My Access in a Store Context (P1; PR A)
 
@@ -147,14 +151,25 @@ still outstanding.
 
 Remaining obligations:
 
-- **T046:** run the latest probe and its new gate/metric parsing regressions,
+- **T046:** run the latest probe and its gate/metric/control-origin regressions,
   including race checks, against an exclusively owned, ready two-API deployment
   with actual distinct process identities, selected-provider grants and matching
-  OIDC metadata. The previous deployed probe skipped; no owned deployment was
-  started. The finalized lower commit `7f8180d2` is now integrated, with
+  OIDC metadata. The finalized lower commit `f8cbe587` is integrated, with
   `discoveryUri`, registered-client `callbacks`, verifier-derived issuer and
-  lowercase configuration enums. The probe is updated to those contracts;
-  execute it and rerun combined checks before recording completion.
+  lowercase configuration enums. Focused probe regressions pass under race
+  detection. An actual isolated local attempt used a task-owned Scylla instance
+  and singleton current-source native Git service, two native API processes
+  with distinct metric identities, and a loopback OIDC fixture. The first
+  discovery configuration was invalid because its resource target was not a
+  URI. After correcting the fixture, restarting API A and reading the surviving
+  endpoint/setup credentials were permission-denied. The combined probe and
+  actual expiry/recovery therefore did not execute; all owned runtime resources
+  were cleaned up. The optional lifecycle driver verifies its issuer belongs to
+  both APIs before controlling it, observes failed refresh with retained fresh
+  metadata, waits the real fifteen-minute expiry, verifies protected diagnostics
+  and public withdrawal on both processes, and restores/revalidates metadata.
+  Run it with `CAPABILITIES_DISCOVERY_TEST_METADATA_CONTROL_ORIGIN` and a
+  thirty-minute test timeout before recording completion.
 - **T051:** verify the final combined root/input classification, shared
   metadata/status/context and registry-to-implementation checks, including
   negative drift, in the normal test path after lower-PR reconciliation.
@@ -167,13 +182,17 @@ Remaining obligations:
   race checks and full default `make pr-ready` on the final integrated branch.
   Graph refreshes and earlier configuration-baseline suite results do not
   substitute for this gate.
-- **T017/T023:** execute the latest WebSocket transport assertions and finish
-  the OIDC focused/default verification gate. They remain unchecked.
+- **T023:** focused metadata/profile/transport and race checks pass after the
+  final lower merge; finish the full default readiness gate. T017 is verified.
 
-No Go or toolchain commands were run during this reconciliation. Current
-permission restrictions prevent the outstanding executions; none is recorded
-as a pass. Metadata expiry/recovery, real mixed-version rollout and retained
-load remain the separately scoped T056–T058 production qualification.
+Go access was subsequently restored and the final integrated focused checks
+passed. T046 remains blocked by runtime/credential permission gates; an
+interactive confirmation is required for the denied credential access.
+Native lint execution was also denied, and Go formatting reports pre-existing
+drift in `converters_test.go` and `namespace_capacity_test.go`; installed
+staticcheck and vet pass across all eight normal Go modules. Do not report
+unexecuted stages as passes. Real mixed-version rollout and retained load remain
+the separately scoped T056–T058 production qualification.
 
 ## Phase 7 — Final completion and deferred production qualification
 

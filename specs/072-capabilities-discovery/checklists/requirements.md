@@ -55,8 +55,10 @@
 
 - Integrated reconciliation (2026-12-29): configuration tasks T044/T045 and
   T047–T049 have unchanged implementation/contract coverage with existing
-  passing verification evidence. T050 remains implemented. T017/T023/T046 and
-  T051–T053 remain open for latest transport/integration checks, finalized
+  passing verification evidence. T050 remains implemented. T017 is now verified
+  by final integrated OIDC/Git/GraphQL/both-WebSocket-protocol race checks after
+  merging lower commit `f8cbe587`. T023/T046 and T051–T053 remain open for deployed
+  integration checks, finalized
   lower-PR contract/documentation reconciliation and the full default gate.
   See [the task reconciliation](../tasks.md#integrated-evidence-reconciliation-2026-12-29)
   for exact remaining obligations; no unrun test is represented as passing.

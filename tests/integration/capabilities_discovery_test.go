@@ -376,6 +376,18 @@ func TestCapabilitiesDiscoveryMetadataLifecycleIntegration(t *testing.T) {
 		}
 		return nil
 	}
+	for _, api := range fixture.apis {
+		document, _, _, err := capabilitiesFetchDiscovery(t.Context(), client,
+			strings.TrimRight(api, "/")+"/.well-known/gitstore", nil)
+		require.NoError(t, err)
+		matches := 0
+		for _, provider := range document.Authentication.Providers {
+			if provider.Kind == "OIDC" && provider.DiscoveryURI == controlOrigin+"/.well-known/openid-configuration" {
+				matches++
+			}
+		}
+		require.Equal(t, 1, matches, "verify the controlled issuer belongs to each owned API before changing availability")
+	}
 	require.NoError(t, setAvailable(t.Context(), true))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -452,7 +464,8 @@ func capabilitiesMetadataControlURL(origin string) (string, error) {
 	}
 	ip := net.ParseIP(value.Hostname())
 	if value.Scheme != "http" || ip == nil || !ip.IsLoopback() || value.User != nil ||
-		value.Host == "" || value.Path != "" || value.RawQuery != "" || value.Fragment != "" || value.Opaque != "" {
+		value.Host == "" || value.Path != "" || value.RawQuery != "" || value.ForceQuery ||
+		value.Fragment != "" || value.Opaque != "" {
 		return "", fmt.Errorf("metadata control must be a credential-free HTTP loopback origin")
 	}
 	return value.String() + "/control", nil
@@ -467,7 +480,7 @@ func TestCapabilitiesDiscoveryMetadataControlRequiresOwnedLoopbackOrigin(t *test
 	for _, origin := range []string{
 		"https://127.0.0.1", "http://issuer.example", "http://192.168.1.1",
 		"http://user:secret@127.0.0.1", "http://127.0.0.1/control",
-		"http://127.0.0.1?token=secret", "http://127.0.0.1#fragment",
+		"http://127.0.0.1?token=secret", "http://127.0.0.1?", "http://127.0.0.1#fragment",
 	} {
 		_, err := capabilitiesMetadataControlURL(origin)
 		require.Error(t, err)
