@@ -254,9 +254,25 @@ applicable `client_profile_ids`, and `accepted_audiences` matching the verifier.
 OIDC metadata is fetched with bounded workers, deadlines and response sizes,
 without redirects or proxy inheritance. Destinations must use HTTPS and an
 approved host; HTTP is allowed only for explicitly enabled loopback development.
-Provider secrets and tokens are never part of public discovery. Client
-credentials and callbacks are intentionally not published for confidential
-profiles.
+Provider secrets and tokens are never part of public discovery. Client IDs
+are public; confidential client credentials and callbacks are not published.
+
+Pre-register each client with the identity provider and configure its client ID,
+permitted grants and authentication method in its profile. Dynamic registration
+and client-hosted metadata identities are not supported. Public clients use
+`none` for client authentication; do not distribute a client secret. For
+authorization code with PKCE, configure the applicable loopback or HTTPS
+callback; discovery requires provider support for S256 and the code flow.
+Enable `DEVICE_AUTHORIZATION` only for a public native registration whose
+provider and client support it. Provider-wide device support alone does not
+enable it for a profile.
+
+The optional `resource_target` is a protected-resource indicator, separate
+from the client ID and connection URL. Configure it for the intended grants
+and ensure it matches the verifier audience and the endpoint binding's
+`accepted_audiences`. For GraphQL WebSocket use
+`CONNECTION_INIT_AUTHORIZATION`; Git Bearer delivery requires a Git client able
+to send an Authorization header. An OIDC token is not a Basic password.
 
 Endpoint entries have no URI fields. Use the normal nested
 `GITSTORE_API__DISCOVERY__...` environment names. See

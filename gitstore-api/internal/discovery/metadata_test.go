@@ -213,6 +213,33 @@ func TestMetadataFetcherRevalidatesEndpointDNSOn304(t *testing.T) {
 	}
 }
 
+func TestMetadataFetcherRejectsIssuerMismatch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"issuer":"https://other.example"}`)
+	}))
+	defer server.Close()
+	if _, err := NewMetadataFetcher().Fetch(context.Background(), localMetadataSource(server.URL), MetadataObservation{}); err == nil {
+		t.Fatal("metadata with a different issuer was accepted")
+	}
+}
+
+func TestMetadataFetcherDialsOnlyResolvedAddress(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+	defer server.Close()
+	source := localMetadataSource(strings.Replace(server.URL, "127.0.0.1", "localhost", 1))
+	source.ApprovedHosts = []string{"localhost"}
+	fetcher := NewMetadataFetcher()
+	fetcher.resolver = staticResolver{{IP: net.ParseIP("127.0.0.2")}}
+	if _, err := fetcher.Fetch(context.Background(), source, MetadataObservation{}); err == nil {
+		t.Fatal("fetch connected despite the approved address not serving the provider")
+	}
+	if requests.Load() != 0 {
+		t.Fatal("fetch fell back to resolving the hostname while dialing")
+	}
+}
+
 func serverIssuer(r *http.Request) string {
 	return "http://" + r.Host
 }
@@ -362,6 +389,40 @@ func TestMetadataManagerBoundsWorkersQueueAndCancels(t *testing.T) {
 	}
 	if active.Load() != 0 {
 		t.Fatalf("metadata requests remained active after cancellation: %d", active.Load())
+	}
+}
+
+func TestMetadataManagerDeduplicatesQueuedAndInflightRefreshes(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		entered <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	manager := NewMetadataManager(NewMetadataFetcher())
+	source := localMetadataSource(server.URL)
+	if err := manager.Configure([]MetadataSource{source}); err != nil {
+		t.Fatal(err)
+	}
+	manager.enqueueDue(time.Now().Add(time.Minute))
+	manager.enqueueDue(time.Now().Add(time.Minute))
+	if got := len(manager.jobs); got != 1 {
+		t.Fatalf("queued refreshes = %d, want 1", got)
+	}
+	manager.Start(context.Background(), nil)
+	defer manager.Close()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("metadata fetch did not start")
+	}
+	for range 10 {
+		manager.enqueueDue(time.Now().Add(time.Minute))
+	}
+	if got := len(manager.jobs); got != 0 || requests.Load() != 1 {
+		t.Fatalf("duplicate inflight refresh: queued=%d requests=%d", got, requests.Load())
 	}
 }
 

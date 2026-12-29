@@ -51,19 +51,24 @@ There is no blocking shared runtime foundation. Contracts in `contracts/` are th
 
 ### Tests first
 
-- [ ] T014 [P] [US2] Add metadata fetcher tests for pinned issuer, DNS/dial/rebinding and private-address validation, local-development exceptions, zero redirects, body/time bounds, retries, queue/workers, cancellation and recovery in `gitstore-api/internal/discovery/metadata_test.go`.
-- [ ] T015 [P] [US2] Add profile tests for explicit client identity bootstrap, PKCE/callback constraints, public versus confidential clients, attested grants, independent RFC 8707 resource targets and unsupported DCR/CIMD/device cases in `gitstore-api/internal/discovery/profiles_test.go`.
-- [ ] T016 [P] [US2] Add expiry/304, stale observation, unrelated-provider availability and no remote fetch on request tests in `gitstore-api/internal/discovery/oidc_http_test.go`.
+- [X] T014 [P] [US2] Add metadata fetcher tests for pinned issuer, DNS/dial/rebinding and private-address validation, local-development exceptions, zero redirects, body/time bounds, retries, queue/workers, cancellation and recovery in `gitstore-api/internal/discovery/metadata_test.go`.
+- [X] T015 [P] [US2] Add profile tests for explicit client identity bootstrap, PKCE/callback constraints, public versus confidential clients, attested grants, independent RFC 8707 resource targets and unsupported DCR/CIMD/device cases in `gitstore-api/internal/discovery/profiles_test.go`.
+- [X] T016 [P] [US2] Add expiry/304, stale observation, unrelated-provider availability and no remote fetch on request tests in `gitstore-api/internal/discovery/profiles_test.go` and `gitstore-api/internal/discovery/http_test.go`.
 - [ ] T017 [P] [US2] Test real OIDC Bearer delivery to Git and GraphQL HTTP/WebSocket, incompatible scheme/audience and rejection of OIDC token as Basic password in `tests/integration/discovery_oidc_test.go`.
 
 ### Implementation
 
-- [ ] T018 [US2] Extend explicit interactive client profiles and approved metadata destination configuration separately from verifier audience fallback in `gitstore-api/internal/config/config.go`.
-- [ ] T019 [US2] Implement allowlisted OIDC metadata fetch and validation with two workers, one queued/in-flight item per provider, three-second deadline, 256 KiB body, five-minute refresh plus jitter, bounded retries and 15-minute validity in `gitstore-api/internal/discovery/metadata.go`.
-- [ ] T020 [US2] Derive flow availability from configured profiles, verified provider support and endpoint/token compatibility; describe optional DCR/CIMD/device/resource support only when verified, without registration execution or automatic fallback in `gitstore-api/internal/discovery/profiles.go`.
-- [ ] T021 [US2] Integrate observation expiry and compatible credential bindings with snapshot/cache semantics, never allowing remote metadata to expand configured publication in `gitstore-api/internal/discovery/snapshot.go` and `gitstore-api/internal/discovery/registry.go`.
-- [ ] T022 [US2] Document provider metadata, public client registration, device/PKCE, credential transport and resource/audience prerequisites without secrets in `docs/configuration.md` and `docs/authorization.md`.
+- [X] T018 [US2] Extend explicit interactive client profiles and approved metadata destination configuration separately from verifier audience fallback in `gitstore-api/internal/config/discovery.go`.
+- [X] T019 [US2] Implement allowlisted OIDC metadata fetch and validation with two workers, one queued/in-flight item per provider, three-second deadline, 256 KiB body, five-minute refresh plus jitter, bounded retries and 15-minute validity in `gitstore-api/internal/discovery/metadata.go`.
+- [X] T020 [US2] Derive flow availability from configured profiles, verified provider support and endpoint/token compatibility; describe optional DCR/CIMD/device/resource support only when verified, without registration execution or automatic fallback in `gitstore-api/internal/discovery/registry.go`.
+- [X] T021 [US2] Integrate observation expiry and compatible credential bindings with snapshot/cache semantics, never allowing remote metadata to expand configured publication in `gitstore-api/internal/discovery/snapshot.go` and `gitstore-api/internal/discovery/registry.go`.
+- [X] T022 [US2] Document provider metadata, public client registration, device/PKCE, credential transport and resource/audience prerequisites without secrets in `docs/configuration.md` and `docs/authorization.md`.
 - [ ] T023 [US2] Run focused metadata/profile/transport tests, `graphify update .`, and full default `make pr-ready` for PR C from `Makefile`.
+
+OIDC reconciliation: the real Git and GraphQL HTTP/WebSocket Bearer transport
+coverage in T017 remains absent, including incompatible audience/scheme and
+OIDC-as-Basic rejection at those endpoints. T023 remains open until those
+transport tests and the full default `make pr-ready` run succeed.
 
 ## Phase 5 — US3: Check My Access in a Store Context (P1; PR A)
 

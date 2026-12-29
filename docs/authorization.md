@@ -40,6 +40,8 @@ client secrets or access tokens. Endpoint credential bindings must explicitly
 select Bearer delivery and accepted audiences. This publication does not enroll
 clients, authenticate users, or grant authorization; callers still require
 valid verifier-audience tokens and ordinary AuthZ bindings.
+See [public discovery configuration](configuration.md#public-discovery) for
+pre-registration, PKCE, device-flow and resource-target prerequisites.
 
 The `subjectUsername` condition matches the resource name to the authenticated
 subject while still requiring a valid directory username and a trusted Staff

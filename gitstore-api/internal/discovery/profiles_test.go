@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -118,6 +119,8 @@ func TestOIDCProfilesAndBindingsFailClosed(t *testing.T) {
 			c.Providers[0].ClientProfiles[0].ConfiguredFlows = append(c.Providers[0].ClientProfiles[0].ConfiguredFlows, "DEVICE_AUTHORIZATION")
 		}},
 		{"confidential secret distribution", func(c *Config) { c.Providers[0].ClientProfiles[0].Bootstrap.Method = "DYNAMIC_REGISTRATION" }},
+		{"client metadata bootstrap", func(c *Config) { c.Providers[0].ClientProfiles[0].Bootstrap.Method = "CLIENT_ID_METADATA_DOCUMENT" }},
+		{"public client secret", func(c *Config) { c.Providers[0].ClientProfiles[0].TokenEndpointAuthMethod = "client_secret_basic" }},
 		{"wrong resource indicator", func(c *Config) {
 			c.Providers[0].ClientProfiles[0].ResourceTarget.Value = "https://other.example.test/resource"
 		}},
@@ -130,6 +133,79 @@ func TestOIDCProfilesAndBindingsFailClosed(t *testing.T) {
 				t.Fatal("incompatible OIDC profile or binding accepted")
 			}
 		})
+	}
+}
+
+func TestOIDCDeviceFlowRequiresRegistrationAndProviderSupport(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		configured bool
+		supported  bool
+		want       string
+	}{
+		{"unregistered", false, true, ""},
+		{"registered and supported", true, true, "AVAILABLE"},
+		{"registered but unsupported", true, false, "UNAVAILABLE"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := testOIDCDiscoveryConfig()
+			provider := &config.Providers[0]
+			if test.configured {
+				provider.ClientProfiles[0].ConfiguredFlows = append(provider.ClientProfiles[0].ConfiguredFlows, "DEVICE_AUTHORIZATION")
+				provider.ClientProfiles[0].ResourceTarget.Grants = append(provider.ClientProfiles[0].ResourceTarget.Grants, "urn:ietf:params:oauth:grant-type:device_code")
+			}
+			if !test.supported {
+				provider.Metadata.DeviceAuthorizationEndpoint = ""
+			}
+			handler, err := New(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc struct {
+				Authentication struct {
+					Providers []Provider `json:"providers"`
+				} `json:"authentication"`
+			}
+			if err := json.Unmarshal(request(handler, http.MethodGet, nil).Body.Bytes(), &doc); err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			for _, flow := range doc.Authentication.Providers[0].ClientProfiles[0].Flows {
+				if flow.Name == "DEVICE_AUTHORIZATION" {
+					got = flow.Availability
+				}
+			}
+			if got != test.want {
+				t.Fatalf("device flow = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestOIDCDiscoveryRequestsNeverFetchMetadata(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer server.Close()
+	config := testOIDCDiscoveryConfig()
+	config.Providers[0].MetadataSource.URL = server.URL
+	config.Providers[0].MetadataSource.AllowLocalHTTP = true
+	config.Providers[0].MetadataSource.ApprovedHosts = append(config.Providers[0].MetadataSource.ApprovedHosts, "127.0.0.1")
+	handler, err := New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := request(handler, http.MethodGet, nil)
+	if first.Code != http.StatusOK {
+		t.Fatalf("fresh discovery failed: %d", first.Code)
+	}
+	now := config.Providers[0].MetadataFreshUntil
+	recorder := httptest.NewRecorder()
+	handler.serveHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil), func() time.Time { return now })
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"metadataState":"UNAVAILABLE"`) {
+		t.Fatalf("expiry not reflected: %d %s", recorder.Code, recorder.Body.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("discovery performed %d request-time metadata fetches", hits.Load())
 	}
 }
 
