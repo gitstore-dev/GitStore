@@ -127,7 +127,7 @@ func (p *Provider) Authenticate(ctx context.Context, req auth.AuthRequest) (*aut
 
 	// Step 1: parse without verifying signature, to check the protected
 	// typ header. A mismatch means "not my token" — fall through to the
-	// next provider in the chain (e.g. serviceaccount-jwt, static-users).
+	// next provider in the chain (e.g. serviceaccount-jwt, simple).
 	var peek assertionClaims
 	peekToken, _, err := jwt.NewParser().ParseUnverified(bearer, &peek)
 	if err != nil {

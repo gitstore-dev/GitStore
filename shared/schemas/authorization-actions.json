@@ -347,6 +347,13 @@
       "verb": "watch"
     },
     {
+      "action": "deployment.diagnostics.read",
+      "kind": "deployment",
+      "scope": "cluster",
+      "resource": "deployment/diagnostics",
+      "verb": "read"
+    },
+    {
       "action": "collection.update",
       "kind": "collection",
       "scope": "namespace",

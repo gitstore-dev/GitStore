@@ -4,7 +4,10 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,6 +29,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/cataloggrpc"
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/health"
 	"github.com/gitstore-dev/gitstore/api/internal/middleware"
 	"github.com/gitstore-dev/gitstore/api/internal/middleware/security"
 	apiruntime "github.com/gitstore-dev/gitstore/api/internal/runtime"
@@ -35,6 +39,7 @@ import (
 	"github.com/gitstore-dev/gitstore/observability"
 	"github.com/gorilla/websocket"
 	"github.com/vektah/gqlparser/v2/ast"
+	"github.com/vektah/gqlparser/v2/formatter"
 	"github.com/vektah/gqlparser/v2/gqlerror"
 	"go.uber.org/zap"
 )
@@ -55,6 +60,9 @@ type GraphQLHandlerDeps struct {
 	RBACValidator                *admission.RBACValidator
 	TranslationActivation        cataloggrpc.TranslationActivation
 	ResourceJournal              datastore.ResourceWatchJournal
+	ResourceWatchReady           func(context.Context) error
+	AuthorizationReady           func(context.Context) error
+	GitTransportReady            func(context.Context) error
 	NamespaceWatch               config.WatchJournalConfig
 	NamespaceMetrics             *watchjournal.Metrics
 	// PushLimits is the shared static platform push-size ceiling; see
@@ -102,6 +110,16 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 	if deps.Registry == nil || deps.Registry.AuthN() == nil || deps.Registry.AuthZ() == nil {
 		return nil, fmt.Errorf("app: authn and authz provider registry is required")
 	}
+	adminSchema := generated.NewExecutableSchema(generated.Config{}).Schema()
+	diagnosticsHealth := health.NewHandler(health.HandlerDeps{
+		Store:              deps.Store,
+		Logger:             deps.Logger,
+		Version:            version,
+		Clock:              deps.Clock,
+		ResourceWatchReady: deps.ResourceWatchReady,
+		AuthorizationReady: deps.AuthorizationReady,
+		GitTransportReady:  deps.GitTransportReady,
+	})
 	connectionRegistry := deps.ConnectionRegistry
 	if connectionRegistry == nil {
 		connectionRegistry = wsregistry.New()
@@ -124,6 +142,9 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 		PushLimits:                   deps.PushLimits,
 		ServiceAccountAudience:       deps.ServiceAccountAudience,
 		ServiceAccountDeletionGuard:  deps.ServiceAccountDeletionGuard,
+		SoftwareVersion:              version,
+		AdminSchemaDigest:            adminSchemaDigest(adminSchema),
+		DiagnosticsHealth:            diagnosticsHealth.Diagnostics,
 		ConnectionRegistry:           connectionRegistry,
 	})
 	if err != nil {
@@ -223,6 +244,7 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 	if err := r.SetTrustedProxies(deps.TrustedProxies); err != nil {
 		return nil, err
 	}
+	r.Use(adminGraphQLCacheControl)
 	r.Use(gin.Recovery())
 	r.Use(requestIdMiddleware.RequestIdInserter)
 	r.Use(admission.observeIngress())
@@ -239,10 +261,58 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 	return r, nil
 }
 
+// Enforce the policy at emission: ingress and operation admission may replace
+// Cache-Control while rejecting a request, before the GraphQL handler runs.
+func adminGraphQLCacheControl(c *gin.Context) {
+	if c.Request.URL.Path == "/admin/graphql" {
+		c.Writer = &adminGraphQLResponseWriter{ResponseWriter: c.Writer}
+		c.Header("Cache-Control", "private,no-store")
+	}
+	c.Next()
+}
+
+type adminGraphQLResponseWriter struct{ gin.ResponseWriter }
+
+func (w *adminGraphQLResponseWriter) WriteHeader(status int) {
+	w.Header().Set("Cache-Control", "private,no-store")
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *adminGraphQLResponseWriter) WriteHeaderNow() {
+	w.Header().Set("Cache-Control", "private,no-store")
+	w.ResponseWriter.WriteHeaderNow()
+}
+
+func (w *adminGraphQLResponseWriter) Write(body []byte) (int, error) {
+	w.WriteHeaderNow()
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *adminGraphQLResponseWriter) WriteString(body string) (int, error) {
+	w.WriteHeaderNow()
+	return w.ResponseWriter.WriteString(body)
+}
+
+func (w *adminGraphQLResponseWriter) Flush() {
+	w.WriteHeaderNow()
+	w.ResponseWriter.Flush()
+}
+
+func adminSchemaDigest(schema *ast.Schema) string {
+	if schema == nil {
+		return ""
+	}
+	var serialized bytes.Buffer
+	formatter.NewFormatter(&serialized, formatter.WithComments()).FormatSchema(schema)
+	digest := sha256.Sum256(serialized.Bytes())
+	return hex.EncodeToString(digest[:])
+}
+
 type webSocketLifetimeCancelContextKey struct{}
 
 func webSocketInitFunc(registry *auth.ProviderRegistry, connectionRegistry *wsregistry.Registry, store datastore.Datastore) transport.WebsocketInitFunc {
 	return func(ctx context.Context, initPayload transport.InitPayload) (context.Context, *transport.InitPayload, error) {
+		generation := connectionRegistry.Generation()
 		if registry == nil || registry.AuthN() == nil {
 			return nil, nil, errors.New("unauthorized")
 		}
@@ -268,7 +338,6 @@ func webSocketInitFunc(registry *auth.ProviderRegistry, connectionRegistry *wsre
 			return nil, nil, errors.New("unauthorized")
 		}
 
-		generation := connectionRegistry.Generation()
 		principal, err = auth.EnrichPrincipal(authCtx, registry.UserDir(), principal)
 		if err != nil {
 			return nil, nil, errors.New("directory admission failed")

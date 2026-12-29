@@ -155,6 +155,26 @@ func (r *ProviderRegistry) Diagnostics() ProviderDiagnostics {
 	return result
 }
 
+// ProviderIdentifiers omits policy and readiness callbacks and bounds enumeration.
+func (r *ProviderRegistry) ProviderIdentifiers() ProviderDiagnostics {
+	r.mu.RLock()
+	chain, authz, userdir := r.authnChain, r.authz, r.userdir
+	r.mu.RUnlock()
+	result := ProviderDiagnostics{}
+	if chain != nil {
+		for _, provider := range chain.providers[:min(len(chain.providers), 16)] {
+			result.AuthN = append(result.AuthN, provider.Name())
+		}
+	}
+	if authz != nil {
+		result.AuthZ = authz.Name()
+	}
+	if userdir != nil {
+		result.UserDir = userdir.Name()
+	}
+	return result
+}
+
 // EffectivePermissionChecker is an optional local-policy validation capability;
 // it does not change the runtime AuthZProvider contract or enumerate resources.
 type EffectivePermissionChecker interface {
@@ -171,7 +191,7 @@ func ValidateActiveUserPermissions(checker EffectivePermissionChecker, users []*
 		}
 		groups := append([]string(nil), user.Groups...)
 		groups = append(groups, "system:authenticated")
-		if !checker.HasEffectivePermission(&Principal{Subject: user.Subject, AuthMethod: "static-users", Groups: groups}) {
+		if !checker.HasEffectivePermission(&Principal{Subject: user.Subject, AuthMethod: "simple", Groups: groups}) {
 			return fmt.Errorf("rbac-local: active local user %q has no satisfiable v1beta1 grant; add a User or Group binding", user.Subject)
 		}
 	}
@@ -220,6 +240,18 @@ type ChainedAuthN struct {
 
 func NewChainedAuthN(providers ...AuthNProvider) *ChainedAuthN {
 	return &ChainedAuthN{providers: providers}
+}
+
+// Provider returns the first provider with the given name.
+func (c *ChainedAuthN) Provider(name string) AuthNProvider {
+	if c != nil {
+		for _, provider := range c.providers {
+			if provider.Name() == name {
+				return provider
+			}
+		}
+	}
+	return nil
 }
 
 func (c *ChainedAuthN) Authenticate(ctx context.Context, req AuthRequest) (*Principal, Decision, error) {

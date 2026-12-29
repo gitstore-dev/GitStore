@@ -2440,6 +2440,14 @@ func (ec *executionContext) marshalNUpdateRepositoryStatusPayload2ᚖgithubᚗco
 	return ec._UpdateRepositoryStatusPayload(ctx, sel, v)
 }
 
+func (ec *executionContext) unmarshalOObjectMetaInput2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐObjectMetaInput(ctx context.Context, v any) (*model.ObjectMetaInput, error) {
+	if v == nil {
+		return nil, nil
+	}
+	res, err := ec.unmarshalInputObjectMetaInput(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
 func (ec *executionContext) marshalORepository2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐRepository(ctx context.Context, sel ast.SelectionSet, v *model.Repository) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null

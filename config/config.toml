@@ -37,7 +37,7 @@ bind_host = ""
 in_flight = 32
 deadline = "30s"
 
-# Deployment-level full client URLs may name roles hosted by other processes.
+# Deployment-level full client URIs may name roles hosted by other processes.
 # Never advertise internal catalog or Git RPC targets.
 [api.advertised.admin]
 uri = ""

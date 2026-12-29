@@ -47,6 +47,70 @@ workload mirrors may stay missing or stale after delivery loss; they cannot
 restore a disabled/deleted GitStore account or transfer groups on name reuse.
 See [identity provider settings](configuration.md#authorization-and-user-directory).
 
+## Check the current caller's access
+
+The authenticated Admin `me` query exposes the trusted caller's subject and a
+`selfAccessReviews` field. Self-review derives identity from the authenticated
+request and group membership from UserDir; callers cannot substitute a subject
+or supply hypothetical groups. Anonymous, missing, malformed or expired
+credentials do not produce a self-review.
+Use the [self-review query and variables](api-reference.md#current-user-and-self-access-reviews)
+with the same private credential used for normal Admin operations.
+
+Each review checks one canonical action against a selector: an existing
+resource ID, an existing namespaced resource path, or a Namespace context for
+a namespaced operation. The action determines resource kind and authorization
+scope. Selectors do not describe proposed mutations, and request metadata
+cannot override the target's resolved scope.
+
+A batch contains 1–32 reviews and uses one resolved scope and one policy
+capture. Every item must be cluster-scoped or refer to the same Namespace
+incarnation; mixed or indeterminate scopes reject the batch as a whole. The
+root Namespace `gitstore-system` is a distinct Namespace scope, not cluster
+scope, even though its policy capture uses the cluster tier. The
+batch shares a ten-second deadline. When the scope is safely determined,
+individual failures may appear as null items with indexed errors; results
+preserve input order. A hidden or absent namespaced ID or path cannot safely
+establish scope, so it rejects the field generically instead. The response does
+not distinguish hidden from absent targets or disclose their names or scope.
+
+Self-review is supported only when the selected authorization adapter
+explicitly provides pinned, authoritative review evidence for the requested
+action and selector. Generic authorization support alone is not enough.
+When authoritative policy state is ready, Git-backed OPA supports
+`product.read` and `role.read` by ID or namespace path, `product.list` with
+`inNamespace`, and `clusterRole.read` by ID. It can also evaluate
+`namespace.create` without a target and `product.create` with an accessible
+`inNamespace` context, subject to the coverage proof below. Other
+action/selector combinations are not currently supported. `rbac-local` is a
+development/evaluation provider without that pinned capture and is not used
+as a fallback. Unsupported provider/action combinations return
+`UNSUPPORTED_CAPABILITY`; an unavailable policy capture returns retryable
+`AUTHORIZATION_UNAVAILABLE`. Neither is reported as a policy denial.
+
+A review describes the captured policy state; it does not reserve permission,
+write policy or guarantee that a later operation will be allowed. The
+operation checks current authorization again. For the two create reviews, OPA
+returns a pinned allow or deny only when its policy proof establishes that
+missing proposal facts cannot change the outcome. An unrestricted matching
+grant can prove an allow; no possible matching grant can prove a denial. For
+Product creation, the existing Namespace and its owner are known, so a matching
+owner condition can contribute to proving an allow, and a false owner condition
+can rule out a candidate. Conditions involving unknown proposal facts or name
+restrictions can prevent a definitive proof. Then it reports
+`UNSUPPORTED_CAPABILITY` with `REVIEW_CONTEXT_REQUIRED`,
+even if a specific proposal might be allowed or denied. Missing facts include
+the proposed Namespace name or tier and Product name or visibility. The proof
+is conservative and does not resolve every conditional policy; the response
+never invents proposal defaults or exposes policy details.
+
+Self-review bypasses only the reviewer permission check for the authenticated
+caller. The separate `accessReview(review:)` query still requires
+`role.access-review.create` or `clusterRole.access-review.create`, even when
+reviewing oneself. Its explicit subject/groups/context inputs retain their
+hypothetical semantics; trusted groups used by self-review do not make that
+review hypothetical.
+
 ## Roles and binding scope
 
 A role defines allowed resource/verb pairs. A binding grants those rules to
@@ -70,6 +134,39 @@ Human-directory capabilities are cluster-scoped: `user.create`, `user.read`,
 `cluster-admin`; catalogue `admin`, `edit`, `view` and controller roles do not
 receive them. Registering these capabilities does not enable an endpoint by
 itself or grant access without a binding.
+
+### Deployment diagnostics access
+
+Reading `deploymentDiagnostics` requires the cluster-scoped
+`deployment.diagnostics.read` action, evaluated by the selected authorization
+provider. To grant it in an `rbac-local` policy, add a ClusterRole and a
+ClusterRoleBinding for the intended operator:
+
+```yaml
+clusterRoles:
+  diagnostics-reader:
+    rules:
+      - resources: [deployment/diagnostics]
+        verbs: [read]
+clusterRoleBindings:
+  - roleRef: {kind: ClusterRole, name: diagnostics-reader}
+    subjects: [{kind: Group, name: operators}]
+```
+
+Merge these entries into the existing policy rather than repeating its
+top-level keys. A namespaced binding cannot grant this cluster-scoped action.
+The existing cluster-admin wildcard rule (`resources: ["*"]`, `verbs: ["*"]`)
+also covers the action when bound at cluster scope; adding the action expands
+what that wildcard can authorize. No new grant is implied for ordinary users
+or by `iam.manage`. Diagnostics access does not grant configuration access,
+and does not require the authorization provider to support self-review.
+See [deployment diagnostics](api-reference.md#deploymentdiagnostics) for the
+returned information and its limits.
+
+Admin GraphQL HTTP responses use `Cache-Control: private,no-store`, including
+mixed operations, denied access and invalid requests. This conservative policy
+also covers unauthenticated Admin requests; it does not change public endpoint
+or playground caching policies.
 
 Subjects use `kind: User`, `Group` or `ServiceAccount`. User names must match the
 authenticated subject, and group names must match effective trusted principal

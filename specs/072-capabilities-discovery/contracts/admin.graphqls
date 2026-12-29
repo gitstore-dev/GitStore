@@ -1,0 +1,39 @@
+# The implemented me and self-review SDL is authoritative in
+# shared/schemas/admin/auth.graphqls.
+
+# DeploymentDiagnostics and Query.deploymentDiagnostics are defined in
+# ../../../shared/schemas/admin/deployment_diagnostics.graphqls.
+
+type DeploymentConfiguration {
+  apiVersion: String!
+  kind: String!
+  metadata: ObjectMeta
+  status: DeploymentConfigurationStatus!
+}
+
+type DeploymentConfigurationStatus {
+  observedGeneration: Int
+  lastAppliedRevision: String
+  conditions: [Condition!]!
+  resolved: DeploymentConfigurationResolved!
+}
+
+type DeploymentConfigurationResolved {
+  entries: [DeploymentConfigurationEntry!]!
+}
+
+type DeploymentConfigurationEntry {
+  key: String!
+  state: DeploymentConfigurationState!
+  missingFields: [String!]!
+}
+
+enum DeploymentConfigurationState {
+  CONFIGURED
+  MISSING
+  DISABLED
+}
+
+extend type Query {
+  deploymentConfiguration: DeploymentConfiguration
+}

@@ -148,7 +148,7 @@ func (p *OIDCJWTProvider) Authenticate(ctx context.Context, req auth.AuthRequest
 	}
 
 	// Cheap issuer pre-filter (parse, no verify): tokens minted by another
-	// provider in the chain (e.g. static-users' HS256 sessions) must fall
+	// provider in the chain (e.g. simple's HS256 sessions) must fall
 	// through to it instead of failing JWKS verification here.
 	var unverified jwt.RegisteredClaims
 	if _, _, err := jwt.NewParser().ParseUnverified(raw, &unverified); err != nil {

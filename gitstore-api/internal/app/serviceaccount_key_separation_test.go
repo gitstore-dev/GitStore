@@ -97,8 +97,8 @@ func TestIssuerKeyConflictRejectsReloadWithoutSwappingProviders(t *testing.T) {
 	cfg.Api.Auth.AuthZ.Provider = "simple"
 	cfg.Api.Auth.UserDir.Provider = "simple"
 	cfg.Api.Auth.StaticUsers.JWT.Secret = "test-secret"
-	issuer, _ := separationKey(t, false)
-	controller, controllerPublic := separationKey(t, false)
+	issuer, issuerPublic := separationKey(t, false)
+	_, controllerPublic := separationKey(t, false)
 	path := filepath.Join(filepath.Dir(cfg.Api.Auth.StaticUsers.UsersFile), "controller.pem")
 	require.NoError(t, os.WriteFile(path, controllerPublic, 0600))
 	cfg.Api.Auth.ServiceAccount.SigningKey = issuer
@@ -111,10 +111,10 @@ func TestIssuerKeyConflictRejectsReloadWithoutSwappingProviders(t *testing.T) {
 		defer shutdown.Shutdown()
 	}
 	old := registry.UserDir()
-	cfg.Api.Auth.ServiceAccount.SigningKey = issuer + controller
+	require.NoError(t, os.WriteFile(path, issuerPublic, 0600))
 	require.ErrorContains(t, reloader.Reload(), "must differ from every API token issuer key")
 	require.Same(t, old, registry.UserDir())
 	retained, err := os.ReadFile(path)
 	require.NoError(t, err)
-	require.Equal(t, controllerPublic, retained)
+	require.Equal(t, issuerPublic, retained)
 }

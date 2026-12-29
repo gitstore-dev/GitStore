@@ -236,51 +236,55 @@ func runOwnerReferenceLifecycleContract(t *testing.T, ds datastore.Datastore) {
 // RunContractSuite runs the full contract suite against any Datastore implementation.
 // Callers should pass a freshly initialised, empty store.
 func RunContractSuite(t *testing.T, ds datastore.Datastore) {
+	runContractSuite(t, ds, true)
+}
+
+// RunContractSuiteWithoutInstrumentation runs backend contracts once. The
+// instrumented variants run on MemDB and in the datastore wrapper tests.
+func RunContractSuiteWithoutInstrumentation(t *testing.T, ds datastore.Datastore) {
+	runContractSuite(t, ds, false)
+}
+
+func runContractSuite(t *testing.T, ds datastore.Datastore, includeInstrumented bool) {
 	t.Helper()
 	ctx := context.Background()
+	runInstrumented := func(name string, contract func(*testing.T, datastore.Datastore)) {
+		if !includeInstrumented {
+			return
+		}
+		t.Run(name, func(t *testing.T) {
+			contract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
+		})
+	}
 
 	t.Run("Translation/SourceCAS", func(t *testing.T) {
 		runTranslationSourceContract(t, ds)
 	})
-	t.Run("Translation/InstrumentedSourceCAS", func(t *testing.T) {
-		runTranslationSourceContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
-	})
+	runInstrumented("Translation/InstrumentedSourceCAS", runTranslationSourceContract)
 	t.Run("Translation/SourceAuditDiscovery", func(t *testing.T) {
 		runTranslationSourceAuditContract(t, ds)
 	})
 	t.Run("Translation/TargetSourceAudit", func(t *testing.T) {
 		runTranslationTargetSourceAuditContract(t, ds)
 	})
-	t.Run("Translation/InstrumentedTargetSourceAudit", func(t *testing.T) {
-		runTranslationTargetSourceAuditContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
-	})
+	runInstrumented("Translation/InstrumentedTargetSourceAudit", runTranslationTargetSourceAuditContract)
 	t.Run("Translation/TargetSourceBackfill", func(t *testing.T) {
 		runTranslationTargetSourceBackfillContract(t, ds)
 	})
-	t.Run("Translation/InstrumentedTargetSourceBackfill", func(t *testing.T) {
-		runTranslationTargetSourceBackfillContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
-	})
+	runInstrumented("Translation/InstrumentedTargetSourceBackfill", runTranslationTargetSourceBackfillContract)
 	t.Run("Translation/SourceAuditRecovery", func(t *testing.T) {
 		runTranslationSourceAuditRecoveryContract(t, ds)
 	})
-	t.Run("Translation/InstrumentedSourceAuditRecovery", func(t *testing.T) {
-		runTranslationSourceAuditRecoveryContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
-	})
-	t.Run("Translation/InstrumentedSourceAuditDiscovery", func(t *testing.T) {
-		runTranslationSourceAuditContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
-	})
+	runInstrumented("Translation/InstrumentedSourceAuditRecovery", runTranslationSourceAuditRecoveryContract)
+	runInstrumented("Translation/InstrumentedSourceAuditDiscovery", runTranslationSourceAuditContract)
 	t.Run("Translation/IndexAudit", func(t *testing.T) {
 		runTranslationIndexAuditContract(t, ds)
 	})
-	t.Run("Translation/InstrumentedIndexAudit", func(t *testing.T) {
-		runTranslationIndexAuditContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
-	})
+	runInstrumented("Translation/InstrumentedIndexAudit", runTranslationIndexAuditContract)
 	t.Run("Translation/CellAudit", func(t *testing.T) {
 		runTranslationIndexCellAuditContract(t, ds)
 	})
-	t.Run("Translation/InstrumentedCellAudit", func(t *testing.T) {
-		runTranslationIndexCellAuditContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
-	})
+	runInstrumented("Translation/InstrumentedCellAudit", runTranslationIndexCellAuditContract)
 	t.Run("Translation/BoundedPages", func(t *testing.T) {
 		runTranslationPagesContract(t, ds)
 	})
@@ -290,9 +294,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 	t.Run("Translation/BindingCAS", func(t *testing.T) {
 		runTranslationBindingContract(t, ds)
 	})
-	t.Run("Translation/InstrumentedBindingCAS", func(t *testing.T) {
-		runTranslationBindingContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
-	})
+	runInstrumented("Translation/InstrumentedBindingCAS", runTranslationBindingContract)
 	t.Run("Translation/EpochBudget", func(t *testing.T) {
 		runTranslationEpochBudgetContract(t, ds)
 	})
@@ -317,14 +319,16 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 	t.Run("Translation/Ownership", func(t *testing.T) {
 		runTranslationOwnershipContract(t, ds)
 	})
-	t.Run("Translation/InstrumentedIndexes", func(t *testing.T) {
-		decorated := datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop())
-		runTranslationIndexReservationContract(t, decorated)
-		runTranslationIndexPublicationContract(t, decorated)
-		runTranslationDependentPagingContract(t, decorated)
-		runTranslationSourceIndexesContract(t, decorated)
-		runTranslationMaintenanceContract(t, decorated)
-	})
+	if includeInstrumented {
+		t.Run("Translation/InstrumentedIndexes", func(t *testing.T) {
+			decorated := datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop())
+			runTranslationIndexReservationContract(t, decorated)
+			runTranslationIndexPublicationContract(t, decorated)
+			runTranslationDependentPagingContract(t, decorated)
+			runTranslationSourceIndexesContract(t, decorated)
+			runTranslationMaintenanceContract(t, decorated)
+		})
+	}
 	t.Run("Translation/TargetWriteFences", func(t *testing.T) {
 		runTranslationTargetFenceContract(t, ds)
 	})
@@ -334,9 +338,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 	t.Run("Translation/TargetWriteFenceValidation", func(t *testing.T) {
 		runTranslationTargetFenceValidationContract(t, ds)
 	})
-	t.Run("Translation/InstrumentedTargetWriteFences", func(t *testing.T) {
-		runTranslationTargetFenceContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
-	})
+	runInstrumented("Translation/InstrumentedTargetWriteFences", runTranslationTargetFenceContract)
 	t.Run("Translation/TargetWriteFenceStatusRetry", func(t *testing.T) {
 		runTranslationTargetFenceStatusRetryContract(t, ds)
 	})
@@ -349,9 +351,7 @@ func RunContractSuite(t *testing.T, ds datastore.Datastore) {
 	t.Run("Translation/TargetEvidenceProtocol", func(t *testing.T) {
 		runTranslationTargetEvidenceProtocolContract(t, ds)
 	})
-	t.Run("Translation/InstrumentedTargetEvidenceProtocol", func(t *testing.T) {
-		runTranslationTargetEvidenceProtocolContract(t, datastore.NewInstrumentedDatastore(ds, "contract", zap.NewNop()))
-	})
+	runInstrumented("Translation/InstrumentedTargetEvidenceProtocol", runTranslationTargetEvidenceProtocolContract)
 
 	t.Run("Namespace/RBACBootstrapReceipt", func(t *testing.T) {
 		namespace := newNamespace(datastore.NamespaceTierOrganization)

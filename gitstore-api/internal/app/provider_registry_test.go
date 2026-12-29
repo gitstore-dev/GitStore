@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -48,6 +49,17 @@ func configureTestSimpleUserDir(t *testing.T, cfg *config.Config) {
 	cfg.Api.Auth.StaticUsers.UsersFile = testSimpleUsersFile(t)
 }
 
+// withChangedPasswordHash returns the users file with a different, still valid,
+// password hash for its first user.
+func withChangedPasswordHash(t *testing.T, users []byte) string {
+	t.Helper()
+	hash, err := bcrypt.GenerateFromPassword([]byte("changed"), bcrypt.MinCost)
+	require.NoError(t, err)
+	line := regexp.MustCompile(`passwordHash: .*`).Find(users)
+	require.NotNil(t, line)
+	return strings.Replace(string(users), string(line), fmt.Sprintf("passwordHash: %q", hash), 1)
+}
+
 func testSimpleUsersFile(t *testing.T) string {
 	t.Helper()
 	usersFile := filepath.Join(t.TempDir(), "users.yaml")
@@ -58,7 +70,7 @@ func testSimpleUsersFile(t *testing.T) string {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(publicKeyFile,
 		pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: publicKeyDER}), 0o600))
-	passwordHash, err := bcrypt.GenerateFromPassword([]byte("test-static-user"), bcrypt.MinCost)
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte("admin123"), bcrypt.MinCost)
 	require.NoError(t, err)
 	usersYAML := fmt.Sprintf(`apiVersion: authentication.gitstore.dev/v1beta1
 kind: SimpleAuthenticationConfiguration
@@ -77,8 +89,8 @@ users:
     publicKeys:
       - kid: controller-key
         algorithm: Ed25519
-        publicKeyFile: controller.pem
-`, string(passwordHash))
+        publicKeyFile: %q
+`, string(passwordHash), publicKeyFile)
 	require.NoError(t, os.WriteFile(usersFile, []byte(usersYAML), 0o600))
 	return usersFile
 }
@@ -203,14 +215,16 @@ func TestWorkloadConsumerReloadStartsFreshAndCancelsOldProvider(t *testing.T) {
 	require.Eventually(t, func() bool { return invalidations.Load() == 1 }, time.Second, 10*time.Millisecond)
 	cfg.Api.Auth.UserDir.Provider = "simple"
 	require.NoError(t, reloader.Reload())
+	require.EqualValues(t, 2, invalidations.Load(), "directory replacement invalidates active principals")
 	require.Error(t, first.StartServiceAccountConsumer(journal, store), "reload must shut down the previous consumer")
 	create("while-disabled")
 	cfg.Api.Auth.UserDir.Provider = "kratos"
 	require.NoError(t, reloader.Reload())
+	require.EqualValues(t, 3, invalidations.Load(), "restoring the directory invalidates active principals")
 	second := registry.UserDir().(*kratos.Provider)
 	require.NotSame(t, first, second)
 	receive(create("after-reload"))
-	require.Eventually(t, func() bool { return invalidations.Load() == 2 }, time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return invalidations.Load() == 4 }, time.Second, 10*time.Millisecond)
 	shutdowns[0].Shutdown()
 	require.Error(t, second.StartServiceAccountConsumer(journal, store), "server shutdown must stop the replacement consumer")
 }

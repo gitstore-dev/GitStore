@@ -937,6 +937,15 @@ type CredentialsRef struct {
 	SecretRef *SecretRef `json:"secretRef"`
 }
 
+// The authenticated caller. Identity comes from the trusted request context.
+type CurrentUser struct {
+	APIVersion        string                     `json:"apiVersion"`
+	Kind              string                     `json:"kind"`
+	Metadata          *ObjectMeta                `json:"metadata,omitempty"`
+	Subject           string                     `json:"subject"`
+	SelfAccessReviews []*SelfSubjectAccessReview `json:"selfAccessReviews"`
+}
+
 // An externally managed Customer identity.
 type Customer struct {
 	ID               string          `json:"id"`
@@ -1133,6 +1142,41 @@ type DeleteUserInput struct {
 
 type DeleteUserPayload struct {
 	Actor Actor `json:"actor,omitempty"`
+}
+
+type DeploymentComponentHealth struct {
+	ID         string       `json:"id"`
+	Conditions []*Condition `json:"conditions"`
+}
+
+// Read a bounded, redacted view of deployment health and provider identifiers.
+type DeploymentDiagnostics struct {
+	APIVersion string                       `json:"apiVersion"`
+	Kind       string                       `json:"kind"`
+	Metadata   *ObjectMeta                  `json:"metadata,omitempty"`
+	Status     *DeploymentDiagnosticsStatus `json:"status"`
+}
+
+type DeploymentDiagnosticsResolved struct {
+	SoftwareVersion     string                       `json:"softwareVersion"`
+	BuildRevision       string                       `json:"buildRevision"`
+	AdminSchemaDigest   string                       `json:"adminSchemaDigest"`
+	PublicationRevision *string                      `json:"publicationRevision,omitempty"`
+	Components          []*DeploymentComponentHealth `json:"components"`
+	Providers           *DeploymentProviderSummary   `json:"providers"`
+}
+
+type DeploymentDiagnosticsStatus struct {
+	ObservedGeneration  *int32                         `json:"observedGeneration,omitempty"`
+	LastAppliedRevision *string                        `json:"lastAppliedRevision,omitempty"`
+	Conditions          []*Condition                   `json:"conditions"`
+	Resolved            *DeploymentDiagnosticsResolved `json:"resolved"`
+}
+
+type DeploymentProviderSummary struct {
+	Authn   []string `json:"authn"`
+	Authz   string   `json:"authz"`
+	Userdir string   `json:"userdir"`
 }
 
 // Gate that controls when a price template is eligible.
@@ -2267,6 +2311,12 @@ type ResolvedVariantProductInput struct {
 	ResourceVersion string `json:"resourceVersion"`
 }
 
+// A namespaced resource selected by its namespace and name.
+type ResourceNamespacePath struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+}
+
 // The resource's current authorization owner subject. This is distinct from
 // ownerReferences, which describe system-managed relationships between
 // resources.
@@ -2418,6 +2468,48 @@ type SelectedOptionDefinition struct {
 type SelectedOptionDefinitionInput struct {
 	OptionKey string `json:"optionKey"`
 	ValueKey  string `json:"valueKey"`
+}
+
+// Select one target; the canonical action determines its resource kind.
+type SelfAccessReviewTargetInput struct {
+	ID            *string                `json:"id,omitempty"`
+	NamespacePath *ResourceNamespacePath `json:"namespacePath,omitempty"`
+	InNamespace   *NamespaceBy           `json:"inNamespace,omitempty"`
+}
+
+// An access review for the authenticated caller.
+type SelfSubjectAccessReview struct {
+	APIVersion string                         `json:"apiVersion"`
+	Kind       string                         `json:"kind"`
+	Metadata   *ObjectMeta                    `json:"metadata,omitempty"`
+	Spec       *SelfSubjectAccessReviewSpec   `json:"spec"`
+	Status     *SelfSubjectAccessReviewStatus `json:"status"`
+}
+
+// A selector-only access check evaluated for the authenticated caller.
+type SelfSubjectAccessReviewInput struct {
+	APIVersion string                            `json:"apiVersion"`
+	Kind       string                            `json:"kind"`
+	Metadata   *ObjectMetaInput                  `json:"metadata,omitempty"`
+	Spec       *SelfSubjectAccessReviewSpecInput `json:"spec"`
+}
+
+type SelfSubjectAccessReviewSpec struct {
+	Principal *SubjectAccessReviewPrincipal `json:"principal"`
+	Action    string                        `json:"action"`
+	TargetRef *CatalogObjectReference       `json:"targetRef,omitempty"`
+}
+
+type SelfSubjectAccessReviewSpecInput struct {
+	Action string                       `json:"action"`
+	Target *SelfAccessReviewTargetInput `json:"target,omitempty"`
+}
+
+type SelfSubjectAccessReviewStatus struct {
+	ObservedGeneration  *int32                     `json:"observedGeneration,omitempty"`
+	LastAppliedRevision *string                    `json:"lastAppliedRevision,omitempty"`
+	Conditions          []*Condition               `json:"conditions"`
+	Resolved            *SubjectAccessReviewStatus `json:"resolved"`
 }
 
 // A cluster-scoped GitStore-issued non-human identity. Its global metadata.name

@@ -1,0 +1,136 @@
+# Tasks: Deployment Discovery and Self Access
+
+**Inputs**: `spec.md`, `plan.md`, `research.md`, `data-model.md`, `contracts/`, and `quickstart.md` in `specs/072-capabilities-discovery/`.
+
+**Execution**: These are unchecked implementation obligations, not evidence of shipped behavior. Write and verify failing contract/integration tests before each implementation. Paths below identify existing owners or proposed new files. Follow the applicable component instructions before editing. Each PR is independently reviewable and includes working behavior, focused tests, documentation, generated artifacts where applicable, `graphify update .`, and the full default `make pr-ready`.
+
+**Parallelism**: A (US3), B (US1 and US4 discovery), and D (US4 diagnostics) can start independently in separate branches/worktrees based on HEAD, using the current main checkout as the read-only authoritative source for any uncommitted planning. Starting does not require those planning changes to be committed. Before submission, the planning baseline must be committed and merged into the target base, and each code branch rebased onto it; do not submit branches that lack that baseline. Do not edit the shared main worktree from implementation branches. C (US2) depends on B; E (US4 configuration and integration) depends on A–D. `[P]` marks only tasks with independent files and no unfinished task prerequisites; it does not authorize concurrent edits of shared files.
+
+**Shared-file integration sequence**: Develop A and D concurrently but integrate A before D. After A merges, rebase D on A and the planning baseline, reconcile authored SDL and planning pointers in `shared/schemas/admin/` and `specs/072-capabilities-discovery/contracts/admin.graphqls`, then regenerate GraphQL and applicable authorization catalogs and rerun D's tests and PR gate; never hand-merge generated output. E rebases on all A–D, reconciles authored schemas/catalogs after each predecessor integration, regenerates the affected GraphQL and authorization outputs, and reruns its tests and PR gate. B integrates independently; C rebases on B. Coordinate overlapping `gitstore-api/internal/admin/graph/resolver/`, schema and generated files without discarding predecessor behavior. D/E both add authorization actions; C extends B's discovery/configuration.
+
+**Scope**: No new datastore, service, Git HA, or speculative compatibility machinery. Development-only memdb, rbac-local and static-users do not establish distributed-provider support; production-capable paths retain replica correctness and bounded-work requirements. Production qualification is separate from alpha PR readiness and no qualification is claimed here.
+
+## Phase 1 — Setup
+
+There is no shared implementation setup PR: existing contracts and tooling are the starting point. Each owner reads the scoped instructions and uses an isolated branch/worktree without overwriting existing planning changes.
+
+## Phase 2 — Foundational prerequisites
+
+There is no blocking shared runtime foundation. Contracts in `contracts/` are the proposed authority until the implemented fragment is promoted to runtime SDL in its owning PR. No public registration may claim an unimplemented feature.
+
+## Phase 3 — US1: Find Published Services Before Login (P1; PR B)
+
+**Goal**: An unauthenticated client bootstraps from the Admin-only discovery route and receives only explicitly disclosed, usable external endpoints and supported password bindings.
+
+**Independent acceptance**: Exercise multiple origins and path-rewriting proxy, connect using returned addresses, verify disclosure suppression and direct Admin/other-path isolation; discovery remains usable after bootstrap during unrelated AuthZ/datastore readiness failure.
+
+### Tests first
+
+- [ ] T001 [P] [US1] Add publication/config decoding and validation tests for explicit URLs, templates, IDs, conflicting disclosure flags, limits and floor in `gitstore-api/internal/config/discovery_test.go`.
+- [ ] T002 [P] [US1] Add public HTTP contract tests for bootstrap-pending 503/no-store while management remains gated; after bootstrap, independently degrade datastore and AuthZ readiness and verify a valid snapshot still serves without request-time datastore access; also cover disabled/invalid states, 200/304/HEAD/OPTIONS, expiry, CORS, forged headers and redaction in `gitstore-api/internal/discovery/http_test.go`.
+- [ ] T003 [P] [US1] Add aggregate admission and bounded inventory tests across distinct limiter keys, saturation and independent Admin budgets in `gitstore-api/internal/discovery/limits_test.go`.
+- [ ] T004 [P] [US1] Add actual Git and GraphQL HTTP/WebSocket password binding, unsupported delivery, no-Admin route and proxy isolation tests in `tests/integration/discovery_test.go`.
+- [ ] T005 [P] [US1] Add registration parity tests for existing search/extension owners, placeholder exclusion and absent A self-review; with Admin disclosure disabled, assert all Admin endpoint aliases and protocol variants plus dependent login choices/references are suppressed, and with disclosure enabled assert only configured eligible entries appear in `gitstore-api/internal/discovery/registry_test.go`.
+
+### Implementation
+
+- [ ] T006 [US1] Define and validate `api.discovery` publication, profile/floor, CORS, admission, endpoint and password-provider settings using existing Viper mapping in `gitstore-api/internal/config/config.go` and reuse `AdvertisedEndpoints.Validate` and `Disclosed` from `gitstore-api/internal/config/roles.go` as the disclosure authority.
+- [ ] T007 [US1] Implement typed bounded registrations, owner-sourced search/extension vocabularies, explicit endpoint/password bindings and rejection of duplicate or unknown references in `gitstore-api/internal/discovery/registry.go`.
+- [ ] T008 [US1] Build canonical immutable public snapshots, deterministic revision/ETag, bounded TTL and output size, and invalidation on withdrawal or invalid configuration in `gitstore-api/internal/discovery/snapshot.go`.
+- [ ] T009 [US1] Implement anonymous GET/HEAD/OPTIONS and independent aggregate rate/concurrency admission with 404/503/429 no-store behavior and no credential-dependent output in `gitstore-api/internal/discovery/http.go`.
+- [ ] T010 [US1] Wire discovery only to the Admin listener outside AuthN/RBAC readiness wrappers but inside the bootstrap gate; validate the selected local feature floor and keep management gated in `gitstore-api/internal/app/`.
+- [ ] T011 [US1] Reuse the disclosure policy in `gitstore-api/internal/config/roles.go` to enforce `api.advertised.*.disclose` across endpoint aliases, protocol variants and dependent login references in `gitstore-api/internal/discovery/`, reject conflicts, and publish no unsupported self-review.
+- [X] T012 [US1] Document explicit external URLs, path encoding, disclosure, bootstrap, cache, proxy path/method allowlisting and independently verified private listener/other paths in `docs/api-runtime-roles.md`, `docs/configuration.md` and `docs/runbooks/api-runtime-roles.md`.
+- [ ] T013 [US1] Run focused discovery/config/integration tests, `graphify update .`, and full default `make pr-ready` for PR B from `Makefile`.
+
+## Phase 4 — US2: Choose a Supported Login Flow (P1; PR C, after B)
+
+**Goal**: Publish only validated, client-compatible OIDC flows and credential bindings, with pre-registration as the baseline.
+
+**Independent acceptance**: Exercise password-only, OIDC-only and mixed profiles, including provider-supported but registration-disabled device flow, expired metadata and incompatible token audiences.
+
+### Tests first
+
+- [ ] T014 [P] [US2] Add metadata fetcher tests for pinned issuer, DNS/dial/rebinding and private-address validation, local-development exceptions, zero redirects, body/time bounds, retries, queue/workers, cancellation and recovery in `gitstore-api/internal/discovery/metadata_test.go`.
+- [ ] T015 [P] [US2] Add profile tests for explicit client identity bootstrap, PKCE/callback constraints, public versus confidential clients, attested grants, independent RFC 8707 resource targets and unsupported DCR/CIMD/device cases in `gitstore-api/internal/discovery/profiles_test.go`.
+- [ ] T016 [P] [US2] Add expiry/304, stale observation, unrelated-provider availability and no remote fetch on request tests in `gitstore-api/internal/discovery/oidc_http_test.go`.
+- [ ] T017 [P] [US2] Test real OIDC Bearer delivery to Git and GraphQL HTTP/WebSocket, incompatible scheme/audience and rejection of OIDC token as Basic password in `tests/integration/discovery_oidc_test.go`.
+
+### Implementation
+
+- [ ] T018 [US2] Extend explicit interactive client profiles and approved metadata destination configuration separately from verifier audience fallback in `gitstore-api/internal/config/config.go`.
+- [ ] T019 [US2] Implement allowlisted OIDC metadata fetch and validation with two workers, one queued/in-flight item per provider, three-second deadline, 256 KiB body, five-minute refresh plus jitter, bounded retries and 15-minute validity in `gitstore-api/internal/discovery/metadata.go`.
+- [ ] T020 [US2] Derive flow availability from configured profiles, verified provider support and endpoint/token compatibility; describe optional DCR/CIMD/device/resource support only when verified, without registration execution or automatic fallback in `gitstore-api/internal/discovery/profiles.go`.
+- [ ] T021 [US2] Integrate observation expiry and compatible credential bindings with snapshot/cache semantics, never allowing remote metadata to expand configured publication in `gitstore-api/internal/discovery/snapshot.go` and `gitstore-api/internal/discovery/registry.go`.
+- [ ] T022 [US2] Document provider metadata, public client registration, device/PKCE, credential transport and resource/audience prerequisites without secrets in `docs/configuration.md` and `docs/authorization.md`.
+- [ ] T023 [US2] Run focused metadata/profile/transport tests, `graphify update .`, and full default `make pr-ready` for PR C from `Makefile`.
+
+## Phase 5 — US3: Check My Access in a Store Context (P1; PR A)
+
+**Goal**: Authenticated callers review their own access using trusted identity and the selected provider's authoritative evaluation, without arbitrary-subject review privileges.
+
+**Independent acceptance**: Compare group-based decisions and actual operations for users in two namespaces; ordinary self-review works while arbitrary review still requires its existing grant and preserves hypothetical semantics.
+
+### Tests first
+
+- [ ] T024 [P] [US3] Add schema/convention tests for direct ordered review list, versioned envelopes, shared metadata/reference/status types, selector modes, defaults and negative drift mutations in `gitstore-api/internal/admin/graph/resolver/self_access_schema_test.go`.
+- [ ] T025 [P] [US3] Add identity tests for authenticated, anonymous, malformed and expired principals, trusted UserDir groups and rejection of subject/group overrides in `gitstore-api/internal/admin/graph/resolver/self_identity_test.go`.
+- [ ] T026 [P] [US3] Add batch tests for 1–32 ordered checks, indexed errors, ten-second shared deadline, one authoritative scope/capture, ID/path parity, mixed/unknown scopes and namespace incarnation races in `gitstore-api/internal/admin/graph/resolver/self_access_review_test.go`.
+- [ ] T027 [P] [US3] Add provider and operation parity tests for unsupported/unavailable policy, context-required creates, no leaked targets, actual authorization recheck and existing arbitrary-review/hypothetical regression in `tests/integration/self_access_review_test.go`.
+- [ ] T028 [P] [US3] Add invalid-envelope no-effects, direct Go caller validation and operation/review context parity tests in `gitstore-api/internal/admin/graph/resolver/self_access_contract_test.go`.
+
+### Implementation
+
+- [ ] T029 [US3] Promote only implemented `me` and self-review SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/auth.graphqls`, replacing promoted planning fragments with pointers and regenerating GraphQL sources.
+- [ ] T030 [US3] Add an optional provider-owned self-review capability describing supported action/selector combinations and explicit unsupported/unavailable results without fallback in `gitstore-api/internal/auth/types.go` and `gitstore-api/internal/auth/provider/`.
+- [ ] T031 [US3] Implement authenticated `me` and selector-only ordered self-review using trusted principal and UserDir, existing action catalog and owning evaluation/context builders in `gitstore-api/internal/admin/graph/resolver/access_review.go` and `gitstore-api/internal/admin/graph/resolver/auth.resolvers.go`.
+- [ ] T032 [US3] Resolve all checks to cluster or one authoritative Namespace incarnation before a single capture, recheck incarnation, reuse `CatalogObjectReference`, and return context-required rather than invent missing mutation facts in `gitstore-api/internal/admin/graph/resolver/access_review.go`.
+- [ ] T033 [US3] Preserve existing `accessReview(review: ...)` reviewer gate, hypothetical behavior and error/admission extensions while restricting any bypass to self-review in `gitstore-api/internal/admin/graph/resolver/access_review.go`.
+- [ ] T034 [US3] Classify every new operation/input family and enforce envelope, placement, status, generated-source, invalid-input/no-effect and negative drift checks in the normal test path under `gitstore-api/internal/admin/graph/resolver/`.
+- [X] T035 [US3] Document trusted identity, UserDir, advisory decisions, selector limits, provider support and context-required results in `docs/authorization.md` and `docs/api-reference.md`.
+- [ ] T036 [US3] Run focused resolver/provider/integration tests, `graphify update .`, and full default `make pr-ready` for PR A from `Makefile`.
+
+## Phase 6 — US4: Adapt Features and Diagnose Configuration (P2; PR D then E)
+
+**Goal**: Publish existing registered feature vocabulary in B, protect bounded diagnostics in D and separately protect allowlisted configuration in E.
+
+**Independent acceptance**: Vary search/extension registration, operator grants and missing/disabled configuration; test diagnostics without B/C and verify distinct denied versus missing states without disclosure.
+
+### PR D — protected diagnostics (independent of A–C)
+
+- [ ] T037 [P] [US4] Add diagnostics contract tests for explicit/wildcard grants, deny-before-probe, redaction, digest, deadlines, bounded results and absent publication/provider observations in `gitstore-api/internal/admin/graph/resolver/deployment_diagnostics_test.go`.
+- [ ] T038 [P] [US4] Add schema classification, invalid-envelope/no-effects, negative drift and preserved error/admission extension tests for diagnostics in `gitstore-api/internal/admin/graph/resolver/deployment_diagnostics_contract_test.go`.
+- [ ] T039 [US4] Add only `deployment.diagnostics.read` and static action validation in `shared/schemas/authorization-actions.json`, then run `make generate TARGET=authz` and include generated outputs.
+- [ ] T040 [US4] Promote only diagnostics SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/`, replace the planning fragment with a pointer and regenerate GraphQL sources.
+- [ ] T041 [US4] Implement authorized bounded health, build/schema identity and existing provider-registry diagnostics, authorizing before probes and reporting absent B/C observations as unknown rather than inventing them in `gitstore-api/internal/admin/graph/resolver/deployment_diagnostics.go`.
+- [X] T042 [US4] Document diagnostics permission, bounded/redacted fields and unsupported observations in `docs/authorization.md` and `docs/api-reference.md`.
+- [ ] T043 [US4] Run focused diagnostics/auth/schema tests, `graphify update .`, and full default `make pr-ready` for PR D from `Makefile`.
+
+### PR E — protected configuration and integrated completion (after A–D)
+
+- [ ] T044 [P] [US4] Add configuration tests for separate grants, denial before collection, redaction, missing/disabled states, bounds and preserved extensions in `gitstore-api/internal/admin/graph/resolver/deployment_configuration_test.go`.
+- [ ] T045 [P] [US4] Add configuration envelope/classification, no-effects and negative drift tests in `gitstore-api/internal/admin/graph/resolver/deployment_configuration_contract_test.go`.
+- [ ] T046 [P] [US4] Add integrated tests for selected-provider self-review advertisement, supported/unsupported selectors, B/C observations in D, public/protected isolation and end-to-end flows in `tests/integration/capabilities_discovery_test.go`.
+- [ ] T047 [US4] Add only `deployment.configuration.read` and its static validation in `shared/schemas/authorization-actions.json`, then run `make generate TARGET=authz` and include generated outputs.
+- [ ] T048 [US4] Promote only configuration SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/`, replace the planning fragment with a pointer and regenerate GraphQL sources.
+- [ ] T049 [US4] Implement bounded allowlisted configuration state and presence indicators with authorization before collection, independent of diagnostics permission, in `gitstore-api/internal/admin/graph/resolver/deployment_configuration.go`.
+- [ ] T050 [US4] Connect A provider capability to B publication floor and D diagnostics to real B/C observations without fabricating state in `gitstore-api/internal/discovery/` and `gitstore-api/internal/admin/graph/resolver/`.
+- [ ] T051 [US4] Verify all new root operations/input families are classified and enforce shared type, status, context, registry-to-implementation and negative drift checks in the normal test path under `gitstore-api/internal/admin/graph/resolver/`.
+- [ ] T052 [US4] Document configuration permission, safe fields, integrated discovery and operator/client use in `docs/configuration.md`, `docs/authorization.md` and `docs/api-reference.md`.
+- [ ] T053 [US4] Run focused integrated authorization, discovery and schema tests, `graphify update .`, and full default `make pr-ready` for PR E from `Makefile`.
+
+## Phase 7 — Final completion and deferred production qualification
+
+- [ ] T054 After A–D and all alpha implementation obligations pass, close `specs/072-capabilities-discovery/spec.md` in E and reconcile #307 and #472 with the Admin-process prerequisite; do not claim production certification.
+- [ ] T055 Preserve accepted `docs/ADRs/0012-admin-storefront-graphql-endpoints.md` and proposed `docs/ADRs/0019-app-installation-and-platform-capabilities.md`; static discovery does not implement the latter's App installation/grant core decision. If a PR actually implements the core decision of a currently proposed ADR, its implementer must change that ADR to `Accepted (YYYY-MM-DD)` with the true implementation date in that same PR and update `docs/ADRs/README.md` where required.
+- [ ] T056 Extend existing `api/endpoint-split` capacity scenario, preflight, verifier and connected driver under `tests/capacity/` and `tests/integration/` with bounded discovery and 1-/32-review probes, documented selectors, source/config/topology/dataset receipts and domain-correctness oracles before corresponding production claims.
+- [ ] T057 Before production claims, execute owned two-API/two-controller/singleton-Git connected workload and retained dataset, baseline/double-rate/recovery latency and resource gates, recording attributable results under `tests/capacity/` per `specs/072-capabilities-discovery/contracts/operations.md`.
+- [ ] T058 Before production claims, qualify owned API/identity restart and controlled metadata expiry/recovery, policy invalidation and applicable real mixed-version floor/withdrawal/TTL rollback using existing `tests/capacity/` and `specs/072-capabilities-discovery/contracts/operations.md`; do not treat unexecuted cases as passes.
+
+## Dependencies, acceptance and delivery
+
+- **A / US3**, **B / US1 and US4 discovery**, and **D / US4 diagnostics** are independent deliverable slices. Each starts with its own failing tests and ends with its own documentation and PR gate. B must test A absent; D must work with B/C absent.
+- **C / US2** follows B; its independent test is login/profile and endpoint-binding behavior on the B baseline. **E / US4 configuration** follows A–D, completes their integration, and closes the spec only after its own gate.
+- US4 discovery registrations are owned by B (T005/T007), diagnostics by D (T037–T043), configuration and integration by E (T044–T053); do not duplicate them as an independent sixth PR.
+- Parallel example: in separate worktrees start A's T024–T028, B's T001–T005 and D's T037–T038; within each set the marked tests use distinct files. Integrate A before D and regenerate after rebasing as specified above. C's tests begin once B is available; E's tests begin once A–D are available.
+- MVP is B's independently usable public discovery baseline; A and D may ship in parallel. C and E extend it without claiming unsupported capabilities. Alpha PRs require their focused checks and default `make pr-ready`, not deferred load/soak/chaos or full deployed mixed-version rehearsal. T056–T058 are explicit separate qualification obligations, not prerequisites for every alpha PR.

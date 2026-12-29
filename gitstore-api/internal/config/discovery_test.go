@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 GitStore contributors
+
+package config
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gitstore-dev/gitstore/api/internal/discovery"
+	"github.com/spf13/viper"
+	"github.com/stretchr/testify/require"
+)
+
+func TestDiscoveryTOMLPublication(t *testing.T) {
+	const input = `
+[api.discovery]
+enabled = true
+profile_id = "production"
+required_features = ["discovery@1"]
+allowed_origins = ["https://client.example"]
+max_age = "30s"
+rate_per_second = 20
+burst = 40
+max_concurrent = 8
+[[api.discovery.providers]]
+id = "users"
+display_name = "Users"
+kind = "SIMPLE"
+[api.discovery.providers.login]
+method = "PASSWORD"
+endpoint_id = "admin"
+operation = "login"
+[[api.discovery.endpoints]]
+id = "admin"
+role = "admin"
+protocol = "graphql-over-http"
+[api.discovery.endpoints.authentication]
+anonymous_access = "OPERATION_DEPENDENT"
+[[api.discovery.endpoints.authentication.credentials]]
+provider_id = "users"
+scheme = "BASIC"
+deliveries = ["AUTHORIZATION_HEADER"]
+`
+	v := viper.New()
+	v.SetConfigType("toml")
+	require.NoError(t, v.ReadConfig(strings.NewReader(input)))
+	var cfg Config
+	require.NoError(t, v.Unmarshal(&cfg))
+	require.Equal(t, "production", cfg.Api.Discovery.ProfileID)
+	require.Equal(t, "users", cfg.Api.Discovery.Endpoints[0].Authentication.Credentials[0].ProviderID)
+	policy := AdvertisedEndpoints{Admin: AdvertisedEndpoint{URI: "https://example.com/prefix/admin/graphql", Disclose: true}}
+	publication, err := cfg.Api.Discovery.Publication(policy, []string{"simple", "anonymous"}, discovery.Registry{})
+	require.NoError(t, err)
+	_, err = discovery.New(publication)
+	require.NoError(t, err)
+	require.Equal(t, 30, publication.MaxAge)
+
+	publication, err = cfg.Api.Discovery.Publication(policy, nil, discovery.Registry{})
+	require.NoError(t, err, "an empty configured chain uses the runtime default")
+	_, err = discovery.New(publication)
+	require.NoError(t, err)
+
+	_, err = cfg.Api.Discovery.Publication(policy, []string{"anonymous"}, discovery.Registry{})
+	require.Error(t, err)
+	_, err = cfg.Api.Discovery.Publication(policy, []string{"simple"}, discovery.Registry{})
+	require.ErrorContains(t, err, "anonymous GraphQL access")
+	policy.Admin.URI = "https://example.com/other/admin/graphql"
+	publication, err = cfg.Api.Discovery.Publication(policy, []string{"simple", "anonymous"}, discovery.Registry{})
+	require.NoError(t, err)
+	_, err = discovery.New(publication)
+	require.NoError(t, err)
+	require.Equal(t, policy.Admin.URI, publication.Endpoints[0].URI)
+}
+
+func TestDiscoveryOmitsLoginWithoutAdvertisedAdminURI(t *testing.T) {
+	cfg := DiscoveryConfig{
+		Enabled: true, ProfileID: "test",
+		Providers: []DiscoveryProvider{{
+			ID: "users", DisplayName: "Users", Kind: "SIMPLE",
+			Login: &DiscoveryPasswordLogin{Method: "PASSWORD", EndpointID: "admin", Operation: "login"},
+		}},
+		Endpoints: []DiscoveryEndpoint{{
+			ID: "admin", Role: "admin", Protocol: "graphql-over-http",
+			Authentication: DiscoveryEndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"},
+		}},
+	}
+	publication, err := cfg.Publication(AdvertisedEndpoints{}, []string{"simple", "anonymous"}, discovery.Registry{})
+	require.NoError(t, err)
+	handler, err := discovery.New(publication)
+	require.NoError(t, err)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/.well-known/gitstore", nil))
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Contains(t, response.Body.String(), `"kind":"SIMPLE"`)
+	require.NotContains(t, response.Body.String(), `"login"`)
+	cfg.Providers[0].Login.Method = "OTHER"
+	_, err = cfg.Publication(AdvertisedEndpoints{}, []string{"simple", "anonymous"}, discovery.Registry{})
+	require.ErrorContains(t, err, "PASSWORD and login")
+}
+
+func TestDiscoveryPublicationUsesImplementationOwnedInventories(t *testing.T) {
+	cfg := DiscoveryConfig{
+		Enabled: true, ProfileID: "test",
+		Extensions: []DiscoveryExtension{{ID: "catalog-ui", Version: "1.0.0", Enabled: true}},
+		Search:     []DiscoverySearch{{Kind: "Product", SupportedTerms: []string{"name"}}},
+	}
+	policy := AdvertisedEndpoints{}
+	publication, err := cfg.Publication(policy, nil, discovery.Registry{})
+	require.NoError(t, err, "operator selections are converted without asserting implementation support")
+	_, err = discovery.New(publication)
+	require.Error(t, err, "unregistered operator selections must not be published")
+
+	registered := discovery.Registry{
+		Extensions: []discovery.Extension{{ID: "catalog-ui", Version: "1.0.0", Enabled: true}},
+		Search:     []discovery.Search{{Kind: "Product", SupportedTerms: []string{"name"}}},
+	}
+	publication, err = cfg.Publication(policy, nil, registered)
+	require.NoError(t, err)
+	_, err = discovery.New(publication)
+	require.NoError(t, err)
+}
+
+func TestDiscoveryUnknownFeatureFloorRejected(t *testing.T) {
+	c := DiscoveryConfig{Enabled: true, ProfileID: "test", RequiredFeatures: []string{"admin.self-access-review@1"}}
+	publication, err := c.Publication(AdvertisedEndpoints{}, nil, discovery.Registry{})
+	require.NoError(t, err)
+	_, err = discovery.New(publication)
+	require.Error(t, err)
+}
+
+func TestDisabledDiscoveryCanWithdrawInvalidAdvertisement(t *testing.T) {
+	_, err := (DiscoveryConfig{}).Publication(
+		AdvertisedEndpoints{Admin: AdvertisedEndpoint{URI: "not-a-public-url", Disclose: true}},
+		nil, discovery.Registry{},
+	)
+	require.NoError(t, err)
+}
+
+func TestDiscoveryRejectsAliasesOfConfiguredPrivateAdvertisements(t *testing.T) {
+	tests := []struct {
+		name        string
+		privateRole string
+		privateURI  string
+		publicRole  string
+		publicURI   string
+		protocol    string
+	}{
+		{"private admin via git", "admin", "https://example.test/admin/graphql", "git", "https://example.test/admin/graphql", "git-smart-http"},
+		{"private storefront via git", "storefront", "https://example.test/storefront/graphql", "git", "https://example.test/storefront/graphql", "git-smart-http"},
+		{"private git via admin", "git", "https://example.test/admin/graphql", "admin", "https://example.test/admin/graphql", "graphql-over-http"},
+		{"private git via admin websocket", "git", "https://example.test/admin/graphql", "admin", "https://example.test/admin/graphql", "graphql-transport-ws"},
+		{"normalized admin alias", "admin", "https://EXAMPLE.test:443/admin/graphql", "git", "https://example.test/admin/%67raphql", "git-smart-http"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			policy := AdvertisedEndpoints{}
+			set := func(role, uri string, disclose bool) {
+				e := AdvertisedEndpoint{URI: uri, Disclose: disclose}
+				switch role {
+				case "admin":
+					policy.Admin = e
+				case "git":
+					policy.GitHTTP = e
+				case "storefront":
+					policy.Storefront = e
+				}
+			}
+			set(tt.privateRole, tt.privateURI, false)
+			set(tt.publicRole, tt.publicURI, true)
+			endpoint := DiscoveryEndpoint{ID: "public", Role: tt.publicRole, Protocol: tt.protocol,
+				Authentication: DiscoveryEndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"}}
+			cfg := DiscoveryConfig{Enabled: true, ProfileID: "test", Endpoints: []DiscoveryEndpoint{endpoint}}
+			publication, err := cfg.Publication(policy, nil, discovery.Registry{})
+			require.NoError(t, err)
+			_, err = discovery.New(publication)
+			require.ErrorContains(t, err, "aliases an undisclosed endpoint")
+			require.NotContains(t, err.Error(), tt.privateURI)
+
+			// A rejected reload must not serve either stale or private bytes.
+			handler, err := discovery.New(discovery.Config{Enabled: true, ProfileID: "safe"})
+			require.NoError(t, err)
+			require.Error(t, handler.Update(publication))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/.well-known/gitstore", nil))
+			require.Equal(t, http.StatusServiceUnavailable, response.Code)
+			require.NotContains(t, response.Body.String(), "example.test")
+		})
+	}
+}
+
+func TestDiscoveryAllowsDistinctPrivateAdvertisements(t *testing.T) {
+	policy := AdvertisedEndpoints{
+		Admin:   AdvertisedEndpoint{URI: "https://private.test/admin/graphql"},
+		GitHTTP: AdvertisedEndpoint{URI: "https://public.test/git", Disclose: true},
+	}
+	cfg := DiscoveryConfig{Enabled: true, ProfileID: "test", Endpoints: []DiscoveryEndpoint{{
+		ID: "git", Role: "git", Protocol: "git-smart-http",
+		Authentication: DiscoveryEndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"},
+	}}}
+	publication, err := cfg.Publication(policy, nil, discovery.Registry{})
+	require.NoError(t, err)
+	handler, err := discovery.New(publication)
+	require.NoError(t, err)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/.well-known/gitstore", nil))
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Contains(t, response.Body.String(), "public.test/git")
+	require.NotContains(t, response.Body.String(), "private.test")
+}
+
+func TestDiscoveryMaxAgeRequiresWholeSecondDuration(t *testing.T) {
+	for _, maxAge := range []time.Duration{-time.Second, 500 * time.Millisecond, 61 * time.Second} {
+		cfg := DiscoveryConfig{Enabled: true, ProfileID: "test", MaxAge: maxAge}
+		_, err := cfg.Publication(AdvertisedEndpoints{}, nil, discovery.Registry{})
+		require.ErrorContains(t, err, "api.discovery.max_age")
+	}
+}
+
+func TestDiscoveryEnvironmentUsesNormalMapping(t *testing.T) {
+	t.Setenv("GITSTORE_GRPC_AUTH__HMAC_SECRET", "test-runtime-role-signing-secret")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN", "anonymous")
+	t.Setenv("GITSTORE_API__DISCOVERY__ENABLED", "true")
+	t.Setenv("GITSTORE_API__DISCOVERY__PROFILE_ID", "environment-profile")
+	t.Setenv("GITSTORE_API__DISCOVERY__REQUIRED_FEATURES", "discovery@1")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.True(t, cfg.Api.Discovery.Enabled)
+	require.Equal(t, "environment-profile", cfg.Api.Discovery.ProfileID)
+	require.Equal(t, []string{"discovery@1"}, cfg.Api.Discovery.RequiredFeatures)
+}

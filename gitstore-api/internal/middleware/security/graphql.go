@@ -1412,19 +1412,24 @@ func namespaceAuthorizationAttrs(ns *datastore.Namespace) map[string]any {
 	return attrs
 }
 
+// NamespaceAuthorizationResource constructs the Namespace context used by GraphQL enforcement.
+func NamespaceAuthorizationResource(ns *datastore.Namespace) auth.ResourceContext {
+	resource := auth.ResourceContext{Kind: "namespace"}
+	if ns != nil {
+		resource.Name = ns.Name
+		resource.OwnerSub = ns.EffectiveOwnerSub()
+		resource.Attrs = namespaceAuthorizationAttrs(ns)
+	}
+	return resource
+}
+
 // Namespace reads must be checked through every selector, including Node.
 func (a *Authorize) authorizeNamespaceField(ctx context.Context, fc *graphql.FieldContext, principal *auth.Principal, authz auth.AuthZProvider) error {
 	if fc == nil {
 		return nil
 	}
 	check := func(action string, ns *datastore.Namespace) error {
-		resource := auth.ResourceContext{Kind: "namespace"}
-		if ns != nil {
-			resource.Name = ns.Name
-			resource.OwnerSub = ns.EffectiveOwnerSub()
-			resource.Attrs = namespaceAuthorizationAttrs(ns)
-		}
-		return authorizeCategoryAction(ctx, authz, principal, action, resource)
+		return authorizeCategoryAction(ctx, authz, principal, action, NamespaceAuthorizationResource(ns))
 	}
 	if fc.Object == "Query" && fc.Field.Name == "namespaces" {
 		return check(auth.ActionNamespaceList, nil)
@@ -1944,10 +1949,15 @@ func (a *Authorize) authorizeStoredProductAction(ctx context.Context, authz auth
 }
 
 func authorizeProductAction(ctx context.Context, authz auth.AuthZProvider, principal *auth.Principal, action, name, namespace, ownerSub string) error {
-	return authorizeCategoryAction(ctx, authz, principal, action, auth.ResourceContext{
+	return authorizeCategoryAction(ctx, authz, principal, action, ProductAuthorizationResource(name, namespace, ownerSub))
+}
+
+// ProductAuthorizationResource constructs the Product context used by GraphQL enforcement.
+func ProductAuthorizationResource(name, namespace, ownerSub string) auth.ResourceContext {
+	return auth.ResourceContext{
 		Kind: "product", Name: name, OwnerSub: ownerSub,
 		Attrs: map[string]any{"namespace": namespace},
-	})
+	}
 }
 
 func (a *Authorize) authorizeProductQueryField(ctx context.Context, fc *graphql.FieldContext, principal *auth.Principal, authz auth.AuthZProvider) error {

@@ -90,8 +90,8 @@ func (a ApiConfig) BindAddress(role string) string {
 }
 
 // AdvertisedEndpoints is deployment configuration, independent of local roles,
-// binds and internal RPC targets. Empty URLs are deliberately undisclosed.
-// Merely configuring a URL never authorizes forwarding credentials to its origin.
+// binds and internal RPC targets. Empty URIs are deliberately undisclosed.
+// Merely configuring a URI never authorizes forwarding credentials to its origin.
 type AdvertisedEndpoints struct {
 	Admin      AdvertisedEndpoint `mapstructure:"admin" json:"admin"`
 	Storefront AdvertisedEndpoint `mapstructure:"storefront" json:"storefront"`
@@ -115,7 +115,7 @@ func (a AdvertisedEndpoints) Validate() error {
 		if err != nil || u.Hostname() == "" || u.Opaque != "" || u.User != nil ||
 			u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
 			(u.Scheme != "https" && u.Scheme != "http") || strings.ContainsAny(endpoint.URI, " \t\r\n\\#") {
-			return fmt.Errorf("api.advertised.%s.uri must be an absolute HTTP(S) URL without credentials, query or fragment", name)
+			return fmt.Errorf("api.advertised.%s.uri must be an absolute HTTP(S) URI without credentials, query or fragment", name)
 		}
 		if port := u.Port(); port != "" {
 			number, err := strconv.Atoi(port)

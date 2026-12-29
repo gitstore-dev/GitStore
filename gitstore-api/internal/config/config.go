@@ -34,11 +34,12 @@ import (
 // [push_limits] are shared with gitstore-git-service (and, for log, every
 // service reading this file).
 type Config struct {
-	Api           ApiConfig            `mapstructure:"api"`
-	GrpcAuth      GrpcAuthConfig       `mapstructure:"grpc_auth"`
-	PushLimits    PushLimitsConfig     `mapstructure:"push_limits"`
-	Log           LogConfig            `mapstructure:"log"`
-	Observability observability.Config `mapstructure:"observability"`
+	ConfigFileUsed string               `mapstructure:"-"`
+	Api            ApiConfig            `mapstructure:"api"`
+	GrpcAuth       GrpcAuthConfig       `mapstructure:"grpc_auth"`
+	PushLimits     PushLimitsConfig     `mapstructure:"push_limits"`
+	Log            LogConfig            `mapstructure:"log"`
+	Observability  observability.Config `mapstructure:"observability"`
 }
 
 // ApiConfig holds HTTP API server settings and everything gitstore-api owns.
@@ -46,6 +47,7 @@ type ApiConfig struct {
 	Roles               []string             `mapstructure:"roles"`
 	GraphQLLayout       string               `mapstructure:"graphql_layout"`
 	Advertised          AdvertisedEndpoints  `mapstructure:"advertised"`
+	Discovery           DiscoveryConfig      `mapstructure:"discovery"`
 	SmartHTTP           RoleBudget           `mapstructure:"smart_http"`
 	Catalog             RoleBudget           `mapstructure:"catalog"`
 	Authentication      AuthenticationConfig `mapstructure:"authentication"`
@@ -336,6 +338,15 @@ type AuthNConfig struct {
 	Chain []string `mapstructure:"chain"`
 }
 
+// EffectiveAuthNChain returns the runtime provider chain, including the
+// default used when configuration explicitly supplies an empty list.
+func EffectiveAuthNChain(chain []string) []string {
+	if len(chain) == 0 {
+		return []string{"simple", "anonymous"}
+	}
+	return append([]string(nil), chain...)
+}
+
 // AuthZConfig selects the active authorization provider.
 type AuthZConfig struct {
 	// Provider is the AuthZ provider name. Defaults to "simple".
@@ -444,7 +455,7 @@ type RBACConfig struct {
 	PolicyFile string `mapstructure:"policy_file"`
 }
 
-// JWTConfig holds static-users session token settings.
+// JWTConfig holds simple-provider session token settings.
 type JWTConfig struct {
 	Secret       string        `mapstructure:"secret"`
 	TTL          time.Duration `mapstructure:"ttl"`
@@ -452,7 +463,7 @@ type JWTConfig struct {
 	RefreshGrace time.Duration `mapstructure:"refresh_grace"`
 }
 
-// StaticUsersConfig configures the local user list and static-users sessions.
+// StaticUsersConfig configures the local user list and simple-provider sessions.
 type StaticUsersConfig struct {
 	UsersFile string    `mapstructure:"users_file"`
 	JWT       JWTConfig `mapstructure:"jwt"`
@@ -568,7 +579,7 @@ type ScyllaConfig struct {
 // Load reads configuration from all sources (defaults → config file → env vars)
 // and returns the resolved, validated Config.
 func Load() (*Config, error) {
-	return load(nil)
+	return load(nil, false)
 }
 
 // LoadFrom loads configuration from path. Unlike Load's current-directory
@@ -577,7 +588,7 @@ func LoadFrom(path string) (*Config, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("config file path must not be empty")
 	}
-	return load([]string{path})
+	return load([]string{path}, false)
 }
 
 // LoadFromFiles loads configuration by reading paths[0] and additively
@@ -585,6 +596,23 @@ func LoadFrom(path string) (*Config, error) {
 // overlay only needs to specify the deltas from the base file. Each path
 // is required to exist and be readable.
 func LoadFromFiles(paths []string) (*Config, error) {
+	return loadRequiredFiles(paths, false)
+}
+
+// LoadDiscovery loads only publication settings and their runtime dependencies.
+// If publication decoding fails after authentication validates, it returns
+// the validated authentication config alongside the error. Conversely,
+// ErrDiscoveryAuthenticationConfig permits only a separately decoded withdrawal.
+func LoadDiscovery() (*Config, error) {
+	return load(nil, true)
+}
+
+// LoadDiscoveryFromFiles uses the same ordered sources as LoadFromFiles.
+func LoadDiscoveryFromFiles(paths []string) (*Config, error) {
+	return loadRequiredFiles(paths, true)
+}
+
+func loadRequiredFiles(paths []string, discoveryOnly bool) (*Config, error) {
 	if len(paths) == 0 {
 		return nil, errors.New("config file path must not be empty")
 	}
@@ -593,10 +621,10 @@ func LoadFromFiles(paths []string) (*Config, error) {
 			return nil, errors.New("config file path must not be empty")
 		}
 	}
-	return load(paths)
+	return load(paths, discoveryOnly)
 }
 
-func load(paths []string) (*Config, error) {
+func load(paths []string, discoveryOnly bool) (*Config, error) {
 	// .env file is optional; ignore error if absent
 	_ = godotenv.Load()
 
@@ -610,6 +638,15 @@ func load(paths []string) (*Config, error) {
 	v.SetDefault("api.translation.descriptor_digest", "")
 	v.SetDefault("api.rate_limit.per_second", 500)
 	v.SetDefault("api.rate_limit.burst", 1000)
+	v.SetDefault("api.discovery.enabled", false)
+	v.SetDefault("api.discovery.profile_id", "")
+	v.SetDefault("api.discovery.required_features", []string{})
+	v.SetDefault("api.discovery.allowed_origins", []string{})
+	v.SetDefault("api.discovery.allow_local_http", false)
+	v.SetDefault("api.discovery.max_age", "60s")
+	v.SetDefault("api.discovery.rate_per_second", 200)
+	v.SetDefault("api.discovery.burst", 400)
+	v.SetDefault("api.discovery.max_concurrent", 128)
 	v.SetDefault("api.git_service.uri", "dns:///localhost:50051")
 	v.SetDefault("log.level", "info")
 	v.SetDefault("log.format", "json")
@@ -749,8 +786,74 @@ func load(paths []string) (*Config, error) {
 		strictDurationHookFunc,
 		mapstructure.StringToSliceHookFunc(","),
 	)
+	if discoveryOnly {
+		var publication struct {
+			Api struct {
+				Roles      []string            `mapstructure:"roles"`
+				Advertised AdvertisedEndpoints `mapstructure:"advertised"`
+				Discovery  DiscoveryConfig     `mapstructure:"discovery"`
+			} `mapstructure:"api"`
+		}
+		publicationErr := v.Unmarshal(&publication, viper.DecodeHook(decodeHook))
+		cfg.Api.Roles = publication.Api.Roles
+		cfg.Api.Advertised = publication.Api.Advertised
+		cfg.Api.Discovery = publication.Api.Discovery
+		authFailure := func() (*Config, error) {
+			if publicationErr != nil {
+				return nil, ErrDiscoveryAuthenticationConfig
+			}
+			return &cfg, ErrDiscoveryAuthenticationConfig
+		}
+		var selected struct {
+			Api struct {
+				Authentication AuthenticationConfig `mapstructure:"authentication"`
+				UserDir        UserDirConfig        `mapstructure:"userdir"`
+			} `mapstructure:"api"`
+		}
+		if err := v.Unmarshal(&selected, viper.DecodeHook(decodeHook)); err != nil {
+			return authFailure()
+		}
+		cfg.Api.Authentication = selected.Api.Authentication
+		cfg.Api.UserDir = selected.Api.UserDir
+		resolveAuthConfig(&cfg.Api)
+		cfg.Api.Auth.Kratos.MaxResponseBytes, err = ParseIECBytes(cfg.Api.Auth.Kratos.MaxResponseSize)
+		if err != nil || cfg.Api.Auth.Kratos.MaxResponseBytes < 1 || cfg.Api.Auth.Kratos.MaxResponseBytes > 4<<20 {
+			return authFailure()
+		}
+		for _, validate := range []func() error{
+			func() error { return validateAuthChainConfig(&cfg) },
+			func() error { return validateServiceAccountAuthChainConfig(&cfg.Api.Auth) },
+			func() error { return validateOIDCAuthChainConfig(&cfg.Api.Auth) },
+			func() error {
+				return validateServiceAccountSigningKeySource(&cfg, paths, sharedFileServiceAccountSigningKey)
+			},
+		} {
+			if err := validate(); err != nil {
+				return authFailure()
+			}
+		}
+		if cfg.Api.Auth.UserDir.Provider == "kratos" {
+			if err := cfg.Api.Auth.Kratos.Validate(); err != nil {
+				return authFailure()
+			}
+		}
+		if publicationErr != nil {
+			// The independently validated authentication plane remains usable.
+			return &cfg, publicationErr
+		}
+		cfg.Api.Roles = publication.Api.Roles
+		cfg.Api.Advertised = publication.Api.Advertised
+		cfg.Api.Discovery = publication.Api.Discovery
+		return &cfg, nil
+	}
 	if err := v.Unmarshal(&cfg, viper.DecodeHook(decodeHook)); err != nil {
 		return nil, err
+	}
+	if len(paths) == 0 && v.ConfigFileUsed() != "" {
+		cfg.ConfigFileUsed, err = filepath.Abs(v.ConfigFileUsed())
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := resolveEndpointByteLimits(&cfg.Api); err != nil {
 		return nil, err
@@ -758,15 +861,7 @@ func load(paths []string) (*Config, error) {
 
 	// Resolve the approved top-level provider paths into the application-facing
 	// Auth configuration consumed by provider registries and validators.
-	cfg.Api.Auth.AuthN.Chain = cfg.Api.Authentication.Provider.Chain
-	cfg.Api.Auth.AuthZ.Provider = cfg.Api.Authorization.Provider
-	cfg.Api.Auth.UserDir.Provider = cfg.Api.UserDir.Provider
-	cfg.Api.Auth.StaticUsers = cfg.Api.Authentication.Simple
-	cfg.Api.Auth.ServiceAccount = cfg.Api.Authentication.ServiceAccount
-	cfg.Api.Auth.OIDC = cfg.Api.Authentication.OIDC
-	cfg.Api.Auth.RBACLocal = cfg.Api.Authorization.Simple
-	cfg.Api.Auth.OPA = cfg.Api.Authorization.OPA
-	cfg.Api.Auth.Kratos = cfg.Api.UserDir.Kratos
+	resolveAuthConfig(&cfg.Api)
 	cfg.Api.Notification.APIKey = cfg.Api.Notification.Simple.APIKey
 	cfg.Api.Notification.Development = DevelopmentNotificationConfig{
 		SMTPURI: cfg.Api.Notification.Simple.SMTPURI,
@@ -801,6 +896,18 @@ func load(paths []string) (*Config, error) {
 	logger.Info("Configuration loaded", zap.Object("config", &cfg))
 
 	return &cfg, nil
+}
+
+func resolveAuthConfig(api *ApiConfig) {
+	api.Auth.AuthN.Chain = api.Authentication.Provider.Chain
+	api.Auth.AuthZ.Provider = api.Authorization.Provider
+	api.Auth.UserDir.Provider = api.UserDir.Provider
+	api.Auth.StaticUsers = api.Authentication.Simple
+	api.Auth.ServiceAccount = api.Authentication.ServiceAccount
+	api.Auth.OIDC = api.Authentication.OIDC
+	api.Auth.RBACLocal = api.Authorization.Simple
+	api.Auth.OPA = api.Authorization.OPA
+	api.Auth.Kratos = api.UserDir.Kratos
 }
 
 func resolveEndpointByteLimits(api *ApiConfig) error {

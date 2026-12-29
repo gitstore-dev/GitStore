@@ -1,0 +1,526 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 GitStore contributors
+
+package app
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/gitstore-dev/gitstore/api/internal/config"
+	"github.com/gitstore-dev/gitstore/api/internal/discovery"
+	"github.com/gitstore-dev/gitstore/api/internal/query"
+)
+
+const discoveryPath = "/.well-known/gitstore"
+
+var errDiscoveryNotMounted = errors.New("discovery is not mounted")
+var errDiscoveryAuthReload = errors.New("authentication reload failed")
+
+// registeredDiscoveryCapabilities is sourced from implementation owners, not
+// operator publication settings.
+func registeredDiscoveryCapabilities() discovery.Registry {
+	return discovery.Registry{
+		Search: []discovery.Search{{
+			Kind: query.AdmissionReportKind, SupportedTerms: query.SupportedTerms(query.AdmissionReports),
+		}},
+	}
+}
+
+type discoveryRuntime struct {
+	handler    *discovery.Handler
+	advertised config.AdvertisedEndpoints
+	authChain  []string
+	registered discovery.Registry
+
+	mu                   sync.RWMutex
+	reloadEpoch          uint64
+	settings             config.DiscoveryConfig
+	err                  error
+	authReloadFailed     bool
+	authReloadEpoch      uint64
+	authReloadSuperseded bool
+	authReloadFallback   bool
+	authBaseline         config.DiscoveryConfig
+}
+
+func newDiscoveryRuntime(settings config.DiscoveryConfig, advertised config.AdvertisedEndpoints, authChain []string, registered discovery.Registry) (*discoveryRuntime, error) {
+	handler, _ := discovery.New(discovery.Config{})
+	runtime := &discoveryRuntime{
+		handler: handler, advertised: advertised, authChain: append([]string(nil), authChain...),
+		registered: registered,
+	}
+	return runtime, runtime.Update(settings)
+}
+
+func (r *discoveryRuntime) Update(settings config.DiscoveryConfig) error {
+	epoch := r.beginConfigReload()
+	_, err := r.updateIfCurrent(epoch, settings)
+	return err
+}
+
+func (r *discoveryRuntime) beginConfigReload() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reloadEpoch++
+	return r.reloadEpoch
+}
+
+func (r *discoveryRuntime) updateIfCurrent(epoch uint64, settings config.DiscoveryConfig) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if epoch != r.reloadEpoch {
+		return false, nil
+	}
+	return true, r.updateLocked(settings)
+}
+
+func (r *discoveryRuntime) updateWithAuthChainIfCurrent(epoch uint64, settings config.DiscoveryConfig, chain []string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if epoch != r.reloadEpoch {
+		return false, nil
+	}
+	r.authChain = slices.Clone(chain)
+	return true, r.updateLocked(settings)
+}
+
+func (r *discoveryRuntime) updateLocked(settings config.DiscoveryConfig) error {
+	settings = cloneDiscoverySettings(settings)
+	err := validateDiscoveryFloor(settings.RequiredFeatures)
+	var publication discovery.Config
+	if err == nil {
+		publication, err = settings.Publication(r.advertised, r.authChain, r.registered)
+	}
+	if err == nil && r.authReloadFailed && hasSimpleProvider(settings) {
+		err = errDiscoveryAuthReload
+	}
+	if err == nil && r.authReloadFallback && !withinAuthBaseline(settings, r.authBaseline) {
+		err = errDiscoveryAuthReload
+	}
+	if err != nil {
+		_ = r.handler.Update(discovery.Config{Enabled: settings.Enabled})
+	} else {
+		err = r.handler.Update(publication)
+	}
+	r.settings, r.err = settings, err
+	if err == nil && !r.authReloadFailed {
+		r.authBaseline = cloneDiscoverySettings(settings)
+	}
+	return err
+}
+
+// A failed registry replacement may preserve previously published static
+// bindings, but cannot authorize new credential delivery or login surfaces.
+func withinAuthBaseline(current, baseline config.DiscoveryConfig) bool {
+	if !current.Enabled {
+		return true
+	}
+	if !baseline.Enabled && len(current.Providers) != 0 {
+		return false
+	}
+	for _, provider := range current.Providers {
+		var previous *config.DiscoveryProvider
+		for i := range baseline.Providers {
+			if baseline.Providers[i].Kind == provider.Kind {
+				previous = &baseline.Providers[i]
+				break
+			}
+		}
+		if previous == nil || (provider.Login != nil &&
+			(previous.Login == nil || *provider.Login != *previous.Login)) {
+			return false
+		}
+		if provider.Login != nil {
+			matched := false
+			for _, endpoint := range current.Endpoints {
+				for _, old := range baseline.Endpoints {
+					if endpoint.ID == provider.Login.EndpointID && sameAuthEndpoint(endpoint, old) {
+						matched = true
+					}
+				}
+			}
+			if !matched {
+				return false
+			}
+		}
+	}
+	for _, endpoint := range current.Endpoints {
+		for _, credential := range endpoint.Authentication.Credentials {
+			found := false
+			for _, old := range baseline.Endpoints {
+				if !sameAuthEndpoint(endpoint, old) {
+					continue
+				}
+				for _, oldCredential := range old.Authentication.Credentials {
+					// Provider IDs can be renamed, but both must resolve to
+					// the same validated provider kind.
+					if providerKind(current, credential.ProviderID) == providerKind(baseline, oldCredential.ProviderID) &&
+						providerKind(current, credential.ProviderID) != "" &&
+						credential.Scheme == oldCredential.Scheme && slices.Equal(credential.Deliveries, oldCredential.Deliveries) &&
+						slices.Equal(credential.ClientProfileIDs, oldCredential.ClientProfileIDs) {
+						found = true
+					}
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func sameAuthEndpoint(a, b config.DiscoveryEndpoint) bool {
+	return a.ID == b.ID && a.Role == b.Role && a.Protocol == b.Protocol
+}
+
+func providerKind(settings config.DiscoveryConfig, id string) string {
+	for _, provider := range settings.Providers {
+		if provider.ID == id {
+			return provider.Kind
+		}
+	}
+	return ""
+}
+
+func cloneDiscoverySettings(settings config.DiscoveryConfig) config.DiscoveryConfig {
+	settings.RequiredFeatures = slices.Clone(settings.RequiredFeatures)
+	settings.AllowedOrigins = slices.Clone(settings.AllowedOrigins)
+	settings.Providers = slices.Clone(settings.Providers)
+	for i := range settings.Providers {
+		if settings.Providers[i].Login != nil {
+			login := *settings.Providers[i].Login
+			settings.Providers[i].Login = &login
+		}
+	}
+	settings.Endpoints = slices.Clone(settings.Endpoints)
+	for i := range settings.Endpoints {
+		endpoint := &settings.Endpoints[i]
+		endpoint.Authentication.Credentials = slices.Clone(endpoint.Authentication.Credentials)
+		for j := range endpoint.Authentication.Credentials {
+			credential := &endpoint.Authentication.Credentials[j]
+			credential.Deliveries = slices.Clone(credential.Deliveries)
+			credential.ClientProfileIDs = slices.Clone(credential.ClientProfileIDs)
+		}
+	}
+	settings.Extensions = slices.Clone(settings.Extensions)
+	settings.Search = slices.Clone(settings.Search)
+	for i := range settings.Search {
+		settings.Search[i].SupportedTerms = slices.Clone(settings.Search[i].SupportedTerms)
+	}
+	return settings
+}
+
+func validateDiscoveryFloor(features []string) error {
+	_, err := discovery.New(discovery.Config{
+		Enabled: true, ProfileID: "floor", Features: []string{"discovery@1"}, RequiredFeatures: features,
+	})
+	return err
+}
+
+func (r *discoveryRuntime) invalidateConfig() {
+	epoch := r.beginConfigReload()
+	r.invalidateIfCurrent(epoch)
+}
+
+func (r *discoveryRuntime) invalidateIfCurrent(epoch uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if epoch != r.reloadEpoch {
+		return false
+	}
+	_ = r.handler.Update(discovery.Config{Enabled: true})
+	r.err = errors.New("discovery configuration reload failed")
+	return true
+}
+
+func hasSimpleProvider(settings config.DiscoveryConfig) bool {
+	if settings.Enabled {
+		for _, provider := range settings.Providers {
+			if provider.Kind == "SIMPLE" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A signal invalidates bindings before either configuration or auth is reloaded.
+func (r *discoveryRuntime) beginAuthReload() uint64 {
+	_, epoch := r.beginSignalReload(true)
+	return epoch
+}
+
+func (r *discoveryRuntime) beginSignalReload(withAuth bool) (uint64, uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reloadEpoch++
+	reloadEpoch := r.reloadEpoch
+	var authEpoch uint64
+	if withAuth {
+		r.authReloadEpoch++
+		authEpoch = r.authReloadEpoch
+		r.authReloadFailed = true
+		if hasSimpleProvider(r.settings) && r.err == nil {
+			_ = r.handler.Update(discovery.Config{Enabled: true})
+			r.err = errDiscoveryAuthReload
+		}
+	}
+	return reloadEpoch, authEpoch
+}
+
+func (r *discoveryRuntime) authReloadResult(epoch uint64, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if epoch != r.authReloadEpoch {
+		if err == nil {
+			// A stale success swapped the registry after a newer signal.
+			r.authReloadSuperseded = true
+		}
+		return
+	}
+	if err == nil {
+		r.authReloadSuperseded = false
+	}
+	unchanged := (errors.Is(err, errUnchangedAuthN) || errors.Is(err, errAuthzUnchangedAuthN)) && !r.authReloadSuperseded
+	r.authReloadFailed = err != nil && !unchanged
+	r.authReloadFallback = unchanged
+	if (err == nil || unchanged) && (errors.Is(r.err, errDiscoveryAuthReload) || r.err == nil) {
+		_ = r.updateLocked(r.settings)
+	}
+}
+
+func (r *discoveryRuntime) Withdraw() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reloadEpoch++
+	settings := cloneDiscoverySettings(r.settings)
+	settings.Enabled = false
+	return r.updateLocked(settings)
+}
+
+func (r *discoveryRuntime) Ready() error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.err
+}
+
+func (r *discoveryRuntime) ServeHTTP(w http.ResponseWriter, request *http.Request) {
+	r.handler.ServeHTTP(w, request)
+}
+
+func (r *discoveryRuntime) AdmissionHandler(next http.Handler) http.Handler {
+	return r.handler.AdmissionHandler(next)
+}
+
+// ReloadDiscovery atomically replaces the public document or withdraws it on
+// invalid configuration. The caller supplies the newly loaded discovery block.
+func (s *Server) ReloadDiscovery(settings config.DiscoveryConfig) error {
+	if s.discovery == nil {
+		return errDiscoveryNotMounted
+	}
+	return s.discovery.Update(settings)
+}
+
+// WithdrawDiscovery waits for active discovery responses before replacing the
+// local snapshot, so no old 200 or 304 is written after it returns.
+func (s *Server) WithdrawDiscovery() error {
+	if s.discovery == nil {
+		return errDiscoveryNotMounted
+	}
+	return s.discovery.Withdraw()
+}
+
+// discoveryConfigLoader captures the same ordered configuration files selected
+// by the server CLI. Other startup settings remain unchanged until restart.
+func discoveryConfigLoader(args []string, startup *config.Config) func() (*config.Config, error) {
+	var paths []string
+	for i := 0; i < len(args); i++ {
+		arg := strings.TrimLeft(args[i], "-")
+		if arg == "config-file" && i+1 < len(args) {
+			i++
+			paths = append(paths, args[i])
+		} else if strings.HasPrefix(arg, "config-file=") {
+			paths = append(paths, strings.TrimPrefix(arg, "config-file="))
+		}
+	}
+	if len(paths) == 0 && startup != nil && startup.ConfigFileUsed != "" {
+		paths = append(paths, startup.ConfigFileUsed)
+	}
+	for i, path := range paths {
+		if absolute, err := filepath.Abs(path); err == nil {
+			paths[i] = absolute
+		}
+	}
+	return func() (*config.Config, error) {
+		if len(paths) == 0 {
+			return config.LoadDiscovery()
+		}
+		return config.LoadDiscoveryFromFiles(paths)
+	}
+}
+
+func (s *Server) reloadDiscoveryConfig() error {
+	epoch := s.discovery.beginConfigReload()
+	_, err := s.reloadDiscoveryConfigAt(epoch)
+	return err
+}
+
+func (s *Server) reloadDiscoveryConfigAt(epoch uint64) (bool, error) {
+	cfg, err := s.discoveryLoader()
+	if !s.discovery.isReloadCurrent(epoch) {
+		return false, nil
+	}
+	reloader, canStageAuth := s.authReloader.(interface {
+		ApplyReloadConfig(*config.Config)
+	})
+	if cfg != nil && canStageAuth && !errors.Is(err, config.ErrDiscoveryAuthenticationConfig) {
+		reloader.ApplyReloadConfig(cfg)
+	}
+	if err == nil {
+		// Authorization is an independent plane and does not affect the
+		// credential bindings published by discovery. Authentication is
+		// reloadable only when a real provider reloader is attached; otherwise
+		// reject dependency changes instead of republishing stale credentials.
+		currentAuth, nextAuth := s.cfg.Api.Auth, cfg.Api.Auth
+		currentAuth.AuthZ, nextAuth.AuthZ = config.AuthZConfig{}, config.AuthZConfig{}
+		currentAuth.RBACLocal, nextAuth.RBACLocal = config.RBACConfig{}, config.RBACConfig{}
+		currentAuth.OPA, nextAuth.OPA = config.OPAConfig{}, config.OPAConfig{}
+		if !reflect.DeepEqual(currentAuth, nextAuth) && !canStageAuth {
+			err = errors.New("changes to discovery dependencies require a restart")
+		}
+	}
+	if err == nil && (!reflect.DeepEqual(cfg.Api.Advertised, s.cfg.Api.Advertised) ||
+		!reflect.DeepEqual(cfg.Api.Roles, s.cfg.Api.Roles)) {
+		err = errors.New("changes to discovery dependencies require a restart")
+	}
+	if err != nil {
+		if cfg != nil && errors.Is(err, config.ErrDiscoveryAuthenticationConfig) && !cfg.Api.Discovery.Enabled {
+			// Withdrawal does not authorize new credential bindings.
+			applied, _ := s.discovery.updateIfCurrent(epoch, cfg.Api.Discovery)
+			if !applied {
+				return false, nil
+			}
+			s.cfg.Api.Discovery = cloneDiscoverySettings(cfg.Api.Discovery)
+			return true, errors.New("authentication reload rejected")
+		}
+		if !s.discovery.invalidateIfCurrent(epoch) {
+			return false, nil
+		}
+		return true, errors.New("discovery reload rejected")
+	}
+	// A suspended static binding is still a valid configuration to stage.
+	// Publication remains unavailable until the matching reload succeeds.
+	applied, err := s.discovery.updateWithAuthChainIfCurrent(epoch, cfg.Api.Discovery, cfg.Api.Auth.AuthN.Chain)
+	if !applied {
+		return false, nil
+	}
+	if err != nil && !errors.Is(err, errDiscoveryAuthReload) {
+		return true, err
+	}
+	s.cfg.Api.Roles = cfg.Api.Roles
+	s.cfg.Api.Advertised = cfg.Api.Advertised
+	s.cfg.Api.Discovery = cfg.Api.Discovery
+	if !canStageAuth {
+		s.cfg.Api.Authentication = cfg.Api.Authentication
+		s.cfg.Api.UserDir = cfg.Api.UserDir
+		s.cfg.Api.Auth.AuthN = cfg.Api.Auth.AuthN
+		s.cfg.Api.Auth.StaticUsers = cfg.Api.Auth.StaticUsers
+		s.cfg.Api.Auth.UserDir = cfg.Api.Auth.UserDir
+		s.cfg.Api.Auth.Kratos = cfg.Api.Auth.Kratos
+		s.cfg.Api.Auth.OIDC = cfg.Api.Auth.OIDC
+		s.cfg.Api.Auth.ServiceAccount = cfg.Api.Auth.ServiceAccount
+	}
+	return true, err
+}
+
+func (s *Server) reloadOnSignal(authRequests chan uint64) {
+	var epoch, reloadEpoch uint64
+	if s.discovery != nil {
+		reloadEpoch, epoch = s.discovery.beginSignalReload(authRequests != nil)
+	}
+	if s.discovery != nil {
+		if reloader, ok := s.authReloader.(interface{ InvalidatePendingReload() }); ok {
+			reloader.InvalidatePendingReload()
+		}
+	}
+	if s.discovery != nil {
+		applied, err := s.reloadDiscoveryConfigAt(reloadEpoch)
+		if err != nil {
+			s.log.Error("discovery configuration reload failed")
+		} else if applied {
+			s.log.Info("discovery configuration reloaded")
+		} else {
+			s.log.Debug("discovery configuration reload superseded")
+		}
+	}
+	if authRequests != nil {
+		// Keep only the newest queued reload; the in-flight generation cannot
+		// publish after a newer signal.
+		select {
+		case <-authRequests:
+		default:
+		}
+		authRequests <- epoch
+	}
+}
+
+func (r *discoveryRuntime) isReloadCurrent(epoch uint64) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return epoch == r.reloadEpoch
+}
+
+func (s *Server) runAuthReloads(ctx context.Context, requests <-chan uint64) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case epoch := <-requests:
+			if err := s.authReloader.Reload(); err != nil {
+				if s.discovery != nil {
+					s.discovery.authReloadResult(epoch, err)
+				}
+				s.log.Error("auth provider reload failed; previous configuration remains active")
+			} else {
+				if s.discovery != nil {
+					s.discovery.authReloadResult(epoch, nil)
+				}
+				s.log.Info("auth providers reloaded atomically")
+			}
+		}
+	}
+}
+
+// adminDiscoveryHandler keeps discovery outside management authorization and
+// readiness middleware, while retaining the bootstrap serving gate.
+func adminDiscoveryHandler(management, discovery http.Handler, pendingAdmission func(http.Handler) http.Handler, bootstrapReady func(context.Context) error) http.Handler {
+	pending := pendingAdmission(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "1")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write([]byte(`{"code":"DISCOVERY_UNAVAILABLE"}`))
+		}
+	}))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != discoveryPath {
+			management.ServeHTTP(w, r)
+			return
+		}
+		if bootstrapReady == nil || bootstrapReady(r.Context()) == nil {
+			discovery.ServeHTTP(w, r)
+			return
+		}
+
+		pending.ServeHTTP(w, r)
+	})
+}
