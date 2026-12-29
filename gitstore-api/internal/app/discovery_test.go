@@ -61,6 +61,7 @@ func TestDiscoverySelfReviewAdvertisementFollowsSelectedProviderAndFloor(t *test
 		capabilities: []auth.SelfAccessReviewCapability{
 			{Action: "product.list", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorInNamespace}},
 			{Action: "product.list", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorInNamespace}},
+			{Action: "product.read", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorID, auth.SelfReviewSelectorNamespacePath}},
 			{Action: "namespace.create", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorOmitted}, ContextRequired: true},
 		},
 	}
@@ -84,8 +85,12 @@ func TestDiscoverySelfReviewAdvertisementFollowsSelectedProviderAndFloor(t *test
 	require.Equal(t, selfAccessReviewFeature, document.SelfAccessReview.Feature)
 	require.Equal(t, []discovery.SelfAccessReviewCheck{
 		{Action: "namespace.create", Selector: "omitted", ContextRequired: true},
-		{Action: "product.list", Selector: "inNamespace", ContextRequired: false},
+		{Action: "product.list", Selector: "in_namespace", ContextRequired: false},
+		{Action: "product.read", Selector: "id", ContextRequired: false},
+		{Action: "product.read", Selector: "namespace_path", ContextRequired: false},
 	}, document.SelfAccessReview.SupportedChecks)
+	require.NotContains(t, response.Body.String(), `"selector":"inNamespace"`)
+	require.NotContains(t, response.Body.String(), `"selector":"namespacePath"`)
 	require.NotContains(t, response.Body.String(), "private-provider-marker")
 	require.NotContains(t, response.Body.String(), "private.policy.read")
 	require.NotContains(t, response.Body.String(), "unknown")

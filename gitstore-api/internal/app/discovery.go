@@ -222,9 +222,16 @@ func selectedSelfAccessReview(provider auth.AuthZProvider) (*discovery.SelfAcces
 			return nil, errSelfReviewCapabilitiesInvalid
 		}
 		for _, selector := range capability.Selectors {
+			var publicSelector string
 			switch selector {
-			case auth.SelfReviewSelectorID, auth.SelfReviewSelectorNamespacePath,
-				auth.SelfReviewSelectorInNamespace, auth.SelfReviewSelectorOmitted:
+			case auth.SelfReviewSelectorID:
+				publicSelector = "id"
+			case auth.SelfReviewSelectorNamespacePath:
+				publicSelector = "namespace_path"
+			case auth.SelfReviewSelectorInNamespace:
+				publicSelector = "in_namespace"
+			case auth.SelfReviewSelectorOmitted:
+				publicSelector = "omitted"
 			default:
 				return nil, errSelfReviewCapabilitiesInvalid
 			}
@@ -237,7 +244,7 @@ func selectedSelfAccessReview(provider auth.AuthZProvider) (*discovery.SelfAcces
 				continue
 			}
 			checks[key] = discovery.SelfAccessReviewCheck{
-				Action: capability.Action, Selector: string(selector), ContextRequired: capability.ContextRequired,
+				Action: capability.Action, Selector: publicSelector, ContextRequired: capability.ContextRequired,
 			}
 		}
 	}

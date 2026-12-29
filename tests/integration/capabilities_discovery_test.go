@@ -116,7 +116,7 @@ type capabilitiesProtectedObservations struct {
 
 // This opt-in probe uses two explicitly owned API replicas, the existing
 // RBAC_TEST_TOKEN_FILE and namespace, an AuthZ provider that advertises
-// product.list/inNamespace but not product.read/inNamespace, and at least one
+// product.list/in_namespace but not product.read/in_namespace, and at least one
 // configured OIDC metadata source that reaches AVAILABLE. It only reads owned
 // state; it creates no resources and sends credentials only to RBAC_TEST_API_A/B.
 func TestCapabilitiesDiscoveryProtectedAndMetadataIntegration(t *testing.T) {
@@ -170,17 +170,17 @@ func TestCapabilitiesDiscoveryProtectedAndMetadataIntegration(t *testing.T) {
 		contextRequired := make(map[string]bool, len(document.SelfAccessReview.SupportedChecks))
 		for _, check := range document.SelfAccessReview.SupportedChecks {
 			require.NotEmpty(t, check.Action)
-			require.Contains(t, []string{"id", "namespacePath", "inNamespace", "omitted"}, check.Selector)
+			require.Contains(t, []string{"id", "namespace_path", "in_namespace", "omitted"}, check.Selector)
 			key := check.Action + "\x00" + check.Selector
 			require.False(t, checks[key], "public provider cases must be unique")
 			checks[key] = true
 			contextRequired[key] = check.ContextRequired
 		}
-		require.True(t, checks["product.list\x00inNamespace"],
+		require.True(t, checks["product.list\x00in_namespace"],
 			"the selected provider must advertise the supported in-namespace list case")
-		require.False(t, contextRequired["product.list\x00inNamespace"],
+		require.False(t, contextRequired["product.list\x00in_namespace"],
 			"the in-namespace list case must be evaluable without invented request context")
-		require.False(t, checks["product.read\x00inNamespace"],
+		require.False(t, checks["product.read\x00in_namespace"],
 			"the selected provider must not advertise this unsupported selector")
 
 		invalidCredential, invalidBody, _, err := capabilitiesFetchDiscovery(t.Context(), client, discoveryURL, http.Header{

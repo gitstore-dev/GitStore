@@ -320,7 +320,7 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 		seenChecks := map[string]bool{}
 		for _, check := range c.SelfAccessReview.SupportedChecks {
 			switch check.Selector {
-			case "id", "namespacePath", "inNamespace", "omitted":
+			case "id", "namespace_path", "in_namespace", "omitted":
 			default:
 				return d, fmt.Errorf("invalid self-review selector")
 			}

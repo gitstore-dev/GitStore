@@ -27,13 +27,17 @@ descriptor has this shape:
     "supportedChecks": [
       {
         "action": "product.list",
-        "selector": "inNamespace",
+        "selector": "in_namespace",
         "contextRequired": false
       }
     ]
   }
 }
 ```
+
+Public selector values are `id`, `namespace_path`, `in_namespace` and `omitted`.
+These discovery labels do not rename the GraphQL target fields `namespacePath`
+and `inNamespace`, or change the canonical authorization action names.
 
 ## Translations
 

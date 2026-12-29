@@ -470,7 +470,7 @@ func TestSelfReviewFeatureFloorRequiresItsProviderDescriptor(t *testing.T) {
 	c.SelfAccessReview = &SelfAccessReview{
 		Feature: "admin.self-access-review@1",
 		SupportedChecks: []SelfAccessReviewCheck{{
-			Action: "product.list", Selector: "inNamespace",
+			Action: "product.list", Selector: "in_namespace",
 		}},
 	}
 	h, err := New(c)
@@ -479,7 +479,8 @@ func TestSelfReviewFeatureFloorRequiresItsProviderDescriptor(t *testing.T) {
 	}
 	if response := request(h, http.MethodGet, nil); response.Code != http.StatusOK ||
 		!strings.Contains(response.Body.String(), `"selfAccessReview"`) ||
-		!strings.Contains(response.Body.String(), `"action":"product.list"`) {
+		!strings.Contains(response.Body.String(), `"action":"product.list"`) ||
+		!strings.Contains(response.Body.String(), `"selector":"in_namespace"`) {
 		t.Fatalf("self-review capability was not published: %s", response.Body.String())
 	}
 
@@ -488,6 +489,9 @@ func TestSelfReviewFeatureFloorRequiresItsProviderDescriptor(t *testing.T) {
 		func(c *Config) { c.RequiredFeatures = nil },
 		func(c *Config) { c.SelfAccessReview.Feature = "other@1" },
 		func(c *Config) { c.SelfAccessReview.SupportedChecks[0].Selector = "unknown" },
+		func(c *Config) { c.SelfAccessReview.SupportedChecks[0].Selector = "inNamespace" },
+		func(c *Config) { c.SelfAccessReview.SupportedChecks[0].Selector = "namespacePath" },
+		func(c *Config) { c.SelfAccessReview.SupportedChecks[0].Selector = "IN_NAMESPACE" },
 	} {
 		candidate := cloneConfig(c)
 		invalid(&candidate)

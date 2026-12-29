@@ -106,10 +106,14 @@ When `requiredFeatures` includes `admin.self-access-review@1`, publish a
 `selfAccessReview` object only if the selected authorization adapter describes
 at least one registered action/selector pair. The object contains the feature
 identifier and a bounded, canonical `supportedChecks` list of action,
-selector, and `contextRequired` values. It never contains the adapter name,
-policy contents, principal/group data, or resource visibility. Ignore
-unregistered actions and unknown selectors; do not infer support from provider
-names or generic authorization capability.
+selector, and `contextRequired` values. Public selector values use lowercase
+snake_case: `id`, `namespace_path`, `in_namespace` and `omitted`. These labels
+do not change authorization action names, internal provider selector semantics,
+or GraphQL target fields such as `namespacePath` and `inNamespace`.
+It never contains the adapter name, policy contents, principal/group data, or
+resource visibility. Unregistered actions and unknown selectors are invalid required-floor capability
+descriptions; reject them rather than publishing unsupported cases. Do not infer
+support from provider names or generic authorization capability.
 
 The feature is omitted when it is not in the required floor, even if a local
 adapter supports it. If the floor requires it but the selected adapter does not
