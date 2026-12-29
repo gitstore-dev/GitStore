@@ -126,8 +126,8 @@ readiness gate passes; installed-tool equivalents must not reinstall staticcheck
 - [X] T048 [US4] Promote only configuration SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/`, replace the planning fragment with a pointer and regenerate GraphQL sources.
 - [X] T049 [US4] Implement bounded allowlisted configuration state and presence indicators with authorization before collection, independent of diagnostics permission, in `gitstore-api/internal/admin/graph/resolver/deployment_configuration.go`.
 - [x] T050 [US4] Connect A provider capability to B publication floor and D diagnostics to real B/C observations without fabricating state in `gitstore-api/internal/discovery/` and `gitstore-api/internal/admin/graph/resolver/`.
-- [ ] T051 [US4] Verify all new root operations/input families are classified and enforce shared type, status, context, registry-to-implementation and negative drift checks in the normal test path under `gitstore-api/internal/admin/graph/resolver/`.
-- [ ] T052 [US4] Document configuration permission, safe fields, integrated discovery and operator/client use in `docs/configuration.md`, `docs/authorization.md` and `docs/api-reference.md`.
+- [X] T051 [US4] Verify all new root operations/input families are classified and enforce shared type, status, context, registry-to-implementation and negative drift checks in the normal test path under `gitstore-api/internal/admin/graph/resolver/`.
+- [X] T052 [US4] Document configuration permission, safe fields, integrated discovery and operator/client use in `docs/configuration.md`, `docs/authorization.md` and `docs/api-reference.md`.
 - [ ] T053 [US4] Run focused integrated authorization, discovery and schema tests, `graphify update .`, and full default `make pr-ready` for PR E from `Makefile`.
 
 ### Integrated evidence reconciliation (2026-12-29)
@@ -170,18 +170,11 @@ Remaining obligations:
   and public withdrawal on both processes, and restores/revalidates metadata.
   Run it with `CAPABILITIES_DISCOVERY_TEST_METADATA_CONTROL_ORIGIN` and a
   thirty-minute test timeout before recording completion.
-- **T051:** verify the final combined root/input classification, shared
-  metadata/status/context and registry-to-implementation checks, including
-  negative drift, in the normal test path after lower-PR reconciliation.
-  Configuration-only historical checks do not certify all current families.
-- **T052:** review the merged configuration and client/operator documentation
-  for the finalized OIDC URI, registered-client callbacks and enum contracts,
-  including retained selected-provider floor guidance. The merge resolves the
-  overlapping reference section, but final integrated review remains open.
 - **T053:** execute the focused integrated authorization/discovery/schema and
   race checks and full default `make pr-ready` on the final integrated branch.
-  Graph refreshes and earlier configuration-baseline suite results do not
-  substitute for this gate.
+  Focused races and the full default test/build/license/credential recipes now
+  pass. Full readiness remains open because native lint was permission-denied
+  and the normal Go formatting recipe reports unrelated existing drift.
 - **T023:** focused metadata/profile/transport and race checks pass after the
   final lower merge; finish the full default readiness gate. T017 is verified.
 
@@ -193,6 +186,15 @@ drift in `converters_test.go` and `namespace_capacity_test.go`; installed
 staticcheck and vet pass across all eight normal Go modules. Do not report
 unexecuted stages as passes. Real mixed-version rollout and retained load remain
 the separately scoped T056–T058 production qualification.
+
+Final integrated evidence: `make test build _check-licenses _check-credentials`
+passed with the complete default suite, including normal-path schema
+classification, shared type/status/context, registry and negative-drift tests;
+T051 is verified. Final review of `docs/configuration.md`,
+`docs/authorization.md` and `docs/api-reference.md` confirms the configuration
+permission and redacted fields, client/operator links, provider-derived
+self-review floor, derived Discovery URI, client-owned callbacks and lowercase
+configuration contracts; T052 is verified. T023/T046/T053 remain open.
 
 ## Phase 7 — Final completion and deferred production qualification
 

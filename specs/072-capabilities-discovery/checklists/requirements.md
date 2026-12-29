@@ -57,8 +57,9 @@
   T047–T049 have unchanged implementation/contract coverage with existing
   passing verification evidence. T050 remains implemented. T017 is now verified
   by final integrated OIDC/Git/GraphQL/both-WebSocket-protocol race checks after
-  merging lower commit `f8cbe587`. T023/T046 and T051–T053 remain open for deployed
-  integration checks, finalized
-  lower-PR contract/documentation reconciliation and the full default gate.
+  merging lower commit `f8cbe587`. The full default test/build/license/credential
+  suite also passed; normal-path schema/registry/drift checks verify T051, and
+  final configuration/authorization/API-reference review verifies T052.
+  T023/T046/T053 remain open for deployed integration and full lint readiness.
   See [the task reconciliation](../tasks.md#integrated-evidence-reconciliation-2026-12-29)
   for exact remaining obligations; no unrun test is represented as passing.
