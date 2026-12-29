@@ -17,9 +17,11 @@ import (
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/diagnostic"
 	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/gocql/gocql"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 type productVariantSourceRow struct {
@@ -104,12 +106,12 @@ func (s *scyllaDatastore) readProductVariantSource(ctx context.Context, namespac
 }
 
 func (s *scyllaDatastore) readProductVariantSourceAuthority(ctx context.Context, namespace string, created time.Time, uid string) (*productVariantSourceRow, error) {
-	ctx, release, err := s.variantOperationBudget.Begin(ctx, 2*time.Second)
+	operation, err := beginProductVariantSourceRead(ctx, &s.variantOperationBudget)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	if err := ctx.Err(); err != nil {
+	defer operation.release()
+	if err := operation.childCtx.Err(); err != nil {
 		return nil, err
 	}
 	id, err := uuid.Parse(uid)
@@ -118,18 +120,100 @@ func (s *scyllaDatastore) readProductVariantSourceAuthority(ctx context.Context,
 		return nil, datastore.ErrInvalidArgument
 	}
 	var row productVariantSourceRow
-	err = s.session.Query(`SELECT * FROM product_variants_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?`,
-		[]string{"namespace", "creation_timestamp", "uid"}).
-		WithContext(ctx).Consistency(gocql.Serial).BindMap(map[string]any{
-		"namespace": namespace, "creation_timestamp": created.UTC().Truncate(time.Millisecond), "uid": gocql.UUID(id),
-	}).GetRelease(&row)
+	err = runProductVariantSourceReadQuery(s.log, operation, func() error {
+		return s.session.Query(`SELECT * FROM product_variants_by_key WHERE namespace=? AND creation_timestamp=? AND uid=?`,
+			[]string{"namespace", "creation_timestamp", "uid"}).
+			WithContext(operation.childCtx).Consistency(gocql.Serial).BindMap(map[string]any{
+			"namespace": namespace, "creation_timestamp": created.UTC().Truncate(time.Millisecond), "uid": gocql.UUID(id),
+		}).GetRelease(&row)
+	})
 	if errors.Is(err, gocql.ErrNotFound) {
 		return nil, datastore.ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("scylla: read ProductVariant source: %w", err)
+		return nil, productVariantSourceQueryError(err)
 	}
 	return &row, nil
+}
+
+type productVariantSourceReadOperation struct {
+	parentCtx              context.Context
+	childCtx               context.Context
+	release                func()
+	startedAt              time.Time
+	parentHasDeadline      bool
+	parentDeadline         time.Time
+	parentRemainingAtStart time.Duration
+	childHasDeadline       bool
+	childDeadline          time.Time
+}
+
+type productVariantSourceReadDeadlineClass int
+
+const (
+	productVariantSourceReadDeadlineAmbiguous productVariantSourceReadDeadlineClass = iota
+	productVariantSourceReadDeadlineReadBudget
+	productVariantSourceReadDeadlineCaller
+)
+
+func beginProductVariantSourceRead(ctx context.Context, budget *datastore.ProductVariantOperationBudget) (productVariantSourceReadOperation, error) {
+	operation := productVariantSourceReadOperation{parentCtx: ctx, startedAt: time.Now()}
+	operation.parentDeadline, operation.parentHasDeadline = ctx.Deadline()
+	if operation.parentHasDeadline {
+		operation.parentRemainingAtStart = operation.parentDeadline.Sub(operation.startedAt)
+	}
+	childCtx, release, err := budget.Begin(ctx, 2*time.Second)
+	if err != nil {
+		return operation, err
+	}
+	operation.childCtx, operation.release = childCtx, release
+	operation.childDeadline, operation.childHasDeadline = childCtx.Deadline()
+	return operation, nil
+}
+
+func classifyProductVariantSourceReadDeadline(parentHasDeadline bool, parentDeadline time.Time, parentErr error, childHasDeadline bool, childDeadline time.Time, childErr error) productVariantSourceReadDeadlineClass {
+	if !errors.Is(childErr, context.DeadlineExceeded) {
+		return productVariantSourceReadDeadlineAmbiguous
+	}
+	if parentErr == context.DeadlineExceeded && parentHasDeadline && childHasDeadline && childDeadline.Equal(parentDeadline) {
+		return productVariantSourceReadDeadlineCaller
+	}
+	if parentErr != nil {
+		return productVariantSourceReadDeadlineAmbiguous
+	}
+	if childHasDeadline && (!parentHasDeadline || childDeadline.Before(parentDeadline)) {
+		return productVariantSourceReadDeadlineReadBudget
+	}
+	return productVariantSourceReadDeadlineAmbiguous
+}
+
+func logProductVariantSourceReadDeadline(logger *zap.Logger, operation productVariantSourceReadOperation, parentErr, childErr error, queryElapsed time.Duration) {
+	if classifyProductVariantSourceReadDeadline(operation.parentHasDeadline, operation.parentDeadline, parentErr,
+		operation.childHasDeadline, operation.childDeadline, childErr) != productVariantSourceReadDeadlineReadBudget {
+		return
+	}
+	diagnostic.LogProductVariantSourceReadBudget(logger,
+		zap.Bool("parent_has_deadline", operation.parentHasDeadline),
+		zap.Duration("parent_remaining_at_start", operation.parentRemainingAtStart),
+		zap.Duration("read_budget", operation.childDeadline.Sub(operation.startedAt)),
+		zap.Duration("query_elapsed", queryElapsed),
+	)
+}
+
+func runProductVariantSourceReadQuery(logger *zap.Logger, operation productVariantSourceReadOperation, query func() error) error {
+	queryStarted := time.Now()
+	err := query()
+	if errors.Is(err, context.DeadlineExceeded) {
+		parentErr := operation.parentCtx.Err()
+		childErr := operation.childCtx.Err()
+		queryElapsed := time.Since(queryStarted)
+		logProductVariantSourceReadDeadline(logger, operation, parentErr, childErr, queryElapsed)
+	}
+	return err
+}
+
+func productVariantSourceQueryError(err error) error {
+	return fmt.Errorf("scylla: read ProductVariant source: %w", err)
 }
 
 func productVariantRetiredSource(row *productVariantSourceRow) (*datastore.ProductVariant, error) {
