@@ -79,9 +79,9 @@ Both limits accept concurrency from 1 to 1024 and positive deadlines up to
 the matching `api.smart_http` or `api.catalog` `in_flight` and `deadline`
 settings. GraphQL uses separate configured endpoint budgets.
 
-## Advertised client URLs
+## Advertised client URIs
 
-Advertised URLs are deployment-level settings and must match across every API
+Advertised URIs are deployment-level settings and must match across every API
 replica, including replicas that do not serve the advertised role:
 
 ```toml
@@ -98,21 +98,75 @@ uri = "https://git.example.com/team"
 disclose = true
 ```
 
-Use complete HTTP(S) URLs without credentials, queries, or fragments; explicit
-ports must be from 1 to 65535, and GraphQL URLs must include their prefixed
+Use complete HTTP(S) URIs without credentials, queries, or fragments; explicit
+ports must be from 1 to 65535, and GraphQL URIs must include their prefixed
 path. Environment equivalents are
 `GITSTORE_API__ADVERTISED__ADMIN__URI`,
 `GITSTORE_API__ADVERTISED__STOREFRONT__URI`, and
-`GITSTORE_API__ADVERTISED__GIT_HTTP__URI`. Empty URLs are undisclosed.
-Disclosure defaults to false and requires a URL when enabled. URLs are not
+`GITSTORE_API__ADVERTISED__GIT_HTTP__URI`. Empty URIs are undisclosed.
+Disclosure defaults to false and requires a URI when enabled. URIs are not
 derived from bind ports, request hosts, or forwarded headers. Configure proxy
 TLS termination and path-prefix removal without stripping the GraphQL path.
 Advertising a cross-origin endpoint does not authorize credential forwarding;
 configure credential audiences and login flows separately.
 
+## Public discovery
+
+When enabled, `GET` and `HEAD /.well-known/gitstore` are served only by an
+Admin process. A deployment without Admin has no discovery fallback on
+Storefront or Smart HTTP. Give clients the complete externally reachable
+discovery URI, including any proxy prefix; discovery does not infer public
+addresses from request or forwarded headers.
+
+Configure endpoint identities and credential bindings as
+described in the [configuration reference](configuration.md#public-discovery).
+The existing `api.advertised.*.disclose` flags remain authoritative. If Admin
+disclosure is false, its HTTP and WebSocket addresses and dependent password
+login reference are omitted. Storefront is not published while it is a
+placeholder. Git templates contain `{namespace}` and `{repository}`; encode
+each value as one path segment and reject values containing `/`.
+Published endpoint URIs derive from the matching `api.advertised.*.uri`.
+
+Discovery is anonymous: credentials do not change its document. It has its
+own rate and concurrency limits. A valid response has an ETag and a public
+cache lifetime of at most 60 seconds; `If-None-Match` permits a 304. Disabled
+discovery returns 404/no-store; invalid publication returns 503/no-store.
+While Admin bootstrap is pending, discovery also returns 503/no-store.
+After bootstrap, datastore or authorization readiness failure alone does not
+invalidate a valid discovery snapshot. Failure before the listener binds
+leaves the endpoint unreachable.
+
+On SIGHUP, each API process independently reloads its discovery settings and
+atomically replaces its local publication. An invalid reload or a configuration
+load failure withdraws the previous document: discovery returns 503/no-store
+and selected roles become unready. Disabling discovery withdraws it with
+404/no-store after bootstrap, provided the required feature floor is valid.
+If authorization reload fails but authentication is confirmed unchanged,
+the current validated discovery settings are published rather than restoring
+an older document. A failed or unconfirmed authentication reload keeps
+password-backed discovery unavailable with 503/no-store until a successful
+reload verifies the credentials; the previous authentication provider
+configuration remains active meanwhile.
+Once a snapshot update is waiting, new discovery handlers wait for in-flight
+handlers to finish writing and the replacement to complete. A completed write
+may still be buffered by a proxy or network. Account for delivery delays and
+intermediary cache policy as well as the cache lifetime. Unknown clients or
+intermediaries may retain stale data or delay delivery, so no finite wait
+guarantees that every client has stopped using the advertisement. Retain the
+service when that assurance is required. See the
+[runbook](runbooks/api-runtime-roles.md#reload-or-withdraw-discovery)
+for rollout, verification, and recovery.
+
+To publish discovery without publishing Admin, keep the direct Admin listener
+private and allowlist only the discovery path and intended `GET`, `HEAD`, and
+`OPTIONS` methods at the public proxy, including any prefix rewrite. Check
+from an external network that the discovery URI works, public Admin GraphQL
+and other Admin paths fail, and the direct listener cannot be reached. The
+route itself does not provide this network isolation.
+
 Compare the `endpoint_config_digest` startup log value across replicas before
 routing traffic. A mismatch means deployment configuration differs; correct
-it before rollout. The digest covers advertised URLs and disclosure flags, not
+it before rollout. The digest covers advertised URIs and disclosure flags, not
 local roles, health, or internal RPC addresses. Internal Git RPC uses
 `api.git_service.uri`; Git hooks use `git_service.catalog.uri`. Neither is a
 client advertisement.

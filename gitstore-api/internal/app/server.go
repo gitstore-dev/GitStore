@@ -11,8 +11,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -85,6 +88,8 @@ type Server struct {
 	namespaceWatch                            *namespaceWatchRuntime
 	endpointCleanup                           []func()
 	bootstrap                                 *bootstrapRuntime
+	discovery                                 *discoveryRuntime
+	discoveryLoader                           func() (*config.Config, error)
 	roleReady                                 *roleReadiness
 	runtimeCancel                             context.CancelFunc
 	targetMaintenanceDone                     chan struct{}
@@ -437,12 +442,17 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 	var validator *admission.RBACValidator
 	var recoveryReader rbac.OriginGitReader
 	var provisionNamespace func(context.Context, string) error
+	var preparedBootstrap atomic.Bool
 	if prepared != nil {
 		recovery := &rbacRecoveryGit{store: store, client: gitClient}
 		recoveryReader = recovery
 		provisionNamespace = recovery.provisionNamespace
 		option := rbacRuntimeOptions{provider: prepared, prepare: func(ctx context.Context) error {
-			return ensureBootstrapResources(ctx, store, recovery, clock, ids, log)
+			err := ensureBootstrapResources(ctx, store, recovery, clock, ids, log)
+			if err == nil {
+				preparedBootstrap.Store(true)
+			}
+			return err
 		}, observeOnly: !cfg.Api.HasRole(config.RoleAdmin) && !cfg.Api.HasRole(config.RoleCatalog)}
 		if evidence != nil {
 			option.observeSnapshot = evidence.source.observe
@@ -532,6 +542,13 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 		}
 	}()
 	var httpEndpoints []httpEndpoint
+	discoveryRuntime, discoveryErr := newDiscoveryRuntime(
+		cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain,
+		registeredDiscoveryCapabilities())
+	if discoveryErr != nil {
+		log.Warn("Discovery publication invalid")
+	}
+	roleReady.discovery = discoveryRuntime.Ready
 	if cfg.Api.HasRole(config.RoleAdmin) {
 		gqlRouter, err := NewGraphQLHandler(GraphQLHandlerDeps{
 			ProvisionNamespaceRepository: provisionNamespace,
@@ -575,6 +592,18 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 			graphQlHandler = bootstrapServingHandler(graphQlHandler, bootstrap.ready)
 		}
 		graphQlHandler = runtimeHTTPHandler(graphQlHandler, roleReady)
+		var discoveryBootstrap func(context.Context) error
+		if bootstrap != nil {
+			discoveryBootstrap = bootstrap.ready
+		} else if dynamic != nil {
+			discoveryBootstrap = func(context.Context) error {
+				if !preparedBootstrap.Load() {
+					return errRoleUnavailable
+				}
+				return nil
+			}
+		}
+		graphQlHandler = adminDiscoveryHandler(graphQlHandler, discoveryRuntime, discoveryRuntime.AdmissionHandler, discoveryBootstrap)
 
 		httpServer := &http.Server{
 			Addr:         cfg.Api.BindAddress(config.RoleAdmin),
@@ -673,6 +702,8 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 		repairFeedRunners: repairFeedRunners,
 		endpointCleanup:   endpointCleanup,
 		bootstrap:         bootstrap,
+		discovery:         discoveryRuntime,
+		discoveryLoader:   discoveryConfigLoader(os.Args[1:], cfg),
 		roleReady:         roleReady,
 		rbacEvidence:      evidence,
 	}, nil
@@ -746,6 +777,12 @@ func buildProviderRegistryWithOPA(cfg *config.Config, store serviceAccountStore,
 	runtime := &providerRegistryRuntime{
 		cfg: cfg, store: store, log: log, revocations: revocations, registry: registry, shutdowns: shutdowns, preparedOPA: prepared,
 		evidenceDirectory: cfg.Api.Auth.OPA.EvidenceDirectory,
+		activeAuthN:       append([]string(nil), cfg.Api.Auth.AuthN.Chain...), activeStatic: cfg.Api.Auth.StaticUsers,
+		activeUserDir: cfg.Api.Auth.UserDir.Provider, activeKratos: cloneKratosConfig(cfg.Api.Auth.Kratos),
+		activeOIDC: cfg.Api.Auth.OIDC, activeServiceAccount: cfg.Api.Auth.ServiceAccount,
+		startupServiceAccountAudience:   cfg.Api.Auth.ServiceAccount.Audience,
+		startupServiceAccountSigningKey: cfg.Api.Auth.ServiceAccount.SigningKey,
+		startupWebhookURI:               cfg.Api.Auth.Kratos.WebhookURI,
 	}
 	if len(journals) > 0 {
 		runtime.journal = journals[0]
@@ -754,19 +791,58 @@ func buildProviderRegistryWithOPA(cfg *config.Config, store serviceAccountStore,
 }
 
 type providerRegistryRuntime struct {
-	mu                    sync.Mutex
-	cfg                   *config.Config
-	store                 serviceAccountStore
-	log                   *zap.Logger
-	revocations           staticusers.RevocationStore
-	registry              *auth.ProviderRegistry
-	shutdowns             []providerShutdowner
-	closed                bool
-	journal               datastore.ResourceWatchJournal
-	invalidateConnections func()
-	sendInvitation        func(context.Context, *auth.UserProfile, string) error
-	preparedOPA           *opa.Provider
-	evidenceDirectory     string
+	mu                              sync.Mutex
+	reloadMu                        sync.Mutex
+	generation                      uint64
+	reloadConfigInvalid             bool
+	cfg                             *config.Config
+	store                           serviceAccountStore
+	log                             *zap.Logger
+	revocations                     staticusers.RevocationStore
+	registry                        *auth.ProviderRegistry
+	shutdowns                       []providerShutdowner
+	closed                          bool
+	journal                         datastore.ResourceWatchJournal
+	invalidateConnections           func()
+	sendInvitation                  func(context.Context, *auth.UserProfile, string) error
+	preparedOPA                     *opa.Provider
+	evidenceDirectory               string
+	activeAuthN                     []string
+	activeStatic                    config.StaticUsersConfig
+	activeUserDir                   string
+	activeKratos                    config.KratosUserDirConfig
+	activeOIDC                      config.OIDCConfig
+	activeServiceAccount            config.ServiceAccountConfig
+	startupServiceAccountAudience   string
+	startupServiceAccountSigningKey string
+	startupWebhookURI               string
+}
+
+func (r *providerRegistryRuntime) InvalidatePendingReload() {
+	r.mu.Lock()
+	r.generation++
+	r.reloadConfigInvalid = true
+	r.mu.Unlock()
+}
+
+// ApplyReloadConfig makes the newly loaded configuration available to the
+// provider registry before the SIGHUP reload is constructed.
+func (r *providerRegistryRuntime) ApplyReloadConfig(cfg *config.Config) {
+	r.mu.Lock()
+	// Discovery-only loading intentionally leaves authorization settings
+	// unresolved so malformed AuthZ cannot invalidate public discovery. Merge
+	// only the authentication and UserDir plane into the retained runtime config.
+	r.cfg.Api.Authentication = cfg.Api.Authentication
+	r.cfg.Api.UserDir = cfg.Api.UserDir
+	r.cfg.Api.Auth.AuthN = cfg.Api.Auth.AuthN
+	r.cfg.Api.Auth.StaticUsers = cfg.Api.Auth.StaticUsers
+	r.cfg.Api.Auth.UserDir = cfg.Api.Auth.UserDir
+	r.cfg.Api.Auth.Kratos = cfg.Api.Auth.Kratos
+	r.cfg.Api.Auth.OIDC = cfg.Api.Auth.OIDC
+	r.cfg.Api.Auth.ServiceAccount = cfg.Api.Auth.ServiceAccount
+	r.generation++
+	r.reloadConfigInvalid = false
+	r.mu.Unlock()
 }
 
 func (r *providerRegistryRuntime) setInvalidationHandler(handler func()) {
@@ -791,8 +867,8 @@ func (r *providerRegistryRuntime) setInvitationSender(sender func(context.Contex
 
 func (r *providerRegistryRuntime) Reload() (err error) {
 	started := time.Now()
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
 	defer func() {
 		auth.ObserveProviderRegistryReload(err == nil)
 		diagnostics := r.registry.Diagnostics()
@@ -810,19 +886,61 @@ func (r *providerRegistryRuntime) Reload() (err error) {
 			r.log.Info("auth provider registry reload accepted", fields...)
 		}
 	}()
+	r.mu.Lock()
 	if r.closed {
+		r.mu.Unlock()
 		return errors.New("auth provider registry is closed")
 	}
+	if r.reloadConfigInvalid {
+		r.mu.Unlock()
+		return errors.New("authentication configuration reload failed")
+	}
 	if r.cfg.Api.Auth.OPA.EvidenceDirectory != r.evidenceDirectory {
-		return errors.New("changing private RBAC evidence capture requires a controlled restart")
+		err := r.authzFailure(errors.New("changing private RBAC evidence capture requires a controlled restart"))
+		r.mu.Unlock()
+		return err
 	}
 	current := r.registry.AuthZ()
 	if current != nil && current.Name() != r.cfg.Api.Auth.AuthZ.Provider &&
 		(current.Name() == "opa" || r.cfg.Api.Auth.AuthZ.Provider == "opa") {
-		return errors.New("changing the opa authz provider requires a controlled restart with write freeze and traffic drain")
+		err := r.authzFailure(errors.New("changing the opa authz provider requires a controlled restart with write freeze and traffic drain"))
+		r.mu.Unlock()
+		return err
 	}
-	newRegistry, newShutdowns, err := constructProviderRegistryWithOPA(r.cfg, r.store, r.log, r.revocations, r.preparedOPA, r.journal)
+	if r.cfg.Api.Auth.ServiceAccount.Audience != r.startupServiceAccountAudience {
+		r.mu.Unlock()
+		return errors.New("changing the service account audience requires a restart")
+	}
+	if r.cfg.Api.Auth.ServiceAccount.SigningKey != r.startupServiceAccountSigningKey {
+		r.mu.Unlock()
+		return errors.New("changing the service account signing key requires a restart")
+	}
+	if r.cfg.Api.Auth.Kratos.WebhookURI != r.startupWebhookURI {
+		r.mu.Unlock()
+		return errors.New("changing the Kratos webhook URI requires a restart")
+	}
+	candidate := &config.Config{}
+	candidate.Api.Auth = r.cfg.Api.Auth
+	candidate.Api.Auth.AuthN.Chain = slices.Clone(candidate.Api.Auth.AuthN.Chain)
+	candidate.Api.Auth.Kratos = cloneKratosConfig(candidate.Api.Auth.Kratos)
+	generation := r.generation
+	r.mu.Unlock()
+	newRegistry, newShutdowns, err := constructProviderRegistryWithOPA(candidate, r.store, r.log, r.revocations, r.preparedOPA, r.journal)
+	r.mu.Lock()
+	if r.closed || generation != r.generation {
+		r.mu.Unlock()
+		for _, provider := range newShutdowns {
+			provider.Shutdown()
+		}
+		return errors.New("auth provider reload superseded or closed")
+	}
 	if err != nil {
+		if errors.Is(err, errAuthzReload) {
+			err = r.authzFailure(err)
+		} else {
+			err = r.unchangedAuthenticationFailure(err, errUnchangedAuthN)
+		}
+		r.mu.Unlock()
 		return err
 	}
 	oldShutdowns := r.shutdowns
@@ -834,8 +952,31 @@ func (r *providerRegistryRuntime) Reload() (err error) {
 	}); ok {
 		directory.SetInvitationSender(r.sendInvitation)
 	}
+	changed := !r.sameAuthenticationConfig(candidate.Api.Auth) ||
+		!reflect.DeepEqual(r.registry.Diagnostics(), newRegistry.Diagnostics())
+	if active, ok := r.registry.AuthN().Provider("static-users").(*staticusers.StaticUsersProvider); ok {
+		next, _ := newRegistry.AuthN().Provider("static-users").(*staticusers.StaticUsersProvider)
+		changed = changed || !active.SameAuthentication(next)
+	}
+	if active, ok := r.registry.UserDir().(*staticusers.StaticUsersProvider); ok {
+		next, _ := newRegistry.UserDir().(*staticusers.StaticUsersProvider)
+		changed = changed || !active.SameAuthentication(next)
+	}
+	invalidate := r.invalidateConnections
 	r.registry.Swap(newRegistry.AuthN(), newRegistry.AuthZ(), newRegistry.UserDir())
 	r.shutdowns = newShutdowns
+	r.activeAuthN = append([]string(nil), r.cfg.Api.Auth.AuthN.Chain...)
+	r.activeStatic = r.cfg.Api.Auth.StaticUsers
+	r.activeUserDir = r.cfg.Api.Auth.UserDir.Provider
+	r.activeKratos = cloneKratosConfig(r.cfg.Api.Auth.Kratos)
+	r.activeOIDC = r.cfg.Api.Auth.OIDC
+	r.activeServiceAccount = r.cfg.Api.Auth.ServiceAccount
+	r.mu.Unlock()
+	if changed && invalidate != nil {
+		// Swap precedes the generation fence, so old handshakes either get
+		// cancelled here or fail their generation-checked registration.
+		invalidate()
+	}
 	for _, provider := range oldShutdowns {
 		provider.Shutdown()
 	}
@@ -857,16 +998,63 @@ func (r *providerRegistryRuntime) Shutdown() {
 	}
 }
 
+var errAuthzReload = errors.New("authorization provider reload failed")
+var errAuthzUnchangedAuthN = errors.New("authorization reload failed with unchanged authentication")
+var errUnchangedAuthN = errors.New("provider reload failed with unchanged authentication")
+
+func cloneKratosConfig(cfg config.KratosUserDirConfig) config.KratosUserDirConfig {
+	cfg.Mappings = slices.Clone(cfg.Mappings)
+	cfg.CustomerGroups = slices.Clone(cfg.CustomerGroups)
+	return cfg
+}
+
+func (r *providerRegistryRuntime) authzFailure(cause error) error {
+	err := fmt.Errorf("%w: %w", errAuthzReload, cause)
+	return r.unchangedAuthenticationFailure(err, errAuthzUnchangedAuthN)
+}
+
+func (r *providerRegistryRuntime) unchangedAuthenticationFailure(err, unchanged error) error {
+	if !r.sameAuthenticationConfig(r.cfg.Api.Auth) {
+		return err
+	}
+	chain := r.activeAuthN
+	chain = config.EffectiveAuthNChain(chain)
+	simpleCount := 0
+	for _, name := range chain {
+		if name == "simple" {
+			simpleCount++
+		}
+	}
+	if simpleCount != 1 {
+		return err
+	}
+	active, ok := r.registry.AuthN().Provider("static-users").(*staticusers.StaticUsersProvider)
+	if !ok {
+		return err
+	}
+	candidate, candidateErr := staticusers.NewWithRevocationStore(r.cfg.Api.Auth, r.log, r.revocations)
+	if candidateErr != nil || !active.SameAuthentication(candidate) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", unchanged, err)
+}
+
+func (r *providerRegistryRuntime) sameAuthenticationConfig(cfg config.AuthConfig) bool {
+	return slices.Equal(r.activeAuthN, cfg.AuthN.Chain) &&
+		r.activeStatic == cfg.StaticUsers &&
+		r.activeUserDir == cfg.UserDir.Provider &&
+		reflect.DeepEqual(r.activeKratos, cfg.Kratos) &&
+		r.activeOIDC == cfg.OIDC &&
+		r.activeServiceAccount == cfg.ServiceAccount
+}
+
 func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountStore, log *zap.Logger, revocations staticusers.RevocationStore,
 	prepared *opa.Provider, journals ...datastore.ResourceWatchJournal) (*auth.ProviderRegistry, []providerShutdowner, error) {
 	if err := cfg.Api.Auth.OPA.ValidateProvider(cfg.Api.Auth.AuthZ.Provider); err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: %w", errAuthzReload, err)
 	}
 	// Build AuthN providers in chain order.
-	chain := cfg.Api.Auth.AuthN.Chain
-	if len(chain) == 0 {
-		chain = []string{"simple", "anonymous"}
-	}
+	chain := config.EffectiveAuthNChain(cfg.Api.Auth.AuthN.Chain)
 
 	var authnProviders []auth.AuthNProvider
 	var shutdowns []providerShutdowner
@@ -903,7 +1091,9 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 			authnProviders = append(authnProviders, assertion, jwt)
 			shutdowns = append(shutdowns, jwt)
 		case "oidc":
-			p, err := oidcjwt.New(context.Background(), cfg.Api.Auth.OIDC, log)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			p, err := oidcjwt.New(ctx, cfg.Api.Auth.OIDC, log)
+			cancel()
 			if err != nil {
 				cleanup()
 				return nil, nil, fmt.Errorf("init oidc provider: %w", err)
@@ -924,19 +1114,19 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 		p, err := rbaclocal.New(cfg.Api.Auth.RBACLocal, log)
 		if err != nil {
 			cleanup()
-			return nil, nil, fmt.Errorf("init simple authz provider: %w", err)
+			return nil, nil, fmt.Errorf("%w: init simple authz provider: %w", errAuthzReload, err)
 		}
 		authzProvider = p
 		rbacProvider = p
 	case "opa":
 		if prepared == nil {
 			cleanup()
-			return nil, nil, errors.New("opa authz provider is unavailable: initialized runtime is required")
+			return nil, nil, fmt.Errorf("%w: opa authz provider is unavailable: initialized runtime is required", errAuthzReload)
 		}
 		authzProvider = prepared
 	default:
 		cleanup()
-		return nil, nil, fmt.Errorf("unknown authz provider %q", cfg.Api.Auth.AuthZ.Provider)
+		return nil, nil, fmt.Errorf("%w: unknown authz provider %q", errAuthzReload, cfg.Api.Auth.AuthZ.Provider)
 	}
 	// DecisionLogger is the required middleware that keeps every AuthZ decision
 	// consistent with the pluggable auth architecture audit contract.
@@ -995,7 +1185,7 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 		}
 		if err := rbacProvider.SetActiveUsers(profiles); err != nil {
 			cleanup()
-			return nil, nil, fmt.Errorf("startup failed: %w (policy %s)", err, cfg.Api.Auth.RBACLocal.PolicyFile)
+			return nil, nil, fmt.Errorf("%w: startup failed: %w (policy %s)", errAuthzReload, err, cfg.Api.Auth.RBACLocal.PolicyFile)
 		}
 	}
 	return auth.NewProviderRegistry(auth.NewChainedAuthN(authnProviders...), authzProvider, userdirProvider), shutdowns, nil
@@ -1091,10 +1281,15 @@ func (s *Server) Start() {
 			s.namespaceWatch.run(ctx)
 		}()
 	}
-	// Listen for SIGHUP to validate and atomically swap the complete auth set.
-	if s.authReloader != nil {
+	// SIGHUP reloads authentication and the independently validated publication.
+	if s.authReloader != nil || s.discovery != nil {
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGHUP)
+		var authRequests chan uint64
+		if s.authReloader != nil {
+			authRequests = make(chan uint64, 1)
+			go s.runAuthReloads(runCtx, authRequests)
+		}
 		go func() {
 			defer signal.Stop(sigCh)
 			for {
@@ -1102,11 +1297,7 @@ func (s *Server) Start() {
 				case <-runCtx.Done():
 					return
 				case <-sigCh:
-					if err := s.authReloader.Reload(); err != nil {
-						s.log.Error("auth provider reload failed; previous configuration remains active")
-					} else {
-						s.log.Info("auth providers reloaded atomically")
-					}
+					s.reloadOnSignal(authRequests)
 				}
 			}
 		}()

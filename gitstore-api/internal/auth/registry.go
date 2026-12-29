@@ -222,6 +222,18 @@ func NewChainedAuthN(providers ...AuthNProvider) *ChainedAuthN {
 	return &ChainedAuthN{providers: providers}
 }
 
+// Provider returns the first provider with the given name.
+func (c *ChainedAuthN) Provider(name string) AuthNProvider {
+	if c != nil {
+		for _, provider := range c.providers {
+			if provider.Name() == name {
+				return provider
+			}
+		}
+	}
+	return nil
+}
+
 func (c *ChainedAuthN) Authenticate(ctx context.Context, req AuthRequest) (*Principal, Decision, error) {
 	for _, p := range c.providers {
 		principal, decision, err := p.Authenticate(ctx, req)
