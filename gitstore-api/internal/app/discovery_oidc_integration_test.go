@@ -121,7 +121,7 @@ func TestPublishedOIDCBindingsAuthenticateAllTransports(t *testing.T) {
 		if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&document) != nil {
 			return false
 		}
-		return len(document.Authentication.Providers) == 1 && document.Authentication.Providers[0].MetadataState == "AVAILABLE"
+		return len(document.Authentication.Providers) == 1 && document.Authentication.Providers[0].MetadataState == "available"
 	}, 5*time.Second, 20*time.Millisecond)
 	published := document.Authentication.Providers[0]
 	require.Equal(t, "company", published.ID)
@@ -131,19 +131,19 @@ func TestPublishedOIDCBindingsAuthenticateAllTransports(t *testing.T) {
 	require.Len(t, published.ClientProfiles, 1)
 	profile := published.ClientProfiles[0]
 	require.Equal(t, "cli", profile.ID)
-	require.Equal(t, "PRE_REGISTERED", profile.Bootstrap.Method)
+	require.Equal(t, "pre_registered", profile.Bootstrap.Method)
 	require.Len(t, profile.Callbacks, 2)
 	require.NotNil(t, profile.ResourceTarget)
 	require.Equal(t, audience, profile.ResourceTarget.Value)
 	require.Len(t, profile.Flows, 1)
-	require.Equal(t, "AVAILABLE", profile.Flows[0].Availability)
+	require.Equal(t, "available", profile.Flows[0].Availability)
 
 	endpoints := map[string]discovery.Endpoint{}
 	for _, endpoint := range document.Endpoints {
 		require.Len(t, endpoint.Authentication.Credentials, 1)
 		credential := endpoint.Authentication.Credentials[0]
 		require.Equal(t, published.ID, credential.ProviderID)
-		require.Equal(t, "BEARER", credential.Scheme)
+		require.Equal(t, "bearer", credential.Scheme)
 		require.Equal(t, []string{profile.ID}, credential.ClientProfileIDs)
 		require.Equal(t, []string{profile.ResourceTarget.Value}, credential.AcceptedAudiences)
 		endpoints[endpoint.Protocol] = endpoint
@@ -154,7 +154,7 @@ func TestPublishedOIDCBindingsAuthenticateAllTransports(t *testing.T) {
 	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("oidc-user:"+token))
 
 	git := endpoints["git-smart-http"]
-	require.Equal(t, []string{"AUTHORIZATION_HEADER"}, git.Authentication.Credentials[0].Deliveries)
+	require.Equal(t, []string{"authorization_header"}, git.Authentication.Credentials[0].Deliveries)
 	gitURL := strings.ReplaceAll(strings.ReplaceAll(git.URITemplate, "{namespace}", url.PathEscape("shop")), "{repository}", url.PathEscape("catalog")) + "/info/refs?service=git-upload-pack"
 	gitRequest := func(authorization string) int {
 		req, err := http.NewRequest(http.MethodGet, gitURL, nil)
@@ -170,7 +170,7 @@ func TestPublishedOIDCBindingsAuthenticateAllTransports(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, gitRequest(basic))
 
 	admin := endpoints["graphql-over-http"]
-	require.Equal(t, []string{"AUTHORIZATION_HEADER"}, admin.Authentication.Credentials[0].Deliveries)
+	require.Equal(t, []string{"authorization_header"}, admin.Authentication.Credentials[0].Deliveries)
 	graphQL := func(authorization string) map[string]any {
 		req, err := http.NewRequest(http.MethodPost, admin.URI, strings.NewReader(`{"query":"{ __typename }"}`))
 		require.NoError(t, err)
@@ -190,7 +190,7 @@ func TestPublishedOIDCBindingsAuthenticateAllTransports(t *testing.T) {
 	require.NotEmpty(t, graphQL(basic)["errors"])
 
 	ws := endpoints["graphql-transport-ws"]
-	require.Equal(t, []string{"CONNECTION_INIT_AUTHORIZATION"}, ws.Authentication.Credentials[0].Deliveries)
+	require.Equal(t, []string{"connection_init_authorization"}, ws.Authentication.Credentials[0].Deliveries)
 	connect := func(authorization string) (map[string]any, error) {
 		dialer := websocket.Dialer{Subprotocols: []string{"graphql-transport-ws"}}
 		conn, response, err := dialer.Dial(ws.URI, nil)

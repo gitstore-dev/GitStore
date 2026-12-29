@@ -284,7 +284,7 @@ func TestDiscoveryOmitsLoginWithoutAdvertisedAdminURI(t *testing.T) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/.well-known/gitstore", nil))
 	require.Equal(t, http.StatusOK, response.Code)
-	require.Contains(t, response.Body.String(), `"kind":"SIMPLE"`)
+	require.Contains(t, response.Body.String(), `"kind":"simple"`)
 	require.NotContains(t, response.Body.String(), `"login"`)
 	cfg.Providers[0].Login.Method = "OTHER"
 	_, err = cfg.Publication(AdvertisedEndpoints{}, []string{"simple", "anonymous"}, discovery.Registry{})

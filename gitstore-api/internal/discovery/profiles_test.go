@@ -16,7 +16,7 @@ import (
 func testOIDCProvider() Provider {
 	audience := "https://api.example.test/gitstore"
 	return Provider{
-		ID: "company", Kind: "OIDC", DisplayName: "Company",
+		ID: "company", Kind: "oidc", DisplayName: "Company",
 		MetadataSource: &MetadataSource{
 			ID: "company", DiscoveryURI: "https://idp.example.test/.well-known/openid-configuration",
 			IssuerURI: "https://idp.example.test", ExpectedAudience: audience,
@@ -36,15 +36,15 @@ func testOIDCProvider() Provider {
 		},
 		MetadataFreshUntil: time.Now().Add(time.Minute),
 		ClientProfiles: []ClientProfile{{
-			ID: "cli", ApplicationKind: "NATIVE",
-			Bootstrap: ClientBootstrap{Method: "PRE_REGISTERED", ClientID: "gitstore-cli"},
+			ID: "cli", ApplicationKind: "native",
+			Bootstrap: ClientBootstrap{Method: "pre_registered", ClientID: "gitstore-cli"},
 			Scopes:    []string{"openid", "profile"}, TokenEndpointAuthMethod: "none",
 			Callbacks: []CallbackConstraints{
-				{Kind: "LOOPBACK", Host: "127.0.0.1", Path: "/callback", DynamicPort: true},
-				{Kind: "LOOPBACK", Host: "localhost", Path: "/callback", DynamicPort: true},
+				{Kind: "loopback", Host: "127.0.0.1", Path: "/callback", DynamicPort: true},
+				{Kind: "loopback", Host: "localhost", Path: "/callback", DynamicPort: true},
 			},
 			ResourceTarget:  &ResourceTarget{Parameter: "resource", Value: audience, Grants: []string{"authorization_code"}},
-			ConfiguredFlows: []string{"AUTHORIZATION_CODE_PKCE"},
+			ConfiguredFlows: []string{"authorization_code_pkce"},
 		}},
 	}
 }
@@ -58,9 +58,9 @@ func testOIDCDiscoveryConfig() Config {
 			ID: "admin", Role: RoleAdmin, Protocol: "graphql-over-http",
 			URI: "https://example.test/admin/graphql",
 			Authentication: EndpointAuthentication{
-				AnonymousAccess: "OPERATION_DEPENDENT",
+				AnonymousAccess: "operation_dependent",
 				Credentials: []Credential{{
-					ProviderID: "company", Scheme: "BEARER", Deliveries: []string{"AUTHORIZATION_HEADER"},
+					ProviderID: "company", Scheme: "bearer", Deliveries: []string{"authorization_header"},
 					ClientProfileIDs: []string{"cli"}, AcceptedAudiences: []string{provider.MetadataSource.ExpectedAudience},
 				}},
 			},
@@ -86,7 +86,7 @@ func TestOIDCClientFlowsAreRegistrationAndVerifierBound(t *testing.T) {
 	}
 	providers := document["authentication"].(map[string]any)["providers"].([]any)
 	oidc := providers[0].(map[string]any)
-	if oidc["metadataState"] != "AVAILABLE" || oidc["discoveryUri"] != config.Providers[0].MetadataSource.DiscoveryURI {
+	if oidc["metadataState"] != "available" || oidc["discoveryUri"] != config.Providers[0].MetadataSource.DiscoveryURI {
 		t.Fatalf("OIDC metadata descriptor missing: %#v", oidc)
 	}
 	profile := oidc["clientProfiles"].([]any)[0].(map[string]any)
@@ -94,13 +94,13 @@ func TestOIDCClientFlowsAreRegistrationAndVerifierBound(t *testing.T) {
 		t.Fatalf("expected both registered client callbacks, got %#v", callbacks)
 	}
 	flows := profile["flows"].([]any)
-	if len(flows) != 1 || flows[0].(map[string]any)["name"] != "AUTHORIZATION_CODE_PKCE" ||
-		flows[0].(map[string]any)["availability"] != "AVAILABLE" {
+	if len(flows) != 1 || flows[0].(map[string]any)["name"] != "authorization_code_pkce" ||
+		flows[0].(map[string]any)["availability"] != "available" {
 		t.Fatalf("registration advertised provider-wide flows: %#v", flows)
 	}
 	credentials := document["endpoints"].([]any)[0].(map[string]any)["authentication"].(map[string]any)["credentials"].([]any)
 	binding := credentials[0].(map[string]any)
-	if binding["scheme"] != "BEARER" || binding["acceptedAudiences"].([]any)[0] != config.Providers[0].MetadataSource.ExpectedAudience {
+	if binding["scheme"] != "bearer" || binding["acceptedAudiences"].([]any)[0] != config.Providers[0].MetadataSource.ExpectedAudience {
 		t.Fatalf("credential binding did not expose the verified audience: %#v", binding)
 	}
 }
@@ -111,7 +111,7 @@ func TestOIDCProfilesAndBindingsFailClosed(t *testing.T) {
 		change func(*Config)
 	}{
 		{"wrong audience", func(c *Config) { c.Endpoints[0].Authentication.Credentials[0].AcceptedAudiences = []string{"other"} }},
-		{"OIDC as Basic password", func(c *Config) { c.Endpoints[0].Authentication.Credentials[0].Scheme = "BASIC" }},
+		{"OIDC as Basic password", func(c *Config) { c.Endpoints[0].Authentication.Credentials[0].Scheme = "basic" }},
 		{"unknown profile", func(c *Config) { c.Endpoints[0].Authentication.Credentials[0].ClientProfileIDs = []string{"other"} }},
 		{"profile without audience evidence", func(c *Config) { c.Providers[0].ClientProfiles[0].ResourceTarget = nil }},
 		{"another profile's audience evidence", func(c *Config) {
@@ -122,10 +122,10 @@ func TestOIDCProfilesAndBindingsFailClosed(t *testing.T) {
 			c.Endpoints[0].Authentication.Credentials[0].ClientProfileIDs = []string{"unbound"}
 		}},
 		{"profile with an unbound grant", func(c *Config) {
-			c.Providers[0].ClientProfiles[0].ConfiguredFlows = append(c.Providers[0].ClientProfiles[0].ConfiguredFlows, "DEVICE_AUTHORIZATION")
+			c.Providers[0].ClientProfiles[0].ConfiguredFlows = append(c.Providers[0].ClientProfiles[0].ConfiguredFlows, "device_authorization")
 		}},
-		{"confidential secret distribution", func(c *Config) { c.Providers[0].ClientProfiles[0].Bootstrap.Method = "DYNAMIC_REGISTRATION" }},
-		{"client metadata bootstrap", func(c *Config) { c.Providers[0].ClientProfiles[0].Bootstrap.Method = "CLIENT_ID_METADATA_DOCUMENT" }},
+		{"confidential secret distribution", func(c *Config) { c.Providers[0].ClientProfiles[0].Bootstrap.Method = "dynamic_registration" }},
+		{"client metadata bootstrap", func(c *Config) { c.Providers[0].ClientProfiles[0].Bootstrap.Method = "client_id_metadata_document" }},
 		{"public client secret", func(c *Config) { c.Providers[0].ClientProfiles[0].TokenEndpointAuthMethod = "client_secret_basic" }},
 		{"wrong resource indicator", func(c *Config) {
 			c.Providers[0].ClientProfiles[0].ResourceTarget.Value = "https://other.example.test/resource"
@@ -228,9 +228,9 @@ func TestHTTPSCallbackRejectsLoopbackFields(t *testing.T) {
 	browserProfile := func() Config {
 		config := testOIDCDiscoveryConfig()
 		profile := &config.Providers[0].ClientProfiles[0]
-		profile.ApplicationKind = "BROWSER"
-		profile.ConfiguredFlows = []string{"AUTHORIZATION_CODE_PKCE"}
-		profile.Callbacks = []CallbackConstraints{{Kind: "HTTPS", URI: "https://app.example.test/callback"}}
+		profile.ApplicationKind = "browser"
+		profile.ConfiguredFlows = []string{"authorization_code_pkce"}
+		profile.Callbacks = []CallbackConstraints{{Kind: "https", URI: "https://app.example.test/callback"}}
 		return config
 	}
 
@@ -245,7 +245,7 @@ func TestHTTPSCallbackRejectsLoopbackFields(t *testing.T) {
 		config.Providers[0].ClientProfiles[0].Callbacks[0].Host = "127.0.0.1"
 		config.Providers[0].ClientProfiles[0].Callbacks[0].Path = "/callback"
 		config.Providers[0].ClientProfiles[0].Callbacks[0].DynamicPort = true
-		if _, err := New(config); err == nil || !strings.Contains(err.Error(), `invalid OIDC client callback "HTTPS"`) {
+		if _, err := New(config); err == nil || !strings.Contains(err.Error(), `invalid OIDC client callback "https"`) {
 			t.Fatalf("callback fields should be rejected specifically, got %v", err)
 		}
 	})
@@ -254,9 +254,9 @@ func TestHTTPSCallbackRejectsLoopbackFields(t *testing.T) {
 func TestConfidentialOIDCProfileSupportsServerSideAuthorizationCode(t *testing.T) {
 	config := testOIDCDiscoveryConfig()
 	profile := &config.Providers[0].ClientProfiles[0]
-	profile.ApplicationKind = "CONFIDENTIAL"
+	profile.ApplicationKind = "confidential"
 	profile.TokenEndpointAuthMethod = "client_secret_basic"
-	profile.Callbacks = []CallbackConstraints{{Kind: "HTTPS", URI: "https://service.example.test/oauth/callback"}, {Kind: "HTTPS", URI: "https://service.example.test/other"}}
+	profile.Callbacks = []CallbackConstraints{{Kind: "https", URI: "https://service.example.test/oauth/callback"}, {Kind: "https", URI: "https://service.example.test/other"}}
 	config.Providers[0].Metadata.TokenEndpointAuthMethodsSupported = []string{"client_secret_basic"}
 	handler, err := New(config)
 	if err != nil {
@@ -275,14 +275,14 @@ func TestConfidentialOIDCProfileSupportsServerSideAuthorizationCode(t *testing.T
 		t.Fatal(err)
 	}
 	published := document.Authentication.Providers[0].ClientProfiles[0]
-	if published.ApplicationKind != "CONFIDENTIAL" || len(published.Callbacks) != 2 ||
+	if published.ApplicationKind != "confidential" || len(published.Callbacks) != 2 ||
 		published.Callbacks[0].URI != "https://service.example.test/oauth/callback" ||
 		published.Callbacks[1].URI != "https://service.example.test/other" ||
-		len(published.Flows) != 1 || published.Flows[0].Availability != "AVAILABLE" {
+		len(published.Flows) != 1 || published.Flows[0].Availability != "available" {
 		t.Fatalf("confidential profile did not publish its validated registered callbacks: %#v", published)
 	}
 
-	config.Providers[0].ClientProfiles[0].ConfiguredFlows = []string{"DEVICE_AUTHORIZATION"}
+	config.Providers[0].ClientProfiles[0].ConfiguredFlows = []string{"device_authorization"}
 	config.Providers[0].ClientProfiles[0].Callbacks = nil
 	if _, err := New(config); err == nil {
 		t.Fatal("confidential profile was allowed to use the public native device flow")
@@ -297,8 +297,8 @@ func TestOIDCFlowRequiresProviderAdvertisedPKCE(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := request(handler, http.MethodGet, nil)
-	if !strings.Contains(response.Body.String(), `"availability":"UNAVAILABLE"`) ||
-		!strings.Contains(response.Body.String(), `"reason":"PROVIDER_SUPPORT_UNKNOWN"`) {
+	if !strings.Contains(response.Body.String(), `"availability":"unavailable"`) ||
+		!strings.Contains(response.Body.String(), `"reason":"provider_support_unknown"`) {
 		t.Fatalf("public profile implied PKCE without provider evidence: %s", response.Body.String())
 	}
 }
@@ -312,14 +312,14 @@ func TestOIDCMetadataAvailabilityExpiresWithoutARequestTimeFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := request(handler, http.MethodGet, nil)
-	if !strings.Contains(first.Body.String(), `"availability":"AVAILABLE"`) || first.Header().Get("ETag") == "" {
+	if !strings.Contains(first.Body.String(), `"availability":"available"`) || first.Header().Get("ETag") == "" {
 		t.Fatalf("fresh metadata flow was not published: %s", first.Body.String())
 	}
 	time.Sleep(60 * time.Millisecond)
 	second := request(handler, http.MethodGet, map[string]string{"If-None-Match": first.Header().Get("ETag")})
 	if second.Code != http.StatusOK || second.Header().Get("ETag") == first.Header().Get("ETag") ||
-		!strings.Contains(second.Body.String(), `"availability":"UNAVAILABLE"`) ||
-		!strings.Contains(second.Body.String(), `"metadataState":"UNAVAILABLE"`) {
+		!strings.Contains(second.Body.String(), `"availability":"unavailable"`) ||
+		!strings.Contains(second.Body.String(), `"metadataState":"unavailable"`) {
 		t.Fatalf("expired OIDC flow remained enabled or returned stale 304: %d %s", second.Code, second.Body.String())
 	}
 }
@@ -370,12 +370,12 @@ func TestStaggeredOIDCMetadataExpiryInvalidatesConditionalRequests(t *testing.T)
 		return response
 	}
 	first := serve(now, "")
-	states(first, "AVAILABLE", "AVAILABLE")
+	states(first, "available", "available")
 	middle := serve(config.Providers[0].MetadataFreshUntil, first.Header().Get("ETag"))
 	if middle.Code != http.StatusOK || middle.Header().Get("ETag") == first.Header().Get("ETag") {
 		t.Fatalf("first expiry returned stale representation: %d", middle.Code)
 	}
-	states(middle, "UNAVAILABLE", "AVAILABLE")
+	states(middle, "unavailable", "available")
 	if unchanged := serve(config.Providers[0].MetadataFreshUntil, middle.Header().Get("ETag")); unchanged.Code != http.StatusNotModified {
 		t.Fatalf("expected 304 before second expiry, got %d", unchanged.Code)
 	}
@@ -383,7 +383,7 @@ func TestStaggeredOIDCMetadataExpiryInvalidatesConditionalRequests(t *testing.T)
 	if last.Code != http.StatusOK || last.Header().Get("ETag") == middle.Header().Get("ETag") {
 		t.Fatalf("second expiry returned stale representation: %d", last.Code)
 	}
-	states(last, "UNAVAILABLE", "UNAVAILABLE")
+	states(last, "unavailable", "unavailable")
 }
 
 func TestOIDCMetadataDoesNotPublishUnverifiedOrExpiredFlows(t *testing.T) {
@@ -395,8 +395,8 @@ func TestOIDCMetadataDoesNotPublishUnverifiedOrExpiredFlows(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := request(handler, http.MethodGet, nil)
-	if !strings.Contains(response.Body.String(), `"availability":"UNAVAILABLE"`) ||
-		!strings.Contains(response.Body.String(), `"reason":"METADATA_EXPIRED"`) {
+	if !strings.Contains(response.Body.String(), `"availability":"unavailable"`) ||
+		!strings.Contains(response.Body.String(), `"reason":"metadata_expired"`) {
 		t.Fatalf("expired metadata still enables login: %s", response.Body.String())
 	}
 }

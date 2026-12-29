@@ -179,20 +179,16 @@ redirects and proxy inheritance. Add each legitimate endpoint host explicitly;
 | `profiles[].flows` | string list | Configured client flows such as `authorization_code_pkce` and `device_authorization` |
 | `endpoints[].authentication.credentials[].provider_id` | string | Provider ID referenced by this endpoint binding |
 | `endpoints[].id` / `endpoints[].role` / `endpoints[].protocol` | string | Unique endpoint ID, role (`admin` or `git`) and supported protocol |
-| `endpoints[].authentication.anonymous_access` | string | `none` or `operation_dependent` |
+| `endpoints[].authentication.anonymous_access` | string | `operation_dependent` |
 | `endpoints[].authentication.credentials[].scheme` | string | `basic` or `bearer` |
 | `endpoints[].authentication.credentials[].deliveries` | string list | `authorization_header` or `connection_init_authorization`, according to protocol |
 | `endpoints[].authentication.credentials[].client_profile_ids` | string list | OIDC client profiles allowed to use the endpoint credential binding |
 | `endpoints[].authentication.credentials[].accepted_audiences` | string list | Public audience identifiers the endpoint accepts; the API still validates each token against its configured verifier |
 
-Configuration enum values use lowercase `snake_case`. Discovery JSON serializes
-GitStore-defined enum fields in uppercase: `SIMPLE` and `PASSWORD` are already
-used by the runtime discovery endpoint, and the new OIDC profile values (such as
-`OIDC`, `NATIVE` and `AUTHORIZATION_CODE_PKCE`) follow that response convention.
-The OIDC-specific values are new to the runtime contract, not pre-existing
-compatibility promises; uppercase is a GitStore convention, not an OIDC
-requirement. Standard OIDC metadata names and values, including `issuer`,
-`jwks_uri` and `token_endpoint_auth_method`, retain their protocol spellings.
+GitStore-defined enum values, both in configuration and in the discovery JSON,
+use lowercase `snake_case`. Standard OIDC and OAuth names and values, including
+`jwks_uri`, `authorization_code`, `none`, `S256` and grant-type URNs, retain
+their protocol spellings.
 Provider metadata is public and contains no client secret or token; validated
 callbacks are published for every supported client kind.
 
