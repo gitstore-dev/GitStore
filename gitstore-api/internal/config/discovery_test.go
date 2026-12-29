@@ -6,6 +6,8 @@ package config
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +76,99 @@ deliveries = ["AUTHORIZATION_HEADER"]
 	_, err = discovery.New(publication)
 	require.NoError(t, err)
 	require.Equal(t, policy.Admin.URI, publication.Endpoints[0].URI)
+}
+
+func TestOIDCDiscoveryTOMLProfilesBindToConfiguredVerifier(t *testing.T) {
+	const input = `
+[api.discovery]
+enabled = true
+profile_id = "production"
+allow_local_http = true
+[[api.discovery.providers]]
+id = "company"
+display_name = "Company"
+kind = "OIDC"
+metadata_url = "http://127.0.0.1:4444/.well-known/openid-configuration"
+expected_issuer = "http://127.0.0.1:4444"
+approved_hosts = ["127.0.0.1"]
+[[api.discovery.providers.profiles]]
+id = "cli"
+application_kind = "NATIVE"
+bootstrap_method = "PRE_REGISTERED"
+client_id = "gitstore-cli"
+scopes = ["openid", "profile"]
+token_endpoint_auth_method = "none"
+flows = ["AUTHORIZATION_CODE_PKCE", "DEVICE_AUTHORIZATION"]
+[api.discovery.providers.profiles.callback]
+kind = "LOOPBACK"
+host = "127.0.0.1"
+path = "/callback"
+dynamic_port = true
+[api.discovery.providers.profiles.resource_target]
+parameter = "resource"
+value = "https://api.example.test/gitstore"
+grants = ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code"]
+[[api.discovery.endpoints]]
+id = "admin"
+role = "admin"
+protocol = "graphql-over-http"
+[api.discovery.endpoints.authentication]
+anonymous_access = "OPERATION_DEPENDENT"
+[[api.discovery.endpoints.authentication.credentials]]
+provider_id = "company"
+scheme = "BEARER"
+deliveries = ["AUTHORIZATION_HEADER"]
+client_profile_ids = ["cli"]
+accepted_audiences = ["https://api.example.test/gitstore"]
+`
+	v := viper.New()
+	v.SetConfigType("toml")
+	require.NoError(t, v.ReadConfig(strings.NewReader(input)))
+	var cfg Config
+	require.NoError(t, v.Unmarshal(&cfg))
+	require.Equal(t, "http://127.0.0.1:4444/.well-known/openid-configuration", cfg.Api.Discovery.Providers[0].MetadataURL)
+	require.Equal(t, []string{"AUTHORIZATION_CODE_PKCE", "DEVICE_AUTHORIZATION"}, cfg.Api.Discovery.Providers[0].Profiles[0].Flows)
+	policy := AdvertisedEndpoints{Admin: AdvertisedEndpoint{URI: "https://shop.example.test/platform/admin/graphql", Disclose: true}}
+	publication, err := cfg.Api.Discovery.Publication(policy, []string{"oidc", "anonymous"}, discovery.Registry{}, OIDCConfig{
+		IssuerURI: "http://127.0.0.1:4444", Audience: "https://api.example.test/gitstore",
+	})
+	require.NoError(t, err)
+	_, err = discovery.New(publication)
+	require.NoError(t, err)
+
+	publication, err = cfg.Api.Discovery.Publication(policy, []string{"oidc", "anonymous"}, discovery.Registry{}, OIDCConfig{
+		IssuerURI: "http://127.0.0.1:4444", Audience: "different-audience",
+	})
+	require.NoError(t, err)
+	_, err = discovery.New(publication)
+	require.ErrorContains(t, err, "OIDC resource target does not match the verifier audience")
+}
+
+func TestOIDCDiscoveryDocumentationTOMLIsValid(t *testing.T) {
+	documentation, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "configuration.md"))
+	require.NoError(t, err)
+	content := string(documentation)
+	exampleStart := strings.Index(content, "An OIDC discovery provider is published")
+	require.NotEqual(t, -1, exampleStart)
+	fenceStart := strings.Index(content[exampleStart:], "```toml\n")
+	require.NotEqual(t, -1, fenceStart)
+	exampleStart += fenceStart + len("```toml\n")
+	fenceEnd := strings.Index(content[exampleStart:], "\n```")
+	require.NotEqual(t, -1, fenceEnd)
+	input := content[exampleStart : exampleStart+fenceEnd]
+
+	v := viper.New()
+	v.SetConfigType("toml")
+	require.NoError(t, v.ReadConfig(strings.NewReader(input)))
+	var cfg Config
+	require.NoError(t, v.Unmarshal(&cfg))
+	policy := AdvertisedEndpoints{Admin: AdvertisedEndpoint{URI: "https://shop.example.com/platform/admin/graphql", Disclose: true}}
+	publication, err := cfg.Api.Discovery.Publication(policy, []string{"oidc", "anonymous"}, discovery.Registry{}, OIDCConfig{
+		IssuerURI: "https://id.example.com", Audience: "https://api.example.com/gitstore",
+	})
+	require.NoError(t, err)
+	_, err = discovery.New(publication)
+	require.NoError(t, err)
 }
 
 func TestDiscoveryOmitsLoginWithoutAdvertisedAdminURI(t *testing.T) {

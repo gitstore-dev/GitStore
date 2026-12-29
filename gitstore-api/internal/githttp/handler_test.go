@@ -128,6 +128,7 @@ func TestInfoRefsHandler_UploadPack(t *testing.T) {
 			if svc != gitv1.Service_SERVICE_GIT_UPLOAD_PACK {
 				t.Errorf("expected GIT_UPLOAD_PACK, got %v", svc)
 			}
+
 			return advertisement, gitv1.Service_SERVICE_GIT_UPLOAD_PACK, nil
 		},
 	}
@@ -157,6 +158,40 @@ func TestInfoRefsHandler_UploadPack(t *testing.T) {
 	if !bytes.Contains(body, []byte("# service=git-upload-pack")) {
 		t.Errorf("expected pkt-line service header in body, got: %q", body)
 	}
+}
+
+func TestGitHTTPAuthenticatesOIDCBearerAndRejectsCredentialConfusion(t *testing.T) {
+	issuer := testutil.NewOIDCIssuer(t)
+	provider := issuer.Provider(t, "gitstore-git")
+	registry := auth.NewProviderRegistry(
+		auth.NewChainedAuthN(provider),
+		testutil.NewAllowAllAuthZ(),
+		nil,
+	)
+	router := NewMux(SmartHttpDeps{
+		GitClient: &mockGitClient{
+			infoRefsFunc: func(_ context.Context, _ string, service gitv1.Service) ([]byte, gitv1.Service, error) {
+				return []byte("001e# service=git-upload-pack\n0000"), service, nil
+			},
+		},
+		Store: newTestStore(), Logger: zap.NewNop(),
+		Ids: apiruntime.NewSequenceIDGenerator(), Registry: registry,
+	})
+	request := func(token, scheme string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/gitstore/catalog/info/refs?service=git-upload-pack", nil)
+		if scheme == "basic" {
+			req.SetBasicAuth("oidc-user", token)
+		} else {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		return response
+	}
+
+	require.Equal(t, http.StatusOK, request(issuer.Token(t, "gitstore-git"), "bearer").Code)
+	require.NotEqual(t, http.StatusOK, request(issuer.Token(t, "different-audience"), "bearer").Code)
+	require.NotEqual(t, http.StatusOK, request(issuer.Token(t, "gitstore-git"), "basic").Code)
 }
 
 // T006: infoRefsHandler — receive-pack advertisement

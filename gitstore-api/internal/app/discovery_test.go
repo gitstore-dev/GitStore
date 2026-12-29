@@ -77,6 +77,47 @@ func TestDiscoveryWithdrawalWithInvalidAuthentication(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, response.Code)
 }
 
+func TestBlockedMetadataCallbackCannotRestoreConfigAfterReloadFailure(t *testing.T) {
+	runtime, err := newDiscoveryRuntime(
+		config.DiscoveryConfig{Enabled: true, ProfileID: "previous"},
+		config.AdvertisedEndpoints{}, nil, registeredDiscoveryCapabilities(),
+	)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	runtime.Start(ctx)
+	defer runtime.Close()
+
+	runtime.invalidateConfig()
+	require.Error(t, runtime.Ready())
+
+	runtime.mu.Lock()
+	started, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		close(started)
+		runtime.refreshMetadata()
+		close(finished)
+	}()
+	<-started
+	select {
+	case <-finished:
+		runtime.mu.Unlock()
+		t.Fatal("metadata callback was not blocked behind the reload state")
+	case <-time.After(20 * time.Millisecond):
+	}
+	runtime.mu.Unlock()
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("blocked metadata callback did not resume")
+	}
+
+	require.Error(t, runtime.Ready())
+	response := httptest.NewRecorder()
+	runtime.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+}
+
 func TestMalformedDiscoveryStartupFailsBeforeServerConstruction(t *testing.T) {
 	roleTestConfig(t)
 	dir := fmt.Sprintf("discovery-startup-%d", os.Getpid())
@@ -350,6 +391,27 @@ func TestAdminDiscoveryBootstrapPendingConsumesIndependentAdmission(t *testing.T
 	overloaded := request()
 	require.Equal(t, http.StatusTooManyRequests, overloaded.Code)
 	require.Equal(t, "no-store", overloaded.Header().Get("Cache-Control"))
+}
+
+func TestMetadataRefreshPreservesDiscoveryAdmissionState(t *testing.T) {
+	settings := passwordDiscoverySettings()
+	settings.RatePerSecond = 0.000001
+	settings.Burst = 1
+	settings.MaxConcurrent = 1
+	advertised := config.AdvertisedEndpoints{Admin: config.AdvertisedEndpoint{
+		URI: "https://example.com/admin/graphql", Disclose: true,
+	}}
+	runtime, err := newDiscoveryRuntime(settings, advertised, []string{"simple", "anonymous"}, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	request := func() *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		runtime.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+		return response
+	}
+
+	require.Equal(t, http.StatusOK, request().Code)
+	runtime.refreshMetadata()
+	require.Equal(t, http.StatusTooManyRequests, request().Code, "metadata publication refilled the admission bucket")
 }
 
 func TestAdminDiscoveryDoesNotProbeReadinessAfterBootstrap(t *testing.T) {
@@ -1795,4 +1857,98 @@ func TestDiscoverySIGHUPReload(t *testing.T) {
 	writeOverlay("[api.discovery]\nenabled = false\n")
 	signal()
 	require.Eventually(t, func() bool { return request() == http.StatusNotFound && server.discovery.Ready() == nil }, 3*time.Second, 10*time.Millisecond)
+}
+
+func TestDiscoveryMetadataSourceReloadWithdrawsPreviousObservationBeforePublication(t *testing.T) {
+	const audience = "https://api.example.test/gitstore"
+	var first *httptest.Server
+	first = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer": first.URL, "authorization_endpoint": first.URL + "/old-authorize",
+			"token_endpoint": first.URL + "/token", "grant_types_supported": []string{"authorization_code"},
+			"response_types_supported": []string{"code"}, "scopes_supported": []string{"openid"},
+			"token_endpoint_auth_methods_supported": []string{"none"},
+			"code_challenge_methods_supported":      []string{"S256"},
+		})
+	}))
+	defer first.Close()
+
+	secondStarted := make(chan struct{})
+	releaseSecond := make(chan struct{})
+	var secondOnce sync.Once
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secondOnce.Do(func() { close(secondStarted) })
+		select {
+		case <-releaseSecond:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer": first.URL, "authorization_endpoint": first.URL + "/new-authorize",
+			"token_endpoint": first.URL + "/token", "grant_types_supported": []string{"authorization_code"},
+			"response_types_supported": []string{"code"}, "scopes_supported": []string{"openid"},
+			"token_endpoint_auth_methods_supported": []string{"none"},
+			"code_challenge_methods_supported":      []string{"S256"},
+		})
+	}))
+	defer second.Close()
+	defer close(releaseSecond)
+
+	settings := func(metadataURL string) config.DiscoveryConfig {
+		return config.DiscoveryConfig{
+			Enabled: true, ProfileID: "test", AllowLocalHTTP: true,
+			Providers: []config.DiscoveryProvider{{
+				ID: "company", DisplayName: "Company", Kind: "OIDC",
+				MetadataURL: metadataURL, ExpectedIssuer: first.URL, ApprovedHosts: []string{"127.0.0.1"},
+				Profiles: []config.DiscoveryClientProfile{{
+					ID: "cli", ApplicationKind: "NATIVE", BootstrapMethod: "PRE_REGISTERED", ClientID: "gitstore-cli",
+					Scopes: []string{"openid"}, TokenEndpointAuthMethod: "none", Flows: []string{"AUTHORIZATION_CODE_PKCE"},
+					Callback:       &config.DiscoveryCallbackConstraints{Kind: "LOOPBACK", Host: "127.0.0.1", Path: "/callback", DynamicPort: true},
+					ResourceTarget: &config.DiscoveryResourceTarget{Parameter: "resource", Value: audience, Grants: []string{"authorization_code"}},
+				}},
+			}},
+			Endpoints: []config.DiscoveryEndpoint{{
+				ID: "admin", Role: "admin", Protocol: "graphql-over-http",
+				Authentication: config.DiscoveryEndpointAuthentication{
+					AnonymousAccess: "OPERATION_DEPENDENT",
+					Credentials: []config.DiscoveryCredential{{
+						ProviderID: "company", Scheme: "BEARER", Deliveries: []string{"AUTHORIZATION_HEADER"},
+						ClientProfileIDs: []string{"cli"}, AcceptedAudiences: []string{audience},
+					}},
+				},
+			}},
+		}
+	}
+	advertised := config.AdvertisedEndpoints{Admin: config.AdvertisedEndpoint{URI: "https://shop.example.test/admin/graphql", Disclose: true}}
+	runtime, err := newDiscoveryRuntime(settings(first.URL+"/discovery"), advertised, []string{"oidc", "anonymous"}, registeredDiscoveryCapabilities(), config.OIDCConfig{
+		IssuerURI: first.URL, Audience: audience,
+	})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runtime.Start(ctx)
+	defer runtime.Close()
+
+	request := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+		return w
+	}
+	require.Eventually(t, func() bool {
+		response := request()
+		return response.Code == http.StatusOK && strings.Contains(response.Body.String(), "/old-authorize")
+	}, 2*time.Second, 10*time.Millisecond, "initial metadata source did not publish")
+
+	require.NoError(t, runtime.Update(settings(second.URL+"/discovery")))
+	select {
+	case <-secondStarted:
+	case <-time.After(time.Second):
+		t.Fatal("updated metadata source did not start fetching")
+	}
+	response := request()
+	require.Equal(t, http.StatusOK, response.Code)
+	require.NotContains(t, response.Body.String(), "/old-authorize")
+	require.Contains(t, response.Body.String(), `"metadataState":"UNAVAILABLE"`)
 }

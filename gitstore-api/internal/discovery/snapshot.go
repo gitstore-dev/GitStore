@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 type document struct {
@@ -22,20 +23,25 @@ type document struct {
 }
 
 type snapshot struct {
-	body    []byte
-	etag    string
-	maxAge  int
-	origins map[string]bool
-	enabled bool
-	valid   bool
+	body           []byte
+	etag           string
+	maxAge         int
+	origins        map[string]bool
+	enabled        bool
+	valid          bool
+	metadataExpiry time.Time
 }
 
 func buildSnapshot(c Config) (*snapshot, error) {
+	return buildSnapshotAt(c, time.Now())
+}
+
+func buildSnapshotAt(c Config, selectedAt time.Time) (*snapshot, error) {
 	s := &snapshot{enabled: c.Enabled, valid: true, origins: map[string]bool{}}
 	if !c.Enabled {
 		return s, nil
 	}
-	d, err := validateConfig(c)
+	d, err := validateConfigAt(c, selectedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +74,22 @@ func buildSnapshot(c Config) (*snapshot, error) {
 		s.maxAge = 60
 	}
 	if s.maxAge < 0 || s.maxAge > 60 {
-		return nil, fmt.Errorf("discovery max age must be in [1,60]")
+		return nil, fmt.Errorf("discovery max age must be in [0,60]")
+	}
+	for _, provider := range d.Authentication.Providers {
+		if provider.MetadataState == "AVAILABLE" && !provider.MetadataFreshUntil.IsZero() &&
+			(s.metadataExpiry.IsZero() || provider.MetadataFreshUntil.Before(s.metadataExpiry)) {
+			s.metadataExpiry = provider.MetadataFreshUntil
+		}
+	}
+	if !s.metadataExpiry.IsZero() {
+		remaining := int(s.metadataExpiry.Sub(selectedAt).Seconds())
+		if remaining < 0 {
+			remaining = 0
+		}
+		if s.maxAge > remaining {
+			s.maxAge = remaining
+		}
 	}
 	for _, o := range c.AllowedOrigins {
 		s.origins[o] = true

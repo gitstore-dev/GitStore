@@ -177,7 +177,69 @@ authentication = { anonymous_access = "OPERATION_DEPENDENT", credentials = [{ pr
 | `burst` | `400` | Aggregate request burst per process |
 | `max_concurrent` | `128` | Concurrent discovery requests per process |
 | `endpoints` | `[]` | IDs, roles, protocols and authentication bindings; URIs derive from the matching `api.advertised.*.uri` |
-| `providers` | `[]` | Public provider descriptors; supported kind is `SIMPLE` |
+| `providers` | `[]` | Public provider descriptors; supported kinds are `SIMPLE` and `OIDC` |
+
+An OIDC discovery provider is published only when the `oidc` authentication
+provider is configured with an issuer and audience, and the public metadata
+source uses that same expected issuer. Metadata retrieval requires an explicit
+approved-host list; only validated metadata from that source can make a
+configured client profile available:
+
+```toml
+[api.discovery]
+enabled = true
+profile_id = "production"
+
+[[api.discovery.providers]]
+id = "workforce"
+display_name = "Workforce identity"
+kind = "OIDC"
+metadata_url = "https://id.example.com/.well-known/openid-configuration"
+expected_issuer = "https://id.example.com"
+approved_hosts = ["id.example.com"]
+[[api.discovery.providers.profiles]]
+id = "admin-native"
+application_kind = "NATIVE"
+bootstrap_method = "PRE_REGISTERED"
+client_id = "gitstore-admin"
+scopes = ["openid", "profile"]
+token_endpoint_auth_method = "none"
+flows = ["AUTHORIZATION_CODE_PKCE"]
+
+[api.discovery.providers.profiles.callback]
+kind = "LOOPBACK"
+host = "127.0.0.1"
+path = "/callback"
+dynamic_port = true
+
+[api.discovery.providers.profiles.resource_target]
+parameter = "resource"
+value = "https://api.example.com/gitstore"
+grants = ["authorization_code"]
+
+[[api.discovery.endpoints]]
+id = "admin"
+role = "admin"
+protocol = "graphql-over-http"
+[api.discovery.endpoints.authentication]
+anonymous_access = "OPERATION_DEPENDENT"
+[[api.discovery.endpoints.authentication.credentials]]
+provider_id = "workforce"
+scheme = "BEARER"
+deliveries = ["AUTHORIZATION_HEADER"]
+client_profile_ids = ["admin-native"]
+accepted_audiences = ["https://api.example.com/gitstore"]
+```
+
+Bind OIDC credentials to each endpoint with `scheme = "BEARER"`, explicit
+delivery (`AUTHORIZATION_HEADER` or `CONNECTION_INIT_AUTHORIZATION`), the
+applicable `client_profile_ids`, and `accepted_audiences` matching the verifier.
+OIDC metadata is fetched with bounded workers, deadlines and response sizes,
+without redirects or proxy inheritance. Destinations must use HTTPS and an
+approved host; HTTP is allowed only for explicitly enabled loopback development.
+Provider secrets and tokens are never part of public discovery. Client
+credentials and callbacks are intentionally not published for confidential
+profiles.
 
 Endpoint entries have no URI fields. Use the normal nested
 `GITSTORE_API__DISCOVERY__...` environment names. See
