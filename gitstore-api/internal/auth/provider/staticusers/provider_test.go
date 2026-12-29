@@ -46,7 +46,7 @@ func TestStaticUsersBasicAuthAndUserDir(t *testing.T) {
 	require.NotNil(t, principal)
 	assert.Equal(t, "alice", principal.Subject)
 
-	assert.Equal(t, "static-users", principal.AuthMethod)
+	assert.Equal(t, "simple", principal.AuthMethod)
 	profile, err := p.GetBySubject(context.Background(), "alice")
 	require.NoError(t, err)
 	assert.Equal(t, "Alice", profile.DisplayName)

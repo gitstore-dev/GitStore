@@ -444,7 +444,7 @@ type RBACConfig struct {
 	PolicyFile string `mapstructure:"policy_file"`
 }
 
-// JWTConfig holds static-users session token settings.
+// JWTConfig holds simple-provider session token settings.
 type JWTConfig struct {
 	Secret       string        `mapstructure:"secret"`
 	TTL          time.Duration `mapstructure:"ttl"`
@@ -452,7 +452,7 @@ type JWTConfig struct {
 	RefreshGrace time.Duration `mapstructure:"refresh_grace"`
 }
 
-// StaticUsersConfig configures the local user list and static-users sessions.
+// StaticUsersConfig configures the local user list and simple-provider sessions.
 type StaticUsersConfig struct {
 	UsersFile string    `mapstructure:"users_file"`
 	JWT       JWTConfig `mapstructure:"jwt"`

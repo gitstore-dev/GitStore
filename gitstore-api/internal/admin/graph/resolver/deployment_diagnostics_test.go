@@ -457,7 +457,7 @@ func TestDeploymentDiagnosticsBoundsComponentsAndIdentifiers(t *testing.T) {
 	provider := &deploymentDiagnosticsProvider{granted: map[string]bool{"deployment.diagnostics.read": true}}
 	server := deploymentDiagnosticsFixture(t, provider, func(deps *ResolverDeps) {
 		authn := make([]auth.AuthNProvider, 0, 24)
-		for _, name := range []string{"static-users", strings.Repeat("x", 129), "private\nprovider", "https://private-upstream.example/token", "provider private-token"} {
+		for _, name := range []string{"simple", strings.Repeat("x", 129), "private\nprovider", "https://private-upstream.example/token", "provider private-token"} {
 			authn = append(authn, deploymentDiagnosticsNamedAuthN{name: name})
 		}
 		for i := range 20 {
@@ -487,7 +487,7 @@ func TestDeploymentDiagnosticsBoundsComponentsAndIdentifiers(t *testing.T) {
 		require.Regexp(t, `^[A-Za-z0-9_.-]+$`, component.ID)
 	}
 	require.NotEmpty(t, resolved.Providers.Authn)
-	require.Contains(t, resolved.Providers.Authn, "static-users")
+	require.Contains(t, resolved.Providers.Authn, "simple")
 	require.LessOrEqual(t, len(resolved.Providers.Authn), 16)
 	for _, name := range resolved.Providers.Authn {
 		require.LessOrEqual(t, len(name), 128)

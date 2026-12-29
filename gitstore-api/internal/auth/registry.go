@@ -191,7 +191,7 @@ func ValidateActiveUserPermissions(checker EffectivePermissionChecker, users []*
 		}
 		groups := append([]string(nil), user.Groups...)
 		groups = append(groups, "system:authenticated")
-		if !checker.HasEffectivePermission(&Principal{Subject: user.Subject, AuthMethod: "static-users", Groups: groups}) {
+		if !checker.HasEffectivePermission(&Principal{Subject: user.Subject, AuthMethod: "simple", Groups: groups}) {
 			return fmt.Errorf("rbac-local: active local user %q has no satisfiable v1beta1 grant; add a User or Group binding", user.Subject)
 		}
 	}

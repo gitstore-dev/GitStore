@@ -17,7 +17,7 @@ import (
 
 const newUsersFile = "version: v1\nusers: []\n"
 
-// AddUser appends one user to a static-users YAML file. Existing comments and
+// AddUser appends one user to a simple-provider YAML file. Existing comments and
 // ordering are retained, and the validated result replaces the file atomically.
 func AddUser(path string, user UserEntry) error {
 	if strings.TrimSpace(user.Username) == "" {

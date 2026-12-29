@@ -108,7 +108,7 @@ Apply `bind_host` and CORS settings to `api.admin` or `api.storefront`.
 Apply `controller_subject` only to `api.admin`; its default is
 `system:serviceaccount:gitstore-controller-manager`.
 
-Advertised client URLs are independent of listener addresses:
+Advertised client URIs are independent of listener addresses:
 
 | Key | Environment variable | Type | Default |
 |---|---|---|---|
@@ -119,7 +119,7 @@ Advertised client URLs are independent of listener addresses:
 | `api.advertised.git_http.uri` | `GITSTORE_API__ADVERTISED__GIT_HTTP__URI` | string | empty |
 | `api.advertised.git_http.disclose` | `GITSTORE_API__ADVERTISED__GIT_HTTP__DISCLOSE` | boolean | `false` |
 
-`disclose` controls whether the corresponding URL is exposed.
+`disclose` controls whether the corresponding URI is exposed.
 
 ### Datastore
 
@@ -143,8 +143,7 @@ Advertised client URLs are independent of listener addresses:
 
 Supported chain entries are:
 
-- `simple`, for static users (reported as `static-users` in runtime
-  authentication-method and provider diagnostics)
+- `simple`, for local users
 - `oidc`, for OIDC JWT verification
 - `serviceaccount`, for both service-account JWT and assertion flows
 - `anonymous`, which must be last

@@ -407,7 +407,7 @@ func conditionMatches(c compiledCondition, r auth.ResourceContext, owner, member
 // participate in authorization.
 func (p *RBACLocalProvider) HasAnyRoleBindingFor(subjects []string) bool {
 	for _, subject := range subjects {
-		principal := &auth.Principal{Subject: subject, AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+		principal := &auth.Principal{Subject: subject, AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 		if p.hasEffectivePermission(principal) {
 			return true
 		}
