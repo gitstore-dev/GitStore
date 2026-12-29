@@ -957,8 +957,8 @@ func (r *providerRegistryRuntime) Reload() (err error) {
 	}
 	changed := !r.sameAuthenticationConfig(candidate.Api.Auth) ||
 		!reflect.DeepEqual(r.registry.Diagnostics(), newRegistry.Diagnostics())
-	if active, ok := r.registry.AuthN().Provider("static-users").(*staticusers.StaticUsersProvider); ok {
-		next, _ := newRegistry.AuthN().Provider("static-users").(*staticusers.StaticUsersProvider)
+	if active, ok := r.registry.AuthN().Provider("simple").(*staticusers.StaticUsersProvider); ok {
+		next, _ := newRegistry.AuthN().Provider("simple").(*staticusers.StaticUsersProvider)
 		changed = changed || !active.SameAuthentication(next)
 	}
 	if active, ok := r.registry.UserDir().(*staticusers.StaticUsersProvider); ok {
