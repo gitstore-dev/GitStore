@@ -40,6 +40,7 @@ type discoveryRuntime struct {
 	registered discovery.Registry
 
 	mu                   sync.RWMutex
+	reloadEpoch          uint64
 	settings             config.DiscoveryConfig
 	err                  error
 	authReloadFailed     bool
@@ -59,17 +60,35 @@ func newDiscoveryRuntime(settings config.DiscoveryConfig, advertised config.Adve
 }
 
 func (r *discoveryRuntime) Update(settings config.DiscoveryConfig) error {
-	r.mu.Lock()
-	err := r.updateLocked(settings)
-	r.mu.Unlock()
+	epoch := r.beginConfigReload()
+	_, err := r.updateIfCurrent(epoch, settings)
 	return err
 }
 
-func (r *discoveryRuntime) updateWithAuthChain(settings config.DiscoveryConfig, chain []string) error {
+func (r *discoveryRuntime) beginConfigReload() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.reloadEpoch++
+	return r.reloadEpoch
+}
+
+func (r *discoveryRuntime) updateIfCurrent(epoch uint64, settings config.DiscoveryConfig) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if epoch != r.reloadEpoch {
+		return false, nil
+	}
+	return true, r.updateLocked(settings)
+}
+
+func (r *discoveryRuntime) updateWithAuthChainIfCurrent(epoch uint64, settings config.DiscoveryConfig, chain []string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if epoch != r.reloadEpoch {
+		return false, nil
+	}
 	r.authChain = slices.Clone(chain)
-	return r.updateLocked(settings)
+	return true, r.updateLocked(settings)
 }
 
 func (r *discoveryRuntime) updateLocked(settings config.DiscoveryConfig) error {
@@ -209,10 +228,19 @@ func validateDiscoveryFloor(features []string) error {
 }
 
 func (r *discoveryRuntime) invalidateConfig() {
+	epoch := r.beginConfigReload()
+	r.invalidateIfCurrent(epoch)
+}
+
+func (r *discoveryRuntime) invalidateIfCurrent(epoch uint64) bool {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if epoch != r.reloadEpoch {
+		return false
+	}
 	_ = r.handler.Update(discovery.Config{Enabled: true})
 	r.err = errors.New("discovery configuration reload failed")
-	r.mu.Unlock()
+	return true
 }
 
 func hasStaticUsersProvider(settings config.DiscoveryConfig) bool {
@@ -228,15 +256,26 @@ func hasStaticUsersProvider(settings config.DiscoveryConfig) bool {
 
 // A signal invalidates bindings before either configuration or auth is reloaded.
 func (r *discoveryRuntime) beginAuthReload() uint64 {
+	_, epoch := r.beginSignalReload(true)
+	return epoch
+}
+
+func (r *discoveryRuntime) beginSignalReload(withAuth bool) (uint64, uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.authReloadEpoch++
-	r.authReloadFailed = true
-	if hasStaticUsersProvider(r.settings) && r.err == nil {
-		_ = r.handler.Update(discovery.Config{Enabled: true})
-		r.err = errDiscoveryAuthReload
+	r.reloadEpoch++
+	reloadEpoch := r.reloadEpoch
+	var authEpoch uint64
+	if withAuth {
+		r.authReloadEpoch++
+		authEpoch = r.authReloadEpoch
+		r.authReloadFailed = true
+		if hasStaticUsersProvider(r.settings) && r.err == nil {
+			_ = r.handler.Update(discovery.Config{Enabled: true})
+			r.err = errDiscoveryAuthReload
+		}
 	}
-	return r.authReloadEpoch
+	return reloadEpoch, authEpoch
 }
 
 func (r *discoveryRuntime) authReloadResult(epoch uint64, err error) {
@@ -262,11 +301,11 @@ func (r *discoveryRuntime) authReloadResult(epoch uint64, err error) {
 
 func (r *discoveryRuntime) Withdraw() error {
 	r.mu.Lock()
-	settings := r.settings
+	defer r.mu.Unlock()
+	r.reloadEpoch++
+	settings := cloneDiscoverySettings(r.settings)
 	settings.Enabled = false
-	err := r.updateLocked(settings)
-	r.mu.Unlock()
-	return err
+	return r.updateLocked(settings)
 }
 
 func (r *discoveryRuntime) Ready() error {
@@ -331,7 +370,16 @@ func discoveryConfigLoader(args []string, startup *config.Config) func() (*confi
 }
 
 func (s *Server) reloadDiscoveryConfig() error {
+	epoch := s.discovery.beginConfigReload()
+	_, err := s.reloadDiscoveryConfigAt(epoch)
+	return err
+}
+
+func (s *Server) reloadDiscoveryConfigAt(epoch uint64) (bool, error) {
 	cfg, err := s.discoveryLoader()
+	if !s.discovery.isReloadCurrent(epoch) {
+		return false, nil
+	}
 	reloader, canStageAuth := s.authReloader.(interface {
 		ApplyReloadConfig(*config.Config)
 	})
@@ -358,18 +406,26 @@ func (s *Server) reloadDiscoveryConfig() error {
 	if err != nil {
 		if cfg != nil && errors.Is(err, config.ErrDiscoveryAuthenticationConfig) && !cfg.Api.Discovery.Enabled {
 			// Withdrawal does not authorize new credential bindings.
-			_ = s.discovery.Update(cfg.Api.Discovery)
+			applied, _ := s.discovery.updateIfCurrent(epoch, cfg.Api.Discovery)
+			if !applied {
+				return false, nil
+			}
 			s.cfg.Api.Discovery = cloneDiscoverySettings(cfg.Api.Discovery)
-			return errors.New("authentication reload rejected")
+			return true, errors.New("authentication reload rejected")
 		}
-		s.discovery.invalidateConfig()
-		return errors.New("discovery reload rejected")
+		if !s.discovery.invalidateIfCurrent(epoch) {
+			return false, nil
+		}
+		return true, errors.New("discovery reload rejected")
 	}
 	// A suspended static binding is still a valid configuration to stage.
 	// Publication remains unavailable until the matching reload succeeds.
-	err = s.discovery.updateWithAuthChain(cfg.Api.Discovery, cfg.Api.Auth.AuthN.Chain)
+	applied, err := s.discovery.updateWithAuthChainIfCurrent(epoch, cfg.Api.Discovery, cfg.Api.Auth.AuthN.Chain)
+	if !applied {
+		return false, nil
+	}
 	if err != nil && !errors.Is(err, errDiscoveryAuthReload) {
-		return err
+		return true, err
 	}
 	s.cfg.Api.Roles = cfg.Api.Roles
 	s.cfg.Api.Advertised = cfg.Api.Advertised
@@ -384,13 +440,13 @@ func (s *Server) reloadDiscoveryConfig() error {
 		s.cfg.Api.Auth.OIDC = cfg.Api.Auth.OIDC
 		s.cfg.Api.Auth.ServiceAccount = cfg.Api.Auth.ServiceAccount
 	}
-	return err
+	return true, err
 }
 
 func (s *Server) reloadOnSignal(authRequests chan uint64) {
-	var epoch uint64
-	if authRequests != nil && s.discovery != nil {
-		epoch = s.discovery.beginAuthReload()
+	var epoch, reloadEpoch uint64
+	if s.discovery != nil {
+		reloadEpoch, epoch = s.discovery.beginSignalReload(authRequests != nil)
 	}
 	if s.discovery != nil {
 		if reloader, ok := s.authReloader.(interface{ InvalidatePendingReload() }); ok {
@@ -398,10 +454,13 @@ func (s *Server) reloadOnSignal(authRequests chan uint64) {
 		}
 	}
 	if s.discovery != nil {
-		if err := s.reloadDiscoveryConfig(); err != nil {
+		applied, err := s.reloadDiscoveryConfigAt(reloadEpoch)
+		if err != nil {
 			s.log.Error("discovery configuration reload failed")
-		} else {
+		} else if applied {
 			s.log.Info("discovery configuration reloaded")
+		} else {
+			s.log.Debug("discovery configuration reload superseded")
 		}
 	}
 	if authRequests != nil {
@@ -413,6 +472,12 @@ func (s *Server) reloadOnSignal(authRequests chan uint64) {
 		}
 		authRequests <- epoch
 	}
+}
+
+func (r *discoveryRuntime) isReloadCurrent(epoch uint64) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return epoch == r.reloadEpoch
 }
 
 func (s *Server) runAuthReloads(ctx context.Context, requests <-chan uint64) {

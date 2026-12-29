@@ -129,6 +129,59 @@ func TestCacheTTLRevalidationAndETagChange(t *testing.T) {
 	}
 }
 
+func TestConcurrentWithdrawalCannotBeOverwrittenByEarlierUpdate(t *testing.T) {
+	h, err := New(testConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	buildStarted := make(chan struct{})
+	continueBuild := make(chan struct{})
+	updateDone := make(chan error, 1)
+	go func() {
+		updateDone <- h.updateWithBuilder(testConfig(), func(c Config) (*snapshot, error) {
+			close(buildStarted)
+			<-continueBuild
+			return buildSnapshot(c)
+		})
+	}()
+	<-buildStarted
+
+	withdrawBuildStarted := make(chan struct{})
+	withdrawDone := make(chan error, 1)
+	go func() {
+		withdrawDone <- h.updateWithBuilder(Config{Enabled: false}, func(c Config) (*snapshot, error) {
+			close(withdrawBuildStarted)
+			return buildSnapshot(c)
+		})
+	}()
+
+	select {
+	case <-withdrawBuildStarted:
+		close(continueBuild)
+		<-updateDone
+		<-withdrawDone
+		t.Fatal("withdrawal started building before the earlier update completed")
+	case <-time.After(10 * time.Millisecond):
+	}
+
+	close(continueBuild)
+	if err := <-updateDone; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-withdrawBuildStarted:
+	case <-time.After(time.Second):
+		t.Fatal("withdrawal did not resume after the earlier update")
+	}
+	if err := <-withdrawDone; err != nil {
+		t.Fatal(err)
+	}
+	if got := request(h, http.MethodGet, nil); got.Code != http.StatusNotFound {
+		t.Fatalf("withdrawn snapshot was republished: status=%d body=%q", got.Code, got.Body.String())
+	}
+}
+
 func TestCacheTTLBounds(t *testing.T) {
 	for _, maxAge := range []int{-1, 61} {
 		c := testConfig()

@@ -17,6 +17,7 @@ import (
 // Handler is an independent, per-process public admission boundary.
 type Handler struct {
 	current       atomic.Pointer[snapshot]
+	updateMu      sync.Mutex
 	mu            sync.Mutex
 	tokens        float64
 	last          time.Time
@@ -36,6 +37,13 @@ func New(c Config) (*Handler, error) {
 
 // Update atomically replaces the public snapshot; invalid reloads fail closed.
 func (h *Handler) Update(c Config) error {
+	return h.updateWithBuilder(c, buildSnapshot)
+}
+
+func (h *Handler) updateWithBuilder(c Config, build func(Config) (*snapshot, error)) error {
+	h.updateMu.Lock()
+	defer h.updateMu.Unlock()
+
 	rate, burst, concurrent := c.RatePerSecond, c.Burst, c.MaxConcurrent
 	if rate == 0 {
 		rate = 200
@@ -46,7 +54,7 @@ func (h *Handler) Update(c Config) error {
 	if concurrent == 0 {
 		concurrent = 128
 	}
-	s, err := buildSnapshot(c)
+	s, err := build(c)
 	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 || rate > 100000 || burst < 1 || burst > 100000 || concurrent < 1 || concurrent > 1024 {
 		err = fmt.Errorf("invalid discovery admission limits")
 	}

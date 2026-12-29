@@ -384,6 +384,43 @@ func TestDiscoveryReloadAndWithdrawalReplacePublicSnapshot(t *testing.T) {
 	require.Equal(t, http.StatusOK, request().Code)
 }
 
+func TestDiscoveryWithdrawalSupersedesInFlightConfigReload(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Roles = []string{config.RoleAdmin}
+	runtime, err := newDiscoveryRuntime(
+		config.DiscoveryConfig{Enabled: true, ProfileID: "initial"},
+		cfg.Api.Advertised,
+		cfg.Api.Auth.AuthN.Chain,
+		registeredDiscoveryCapabilities(),
+	)
+	require.NoError(t, err)
+	server := &Server{cfg: cfg, log: zap.NewNop(), discovery: runtime}
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	next := *cfg
+	next.Api.Discovery = config.DiscoveryConfig{Enabled: true, ProfileID: "stale"}
+	server.discoveryLoader = func() (*config.Config, error) {
+		close(entered)
+		<-release
+		return &next, nil
+	}
+	reloadDone := make(chan struct{})
+	go func() {
+		defer close(reloadDone)
+		server.reloadOnSignal(nil)
+	}()
+	<-entered
+
+	require.NoError(t, server.WithdrawDiscovery())
+	close(release)
+	<-reloadDone
+
+	response := httptest.NewRecorder()
+	runtime.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusNotFound, response.Code)
+	require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+}
+
 func TestDiscoveryReloadDoesNotCancelSubscriptions(t *testing.T) {
 	cfg := roleTestConfig(t)
 	cfg.Api.Roles = []string{config.RoleAdmin}
