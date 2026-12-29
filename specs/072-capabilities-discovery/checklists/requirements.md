@@ -57,9 +57,13 @@
   T047–T049 have unchanged implementation/contract coverage with existing
   passing verification evidence. T050 remains implemented. T017 is now verified
   by final integrated OIDC/Git/GraphQL/both-WebSocket-protocol race checks after
-  merging lower commit `f8cbe587`. The full default test/build/license/credential
-  suite also passed; normal-path schema/registry/drift checks verify T051, and
+  merging lower commit `f8cbe587`. On 2026-12-29,
+  `TMPDIR="$PWD/.gitstore/t046/scratch" CARGO_NET_OFFLINE=true make test build _check-licenses _check-credentials`
+  passed; normal-path schema/registry/drift checks verify T051, and
   final configuration/authorization/API-reference review verifies T052.
+  The owned T046 integration/lifecycle probes are opt-in and skip unless
+  explicitly selected; they were not executed by that command. Actual deployed
+  metadata expiry/recovery is unverified, and Rust fmt/clippy were denied.
   T023/T046/T053 remain open for deployed integration and full lint readiness.
   See [the task reconciliation](../tasks.md#integrated-evidence-reconciliation-2026-12-29)
   for exact remaining obligations; no unrun test is represented as passing.

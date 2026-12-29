@@ -50,7 +50,7 @@
   `{"available":false}` or `{"available":true}`. The lifecycle test first verifies
   this issuer is published by both APIs, retains the production fifteen-minute
   validity window, and restores the issuer during cleanup. Run
-  `go test ./tests/integration -run '^TestCapabilitiesDiscovery.*Integration$' -count=1 -timeout=30m`;
+  `go test ./tests/integration -run '^TestCapabilitiesDiscovery.*Integration$' -count=1 -timeout=35m`;
   preserve stage logs and distinguish an unselected lifecycle test from a pass.
 - Never target an operator deployment. Create and remove only test-owned
   resources, keys, records and checkpoints; preserve unrelated identities,

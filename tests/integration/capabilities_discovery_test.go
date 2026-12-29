@@ -438,7 +438,10 @@ func TestCapabilitiesDiscoveryMetadataLifecycleIntegration(t *testing.T) {
 		}, timeout, 2*time.Second, "both actual API processes must reach metadata lifecycle stage "+stage)
 		t.Logf("metadata lifecycle %s observed on both processes after %s", stage, time.Since(started).Round(time.Second))
 	}
-	waitFor("failed refresh retaining fresh metadata", 6*time.Minute,
+	// Allow the 5m30s refresh interval, 3s fetch deadline, and up to 40s
+	// for sequential bounded discovery/diagnostic reads of both replicas.
+	const refreshObservationTimeout = 7 * time.Minute
+	waitFor("failed refresh retaining fresh metadata", refreshObservationTimeout,
 		func(state capabilitiesMetadataRefresh, document capabilitiesDiscoveryDocument, _ []byte) bool {
 			return state.Configured == 1 && state.Fresh == 1 && state.Failed == 1 &&
 				state.Expired == 0 && state.Degraded && capabilitiesAvailableOIDCProviders(document) == 1
@@ -450,7 +453,7 @@ func TestCapabilitiesDiscoveryMetadataLifecycleIntegration(t *testing.T) {
 				bytes.Contains(body, []byte(`"reason":"METADATA_EXPIRED"`))
 		})
 	require.NoError(t, setAvailable(t.Context(), true))
-	waitFor("recovered", 6*time.Minute,
+	waitFor("recovered", refreshObservationTimeout,
 		func(state capabilitiesMetadataRefresh, document capabilitiesDiscoveryDocument, _ []byte) bool {
 			return state.Configured == 1 && state.Fresh == 1 && state.Failed == 0 &&
 				state.Expired == 0 && !state.Degraded && capabilitiesAvailableOIDCProviders(document) == 1

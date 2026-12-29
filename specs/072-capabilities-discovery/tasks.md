@@ -169,7 +169,11 @@ Remaining obligations:
   metadata, waits the real fifteen-minute expiry, verifies protected diagnostics
   and public withdrawal on both processes, and restores/revalidates metadata.
   Run it with `CAPABILITIES_DISCOVERY_TEST_METADATA_CONTROL_ORIGIN` and a
-  thirty-minute test timeout before recording completion.
+  thirty-five-minute test timeout before recording completion. The failed
+  refresh/recovery observation stages allow seven minutes: a refresh can be
+  scheduled 5m30s away, followed by its 3s fetch deadline, up to 40s of sequential
+  bounded API observations and polling overhead. Production metadata validity,
+  refresh/retry policy and Scylla timeouts are unchanged.
 - **T053:** execute the focused integrated authorization/discovery/schema and
   race checks and full default `make pr-ready` on the final integrated branch.
   Focused races and the full default test/build/license/credential recipes now
@@ -187,10 +191,14 @@ staticcheck and vet pass across all eight normal Go modules. Do not report
 unexecuted stages as passes. Real mixed-version rollout and retained load remain
 the separately scoped T056–T058 production qualification.
 
-Final integrated evidence: `make test build _check-licenses _check-credentials`
-passed with the complete default suite, including normal-path schema
+Final integrated evidence on 2026-12-29:
+`TMPDIR="$PWD/.gitstore/t046/scratch" CARGO_NET_OFFLINE=true make test build _check-licenses _check-credentials`
+passed, including normal-path schema
 classification, shared type/status/context, registry and negative-drift tests;
-T051 is verified. Final review of `docs/configuration.md`,
+T051 is verified. Owned T046 integration/lifecycle probes skip unless their
+explicit opt-in environment is selected; they did not execute in that command.
+Actual deployed expiry/recovery remains unverified, and Rust fmt/clippy were
+denied. Final review of `docs/configuration.md`,
 `docs/authorization.md` and `docs/api-reference.md` confirms the configuration
 permission and redacted fields, client/operator links, provider-derived
 self-review floor, derived Discovery URI, client-owned callbacks and lowercase
