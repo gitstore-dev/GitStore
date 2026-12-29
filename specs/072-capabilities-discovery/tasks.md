@@ -40,7 +40,7 @@ There is no blocking shared runtime foundation. Contracts in `contracts/` are th
 - [ ] T009 [US1] Implement anonymous GET/HEAD/OPTIONS and independent aggregate rate/concurrency admission with 404/503/429 no-store behavior and no credential-dependent output in `gitstore-api/internal/discovery/http.go`.
 - [ ] T010 [US1] Wire discovery only to the Admin listener outside AuthN/RBAC readiness wrappers but inside the bootstrap gate; validate the selected local feature floor and keep management gated in `gitstore-api/internal/app/`.
 - [ ] T011 [US1] Reuse the disclosure policy in `gitstore-api/internal/config/roles.go` to enforce `api.advertised.*.disclose` across endpoint aliases, protocol variants and dependent login references in `gitstore-api/internal/discovery/`, reject conflicts, and publish no unsupported self-review.
-- [ ] T012 [US1] Document explicit external URLs, path encoding, disclosure, bootstrap, cache, proxy path/method allowlisting and independently verified private listener/other paths in `docs/api-runtime-roles.md`, `docs/configuration.md` and `docs/runbooks/api-runtime-roles.md`.
+- [X] T012 [US1] Document explicit external URLs, path encoding, disclosure, bootstrap, cache, proxy path/method allowlisting and independently verified private listener/other paths in `docs/api-runtime-roles.md`, `docs/configuration.md` and `docs/runbooks/api-runtime-roles.md`.
 - [ ] T013 [US1] Run focused discovery/config/integration tests, `graphify update .`, and full default `make pr-ready` for PR B from `Makefile`.
 
 ## Phase 4 — US2: Choose a Supported Login Flow (P1; PR C, after B)
@@ -87,7 +87,7 @@ There is no blocking shared runtime foundation. Contracts in `contracts/` are th
 - [ ] T032 [US3] Resolve all checks to cluster or one authoritative Namespace incarnation before a single capture, recheck incarnation, reuse `CatalogObjectReference`, and return context-required rather than invent missing mutation facts in `gitstore-api/internal/admin/graph/resolver/access_review.go`.
 - [ ] T033 [US3] Preserve existing `accessReview(review: ...)` reviewer gate, hypothetical behavior and error/admission extensions while restricting any bypass to self-review in `gitstore-api/internal/admin/graph/resolver/access_review.go`.
 - [ ] T034 [US3] Classify every new operation/input family and enforce envelope, placement, status, generated-source, invalid-input/no-effect and negative drift checks in the normal test path under `gitstore-api/internal/admin/graph/resolver/`.
-- [ ] T035 [US3] Document trusted identity, UserDir, advisory decisions, selector limits, provider support and context-required results in `docs/authorization.md` and `docs/api-reference.md`.
+- [X] T035 [US3] Document trusted identity, UserDir, advisory decisions, selector limits, provider support and context-required results in `docs/authorization.md` and `docs/api-reference.md`.
 - [ ] T036 [US3] Run focused resolver/provider/integration tests, `graphify update .`, and full default `make pr-ready` for PR A from `Makefile`.
 
 ## Phase 6 — US4: Adapt Features and Diagnose Configuration (P2; PR D then E)
@@ -103,7 +103,7 @@ There is no blocking shared runtime foundation. Contracts in `contracts/` are th
 - [ ] T039 [US4] Add only `deployment.diagnostics.read` and static action validation in `shared/schemas/authorization-actions.json`, then run `make generate TARGET=authz` and include generated outputs.
 - [ ] T040 [US4] Promote only diagnostics SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/`, replace the planning fragment with a pointer and regenerate GraphQL sources.
 - [ ] T041 [US4] Implement authorized bounded health, build/schema identity and existing provider-registry diagnostics, authorizing before probes and reporting absent B/C observations as unknown rather than inventing them in `gitstore-api/internal/admin/graph/resolver/deployment_diagnostics.go`.
-- [ ] T042 [US4] Document diagnostics permission, bounded/redacted fields and unsupported observations in `docs/authorization.md` and `docs/api-reference.md`.
+- [X] T042 [US4] Document diagnostics permission, bounded/redacted fields and unsupported observations in `docs/authorization.md` and `docs/api-reference.md`.
 - [ ] T043 [US4] Run focused diagnostics/auth/schema tests, `graphify update .`, and full default `make pr-ready` for PR D from `Makefile`.
 
 ### PR E — protected configuration and integrated completion (after A–D)
