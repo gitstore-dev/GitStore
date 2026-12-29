@@ -128,6 +128,18 @@ func TestOIDCProfilesAndBindingsFailClosed(t *testing.T) {
 			c.Providers[0].ClientProfiles[0].ResourceTarget.Value = "https://other.example.test/resource"
 		}},
 		{"invalid callback", func(c *Config) { c.Providers[0].ClientProfiles[0].Callbacks[0].DynamicPort = false }},
+		{"loopback callback with HTTPS URI", func(c *Config) {
+			c.Providers[0].ClientProfiles[0].Callbacks[0].URI = "https://app.example.test/callback"
+		}},
+		{"HTTPS callback with loopback fields", func(c *Config) {
+			profile := &c.Providers[0].ClientProfiles[0]
+			profile.ApplicationKind = "BROWSER"
+			profile.ConfiguredFlows = []string{"AUTHORIZATION_CODE_PKCE"}
+			profile.Callbacks = []CallbackConstraints{{
+				Kind: "HTTPS", URI: "https://app.example.test/callback",
+				Host: "127.0.0.1", Path: "/callback", DynamicPort: true,
+			}}
+		}},
 		{"duplicate callback", func(c *Config) { c.Providers[0].ClientProfiles[0].Callbacks = append(c.Providers[0].ClientProfiles[0].Callbacks, c.Providers[0].ClientProfiles[0].Callbacks[0]) }},
 		{"too many callbacks", func(c *Config) { c.Providers[0].ClientProfiles[0].Callbacks = append(c.Providers[0].ClientProfiles[0].Callbacks, make([]CallbackConstraints, 15)...) }},
 	} {
