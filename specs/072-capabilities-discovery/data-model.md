@@ -6,7 +6,7 @@ Proposed structures; no new persisted records/migrations. Validated snapshots ar
 
 Operator configuration: `enabled=false` by default, `profileId`, finite versioned `requiredFeatures`, `allowedOrigins`, <=16 `endpoints`, <=16 `providers`, <=32 total `clientProfiles`, <=128 extension descriptors and <=64 search kinds with <=64 terms each. Public projection <=256 KiB. Reject excess rather than truncate.
 
-Endpoint: unique `id`, `protocol`, exactly one `url`/`urlTemplate`, defined template variables/encoding. Absolute HTTPS/WSS public addresses; explicit known-local development exceptions only. Reject userinfo/fragments, ambiguous templates and inferred upstream addresses. Operator config owns proxy publication; listeners cannot discover external rewrites.
+Endpoint: unique `id`, `protocol`, exactly one `uri`/`uriTemplate`, defined template variables/encoding. Derive addresses from the operator's matching advertised URI, not a separate endpoint address. Absolute HTTPS/WSS public addresses; explicit known-local development exceptions only. Reject userinfo/fragments, ambiguous templates and inferred upstream addresses. Operator config owns proxy publication; listeners cannot discover external rewrites.
 
 For known Admin, Storefront and Git endpoints, existing `api.advertised.*.disclose` flags remain authoritative; an additional discovery descriptor or alias cannot override a false flag. Omit undisclosed endpoints, associated variants and login references; reject conflicts rather than expose private URLs. The bootstrap URL does not imply Admin GraphQL is public.
 
