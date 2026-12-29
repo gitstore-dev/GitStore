@@ -34,7 +34,7 @@ Use the feature's [tasks.md](tasks.md) for detailed task ownership, dependencies
 1. Configure discovery explicitly with full public URLs and an operator-owned capability floor. Honor `api.advertised.*.disclose`: private Admin URLs and dependent login references must not appear in public discovery. Validate the same publication profile on each eligible API before activation; follow [operations](contracts/operations.md). Never derive interactive client IDs from the verifier audience.
 2. Configure a pre-registered native public client with accepted grants/scopes/callbacks and API-compatible tokens. Enable optional DCR/CIMD descriptors only after provider/fixture validation; preserve explicit method selection. Resource indicators require their own provider/token support.
 3. Start a verified test-owned deployment including an Admin process through the existing Make/Compose workflow. For private Admin, keep its direct listener off public networks and configure the public proxy to allow only the discovery path and intended methods. Verify public discovery works, while public Admin GraphQL, other Admin paths and direct listener access fail. Keep new advertisements disabled during code rollout; enable only after every recipient supports them. Storefront remains absent while its handler is a placeholder.
-4. Fetch the configured full discovery URL without credentials. A local explicitly permitted development profile could look like:
+4. Fetch the configured full discovery URI without credentials. A local explicitly permitted development profile could look like:
 
 ```sh
 curl --include http://localhost:4000/.well-known/gitstore

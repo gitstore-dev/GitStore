@@ -55,14 +55,14 @@ func TestMetadataFetcherPinsAndRevalidatesSanitizedMetadata(t *testing.T) {
 	}))
 	defer server.Close()
 	source := localMetadataSource(server.URL)
-	source.URL = server.URL + "/.well-known/openid-configuration"
+	source.DiscoveryURI = server.URL + "/.well-known/openid-configuration"
 
 	fetcher := NewMetadataFetcher()
 	first, err := fetcher.Fetch(context.Background(), source, MetadataObservation{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Metadata.Issuer != source.ExpectedIssuer || first.ETag != `"provider-v1"` || !first.FreshUntil.After(time.Now()) {
+	if first.Metadata.Issuer != source.IssuerURI || first.ETag != `"provider-v1"` || !first.FreshUntil.After(time.Now()) {
 		t.Fatalf("unexpected pinned observation: %#v", first)
 	}
 	serialized, err := json.Marshal(first.Metadata)
@@ -77,7 +77,7 @@ func TestMetadataFetcherPinsAndRevalidatesSanitizedMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if requests.Load() != 2 || !second.FreshUntil.After(before) || second.Metadata.Issuer != source.ExpectedIssuer {
+	if requests.Load() != 2 || !second.FreshUntil.After(before) || second.Metadata.Issuer != source.IssuerURI {
 		t.Fatalf("conditional refresh did not recover the pinned observation: %#v", second)
 	}
 	notModified := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -85,7 +85,7 @@ func TestMetadataFetcherPinsAndRevalidatesSanitizedMetadata(t *testing.T) {
 	}))
 	defer notModified.Close()
 	unbound := source
-	unbound.URL = notModified.URL + "/discovery"
+	unbound.DiscoveryURI = notModified.URL + "/discovery"
 	if _, err := fetcher.Fetch(context.Background(), unbound, MetadataObservation{}); err == nil {
 		t.Fatal("unbound 304 response accepted")
 	}
@@ -109,7 +109,7 @@ func TestMetadataFetcherRevalidatesEndpointDNSOn304(t *testing.T) {
 	}))
 	defer server.Close()
 	source := localMetadataSource(server.URL)
-	source.URL = server.URL + "/discovery"
+	source.DiscoveryURI = server.URL + "/discovery"
 	source.ApprovedHosts = append(source.ApprovedHosts, "idp.example.test")
 	fetcher := NewMetadataFetcher()
 	fetcher.resolver = resolverFunc(func(_ context.Context, host string) ([]net.IPAddr, error) {
@@ -142,7 +142,7 @@ func serverIssuer(r *http.Request) string {
 
 func localMetadataSource(issuer string) MetadataSource {
 	return MetadataSource{
-		ID: "company", URL: issuer, ExpectedIssuer: issuer, ExpectedAudience: "gitstore-api",
+		ID: "company", DiscoveryURI: issuer, IssuerURI: issuer, ExpectedAudience: "gitstore-api",
 		ApprovedHosts: []string{"127.0.0.1"}, AllowLocalHTTP: true,
 	}
 }
@@ -160,7 +160,7 @@ func TestMetadataFetcherRejectsUnsafeNetworkBehavior(t *testing.T) {
 		}))
 		defer sourceServer.Close()
 		source := localMetadataSource(sourceServer.URL)
-		source.URL = sourceServer.URL + "/discovery"
+		source.DiscoveryURI = sourceServer.URL + "/discovery"
 		_, err := NewMetadataFetcher().Fetch(context.Background(), source, MetadataObservation{})
 		if err == nil || redirected.Load() {
 			t.Fatalf("redirect followed or accepted: err=%v targetHit=%t", err, redirected.Load())
@@ -174,7 +174,7 @@ func TestMetadataFetcherRejectsUnsafeNetworkBehavior(t *testing.T) {
 		}))
 		defer server.Close()
 		source := localMetadataSource(server.URL)
-		source.URL = server.URL + "/discovery"
+		source.DiscoveryURI = server.URL + "/discovery"
 		fetcher := NewMetadataFetcher()
 		fetcher.maxBody = 128
 		if _, err := fetcher.Fetch(context.Background(), source, MetadataObservation{}); err == nil {
@@ -190,7 +190,7 @@ func TestMetadataFetcherRejectsUnsafeNetworkBehavior(t *testing.T) {
 		}))
 		defer server.Close()
 		source := localMetadataSource(server.URL)
-		source.URL = server.URL + "/discovery"
+		source.DiscoveryURI = server.URL + "/discovery"
 		fetcher := NewMetadataFetcher()
 		fetcher.timeout = 20 * time.Millisecond
 		if _, err := fetcher.Fetch(context.Background(), source, MetadataObservation{}); err == nil {
@@ -255,7 +255,7 @@ func TestMetadataManagerBoundsWorkersQueueAndCancels(t *testing.T) {
 	for i := range sources {
 		sources[i] = localMetadataSource(server.URL)
 		sources[i].ID = fmt.Sprintf("provider-%02d", i)
-		sources[i].URL = server.URL + "/discovery"
+		sources[i].DiscoveryURI = server.URL + "/discovery"
 	}
 	if err := manager.Configure(sources); err != nil {
 		t.Fatal(err)

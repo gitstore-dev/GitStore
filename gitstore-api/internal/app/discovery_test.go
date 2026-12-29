@@ -561,12 +561,12 @@ func (r *blockingRegistryReloader) Reload() error {
 func passwordDiscoverySettings() config.DiscoveryConfig {
 	return config.DiscoveryConfig{
 		Enabled: true, ProfileID: "test",
-		Providers: []config.DiscoveryProvider{{ID: "users", DisplayName: "Users", Kind: "SIMPLE",
-			Login: &config.DiscoveryPasswordLogin{Method: "PASSWORD", EndpointID: "admin", Operation: "login"}}},
+		Providers: []config.DiscoveryProvider{{ID: "users", DisplayName: "Users", Kind: "simple",
+			Login: &config.DiscoveryPasswordLogin{Method: "password", EndpointID: "admin", Operation: "login"}}},
 		Endpoints: []config.DiscoveryEndpoint{{ID: "admin", Role: "admin", Protocol: "graphql-over-http",
 			Authentication: config.DiscoveryEndpointAuthentication{
-				AnonymousAccess: "OPERATION_DEPENDENT",
-				Credentials:     []config.DiscoveryCredential{{ProviderID: "users", Scheme: "BASIC", Deliveries: []string{"AUTHORIZATION_HEADER"}}},
+				AnonymousAccess: "operation_dependent",
+				Credentials:     []config.DiscoveryCredential{{ProviderID: "users", Scheme: "basic", Deliveries: []string{"authorization_header"}}},
 			}}},
 	}
 }
@@ -660,7 +660,7 @@ func TestDiscoveryAuthzPolicyFailurePreservesStaticProvider(t *testing.T) {
 	updated.Providers = append([]config.DiscoveryProvider(nil), updated.Providers...)
 	updated.Providers[0].ID = "new-users"
 	updated.Endpoints = append([]config.DiscoveryEndpoint(nil), updated.Endpoints...)
-	updated.Endpoints[0].Authentication.Credentials = []config.DiscoveryCredential{{ProviderID: "new-users", Scheme: "BASIC", Deliveries: []string{"AUTHORIZATION_HEADER"}}}
+	updated.Endpoints[0].Authentication.Credentials = []config.DiscoveryCredential{{ProviderID: "new-users", Scheme: "basic", Deliveries: []string{"authorization_header"}}}
 	require.ErrorIs(t, runtime.Update(updated), errDiscoveryAuthReload)
 	err = reloader.Reload()
 	require.ErrorIs(t, err, errAuthzReload)
@@ -1205,7 +1205,7 @@ func TestDiscoveryMixedProviderFailureKeepsVerifiedStaticAuthentication(t *testi
 
 	expanded := cloneDiscoverySettings(updated)
 	expanded.Endpoints[0].Authentication.Credentials = append(expanded.Endpoints[0].Authentication.Credentials,
-		config.DiscoveryCredential{ProviderID: "users", Scheme: "BEARER", Deliveries: []string{"AUTHORIZATION_HEADER"}})
+		config.DiscoveryCredential{ProviderID: "users", Scheme: "bearer", Deliveries: []string{"authorization_header"}})
 	require.ErrorIs(t, runtime.Update(expanded), errDiscoveryAuthReload)
 	require.NoError(t, runtime.Update(updated))
 	unsupported := cloneDiscoverySettings(updated)
@@ -1511,7 +1511,7 @@ profile_id = "initial"
 [[api.discovery.providers]]
 id = "users"
 display_name = "Users"
-kind = "SIMPLE"
+kind = "simple"
 `
 	require.NoError(t, os.WriteFile(path, []byte(settings), 0600))
 	cfg, err := config.LoadFrom(path)
@@ -1557,7 +1557,7 @@ id = "admin"
 role = "admin"
 protocol = "graphql-over-http"
 [api.discovery.endpoints.authentication]
-anonymous_access = "OPERATION_DEPENDENT"
+anonymous_access = "operation_dependent"
 [api.authorization.opa]
 max_staleness = "bad"
 `
@@ -1869,7 +1869,8 @@ func TestDiscoveryMetadataSourceReloadWithdrawsPreviousObservationBeforePublicat
 	secondStarted := make(chan struct{})
 	releaseSecond := make(chan struct{})
 	var secondOnce sync.Once
-	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var second *httptest.Server
+	second = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		secondOnce.Do(func() { close(secondStarted) })
 		select {
 		case <-releaseSecond:
@@ -1878,8 +1879,8 @@ func TestDiscoveryMetadataSourceReloadWithdrawsPreviousObservationBeforePublicat
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer": first.URL, "authorization_endpoint": first.URL + "/new-authorize",
-			"token_endpoint": first.URL + "/token", "grant_types_supported": []string{"authorization_code"},
+			"issuer": second.URL, "authorization_endpoint": second.URL + "/new-authorize",
+			"token_endpoint": second.URL + "/token", "grant_types_supported": []string{"authorization_code"},
 			"response_types_supported": []string{"code"}, "scopes_supported": []string{"openid"},
 			"token_endpoint_auth_methods_supported": []string{"none"},
 			"code_challenge_methods_supported":      []string{"S256"},
@@ -1888,25 +1889,24 @@ func TestDiscoveryMetadataSourceReloadWithdrawsPreviousObservationBeforePublicat
 	defer second.Close()
 	defer close(releaseSecond)
 
-	settings := func(metadataURL string) config.DiscoveryConfig {
+	settings := func() config.DiscoveryConfig {
 		return config.DiscoveryConfig{
 			Enabled: true, ProfileID: "test", AllowLocalHTTP: true,
 			Providers: []config.DiscoveryProvider{{
-				ID: "company", DisplayName: "Company", Kind: "OIDC",
-				MetadataURL: metadataURL, ExpectedIssuer: first.URL, ApprovedHosts: []string{"127.0.0.1"},
+				ID: "company", DisplayName: "Company", Kind: "oidc", ApprovedHosts: []string{"127.0.0.1"},
 				Profiles: []config.DiscoveryClientProfile{{
-					ID: "cli", ApplicationKind: "NATIVE", BootstrapMethod: "PRE_REGISTERED", ClientID: "gitstore-cli",
-					Scopes: []string{"openid"}, TokenEndpointAuthMethod: "none", Flows: []string{"AUTHORIZATION_CODE_PKCE"},
-					Callback:       &config.DiscoveryCallbackConstraints{Kind: "LOOPBACK", Host: "127.0.0.1", Path: "/callback", DynamicPort: true},
+					ID: "cli", ApplicationKind: "native", BootstrapMethod: "pre_registered", ClientID: "gitstore",
+					Scopes: []string{"openid"}, TokenEndpointAuthMethod: "none", Flows: []string{"authorization_code_pkce"},
+					Callbacks:      []config.DiscoveryCallbackConstraints{{Kind: "loopback", Host: "127.0.0.1", Path: "/callback", DynamicPort: true}},
 					ResourceTarget: &config.DiscoveryResourceTarget{Parameter: "resource", Value: audience, Grants: []string{"authorization_code"}},
 				}},
 			}},
 			Endpoints: []config.DiscoveryEndpoint{{
 				ID: "admin", Role: "admin", Protocol: "graphql-over-http",
 				Authentication: config.DiscoveryEndpointAuthentication{
-					AnonymousAccess: "OPERATION_DEPENDENT",
+					AnonymousAccess: "operation_dependent",
 					Credentials: []config.DiscoveryCredential{{
-						ProviderID: "company", Scheme: "BEARER", Deliveries: []string{"AUTHORIZATION_HEADER"},
+						ProviderID: "company", Scheme: "bearer", Deliveries: []string{"authorization_header"},
 						ClientProfileIDs: []string{"cli"}, AcceptedAudiences: []string{audience},
 					}},
 				},
@@ -1914,7 +1914,7 @@ func TestDiscoveryMetadataSourceReloadWithdrawsPreviousObservationBeforePublicat
 		}
 	}
 	advertised := config.AdvertisedEndpoints{Admin: config.AdvertisedEndpoint{URI: "https://shop.example.test/admin/graphql", Disclose: true}}
-	runtime, err := newDiscoveryRuntime(settings(first.URL+"/discovery"), advertised, []string{"oidc", "anonymous"}, registeredDiscoveryCapabilities(), config.OIDCConfig{
+	runtime, err := newDiscoveryRuntime(settings(), advertised, []string{"oidc", "anonymous"}, registeredDiscoveryCapabilities(), config.OIDCConfig{
 		IssuerURI: first.URL, Audience: audience,
 	})
 	require.NoError(t, err)
@@ -1933,7 +1933,11 @@ func TestDiscoveryMetadataSourceReloadWithdrawsPreviousObservationBeforePublicat
 		return response.Code == http.StatusOK && strings.Contains(response.Body.String(), "/old-authorize")
 	}, 2*time.Second, 10*time.Millisecond, "initial metadata source did not publish")
 
-	require.NoError(t, runtime.Update(settings(second.URL+"/discovery")))
+	epoch := runtime.beginConfigReload()
+	_, err = runtime.updateWithAuthChainIfCurrent(epoch, settings(), []string{"oidc", "anonymous"}, config.OIDCConfig{
+		IssuerURI: second.URL, Audience: audience,
+	})
+	require.NoError(t, err)
 	select {
 	case <-secondStarted:
 	case <-time.After(time.Second):

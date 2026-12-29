@@ -87,7 +87,7 @@ type Provider struct {
 	Kind               string          `json:"kind"`
 	Login              *PasswordLogin  `json:"login,omitempty"`
 	MetadataState      string          `json:"metadataState,omitempty"`
-	DiscoveryURL       string          `json:"discoveryUrl,omitempty"`
+	DiscoveryURI       string          `json:"discoveryUri,omitempty"`
 	Metadata           *OIDCMetadata   `json:"metadata,omitempty"`
 	ClientProfiles     []ClientProfile `json:"clientProfiles,omitempty"`
 	MetadataSource     *MetadataSource `json:"-"`
@@ -102,8 +102,8 @@ type PasswordLogin struct {
 
 type MetadataSource struct {
 	ID               string
-	URL              string
-	ExpectedIssuer   string
+	DiscoveryURI     string
+	IssuerURI        string
 	ExpectedAudience string
 	ApprovedHosts    []string
 	AllowLocalHTTP   bool
@@ -148,15 +148,15 @@ type FlowDescriptor struct {
 }
 
 type ClientProfile struct {
-	ID                      string               `json:"id"`
-	ApplicationKind         string               `json:"applicationKind"`
-	Bootstrap               ClientBootstrap      `json:"bootstrap"`
-	Scopes                  []string             `json:"scopes"`
-	TokenEndpointAuthMethod string               `json:"tokenEndpointAuthMethod"`
-	Callback                *CallbackConstraints `json:"callback,omitempty"`
-	ResourceTarget          *ResourceTarget      `json:"resourceTarget,omitempty"`
-	Flows                   []FlowDescriptor     `json:"flows"`
-	ConfiguredFlows         []string             `json:"-"`
+	ID                      string                `json:"id"`
+	ApplicationKind         string                `json:"applicationKind"`
+	Bootstrap               ClientBootstrap       `json:"bootstrap"`
+	Scopes                  []string              `json:"scopes"`
+	TokenEndpointAuthMethod string                `json:"tokenEndpointAuthMethod"`
+	Callbacks               []CallbackConstraints `json:"callbacks,omitempty"`
+	ResourceTarget          *ResourceTarget       `json:"resourceTarget,omitempty"`
+	Flows                   []FlowDescriptor      `json:"flows"`
+	ConfiguredFlows         []string              `json:"-"`
 }
 
 type Extension struct {
@@ -318,10 +318,10 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 			if p.MetadataSource == nil || p.MetadataSource.ID != p.ID || len(p.ClientProfiles) == 0 || len(p.ClientProfiles) > 32 {
 				return d, fmt.Errorf("OIDC provider requires an approved metadata source and client profiles")
 			}
-			if _, err := validateMetadataURL(p.MetadataSource.URL, *p.MetadataSource); err != nil {
+			if _, err := validateMetadataURI(p.MetadataSource.DiscoveryURI, *p.MetadataSource); err != nil {
 				return d, fmt.Errorf("invalid OIDC metadata source")
 			}
-			if _, err := validateMetadataURL(p.MetadataSource.ExpectedIssuer, *p.MetadataSource); err != nil ||
+			if _, err := validateMetadataURI(p.MetadataSource.IssuerURI, *p.MetadataSource); err != nil ||
 				p.MetadataSource.ExpectedAudience == "" || len(p.MetadataSource.ExpectedAudience) > 2048 {
 				return d, fmt.Errorf("OIDC provider requires a pinned issuer and accepted audience")
 			}
@@ -533,9 +533,9 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 }
 
 func prepareOIDCProviderAt(provider Provider, selectedAt time.Time) (Provider, error) {
-	provider.DiscoveryURL = provider.MetadataSource.URL
+	provider.DiscoveryURI = provider.MetadataSource.DiscoveryURI
 	fresh := provider.Metadata != nil && provider.MetadataFreshUntil.After(selectedAt) &&
-		provider.Metadata.Issuer == provider.MetadataSource.ExpectedIssuer
+		provider.Metadata.Issuer == provider.MetadataSource.IssuerURI
 	provider.MetadataState = "UNAVAILABLE"
 	if provider.Metadata != nil {
 		provider.Metadata = cloneObservation(MetadataObservation{Metadata: provider.Metadata}).Metadata
@@ -566,7 +566,7 @@ func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh 
 		profile.Bootstrap.Method != "PRE_REGISTERED" || !validClientString(profile.Bootstrap.ClientID, 256) ||
 		len(profile.Scopes) == 0 || len(profile.Scopes) > 32 ||
 		(profile.TokenEndpointAuthMethod != "none" && profile.TokenEndpointAuthMethod != "client_secret_basic" && profile.TokenEndpointAuthMethod != "private_key_jwt") ||
-		len(profile.ConfiguredFlows) == 0 || len(profile.ConfiguredFlows) > 2 {
+		len(profile.ConfiguredFlows) == 0 || len(profile.ConfiguredFlows) > 2 || len(profile.Callbacks) > 16 {
 		return ClientProfile{}, fmt.Errorf("invalid OIDC client profile")
 	}
 	seenScopes := map[string]bool{}
@@ -589,10 +589,18 @@ func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh 
 		}
 		flowSet[flow] = true
 	}
-	if flowSet["AUTHORIZATION_CODE_PKCE"] {
-		if profile.Callback == nil || !validCallback(*profile.Callback, profile.ApplicationKind) {
-			return ClientProfile{}, fmt.Errorf("authorization-code profile requires a supported callback")
+	if flowSet["AUTHORIZATION_CODE_PKCE"] && len(profile.Callbacks) == 0 {
+		return ClientProfile{}, fmt.Errorf("authorization-code profile requires at least one supported callback")
+	}
+	if len(profile.Callbacks) > 0 && !flowSet["AUTHORIZATION_CODE_PKCE"] {
+		return ClientProfile{}, fmt.Errorf("callbacks require the authorization-code flow")
+	}
+	seenCallbacks := map[CallbackConstraints]bool{}
+	for _, callback := range profile.Callbacks {
+		if !validCallback(callback, profile.ApplicationKind) || seenCallbacks[callback] {
+			return ClientProfile{}, fmt.Errorf("invalid or duplicate OIDC client callback")
 		}
+		seenCallbacks[callback] = true
 	}
 	if flowSet["DEVICE_AUTHORIZATION"] &&
 		(profile.ApplicationKind != "NATIVE" || profile.TokenEndpointAuthMethod != "none") {
@@ -678,7 +686,7 @@ func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh 
 		profile.Flows = append(profile.Flows, descriptor)
 	}
 	if profile.ApplicationKind == "CONFIDENTIAL" {
-		profile.Callback = nil
+		profile.Callbacks = nil
 	}
 	return profile, nil
 }

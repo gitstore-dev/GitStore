@@ -66,9 +66,9 @@ func TestPublishedOIDCBindingsAuthenticateAllTransports(t *testing.T) {
 
 	binding := func(delivery string) config.DiscoveryEndpointAuthentication {
 		return config.DiscoveryEndpointAuthentication{
-			AnonymousAccess: "OPERATION_DEPENDENT",
+			AnonymousAccess: "operation_dependent",
 			Credentials: []config.DiscoveryCredential{{
-				ProviderID: "company", Scheme: "BEARER", Deliveries: []string{delivery},
+				ProviderID: "company", Scheme: "bearer", Deliveries: []string{delivery},
 				ClientProfileIDs: []string{"cli"}, AcceptedAudiences: []string{audience},
 			}},
 		}
@@ -76,21 +76,23 @@ func TestPublishedOIDCBindingsAuthenticateAllTransports(t *testing.T) {
 	settings := config.DiscoveryConfig{
 		Enabled: true, ProfileID: "integration", AllowLocalHTTP: true,
 		Providers: []config.DiscoveryProvider{{
-			ID: "company", DisplayName: "Company", Kind: "OIDC",
-			MetadataURL:    issuer.Server.URL + "/.well-known/openid-configuration",
-			ExpectedIssuer: issuer.Server.URL, ApprovedHosts: []string{"127.0.0.1"},
+			ID: "company", DisplayName: "Company", Kind: "oidc",
+			ApprovedHosts: []string{"127.0.0.1"},
 			Profiles: []config.DiscoveryClientProfile{{
-				ID: "cli", ApplicationKind: "NATIVE", BootstrapMethod: "PRE_REGISTERED", ClientID: "cli-client",
+				ID: "cli", ApplicationKind: "native", BootstrapMethod: "pre_registered", ClientID: "gitstore",
 				Scopes: []string{"openid"}, TokenEndpointAuthMethod: "none",
-				Callback:       &config.DiscoveryCallbackConstraints{Kind: "LOOPBACK", Host: "127.0.0.1", Path: "/callback", DynamicPort: true},
+				Callbacks: []config.DiscoveryCallbackConstraints{
+					{Kind: "loopback", Host: "127.0.0.1", Path: "/callback", DynamicPort: true},
+					{Kind: "loopback", Host: "localhost", Path: "/callback", DynamicPort: true},
+				},
 				ResourceTarget: &config.DiscoveryResourceTarget{Parameter: "resource", Value: audience, Grants: []string{"authorization_code"}},
-				Flows:          []string{"AUTHORIZATION_CODE_PKCE"},
+				Flows:          []string{"authorization_code_pkce"},
 			}},
 		}},
 		Endpoints: []config.DiscoveryEndpoint{
-			{ID: "admin", Role: "admin", Protocol: "graphql-over-http", Authentication: binding("AUTHORIZATION_HEADER")},
-			{ID: "subscriptions", Role: "admin", Protocol: "graphql-transport-ws", Authentication: binding("CONNECTION_INIT_AUTHORIZATION")},
-			{ID: "git", Role: "git", Protocol: "git-smart-http", Authentication: binding("AUTHORIZATION_HEADER")},
+			{ID: "admin", Role: "admin", Protocol: "graphql-over-http", Authentication: binding("authorization_header")},
+			{ID: "subscriptions", Role: "admin", Protocol: "graphql-transport-ws", Authentication: binding("connection_init_authorization")},
+			{ID: "git", Role: "git", Protocol: "git-smart-http", Authentication: binding("authorization_header")},
 		},
 	}
 	advertised := config.AdvertisedEndpoints{
@@ -125,11 +127,12 @@ func TestPublishedOIDCBindingsAuthenticateAllTransports(t *testing.T) {
 	require.Equal(t, "company", published.ID)
 	require.NotNil(t, published.Metadata)
 	require.Equal(t, issuer.Server.URL, published.Metadata.Issuer)
-	require.Equal(t, settings.Providers[0].MetadataURL, published.DiscoveryURL)
+	require.Equal(t, issuer.Server.URL+"/.well-known/openid-configuration", published.DiscoveryURI)
 	require.Len(t, published.ClientProfiles, 1)
 	profile := published.ClientProfiles[0]
 	require.Equal(t, "cli", profile.ID)
 	require.Equal(t, "PRE_REGISTERED", profile.Bootstrap.Method)
+	require.Len(t, profile.Callbacks, 2)
 	require.NotNil(t, profile.ResourceTarget)
 	require.Equal(t, audience, profile.ResourceTarget.Value)
 	require.Len(t, profile.Flows, 1)

@@ -248,7 +248,7 @@ func withinAuthBaseline(current, baseline config.DiscoveryConfig) bool {
 		}
 	}
 	for _, provider := range current.Providers {
-		if provider.Kind != "OIDC" {
+		if provider.Kind != "oidc" {
 			continue
 		}
 		matched := false
@@ -290,10 +290,7 @@ func cloneDiscoverySettings(settings config.DiscoveryConfig) config.DiscoveryCon
 			profile := &provider.Profiles[j]
 			profile.Scopes = slices.Clone(profile.Scopes)
 			profile.Flows = slices.Clone(profile.Flows)
-			if profile.Callback != nil {
-				callback := *profile.Callback
-				profile.Callback = &callback
-			}
+			profile.Callbacks = slices.Clone(profile.Callbacks)
 			if profile.ResourceTarget != nil {
 				target := *profile.ResourceTarget
 				target.Grants = slices.Clone(target.Grants)
@@ -351,7 +348,7 @@ func (r *discoveryRuntime) invalidateIfCurrent(epoch uint64) bool {
 func hasConfiguredAuthProvider(settings config.DiscoveryConfig) bool {
 	if settings.Enabled {
 		for _, provider := range settings.Providers {
-			if provider.Kind == "SIMPLE" || provider.Kind == "OIDC" {
+			if provider.Kind == "simple" || provider.Kind == "oidc" {
 				return true
 			}
 		}

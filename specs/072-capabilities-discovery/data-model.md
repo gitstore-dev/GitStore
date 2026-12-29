@@ -16,7 +16,7 @@ The required feature floor bounds all published functionality. Missing local sup
 
 ## ProviderDescriptor / ValidatedProviderObservation
 
-Descriptor: `id`, `displayName`, `kind`, approved `discoveryUrl`, expected public metadata subset, linked client profiles. A publicly usable password mechanism identifies the disclosed Admin endpoint and existing `login` mutation, not an invented token endpoint; omit it if Admin is not disclosed.
+Descriptor: `id`, `displayName`, `kind`, approved `discoveryUri`, expected public metadata subset, linked client profiles. A publicly usable password mechanism identifies the disclosed Admin endpoint and existing `login` mutation, not an invented token endpoint; omit it if Admin is not disclosed.
 
 Allowlisted OIDC metadata: canonical issuer; authorization/token/device/registration endpoints; supported grants, response types, scopes, PKCE and token authentication methods; CIMD support. Validate issuer under the verifier's existing explicit identity rules. Never relay raw upstream JSON or silently rewrite issuer identity for a proxy.
 
@@ -26,7 +26,7 @@ Two fetch workers total; one queued/in-flight item/provider; three-second timeou
 
 ## ClientProfile
 
-Unique `id`, `providerId`, `applicationKind` (`BROWSER`, `NATIVE`, `SERVICE`), `bootstrap`, configured flows, scopes, token authentication method, callback restrictions and optional resource target. Interactive IDs never default from the verifier audience. Public native profiles use `none`; authorization-code native profiles require S256. Confidential descriptors contain no credential and are not directly usable public CLI profiles.
+Unique `id`, `providerId`, `applicationKind` (`BROWSER`, `NATIVE`, `CONFIDENTIAL`), `bootstrap`, configured flows, scopes, token authentication method, a list of callback restrictions and optional resource target. Interactive IDs never default from the verifier audience. Public native profiles use `none`; authorization-code native profiles require S256. Confidential descriptors contain no credential and are not directly usable public CLI profiles.
 
 Bootstrap union:
 

@@ -49,7 +49,7 @@ While bootstrap is pending, `/ready/admin` and discovery both return 503;
 discovery responses use `Cache-Control: no-store`. After bootstrap, Admin
 readiness continues to reflect all of its dependencies, while a valid discovery
 snapshot is independent of datastore or authorization readiness. Check the
-discovery URL separately rather than treating an unrelated `/ready/admin` 503
+discovery URI separately rather than treating an unrelated `/ready/admin` 503
 as proof that publication is invalid.
 
 When Storefront is selected alongside Admin, its unavailable boundary makes

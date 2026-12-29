@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -134,10 +135,7 @@ func cloneProvider(provider Provider) Provider {
 		profile.Scopes = append([]string(nil), profile.Scopes...)
 		profile.Flows = append([]FlowDescriptor(nil), profile.Flows...)
 		profile.ConfiguredFlows = append([]string(nil), profile.ConfiguredFlows...)
-		if profile.Callback != nil {
-			callback := *profile.Callback
-			profile.Callback = &callback
-		}
+		profile.Callbacks = slices.Clone(profile.Callbacks)
 		if profile.ResourceTarget != nil {
 			target := *profile.ResourceTarget
 			target.Grants = append([]string(nil), target.Grants...)
