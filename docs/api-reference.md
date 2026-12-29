@@ -1698,11 +1698,123 @@ trusted directory membership; explicit groups, including `[]`, or proposed
 context mark the result hypothetical. They never authenticate as the target.
 
 Reviews are transient: no name, UID, persistence, Node, list, watch or
-SelfSubjectAccessReview operation is added. A policy denial returns
-`allowed: false`; unavailable authoritative state returns retryable
-`AUTHORIZATION_UNAVAILABLE`, not a guessed denial. Results identify the exact
-evaluated revision vector and match enforcement only at the same input and
-revision.
+other resource lifecycle is added. A policy denial returns `allowed: false`;
+unavailable authoritative state returns retryable `AUTHORIZATION_UNAVAILABLE`,
+not a guessed denial. Results identify the exact evaluated revision vector and
+match enforcement only at the same input and revision.
+
+### Current user and self-access reviews
+
+`me` returns the authenticated caller from trusted request identity and
+`selfAccessReviews` checks that same caller. Do not send a subject or groups:
+the server resolves group membership through the configured UserDir. Anonymous
+or invalid credentials cannot use self-review.
+
+```graphql
+query MyAccess($reviews: [SelfSubjectAccessReviewInput!]!) {
+  me {
+    apiVersion
+    kind
+    subject
+    selfAccessReviews(reviews: $reviews) {
+      apiVersion
+      kind
+      spec {
+        principal { subject }
+        action
+        targetRef { apiVersion kind name namespace uid resourceVersion }
+      }
+      status {
+        conditions { type status reason }
+        resolved {
+          allowed
+          reason
+          hypothetical
+          revisions { tierID namespaceUID gitRevision tierRevision capturedAt }
+        }
+      }
+    }
+  }
+}
+```
+
+```json
+{
+  "reviews": [{
+    "spec": {
+      "action": "product.read",
+      "target": {
+        "namespacePath": {"namespace": "catalogue", "name": "blue-shirt"}
+      }
+    }
+  }]
+}
+```
+
+Each item has the standard `authorization.gitstore.dev/v1beta1`
+`SelfSubjectAccessReview` envelope; omitted input `apiVersion` and `kind` use
+these defaults. Optional request metadata does not create a stored resource;
+its namespace must match the resolved scope, and `resourceVersion` is rejected.
+`me` uses `authentication.gitstore.dev/v1beta1` and `CurrentUser`.
+The review's principal is server-derived, and a
+completed result is not hypothetical. The selector only identifies the
+resource or namespace context: use `id` or `namespacePath` for an existing
+resource and `inNamespace` for a namespaced operation context. The canonical
+action determines the resource kind and authorization scope; selectors do not
+accept a proposed name, visibility, owner or other mutation payload.
+`namespacePath` selects an existing namespaced resource, not a Namespace
+object. `inNamespace` selects only its Namespace context; for example,
+`product.list` uses `{"inNamespace":{"name":"catalogue"}}`. A Namespace
+resource action is cluster-scoped and uses its existing resource ID instead.
+Returned `targetRef` contains the resolved object's actual UID/version, not
+the opaque input ID. A namespace-context reference identifies the Namespace.
+
+A batch accepts 1–32 reviews and returns items in input order. All items must
+resolve to cluster scope or the same Namespace incarnation; mixed or
+indeterminate scopes reject the batch rather than being evaluated separately.
+The root Namespace `gitstore-system` remains a distinct Namespace scope, not
+cluster scope, even though its policy capture uses the cluster tier.
+The whole batch shares a ten-second deadline. When scope is safely determined,
+individual failures may return null entries with indexed GraphQL errors. A
+hidden or absent namespaced ID or path cannot safely establish scope, so it
+rejects the field generically instead. The response does not distinguish
+hidden from absent targets or disclose their names or scope.
+
+A review is an advisory result for the captured policy state, not a permission
+reservation or a guarantee about a later request. The protected operation
+performs its own authorization check. If the provider cannot establish a create
+decision without unknown proposal data—for example a proposed Namespace
+tier—the server reports `UNSUPPORTED_CAPABILITY` with the safe
+`REVIEW_CONTEXT_REQUIRED` reason rather than guessing a denial or inventing
+defaults. Unsupported review capability is also explicit; unavailable
+authoritative policy returns retryable `AUTHORIZATION_UNAVAILABLE`.
+`Evaluated: TRUE` means evaluation completed, not that access was allowed;
+read `status.resolved.allowed` for the decision. Unsupported or unavailable
+checks have no completed review object.
+
+Self-review is supported only by an authorization adapter that explicitly
+provides authoritative, pinned self-review evidence for the requested
+action/selector combination. When authoritative policy state is ready, Git-backed
+OPA evaluates `product.read` and
+`role.read` by ID or namespace path, `product.list` with `inNamespace`, and
+`clusterRole.read` by ID. For `namespace.create` without a target and
+`product.create` with an accessible `inNamespace` context, OPA returns the
+pinned decision when its policy proof establishes an allow or deny independent
+of missing proposal fields. An unrestricted matching grant can prove an allow;
+no possible matching grant can prove a denial. For Product creation, the
+existing Namespace and its owner are known, so a matching owner condition can
+contribute to proving an allow, and a false owner condition can rule out a
+candidate. Conditions involving unknown
+proposal facts or name restrictions can prevent a definitive proof; then OPA
+returns `REVIEW_CONTEXT_REQUIRED`, even if a particular proposal might be
+allowed or denied. The proof is conservative and does not resolve every
+conditional policy. It neither invents proposal defaults nor discloses policy
+details. Other combinations are unsupported. A provider with only a generic
+`Authorize` method is not sufficient, and the server does not fall back to a
+different provider.
+Self-review bypasses only the arbitrary-review permission check for the
+authenticated caller; `accessReview(review:)` remains restricted and retains
+its hypothetical-input behavior.
 
 ### Source provenance
 

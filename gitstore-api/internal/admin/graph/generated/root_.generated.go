@@ -25,6 +25,7 @@ type ResolverRoot interface {
 	AdmissionReport() AdmissionReportResolver
 	Category() CategoryResolver
 	Collection() CollectionResolver
+	CurrentUser() CurrentUserResolver
 	Mutation() MutationResolver
 	Product() ProductResolver
 	ProductVariant() ProductVariantResolver
@@ -456,6 +457,14 @@ type ComplexityRoot struct {
 		Kind      func(childComplexity int) int
 		SecretRef func(childComplexity int) int
 		Type      func(childComplexity int) int
+	}
+
+	CurrentUser struct {
+		APIVersion        func(childComplexity int) int
+		Kind              func(childComplexity int) int
+		Metadata          func(childComplexity int) int
+		SelfAccessReviews func(childComplexity int, reviews []*model.SelfSubjectAccessReviewInput) int
+		Subject           func(childComplexity int) int
 	}
 
 	Customer struct {
@@ -1008,6 +1017,7 @@ type ComplexityRoot struct {
 		DeploymentDiagnostics         func(childComplexity int) int
 		File                          func(childComplexity int, by model.FileBy) int
 		Files                         func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string) int
+		Me                            func(childComplexity int) int
 		Namespace                     func(childComplexity int, by model.NamespaceBy) int
 		Namespaces                    func(childComplexity int, first *int32, after *string, last *int32, before *string) int
 		Node                          func(childComplexity int, id string) int
@@ -1331,6 +1341,27 @@ type ComplexityRoot struct {
 	SelectedOptionDefinition struct {
 		OptionKey func(childComplexity int) int
 		ValueKey  func(childComplexity int) int
+	}
+
+	SelfSubjectAccessReview struct {
+		APIVersion func(childComplexity int) int
+		Kind       func(childComplexity int) int
+		Metadata   func(childComplexity int) int
+		Spec       func(childComplexity int) int
+		Status     func(childComplexity int) int
+	}
+
+	SelfSubjectAccessReviewSpec struct {
+		Action    func(childComplexity int) int
+		Principal func(childComplexity int) int
+		TargetRef func(childComplexity int) int
+	}
+
+	SelfSubjectAccessReviewStatus struct {
+		Conditions          func(childComplexity int) int
+		LastAppliedRevision func(childComplexity int) int
+		ObservedGeneration  func(childComplexity int) int
+		Resolved            func(childComplexity int) int
 	}
 
 	ServiceAccount struct {
@@ -3133,6 +3164,46 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.CredentialsRef.Type(childComplexity), true
+
+	case "CurrentUser.apiVersion":
+		if e.ComplexityRoot.CurrentUser.APIVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CurrentUser.APIVersion(childComplexity), true
+
+	case "CurrentUser.kind":
+		if e.ComplexityRoot.CurrentUser.Kind == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CurrentUser.Kind(childComplexity), true
+
+	case "CurrentUser.metadata":
+		if e.ComplexityRoot.CurrentUser.Metadata == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CurrentUser.Metadata(childComplexity), true
+
+	case "CurrentUser.selfAccessReviews":
+		if e.ComplexityRoot.CurrentUser.SelfAccessReviews == nil {
+			break
+		}
+
+		args, err := ec.field_CurrentUser_selfAccessReviews_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.CurrentUser.SelfAccessReviews(childComplexity, args["reviews"].([]*model.SelfSubjectAccessReviewInput)), true
+
+	case "CurrentUser.subject":
+		if e.ComplexityRoot.CurrentUser.Subject == nil {
+			break
+		}
+
+		return e.ComplexityRoot.CurrentUser.Subject(childComplexity), true
 
 	case "Customer.apiVersion":
 		if e.ComplexityRoot.Customer.APIVersion == nil {
@@ -5832,6 +5903,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.Query.Files(childComplexity, args["namespace"].(string), args["first"].(*int32), args["after"].(*string), args["last"].(*int32), args["before"].(*string)), true
 
+	case "Query.me":
+		if e.ComplexityRoot.Query.Me == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Query.Me(childComplexity), true
+
 	case "Query.namespace":
 		if e.ComplexityRoot.Query.Namespace == nil {
 			break
@@ -7194,6 +7272,90 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.SelectedOptionDefinition.ValueKey(childComplexity), true
+
+	case "SelfSubjectAccessReview.apiVersion":
+		if e.ComplexityRoot.SelfSubjectAccessReview.APIVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SelfSubjectAccessReview.APIVersion(childComplexity), true
+
+	case "SelfSubjectAccessReview.kind":
+		if e.ComplexityRoot.SelfSubjectAccessReview.Kind == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SelfSubjectAccessReview.Kind(childComplexity), true
+
+	case "SelfSubjectAccessReview.metadata":
+		if e.ComplexityRoot.SelfSubjectAccessReview.Metadata == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SelfSubjectAccessReview.Metadata(childComplexity), true
+
+	case "SelfSubjectAccessReview.spec":
+		if e.ComplexityRoot.SelfSubjectAccessReview.Spec == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SelfSubjectAccessReview.Spec(childComplexity), true
+
+	case "SelfSubjectAccessReview.status":
+		if e.ComplexityRoot.SelfSubjectAccessReview.Status == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SelfSubjectAccessReview.Status(childComplexity), true
+
+	case "SelfSubjectAccessReviewSpec.action":
+		if e.ComplexityRoot.SelfSubjectAccessReviewSpec.Action == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SelfSubjectAccessReviewSpec.Action(childComplexity), true
+
+	case "SelfSubjectAccessReviewSpec.principal":
+		if e.ComplexityRoot.SelfSubjectAccessReviewSpec.Principal == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SelfSubjectAccessReviewSpec.Principal(childComplexity), true
+
+	case "SelfSubjectAccessReviewSpec.targetRef":
+		if e.ComplexityRoot.SelfSubjectAccessReviewSpec.TargetRef == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SelfSubjectAccessReviewSpec.TargetRef(childComplexity), true
+
+	case "SelfSubjectAccessReviewStatus.conditions":
+		if e.ComplexityRoot.SelfSubjectAccessReviewStatus.Conditions == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SelfSubjectAccessReviewStatus.Conditions(childComplexity), true
+
+	case "SelfSubjectAccessReviewStatus.lastAppliedRevision":
+		if e.ComplexityRoot.SelfSubjectAccessReviewStatus.LastAppliedRevision == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SelfSubjectAccessReviewStatus.LastAppliedRevision(childComplexity), true
+
+	case "SelfSubjectAccessReviewStatus.observedGeneration":
+		if e.ComplexityRoot.SelfSubjectAccessReviewStatus.ObservedGeneration == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SelfSubjectAccessReviewStatus.ObservedGeneration(childComplexity), true
+
+	case "SelfSubjectAccessReviewStatus.resolved":
+		if e.ComplexityRoot.SelfSubjectAccessReviewStatus.Resolved == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SelfSubjectAccessReviewStatus.Resolved(childComplexity), true
 
 	case "ServiceAccount.apiVersion":
 		if e.ComplexityRoot.ServiceAccount.APIVersion == nil {
@@ -8566,6 +8728,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputResolvedProductVariantStatusInput,
 		ec.unmarshalInputResolvedTranslationInput,
 		ec.unmarshalInputResolvedVariantProductInput,
+		ec.unmarshalInputResourceNamespacePath,
 		ec.unmarshalInputResourceOwnerInput,
 		ec.unmarshalInputRoleBindingBy,
 		ec.unmarshalInputRoleBindingSpecInput,
@@ -8573,6 +8736,9 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputRoleSpecInput,
 		ec.unmarshalInputRotateServiceAccountKeyInput,
 		ec.unmarshalInputSelectedOptionDefinitionInput,
+		ec.unmarshalInputSelfAccessReviewTargetInput,
+		ec.unmarshalInputSelfSubjectAccessReviewInput,
+		ec.unmarshalInputSelfSubjectAccessReviewSpecInput,
 		ec.unmarshalInputServiceAccountPublicKeyInput,
 		ec.unmarshalInputSetUserEmailDeliverabilityInput,
 		ec.unmarshalInputStrategyDefinitionInput,
@@ -8847,6 +9013,63 @@ extend type Subscription {
 `, BuiltIn: false},
 	{Name: "../../../../../shared/schemas/admin/auth.graphqls", Input: `# Authentication Types and Mutations
 
+"""The authenticated caller. Identity comes from the trusted request context."""
+type CurrentUser {
+  apiVersion: String!
+  kind: String!
+  metadata: ObjectMeta
+  subject: String!
+  selfAccessReviews(reviews: [SelfSubjectAccessReviewInput!]!): [SelfSubjectAccessReview]!
+}
+
+"""A selector-only access check evaluated for the authenticated caller."""
+input SelfSubjectAccessReviewInput {
+  apiVersion: String! = "authorization.gitstore.dev/v1beta1"
+  kind: String! = "SelfSubjectAccessReview"
+  metadata: ObjectMetaInput
+  spec: SelfSubjectAccessReviewSpecInput!
+}
+
+input SelfSubjectAccessReviewSpecInput {
+  action: String!
+  target: SelfAccessReviewTargetInput
+}
+
+"""Select one target; the canonical action determines its resource kind."""
+input SelfAccessReviewTargetInput @oneOf {
+  id: ID
+  namespacePath: ResourceNamespacePath
+  inNamespace: NamespaceBy
+}
+
+"""A namespaced resource selected by its namespace and name."""
+input ResourceNamespacePath {
+  namespace: String!
+  name: String!
+}
+
+"""An access review for the authenticated caller."""
+type SelfSubjectAccessReview {
+  apiVersion: String!
+  kind: String!
+  metadata: ObjectMeta
+  spec: SelfSubjectAccessReviewSpec!
+  status: SelfSubjectAccessReviewStatus!
+}
+
+type SelfSubjectAccessReviewSpec {
+  principal: SubjectAccessReviewPrincipal!
+  action: String!
+  targetRef: CatalogObjectReference
+}
+
+type SelfSubjectAccessReviewStatus {
+  observedGeneration: Int
+  lastAppliedRevision: String
+  conditions: [Condition!]!
+  resolved: SubjectAccessReviewStatus!
+}
+
 """OIDC-compatible token response."""
 type TokenResponse {
   """Access token used for authenticated API calls."""
@@ -8945,6 +9168,10 @@ type RefreshTokenPayload {
 }
 
 # Add authentication mutations to the Mutation type
+extend type Query {
+  me: CurrentUser
+}
+
 extend type Mutation {
   """
   Authenticate with username and password
@@ -14163,6 +14390,22 @@ func (ec *executionContext) childFields_CredentialsRef(ctx context.Context, fiel
 	return nil, fmt.Errorf("no field named %q was found under type CredentialsRef", field.Name)
 }
 
+func (ec *executionContext) childFields_CurrentUser(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "apiVersion":
+		return ec.fieldContext_CurrentUser_apiVersion(ctx, field)
+	case "kind":
+		return ec.fieldContext_CurrentUser_kind(ctx, field)
+	case "metadata":
+		return ec.fieldContext_CurrentUser_metadata(ctx, field)
+	case "subject":
+		return ec.fieldContext_CurrentUser_subject(ctx, field)
+	case "selfAccessReviews":
+		return ec.fieldContext_CurrentUser_selfAccessReviews(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type CurrentUser", field.Name)
+}
+
 func (ec *executionContext) childFields_DeactivateUserPayload(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "actor":
@@ -15653,6 +15896,48 @@ func (ec *executionContext) childFields_SelectedOptionDefinition(ctx context.Con
 		return ec.fieldContext_SelectedOptionDefinition_valueKey(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type SelectedOptionDefinition", field.Name)
+}
+
+func (ec *executionContext) childFields_SelfSubjectAccessReview(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "apiVersion":
+		return ec.fieldContext_SelfSubjectAccessReview_apiVersion(ctx, field)
+	case "kind":
+		return ec.fieldContext_SelfSubjectAccessReview_kind(ctx, field)
+	case "metadata":
+		return ec.fieldContext_SelfSubjectAccessReview_metadata(ctx, field)
+	case "spec":
+		return ec.fieldContext_SelfSubjectAccessReview_spec(ctx, field)
+	case "status":
+		return ec.fieldContext_SelfSubjectAccessReview_status(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type SelfSubjectAccessReview", field.Name)
+}
+
+func (ec *executionContext) childFields_SelfSubjectAccessReviewSpec(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "principal":
+		return ec.fieldContext_SelfSubjectAccessReviewSpec_principal(ctx, field)
+	case "action":
+		return ec.fieldContext_SelfSubjectAccessReviewSpec_action(ctx, field)
+	case "targetRef":
+		return ec.fieldContext_SelfSubjectAccessReviewSpec_targetRef(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type SelfSubjectAccessReviewSpec", field.Name)
+}
+
+func (ec *executionContext) childFields_SelfSubjectAccessReviewStatus(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "observedGeneration":
+		return ec.fieldContext_SelfSubjectAccessReviewStatus_observedGeneration(ctx, field)
+	case "lastAppliedRevision":
+		return ec.fieldContext_SelfSubjectAccessReviewStatus_lastAppliedRevision(ctx, field)
+	case "conditions":
+		return ec.fieldContext_SelfSubjectAccessReviewStatus_conditions(ctx, field)
+	case "resolved":
+		return ec.fieldContext_SelfSubjectAccessReviewStatus_resolved(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type SelfSubjectAccessReviewStatus", field.Name)
 }
 
 func (ec *executionContext) childFields_ServiceAccount(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {

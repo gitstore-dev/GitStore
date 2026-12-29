@@ -116,6 +116,17 @@ func (s *staticAuthZProvider) Authorize(_ context.Context, _ *authpkg.Principal,
 	return s.decision, s.err
 }
 
+func TestDecisionLoggerUnsupportedSelfReview(t *testing.T) {
+	inner := &staticAuthZProvider{name: "unsupported"}
+	wrapped := authpkg.NewDecisionLogger(inner, zap.NewNop())
+	require.True(t, wrapped.Wraps(inner))
+	require.False(t, wrapped.Wraps(&staticAuthZProvider{name: "unsupported"}))
+	require.False(t, authpkg.SupportsSelfAccessReview(wrapped, "product.read", authpkg.SelfReviewSelectorID))
+	evaluation, err := wrapped.BeginSelfAccessReview(t.Context(), nil, authpkg.SelfReviewScope{}, nil)
+	require.Nil(t, evaluation)
+	require.ErrorIs(t, err, authpkg.ErrNotSupported)
+}
+
 func TestDecisionLoggerBoundsFieldsWithoutChangingDecision(t *testing.T) {
 	core, logs := observer.New(zapcore.InfoLevel)
 	original := authpkg.Allow(strings.Repeat("p", 4096), strings.Repeat("r", 4096))

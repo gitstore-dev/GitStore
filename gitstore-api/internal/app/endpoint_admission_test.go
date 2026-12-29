@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,6 +26,82 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
+
+func TestAdminGraphQLPrivateNoStore(t *testing.T) {
+	env := newWebSocketTestEnvironment(t, time.Now().Add(time.Minute))
+	for _, tc := range []struct {
+		name, body string
+		expected   []string
+	}{
+		{"mixed", `{"query":"{__typename me{subject}}"}`, []string{`"__typename":"Query"`, `"subject":"system:serviceaccount:controller"`}},
+		{"partial error", `{"query":"{__typename me{subject selfAccessReviews(reviews:[]){kind}}}"}`, []string{`"__typename":"Query"`, `"errors"`}},
+		{"validation error", `{"query":"{__typename unknownField}"}`, []string{`"errors"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request, err := http.NewRequest(http.MethodPost, env.server.URL+"/admin/graphql", strings.NewReader(tc.body))
+			require.NoError(t, err)
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Authorization", "Bearer valid")
+			response, err := env.server.Client().Do(request)
+			require.NoError(t, err)
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+			for _, expected := range tc.expected {
+				require.Contains(t, string(body), expected)
+			}
+			require.Equal(t, "private,no-store", response.Header.Get("Cache-Control"))
+		})
+	}
+
+	response, err := env.server.Client().Get(env.server.URL + "/admin/playground")
+	require.NoError(t, err)
+	defer response.Body.Close()
+	require.Equal(t, "no-store", response.Header.Get("Cache-Control"))
+
+	public, err := NewStorefrontHandler(config.DefaultEndpoint("storefront"), config.RateLimitConfig{}, nil)
+	require.NoError(t, err)
+	request := httptest.NewRequest(http.MethodPost, "/storefront/graphql", nil)
+	request.Header.Set("Authorization", "Bearer valid")
+	w := httptest.NewRecorder()
+	public.ServeHTTP(w, request)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+}
+
+func TestAdminGraphQLPrivateNoStoreOnAdmissionErrors(t *testing.T) {
+	t.Run("oversized", func(t *testing.T) {
+		env := newWebSocketTestEnvironment(t, time.Now().Add(time.Minute), func(p *config.EndpointConfig) {
+			p.Limits.BodyBytes = 32
+		})
+		request, err := http.NewRequest(http.MethodPost, env.server.URL+"/admin/graphql", strings.NewReader(strings.Repeat("x", 33)))
+		require.NoError(t, err)
+		request.Header.Set("Authorization", "Bearer valid")
+		response, err := env.server.Client().Do(request)
+		require.NoError(t, err)
+		defer response.Body.Close()
+		require.Equal(t, http.StatusRequestEntityTooLarge, response.StatusCode)
+		require.Equal(t, "private,no-store", response.Header.Get("Cache-Control"))
+	})
+	t.Run("operation quota", func(t *testing.T) {
+		env := newWebSocketTestEnvironment(t, time.Now().Add(time.Minute), func(p *config.EndpointConfig) {
+			p.ControllerSubject = "different-controller"
+			p.Limits.PrincipalBurst = 1
+			p.Limits.PrincipalPerSecond = 0.000001
+		})
+		for _, status := range []int{http.StatusOK, http.StatusTooManyRequests} {
+			request, err := http.NewRequest(http.MethodPost, env.server.URL+"/admin/graphql", strings.NewReader(`{"query":"{__typename}"}`))
+			require.NoError(t, err)
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Authorization", "Bearer valid")
+			response, err := env.server.Client().Do(request)
+			require.NoError(t, err)
+			_ = response.Body.Close()
+			require.Equal(t, status, response.StatusCode)
+			require.Equal(t, "private,no-store", response.Header.Get("Cache-Control"))
+		}
+	})
+}
 
 func TestTrustedCustomerDeniedOnAdminAndStorefrontRemainsUnavailable(t *testing.T) {
 	for _, kind := range []auth.ProfileKind{auth.ProfileStaff, auth.ProfileCustomer} {

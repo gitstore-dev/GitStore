@@ -6,6 +6,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"time"
 
@@ -61,6 +62,36 @@ func NewDecisionLogger(inner AuthZProvider, logger *zap.Logger) *DecisionLogger 
 // Name delegates to the wrapped provider.
 func (d *DecisionLogger) Name() string { return d.inner.Name() }
 
+// Wraps reports whether this logger directly wraps the exact provider.
+func (d *DecisionLogger) Wraps(provider AuthZProvider) bool {
+	return provider != nil && reflect.TypeOf(provider).Comparable() && d.inner == provider
+}
+
+func (d *DecisionLogger) SelfAccessReviewCapabilities() []SelfAccessReviewCapability {
+	if provider, ok := d.inner.(SelfAccessReviewProvider); ok {
+		return provider.SelfAccessReviewCapabilities()
+	}
+	return nil
+}
+
+type selfReviewLoggerKey struct{}
+
+// SelfReviewCalledThrough reports the initiating logger, or direct invocation when logger is nil.
+func SelfReviewCalledThrough(ctx context.Context, logger *DecisionLogger) bool {
+	caller, ok := ctx.Value(selfReviewLoggerKey{}).(*DecisionLogger)
+	if logger == nil {
+		return !ok
+	}
+	return ok && caller == logger
+}
+
+func (d *DecisionLogger) BeginSelfAccessReview(ctx context.Context, principal *Principal, scope SelfReviewScope, checks []SelfReviewCheck) (SelfReviewEvaluation, error) {
+	if provider, ok := d.inner.(SelfAccessReviewProvider); ok {
+		return provider.BeginSelfAccessReview(context.WithValue(ctx, selfReviewLoggerKey{}, d), principal, scope, checks)
+	}
+	return nil, ErrNotSupported
+}
+
 func (d *DecisionLogger) AuthorizationSnapshot() (AuthorizationSnapshot, bool) {
 	if provider, ok := d.inner.(AuthorizationSnapshotProvider); ok {
 		return provider.AuthorizationSnapshot()
@@ -90,6 +121,15 @@ func (p *loggedPinnedAuthorization) Covers(ctx context.Context, principal *Princ
 	return CheckAuthorizationCoverage(ctx, p.evaluation, principal, request)
 }
 
+func (p *loggedPinnedAuthorization) AuthorizeWithoutProposal(ctx context.Context, principal *Principal, action string, resource ResourceContext) (Decision, error) {
+	if provider, ok := p.evaluation.(AuthorizationContextProofProvider); ok {
+		start := time.Now()
+		decision, err := provider.AuthorizeWithoutProposal(ctx, principal, action, resource)
+		return p.recordDecision(ctx, principal, action, resource, decision, err, time.Since(start))
+	}
+	return Deny(p.Name(), ErrNotSupported.Error()), ErrNotSupported
+}
+
 func (d *DecisionLogger) AuthorizationReadiness(tierID string) (AuthorizationReadiness, bool) {
 	if provider, ok := d.inner.(AuthorizationReadinessProvider); ok {
 		return provider.AuthorizationReadiness(tierID)
@@ -101,8 +141,10 @@ func (d *DecisionLogger) AuthorizationReadiness(tierID string) (AuthorizationRea
 func (d *DecisionLogger) Authorize(ctx context.Context, p *Principal, action string, res ResourceContext) (Decision, error) {
 	start := time.Now()
 	decision, err := d.inner.Authorize(ctx, p, action, res)
-	latency := time.Since(start)
+	return d.recordDecision(ctx, p, action, res, decision, err, time.Since(start))
+}
 
+func (d *DecisionLogger) recordDecision(ctx context.Context, p *Principal, action string, res ResourceContext, decision Decision, err error, latency time.Duration) (Decision, error) {
 	if decision.Provider == "" {
 		decision.Provider = d.inner.Name()
 	}
