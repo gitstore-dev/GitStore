@@ -35,6 +35,15 @@ size strings use IEC units (`B`, `KiB`, `MiB`, `GiB`, or `TiB`).
 
 ## GitStore API
 
+Operators with `deployment.configuration.read` can inspect a bounded redacted
+presence view through the Admin
+[`deploymentConfiguration` query](api-reference.md#deploymentconfiguration).
+It reports selected provider presence and discovery, advertised endpoint and
+notification setup, not the underlying values. Discovery reflects the current
+local publication configuration; advertised addresses and notification
+settings reflect the process configuration. It is not a health check or proof
+that a published feature is available.
+
 ### API listener and endpoint limits
 
 | Key | Environment variable | Type | Default | Description |

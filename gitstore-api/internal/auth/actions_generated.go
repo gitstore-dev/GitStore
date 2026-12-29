@@ -53,6 +53,7 @@ const (
 	ActionCollectionTransfer                 = "collection.transfer"
 	ActionCollectionUpdate                   = "collection.update"
 	ActionCollectionWatch                    = "collection.watch"
+	ActionDeploymentConfigurationRead        = "deployment.configuration.read"
 	ActionDeploymentDiagnosticsRead          = "deployment.diagnostics.read"
 	ActionFileCreate                         = "file.create"
 	ActionFileDelete                         = "file.delete"
@@ -196,6 +197,7 @@ var authorizationActions = [...]ActionDefinition{
 	{"collection.transfer", "collection", "namespace", "collection", "transfer", false},
 	{"collection.update", "collection", "namespace", "collection", "update", false},
 	{"collection.watch", "collection", "namespace", "collection", "watch", false},
+	{"deployment.configuration.read", "deployment", "cluster", "deployment/configuration", "read", false},
 	{"deployment.diagnostics.read", "deployment", "cluster", "deployment/diagnostics", "read", false},
 	{"file.create", "file", "namespace", "file", "create", false},
 	{"file.delete", "file", "namespace", "file", "delete", false},

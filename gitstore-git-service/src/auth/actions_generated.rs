@@ -55,6 +55,7 @@ pub const COLLECTION_STATUS_WRITE: &str = "collection.status.write";
 pub const COLLECTION_TRANSFER: &str = "collection.transfer";
 pub const COLLECTION_UPDATE: &str = "collection.update";
 pub const COLLECTION_WATCH: &str = "collection.watch";
+pub const DEPLOYMENT_CONFIGURATION_READ: &str = "deployment.configuration.read";
 pub const DEPLOYMENT_DIAGNOSTICS_READ: &str = "deployment.diagnostics.read";
 pub const FILE_CREATE: &str = "file.create";
 pub const FILE_DELETE: &str = "file.delete";
@@ -198,6 +199,7 @@ pub const AUTHORIZATION_ACTIONS: &[ActionDefinition] = &[
     ActionDefinition { action: "collection.transfer", kind: "collection", scope: "namespace", resource: "collection", verb: "transfer", reserved: false },
     ActionDefinition { action: "collection.update", kind: "collection", scope: "namespace", resource: "collection", verb: "update", reserved: false },
     ActionDefinition { action: "collection.watch", kind: "collection", scope: "namespace", resource: "collection", verb: "watch", reserved: false },
+    ActionDefinition { action: "deployment.configuration.read", kind: "deployment", scope: "cluster", resource: "deployment/configuration", verb: "read", reserved: false },
     ActionDefinition { action: "deployment.diagnostics.read", kind: "deployment", scope: "cluster", resource: "deployment/diagnostics", verb: "read", reserved: false },
     ActionDefinition { action: "file.create", kind: "file", scope: "namespace", resource: "file", verb: "create", reserved: false },
     ActionDefinition { action: "file.delete", kind: "file", scope: "namespace", resource: "file", verb: "delete", reserved: false },

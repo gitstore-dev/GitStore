@@ -320,6 +320,33 @@ query {
 
 ## Query Operations
 
+### deploymentConfiguration
+
+```graphql
+query {
+  deploymentConfiguration {
+    apiVersion kind metadata { name }
+    status {
+      observedGeneration lastAppliedRevision
+      conditions { type status lastTransitionTime reason message }
+      resolved { entries { key state missingFields } }
+    }
+  }
+}
+```
+
+An authenticated caller needs the cluster-scoped
+`deployment.configuration.read` action. A denial returns a null field and
+`FORBIDDEN` before configuration is collected. Entries describe the presence
+of the authentication, authorization and user-directory providers, discovery
+profile, advertised endpoint settings and notification settings. States are
+`CONFIGURED`, `MISSING`, or `DISABLED`; `missingFields` contains only safe,
+relative setting names. A missing credential can make notification `MISSING`
+without naming it. No setting values, secret references or private addresses
+are returned. `Configured` may be `UNKNOWN` when an observation is unavailable.
+This computed view has no persisted metadata, generation or applied revision.
+See [deployment configuration access](authorization.md#deployment-configuration-access).
+
 ### deploymentDiagnostics
 
 ```graphql

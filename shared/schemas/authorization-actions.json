@@ -354,6 +354,13 @@
       "verb": "read"
     },
     {
+      "action": "deployment.configuration.read",
+      "kind": "deployment",
+      "scope": "cluster",
+      "resource": "deployment/configuration",
+      "verb": "read"
+    },
+    {
       "action": "collection.update",
       "kind": "collection",
       "scope": "namespace",

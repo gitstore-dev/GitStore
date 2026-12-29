@@ -172,6 +172,15 @@ and does not require the authorization provider to support self-review.
 See [deployment diagnostics](api-reference.md#deploymentdiagnostics) for the
 returned information and its limits.
 
+### Deployment configuration access
+
+The separate cluster-scoped `deployment.configuration.read` action authorizes
+`deploymentConfiguration`. Grant `read` on `deployment/configuration` in a
+ClusterRole and bind it at cluster scope. Diagnostics access and `iam.manage`
+do not grant configuration access. A cluster-scoped `*` resource and `*` verb
+grant includes this action. The selected authorization provider evaluates the
+request; self-review support is not required.
+
 Admin GraphQL HTTP responses use `Cache-Control: private,no-store`, including
 mixed operations, denied access and invalid requests. This conservative policy
 also covers unauthenticated Admin requests; it does not change public endpoint

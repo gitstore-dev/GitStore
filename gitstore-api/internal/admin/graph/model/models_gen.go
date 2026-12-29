@@ -1149,6 +1149,31 @@ type DeploymentComponentHealth struct {
 	Conditions []*Condition `json:"conditions"`
 }
 
+// A bounded, redacted view of deployment configuration state.
+type DeploymentConfiguration struct {
+	APIVersion string                         `json:"apiVersion"`
+	Kind       string                         `json:"kind"`
+	Metadata   *ObjectMeta                    `json:"metadata,omitempty"`
+	Status     *DeploymentConfigurationStatus `json:"status"`
+}
+
+type DeploymentConfigurationEntry struct {
+	Key           string                       `json:"key"`
+	State         DeploymentConfigurationState `json:"state"`
+	MissingFields []string                     `json:"missingFields"`
+}
+
+type DeploymentConfigurationResolved struct {
+	Entries []*DeploymentConfigurationEntry `json:"entries"`
+}
+
+type DeploymentConfigurationStatus struct {
+	ObservedGeneration  *int32                           `json:"observedGeneration,omitempty"`
+	LastAppliedRevision *string                          `json:"lastAppliedRevision,omitempty"`
+	Conditions          []*Condition                     `json:"conditions"`
+	Resolved            *DeploymentConfigurationResolved `json:"resolved"`
+}
+
 // Read a bounded, redacted view of deployment health and provider identifiers.
 type DeploymentDiagnostics struct {
 	APIVersion string                       `json:"apiVersion"`
@@ -3686,6 +3711,63 @@ func (e *ConditionStatus) UnmarshalJSON(b []byte) error {
 }
 
 func (e ConditionStatus) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type DeploymentConfigurationState string
+
+const (
+	DeploymentConfigurationStateConfigured DeploymentConfigurationState = "CONFIGURED"
+	DeploymentConfigurationStateMissing    DeploymentConfigurationState = "MISSING"
+	DeploymentConfigurationStateDisabled   DeploymentConfigurationState = "DISABLED"
+)
+
+var AllDeploymentConfigurationState = []DeploymentConfigurationState{
+	DeploymentConfigurationStateConfigured,
+	DeploymentConfigurationStateMissing,
+	DeploymentConfigurationStateDisabled,
+}
+
+func (e DeploymentConfigurationState) IsValid() bool {
+	switch e {
+	case DeploymentConfigurationStateConfigured, DeploymentConfigurationStateMissing, DeploymentConfigurationStateDisabled:
+		return true
+	}
+	return false
+}
+
+func (e DeploymentConfigurationState) String() string {
+	return string(e)
+}
+
+func (e *DeploymentConfigurationState) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = DeploymentConfigurationState(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid DeploymentConfigurationState", str)
+	}
+	return nil
+}
+
+func (e DeploymentConfigurationState) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *DeploymentConfigurationState) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e DeploymentConfigurationState) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer
 	e.MarshalGQL(&buf)
 	return buf.Bytes(), nil

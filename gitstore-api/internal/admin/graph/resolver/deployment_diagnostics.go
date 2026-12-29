@@ -37,6 +37,25 @@ func boundedDiagnosticsCall[T any](ctx context.Context, slots chan struct{}, cal
 	default:
 		return zero, false
 	}
+	return runBoundedDiagnosticsCall(ctx, slots, callback)
+}
+
+func waitBoundedDiagnosticsCall[T any](ctx context.Context, slots chan struct{}, callback func() T) (T, bool) {
+	var zero T
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return zero, false
+	}
+	if ctx.Err() != nil {
+		<-slots
+		return zero, false
+	}
+	return runBoundedDiagnosticsCall(ctx, slots, callback)
+}
+
+func runBoundedDiagnosticsCall[T any](ctx context.Context, slots chan struct{}, callback func() T) (T, bool) {
+	var zero T
 	result := make(chan T, 1)
 	go func() {
 		value := func() T {
@@ -183,6 +202,13 @@ func (r *Resolver) DeploymentDiagnostics(ctx context.Context) (*model.Deployment
 }
 
 func diagnosticsAuthorizationError(err error) error {
+	var admissionError *admission.Error
+	if errors.As(err, &admissionError) {
+		if admissionError.Code == admission.CodeForbidden {
+			return reviewForbidden()
+		}
+		return admissionError.ToGQLError()
+	}
 	var graphQLError *gqlerror.Error
 	if errors.As(err, &graphQLError) {
 		code := graphQLError.Extensions["code"]
@@ -190,13 +216,6 @@ func diagnosticsAuthorizationError(err error) error {
 			return reviewForbidden()
 		}
 		return rbacUnavailableError()
-	}
-	var admissionError *admission.Error
-	if errors.As(err, &admissionError) {
-		if admissionError.Code == admission.CodeForbidden {
-			return reviewForbidden()
-		}
-		return admissionError.ToGQLError()
 	}
 	return rbacUnavailableError()
 }
