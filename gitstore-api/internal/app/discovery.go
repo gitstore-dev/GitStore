@@ -35,14 +35,17 @@ func registeredDiscoveryCapabilities() discovery.Registry {
 
 type discoveryRuntime struct {
 	handler    *discovery.Handler
+	metadata   *discovery.MetadataManager
 	advertised config.AdvertisedEndpoints
 	authChain  []string
 	registered discovery.Registry
+	oidc       config.OIDCConfig
 
 	mu                   sync.RWMutex
 	reloadEpoch          uint64
 	settings             config.DiscoveryConfig
 	err                  error
+	configReloadFailed   bool
 	authReloadFailed     bool
 	authReloadEpoch      uint64
 	authReloadSuperseded bool
@@ -50,11 +53,14 @@ type discoveryRuntime struct {
 	authBaseline         config.DiscoveryConfig
 }
 
-func newDiscoveryRuntime(settings config.DiscoveryConfig, advertised config.AdvertisedEndpoints, authChain []string, registered discovery.Registry) (*discoveryRuntime, error) {
+func newDiscoveryRuntime(settings config.DiscoveryConfig, advertised config.AdvertisedEndpoints, authChain []string, registered discovery.Registry, verifier ...config.OIDCConfig) (*discoveryRuntime, error) {
 	handler, _ := discovery.New(discovery.Config{})
 	runtime := &discoveryRuntime{
 		handler: handler, advertised: advertised, authChain: append([]string(nil), authChain...),
-		registered: registered,
+		registered: registered, metadata: discovery.NewMetadataManager(nil),
+	}
+	if len(verifier) > 0 {
+		runtime.oidc = verifier[0]
 	}
 	return runtime, runtime.Update(settings)
 }
@@ -78,42 +84,108 @@ func (r *discoveryRuntime) updateIfCurrent(epoch uint64, settings config.Discove
 	if epoch != r.reloadEpoch {
 		return false, nil
 	}
-	return true, r.updateLocked(settings)
+	err := r.updateLocked(settings)
+	if err == nil || errors.Is(err, errDiscoveryAuthReload) {
+		r.configReloadFailed = false
+	}
+	return true, err
 }
 
-func (r *discoveryRuntime) updateWithAuthChainIfCurrent(epoch uint64, settings config.DiscoveryConfig, chain []string) (bool, error) {
+func (r *discoveryRuntime) updateWithAuthChainIfCurrent(epoch uint64, settings config.DiscoveryConfig, chain []string, verifier ...config.OIDCConfig) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if epoch != r.reloadEpoch {
 		return false, nil
 	}
 	r.authChain = slices.Clone(chain)
-	return true, r.updateLocked(settings)
+	if len(verifier) > 0 {
+		r.oidc = verifier[0]
+	}
+	err := r.updateLocked(settings)
+	if err == nil || errors.Is(err, errDiscoveryAuthReload) {
+		r.configReloadFailed = false
+	}
+	return true, err
 }
 
 func (r *discoveryRuntime) updateLocked(settings config.DiscoveryConfig) error {
+	return r.updateLockedMode(settings, false)
+}
+
+func (r *discoveryRuntime) updateLockedMode(settings config.DiscoveryConfig, metadataOnly bool) error {
 	settings = cloneDiscoverySettings(settings)
 	err := validateDiscoveryFloor(settings.RequiredFeatures)
 	var publication discovery.Config
 	if err == nil {
-		publication, err = settings.Publication(r.advertised, r.authChain, r.registered)
+		publication, err = settings.Publication(r.advertised, r.authChain, r.registered, r.oidc)
 	}
-	if err == nil && r.authReloadFailed && hasSimpleProvider(settings) {
+	if err == nil && r.authReloadFailed && hasConfiguredAuthProvider(settings) {
 		err = errDiscoveryAuthReload
 	}
 	if err == nil && r.authReloadFallback && !withinAuthBaseline(settings, r.authBaseline) {
 		err = errDiscoveryAuthReload
 	}
+	if err == nil {
+		sources := make([]discovery.MetadataSource, 0, len(publication.Providers))
+		for _, provider := range publication.Providers {
+			if provider.MetadataSource != nil {
+				sources = append(sources, *provider.MetadataSource)
+			}
+		}
+		err = r.metadata.Configure(sources)
+	}
+	if err == nil {
+		for i := range publication.Providers {
+			provider := &publication.Providers[i]
+			if provider.MetadataSource == nil {
+				continue
+			}
+			observation := r.metadata.Observation(provider.ID)
+			provider.Metadata = observation.Metadata
+			provider.MetadataFreshUntil = observation.FreshUntil
+		}
+	}
 	if err != nil {
-		_ = r.handler.Update(discovery.Config{Enabled: settings.Enabled})
+		r.updateHandler(discovery.Config{Enabled: settings.Enabled}, metadataOnly)
+		_ = r.metadata.Configure(nil)
 	} else {
-		err = r.handler.Update(publication)
+		err = r.updateHandler(publication, metadataOnly)
+		if err != nil {
+			_ = r.metadata.Configure(nil)
+		}
 	}
 	r.settings, r.err = settings, err
 	if err == nil && !r.authReloadFailed {
 		r.authBaseline = cloneDiscoverySettings(settings)
 	}
 	return err
+}
+
+func (r *discoveryRuntime) updateHandler(publication discovery.Config, preserveAdmission bool) error {
+	if preserveAdmission {
+		return r.handler.UpdateMetadata(publication)
+	}
+	return r.handler.Update(publication)
+}
+
+func (r *discoveryRuntime) Start(ctx context.Context) {
+	r.metadata.Start(ctx, func() {
+		r.refreshMetadata()
+	})
+}
+
+func (r *discoveryRuntime) refreshMetadata() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.settings.Enabled && !r.configReloadFailed {
+		_ = r.updateLockedMode(r.settings, true)
+	}
+}
+
+func (r *discoveryRuntime) Close() {
+	if r.metadata != nil {
+		r.metadata.Close()
+	}
 }
 
 // A failed registry replacement may preserve previously published static
@@ -164,7 +236,8 @@ func withinAuthBaseline(current, baseline config.DiscoveryConfig) bool {
 					if providerKind(current, credential.ProviderID) == providerKind(baseline, oldCredential.ProviderID) &&
 						providerKind(current, credential.ProviderID) != "" &&
 						credential.Scheme == oldCredential.Scheme && slices.Equal(credential.Deliveries, oldCredential.Deliveries) &&
-						slices.Equal(credential.ClientProfileIDs, oldCredential.ClientProfileIDs) {
+						slices.Equal(credential.ClientProfileIDs, oldCredential.ClientProfileIDs) &&
+						slices.Equal(credential.AcceptedAudiences, oldCredential.AcceptedAudiences) {
 						found = true
 					}
 				}
@@ -172,6 +245,21 @@ func withinAuthBaseline(current, baseline config.DiscoveryConfig) bool {
 			if !found {
 				return false
 			}
+		}
+	}
+	for _, provider := range current.Providers {
+		if provider.Kind != "oidc" {
+			continue
+		}
+		matched := false
+		for _, old := range baseline.Providers {
+			if old.ID == provider.ID && reflect.DeepEqual(old, provider) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
 		}
 	}
 	return true
@@ -195,9 +283,23 @@ func cloneDiscoverySettings(settings config.DiscoveryConfig) config.DiscoveryCon
 	settings.AllowedOrigins = slices.Clone(settings.AllowedOrigins)
 	settings.Providers = slices.Clone(settings.Providers)
 	for i := range settings.Providers {
-		if settings.Providers[i].Login != nil {
-			login := *settings.Providers[i].Login
-			settings.Providers[i].Login = &login
+		provider := &settings.Providers[i]
+		provider.ApprovedHosts = slices.Clone(provider.ApprovedHosts)
+		provider.Profiles = slices.Clone(provider.Profiles)
+		for j := range provider.Profiles {
+			profile := &provider.Profiles[j]
+			profile.Scopes = slices.Clone(profile.Scopes)
+			profile.Flows = slices.Clone(profile.Flows)
+			profile.Callbacks = slices.Clone(profile.Callbacks)
+			if profile.ResourceTarget != nil {
+				target := *profile.ResourceTarget
+				target.Grants = slices.Clone(target.Grants)
+				profile.ResourceTarget = &target
+			}
+		}
+		if provider.Login != nil {
+			login := *provider.Login
+			provider.Login = &login
 		}
 	}
 	settings.Endpoints = slices.Clone(settings.Endpoints)
@@ -208,6 +310,7 @@ func cloneDiscoverySettings(settings config.DiscoveryConfig) config.DiscoveryCon
 			credential := &endpoint.Authentication.Credentials[j]
 			credential.Deliveries = slices.Clone(credential.Deliveries)
 			credential.ClientProfileIDs = slices.Clone(credential.ClientProfileIDs)
+			credential.AcceptedAudiences = slices.Clone(credential.AcceptedAudiences)
 		}
 	}
 	settings.Extensions = slices.Clone(settings.Extensions)
@@ -238,13 +341,14 @@ func (r *discoveryRuntime) invalidateIfCurrent(epoch uint64) bool {
 	}
 	_ = r.handler.Update(discovery.Config{Enabled: true})
 	r.err = errors.New("discovery configuration reload failed")
+	r.configReloadFailed = true
 	return true
 }
 
-func hasSimpleProvider(settings config.DiscoveryConfig) bool {
+func hasConfiguredAuthProvider(settings config.DiscoveryConfig) bool {
 	if settings.Enabled {
 		for _, provider := range settings.Providers {
-			if provider.Kind == "SIMPLE" {
+			if provider.Kind == "simple" || provider.Kind == "oidc" {
 				return true
 			}
 		}
@@ -268,7 +372,7 @@ func (r *discoveryRuntime) beginSignalReload(withAuth bool) (uint64, uint64) {
 		r.authReloadEpoch++
 		authEpoch = r.authReloadEpoch
 		r.authReloadFailed = true
-		if hasSimpleProvider(r.settings) && r.err == nil {
+		if hasConfiguredAuthProvider(r.settings) && r.err == nil {
 			_ = r.handler.Update(discovery.Config{Enabled: true})
 			r.err = errDiscoveryAuthReload
 		}
@@ -292,7 +396,7 @@ func (r *discoveryRuntime) authReloadResult(epoch uint64, err error) {
 	unchanged := (errors.Is(err, errUnchangedAuthN) || errors.Is(err, errAuthzUnchangedAuthN)) && !r.authReloadSuperseded
 	r.authReloadFailed = err != nil && !unchanged
 	r.authReloadFallback = unchanged
-	if (err == nil || unchanged) && (errors.Is(r.err, errDiscoveryAuthReload) || r.err == nil) {
+	if !r.configReloadFailed && (err == nil || unchanged) && (errors.Is(r.err, errDiscoveryAuthReload) || r.err == nil) {
 		_ = r.updateLocked(r.settings)
 	}
 }
@@ -303,7 +407,12 @@ func (r *discoveryRuntime) Withdraw() error {
 	r.reloadEpoch++
 	settings := cloneDiscoverySettings(r.settings)
 	settings.Enabled = false
-	return r.updateLocked(settings)
+	err := r.updateLocked(settings)
+	if r.configReloadFailed {
+		r.err = errors.New("discovery configuration reload failed")
+		return r.err
+	}
+	return err
 }
 
 func (r *discoveryRuntime) Ready() error {
@@ -418,7 +527,7 @@ func (s *Server) reloadDiscoveryConfigAt(epoch uint64) (bool, error) {
 	}
 	// A suspended static binding is still a valid configuration to stage.
 	// Publication remains unavailable until the matching reload succeeds.
-	applied, err := s.discovery.updateWithAuthChainIfCurrent(epoch, cfg.Api.Discovery, cfg.Api.Auth.AuthN.Chain)
+	applied, err := s.discovery.updateWithAuthChainIfCurrent(epoch, cfg.Api.Discovery, cfg.Api.Auth.AuthN.Chain, cfg.Api.Auth.OIDC)
 	if !applied {
 		return false, nil
 	}

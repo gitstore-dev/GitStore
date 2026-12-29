@@ -10,31 +10,31 @@ Endpoint: unique `id`, `protocol`, exactly one `uri`/`uriTemplate`, defined temp
 
 For known Admin, Storefront and Git endpoints, existing `api.advertised.*.disclose` flags remain authoritative; an additional discovery descriptor or alias cannot override a false flag. Omit undisclosed endpoints, associated variants and login references; reject conflicts rather than expose private URLs. The bootstrap URL does not imply Admin GraphQL is public.
 
-Endpoint authentication binds provider/profile references to accepted BASIC/BEARER schemes and actual protocol delivery channels. Login profiles define credential acquisition once; bindings define credential use and audience/resource compatibility for each endpoint. Validate against handler/provider descriptors and proxy forwarding behavior, never names such as BasicAuthenticator. Unsupported Basic-token conversion, cookie or redirect behavior is not advertised. GraphQL WebSocket init and HTTP header delivery are separate capabilities. Anonymous use remains operation-dependent.
+Endpoint authentication binds provider/profile references to accepted `basic`/`bearer` schemes and actual protocol delivery channels. Login profiles define credential acquisition once; bindings define credential use and audience/resource compatibility for each endpoint. Validate against handler/provider descriptors and proxy forwarding behavior, never names such as BasicAuthenticator. Unsupported Basic-token conversion, cookie or redirect behavior is not advertised. GraphQL WebSocket init and HTTP header delivery are separate capabilities. Anonymous use remains operation-dependent.
 
 The required feature floor bounds all published functionality. Missing local support rejects readiness; component registration alone cannot activate a feature. Profile pins the public provider metadata subset; upstream refresh can disable incompatible flows but cannot expand it. State: `DISABLED -> VALIDATING -> ACTIVE`. Invalid startup fails ready; invalid reload retains last coherent bytes internally for diagnosis, sets discovery-valid=false and ready=false, and returns 503/no-store rather than serving those obsolete bytes. The existing Admin bootstrap gate returns 503/no-store while pending. After bootstrap, AuthZ or datastore readiness failure alone leaves a valid locally available public document readable; no request-time datastore query is added. Provider metadata failure changes affected flow availability, not discovery-valid. Activation follows the fleet procedure in [operations](contracts/operations.md).
 
 ## ProviderDescriptor / ValidatedProviderObservation
 
-Descriptor: `id`, `displayName`, `kind`, approved `discoveryUrl`, expected public metadata subset, linked client profiles. A publicly usable password mechanism identifies the disclosed Admin endpoint and existing `login` mutation, not an invented token endpoint; omit it if Admin is not disclosed.
+Descriptor: `id`, `displayName`, `kind`, approved `discoveryUri`, expected public metadata subset, linked client profiles. A publicly usable password mechanism identifies the disclosed Admin endpoint and existing `login` mutation, not an invented token endpoint; omit it if Admin is not disclosed.
 
 Allowlisted OIDC metadata: canonical issuer; authorization/token/device/registration endpoints; supported grants, response types, scopes, PKCE and token authentication methods; CIMD support. Validate issuer under the verifier's existing explicit identity rules. Never relay raw upstream JSON or silently rewrite issuer identity for a proxy.
 
-Private observation: validated digest, upstream validator, last validation/expiry, next attempt and safe reason. `UNKNOWN -> AVAILABLE -> UNAVAILABLE`; expiry/mismatch disables dependent flows; successful validation restores them. Transient fetch failure retains the last observation only within its original validity. Safe reasons: `METADATA_UNKNOWN`, `METADATA_EXPIRED`, `METADATA_MISMATCH`, `DEPENDENCY_UNAVAILABLE`. No private host or network error detail.
+Private observation: validated digest, upstream validator, last validation/expiry, next attempt and safe reason. `unknown -> available -> unavailable`; expiry/mismatch disables dependent flows; successful validation restores them. Transient fetch failure retains the last observation only within its original validity. Safe reasons: `metadata_unknown`, `metadata_expired`, `metadata_mismatch`, `dependency_unavailable`. No private host or network error detail.
 
 Two fetch workers total; one queued/in-flight item/provider; three-second timeout; 256 KiB body; zero redirects. Approved HTTPS DNS/dial destinations only, protecting against rebinding/private-network access except explicit local-dev endpoints. Caller-supplied issuer/client-ID URLs never trigger API-side retrieval. CIMD retrieval belongs to the provider.
 
 ## ClientProfile
 
-Unique `id`, `providerId`, `applicationKind` (`BROWSER`, `NATIVE`, `SERVICE`), `bootstrap`, configured flows, scopes, token authentication method, callback restrictions and optional resource target. Interactive IDs never default from the verifier audience. Public native profiles use `none`; authorization-code native profiles require S256. Confidential descriptors contain no credential and are not directly usable public CLI profiles.
+Unique `id`, `providerId`, `applicationKind` (`browser`, `native`, `confidential`), `bootstrap`, configured flows, scopes, token authentication method, a list of callback restrictions and optional resource target. Interactive IDs never default from the verifier audience. Public native profiles use `none`; authorization-code native profiles require S256. Confidential descriptors contain no credential and are not directly usable public CLI profiles.
 
 Bootstrap union:
 
-- `PRE_REGISTERED`: explicit interactive `clientId` and configured accepted constraints.
-- `DYNAMIC_REGISTRATION`: verified endpoint, `registrationAccess=OPEN|PROTECTED|UNKNOWN`, public prerequisites. Protected registrations need out-of-band credentials. The registration response determines actual identity/accepted metadata.
-- `CLIENT_ID_METADATA_DOCUMENT`: exact profile revision -03, verified provider support; client supplies its owned HTTPS identifier. No shared fabricated ID/automatic hosting.
+- `pre_registered`: explicit interactive `clientId` and configured accepted constraints.
+- `dynamic_registration`: verified endpoint, `registrationAccess=open|protected|unknown`, public prerequisites. Protected registrations need out-of-band credentials. The registration response determines actual identity/accepted metadata.
+- `client_id_metadata_document`: exact profile revision -03, verified provider support; client supplies its owned HTTPS identifier. No shared fabricated ID/automatic hosting.
 
-Each flow has `name`, `availability=AVAILABLE|UNAVAILABLE|REQUIRES_REGISTRATION|REQUIRES_CLIENT_METADATA`, optional safe `reasonCode`. Only a verified pre-registered flow is immediately available. Optional methods report prerequisites; client negotiation establishes actual usability. `refresh_token` is metadata, not a login UI flow.
+Each flow has `name`, `availability=available|unavailable|requires_registration|requires_client_metadata`, optional safe `reasonCode`. Only a verified pre-registered flow is immediately available. Optional methods report prerequisites; client negotiation establishes actual usability. `refresh_token` is metadata, not a login UI flow.
 
 Resource target: optional `parameter=resource`, absolute fragment-free `value`, explicit allowed grants. Independent of connection URL/client ID. A proprietary audience parameter is not a resource indicator. API audience verification remains separate.
 

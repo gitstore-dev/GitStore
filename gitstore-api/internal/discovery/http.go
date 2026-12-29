@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 type Handler struct {
 	current       atomic.Pointer[snapshot]
 	updateMu      sync.RWMutex
+	latest        Config
 	mu            sync.Mutex
 	tokens        float64
 	last          time.Time
@@ -37,10 +39,20 @@ func New(c Config) (*Handler, error) {
 
 // Update atomically replaces the public snapshot; invalid reloads fail closed.
 func (h *Handler) Update(c Config) error {
-	return h.updateWithBuilder(c, buildSnapshot)
+	return h.updateWithBuilderMode(c, buildSnapshot, false)
+}
+
+// UpdateMetadata atomically replaces metadata-dependent publication while
+// preserving aggregate admission state already accumulated for the handler.
+func (h *Handler) UpdateMetadata(c Config) error {
+	return h.updateWithBuilderMode(c, buildSnapshot, true)
 }
 
 func (h *Handler) updateWithBuilder(c Config, build func(Config) (*snapshot, error)) error {
+	return h.updateWithBuilderMode(c, build, false)
+}
+
+func (h *Handler) updateWithBuilderMode(c Config, build func(Config) (*snapshot, error), preserveAdmission bool) error {
 	h.updateMu.Lock()
 	defer h.updateMu.Unlock()
 
@@ -62,13 +74,84 @@ func (h *Handler) updateWithBuilder(c Config, build func(Config) (*snapshot, err
 	defer h.mu.Unlock()
 	if err != nil {
 		h.current.Store(&snapshot{})
+		h.latest = Config{}
 		return err
 	}
-	h.rate, h.burst, h.maxConcurrent = rate, burst, concurrent
-	h.tokens = float64(burst)
-	h.last = time.Now()
+	if !preserveAdmission {
+		h.rate, h.burst, h.maxConcurrent = rate, burst, concurrent
+		h.tokens = float64(burst)
+		h.last = time.Now()
+	}
+	h.latest = cloneConfig(c)
 	h.current.Store(s)
 	return nil
+}
+
+func cloneConfig(c Config) Config {
+	c.RequiredFeatures = append([]string(nil), c.RequiredFeatures...)
+	c.AllowedOrigins = append([]string(nil), c.AllowedOrigins...)
+	c.Features = append([]string(nil), c.Features...)
+	c.Endpoints = append([]Endpoint(nil), c.Endpoints...)
+	for i := range c.Endpoints {
+		c.Endpoints[i].Variables = append([]string(nil), c.Endpoints[i].Variables...)
+		c.Endpoints[i].Authentication.Credentials = append([]Credential(nil), c.Endpoints[i].Authentication.Credentials...)
+		for j := range c.Endpoints[i].Authentication.Credentials {
+			credential := &c.Endpoints[i].Authentication.Credentials[j]
+			credential.Deliveries = append([]string(nil), credential.Deliveries...)
+			credential.ClientProfileIDs = append([]string(nil), credential.ClientProfileIDs...)
+			credential.AcceptedAudiences = append([]string(nil), credential.AcceptedAudiences...)
+		}
+	}
+	c.Providers = append([]Provider(nil), c.Providers...)
+	for i := range c.Providers {
+		provider := &c.Providers[i]
+		if provider.Login != nil {
+			login := *provider.Login
+			provider.Login = &login
+		}
+		if provider.MetadataSource != nil {
+			source := cloneMetadataSource(*provider.MetadataSource)
+			provider.MetadataSource = &source
+		}
+		*provider = cloneProvider(*provider)
+	}
+	c.Extensions = append([]Extension(nil), c.Extensions...)
+	c.Search = append([]Search(nil), c.Search...)
+	for i := range c.Search {
+		c.Search[i].SupportedTerms = append([]string(nil), c.Search[i].SupportedTerms...)
+	}
+	c.Registered.Extensions = append([]Extension(nil), c.Registered.Extensions...)
+	c.Registered.Search = append([]Search(nil), c.Registered.Search...)
+	for i := range c.Registered.Search {
+		c.Registered.Search[i].SupportedTerms = append([]string(nil), c.Registered.Search[i].SupportedTerms...)
+	}
+	return c
+}
+
+func cloneProvider(provider Provider) Provider {
+	provider.ClientProfiles = append([]ClientProfile(nil), provider.ClientProfiles...)
+	for i := range provider.ClientProfiles {
+		profile := &provider.ClientProfiles[i]
+		profile.Scopes = append([]string(nil), profile.Scopes...)
+		profile.Flows = append([]FlowDescriptor(nil), profile.Flows...)
+		profile.ConfiguredFlows = append([]string(nil), profile.ConfiguredFlows...)
+		profile.Callbacks = slices.Clone(profile.Callbacks)
+		if profile.ResourceTarget != nil {
+			target := *profile.ResourceTarget
+			target.Grants = append([]string(nil), target.Grants...)
+			profile.ResourceTarget = &target
+		}
+	}
+	provider.Metadata = cloneObservation(MetadataObservation{Metadata: provider.Metadata}).Metadata
+	if provider.MetadataSource != nil {
+		source := cloneMetadataSource(*provider.MetadataSource)
+		provider.MetadataSource = &source
+	}
+	return provider
+}
+
+func metadataExpired(s *snapshot, now time.Time) bool {
+	return s != nil && !s.metadataExpiry.IsZero() && !now.Before(s.metadataExpiry)
 }
 
 func (h *Handler) admit() bool {
@@ -130,14 +213,37 @@ func matchesETag(header, etag string) bool {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.serveHTTP(w, r, time.Now)
+}
+
+func (h *Handler) serveHTTP(w http.ResponseWriter, r *http.Request, now func() time.Time) {
 	if !h.admit() {
 		errorResponse(w, r, http.StatusTooManyRequests, "RATE_LIMITED")
 		return
 	}
 	defer h.release()
 	h.updateMu.RLock()
-	defer h.updateMu.RUnlock()
+	selectedAt := now()
 	s := h.current.Load()
+	if metadataExpired(s, selectedAt) {
+		h.updateMu.RUnlock()
+		h.updateMu.Lock()
+		selectedAt = now()
+		s = h.current.Load()
+		if metadataExpired(s, selectedAt) {
+			next, err := buildSnapshotAt(h.latest, selectedAt)
+			if err == nil {
+				s = next
+				h.current.Store(next)
+			} else {
+				h.current.Store(&snapshot{})
+				s = h.current.Load()
+			}
+		}
+		defer h.updateMu.Unlock()
+	} else {
+		defer h.updateMu.RUnlock()
+	}
 	if s == nil || !s.valid {
 		errorResponse(w, r, http.StatusServiceUnavailable, "DISCOVERY_UNAVAILABLE")
 		return
@@ -163,7 +269,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet, http.MethodHead:
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("ETag", s.etag)
-		w.Header().Set("Cache-Control", "public,max-age="+strconv.Itoa(s.maxAge)+",must-revalidate")
+		maxAge := s.maxAge
+		if !s.metadataExpiry.IsZero() {
+			remaining := int(s.metadataExpiry.Sub(selectedAt).Seconds())
+			if remaining < 0 {
+				remaining = 0
+			}
+			if maxAge > remaining {
+				maxAge = remaining
+			}
+		}
+		w.Header().Set("Cache-Control", "public,max-age="+strconv.Itoa(maxAge)+",must-revalidate")
 		if matchesETag(r.Header.Get("If-None-Match"), s.etag) {
 			w.WriteHeader(http.StatusNotModified)
 			return

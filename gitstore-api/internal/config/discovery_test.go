@@ -6,6 +6,8 @@ package config
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -29,9 +31,9 @@ max_concurrent = 8
 [[api.discovery.providers]]
 id = "users"
 display_name = "Users"
-kind = "SIMPLE"
+kind = "simple"
 [api.discovery.providers.login]
-method = "PASSWORD"
+method = "password"
 endpoint_id = "admin"
 operation = "login"
 [[api.discovery.endpoints]]
@@ -39,11 +41,11 @@ id = "admin"
 role = "admin"
 protocol = "graphql-over-http"
 [api.discovery.endpoints.authentication]
-anonymous_access = "OPERATION_DEPENDENT"
+anonymous_access = "operation_dependent"
 [[api.discovery.endpoints.authentication.credentials]]
 provider_id = "users"
-scheme = "BASIC"
-deliveries = ["AUTHORIZATION_HEADER"]
+scheme = "basic"
+deliveries = ["authorization_header"]
 `
 	v := viper.New()
 	v.SetConfigType("toml")
@@ -76,16 +78,203 @@ deliveries = ["AUTHORIZATION_HEADER"]
 	require.Equal(t, policy.Admin.URI, publication.Endpoints[0].URI)
 }
 
+func TestSimpleDiscoveryDocumentationTOMLIsValid(t *testing.T) {
+	documentation, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "authentication-configuration.md"))
+	require.NoError(t, err)
+	content := string(documentation)
+	exampleStart := strings.Index(content, "## Local development with the simple provider")
+	require.NotEqual(t, -1, exampleStart)
+	fenceStart := strings.Index(content[exampleStart:], "```toml\n")
+	require.NotEqual(t, -1, fenceStart)
+	exampleStart += fenceStart + len("```toml\n")
+	fenceEnd := strings.Index(content[exampleStart:], "\n```")
+	require.NotEqual(t, -1, fenceEnd)
+
+	v := viper.New()
+	v.SetConfigType("toml")
+	require.NoError(t, v.ReadConfig(strings.NewReader(content[exampleStart:exampleStart+fenceEnd])))
+	var cfg Config
+	require.NoError(t, v.Unmarshal(&cfg))
+	policy := AdvertisedEndpoints{Admin: AdvertisedEndpoint{URI: "http://localhost:4000/admin/graphql", Disclose: true}}
+	publication, err := cfg.Api.Discovery.Publication(policy, []string{"simple", "anonymous"}, discovery.Registry{})
+	require.NoError(t, err)
+	_, err = discovery.New(publication)
+	require.NoError(t, err)
+}
+
+func TestOIDCDiscoveryTOMLProfilesBindToConfiguredVerifier(t *testing.T) {
+	const input = `
+[api.discovery]
+enabled = true
+profile_id = "production"
+allow_local_http = true
+[[api.discovery.providers]]
+id = "company"
+display_name = "Company"
+kind = "oidc"
+approved_hosts = ["127.0.0.1"]
+[[api.discovery.providers.profiles]]
+id = "cli"
+application_kind = "native"
+bootstrap_method = "pre_registered"
+client_id = "gitstore"
+scopes = ["openid", "profile"]
+token_endpoint_auth_method = "none"
+flows = ["authorization_code_pkce", "device_authorization"]
+[[api.discovery.providers.profiles.callbacks]]
+kind = "loopback"
+host = "127.0.0.1"
+path = "/callback"
+dynamic_port = true
+[[api.discovery.providers.profiles.callbacks]]
+kind = "loopback"
+host = "localhost"
+path = "/callback"
+dynamic_port = true
+[api.discovery.providers.profiles.resource_target]
+parameter = "resource"
+value = "https://api.example.test/gitstore"
+grants = ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code"]
+[[api.discovery.endpoints]]
+id = "admin"
+role = "admin"
+protocol = "graphql-over-http"
+[api.discovery.endpoints.authentication]
+anonymous_access = "operation_dependent"
+[[api.discovery.endpoints.authentication.credentials]]
+provider_id = "company"
+scheme = "bearer"
+deliveries = ["authorization_header"]
+client_profile_ids = ["cli"]
+accepted_audiences = ["https://api.example.test/gitstore"]
+`
+	v := viper.New()
+	v.SetConfigType("toml")
+	require.NoError(t, v.ReadConfig(strings.NewReader(input)))
+	var cfg Config
+	require.NoError(t, v.Unmarshal(&cfg))
+	require.Equal(t, []string{"authorization_code_pkce", "device_authorization"}, cfg.Api.Discovery.Providers[0].Profiles[0].Flows)
+	require.Equal(t, "gitstore", cfg.Api.Discovery.Providers[0].Profiles[0].ClientID)
+	require.Len(t, cfg.Api.Discovery.Providers[0].Profiles[0].Callbacks, 2)
+	policy := AdvertisedEndpoints{Admin: AdvertisedEndpoint{URI: "https://shop.example.test/platform/admin/graphql", Disclose: true}}
+	publication, err := cfg.Api.Discovery.Publication(policy, []string{"oidc", "anonymous"}, discovery.Registry{}, OIDCConfig{
+		IssuerURI: "http://127.0.0.1:4444", Audience: "https://api.example.test/gitstore",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "http://127.0.0.1:4444/.well-known/openid-configuration", publication.Providers[0].MetadataSource.DiscoveryURI)
+	require.Equal(t, "https://id.example.test/tenant/.well-known/openid-configuration", oidcDiscoveryURI("https://id.example.test/tenant/"))
+	require.Equal(t, "http://127.0.0.1:4444", publication.Providers[0].MetadataSource.IssuerURI)
+	require.Len(t, publication.Providers[0].ClientProfiles[0].Callbacks, 2)
+	_, err = discovery.New(publication)
+	require.NoError(t, err)
+
+	publication, err = cfg.Api.Discovery.Publication(policy, []string{"oidc", "anonymous"}, discovery.Registry{}, OIDCConfig{
+		IssuerURI: "http://127.0.0.1:4444", Audience: "different-audience",
+	})
+	require.NoError(t, err)
+	_, err = discovery.New(publication)
+	require.ErrorContains(t, err, "OIDC resource target does not match the verifier audience")
+}
+
+func TestDiscoveryRejectsLegacySingularCallbackKey(t *testing.T) {
+	const input = `
+[api.discovery]
+enabled = false
+[[api.discovery.providers]]
+id = "company"
+kind = "oidc"
+[[api.discovery.providers.profiles]]
+id = "server"
+application_kind = "confidential"
+bootstrap_method = "pre_registered"
+client_id = "gitstore-server"
+scopes = ["openid"]
+token_endpoint_auth_method = "client_secret_basic"
+flows = ["authorization_code_pkce"]
+[api.discovery.providers.profiles.callback]
+kind = "https"
+uri = "https://service.example.test/oauth/callback"
+`
+	v := viper.New()
+	v.SetConfigType("toml")
+	require.NoError(t, v.ReadConfig(strings.NewReader(input)))
+	var cfg Config
+	require.NoError(t, v.Unmarshal(&cfg))
+
+	_, err := cfg.Api.Discovery.Publication(AdvertisedEndpoints{}, nil, discovery.Registry{})
+	require.ErrorContains(t, err, "profiles[].callback is unsupported; configure callbacks[]")
+}
+
+func TestDiscoveryMixedCaseEnumsExplainAllowedValues(t *testing.T) {
+	cfg := DiscoveryConfig{
+		Enabled: true,
+		Providers: []DiscoveryProvider{{
+			ID: "company", Kind: "oidc", ApprovedHosts: []string{"id.example.test"},
+			Profiles: []DiscoveryClientProfile{{ApplicationKind: "Confidential"}},
+		}},
+	}
+	_, err := cfg.Publication(AdvertisedEndpoints{}, []string{"oidc"}, discovery.Registry{}, OIDCConfig{
+		IssuerURI: "https://id.example.test/", Audience: "https://api.example.test/gitstore",
+	})
+	require.ErrorContains(t, err, `api.discovery.providers[0].profiles[0].application_kind must be one of [native, browser, confidential] in lowercase (got "Confidential")`)
+}
+
+func firstTOMLExampleAfter(t *testing.T, content, marker string) string {
+	t.Helper()
+	exampleStart := strings.Index(content, marker)
+	require.NotEqual(t, -1, exampleStart)
+	fenceStart := strings.Index(content[exampleStart:], "```toml\n")
+	require.NotEqual(t, -1, fenceStart)
+	exampleStart += fenceStart + len("```toml\n")
+	fenceEnd := strings.Index(content[exampleStart:], "\n```")
+	require.NotEqual(t, -1, fenceEnd)
+	return content[exampleStart : exampleStart+fenceEnd]
+}
+
+func TestOIDCDiscoveryDocumentationTOMLIsValid(t *testing.T) {
+	documentation, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "authentication-configuration.md"))
+	require.NoError(t, err)
+	content := string(documentation)
+
+	profileV := viper.New()
+	profileV.SetConfigType("toml")
+	require.NoError(t, profileV.ReadConfig(strings.NewReader(firstTOMLExampleAfter(t, content,
+		"This TOML profile overlays an already provisioned"))))
+	var profileConfig Config
+	require.NoError(t, profileV.Unmarshal(&profileConfig))
+	verifier := profileConfig.Api.Authentication.OIDC
+	require.Equal(t, "https://id.example.net/tenant/", verifier.IssuerURI)
+	require.Equal(t, "https://api.example.net/gitstore", verifier.Audience)
+
+	v := viper.New()
+	v.SetConfigType("toml")
+	require.NoError(t, v.ReadConfig(strings.NewReader(firstTOMLExampleAfter(t, content,
+		"An OIDC discovery provider is published"))))
+	var cfg Config
+	require.NoError(t, v.Unmarshal(&cfg))
+	policy := AdvertisedEndpoints{Admin: AdvertisedEndpoint{URI: "https://shop.example.com/platform/admin/graphql", Disclose: true}}
+	publication, err := cfg.Api.Discovery.Publication(policy, []string{"oidc", "anonymous"}, discovery.Registry{}, verifier)
+	require.NoError(t, err)
+	require.Len(t, publication.Providers, 1)
+	require.NotNil(t, publication.Providers[0].MetadataSource)
+	require.Equal(t, verifier.IssuerURI, publication.Providers[0].MetadataSource.IssuerURI)
+	require.Equal(t, "https://id.example.net/tenant/.well-known/openid-configuration",
+		publication.Providers[0].MetadataSource.DiscoveryURI)
+	require.Equal(t, verifier.Audience, publication.Providers[0].MetadataSource.ExpectedAudience)
+	_, err = discovery.New(publication)
+	require.NoError(t, err)
+}
+
 func TestDiscoveryOmitsLoginWithoutAdvertisedAdminURI(t *testing.T) {
 	cfg := DiscoveryConfig{
 		Enabled: true, ProfileID: "test",
 		Providers: []DiscoveryProvider{{
-			ID: "users", DisplayName: "Users", Kind: "SIMPLE",
-			Login: &DiscoveryPasswordLogin{Method: "PASSWORD", EndpointID: "admin", Operation: "login"},
+			ID: "users", DisplayName: "Users", Kind: "simple",
+			Login: &DiscoveryPasswordLogin{Method: "password", EndpointID: "admin", Operation: "login"},
 		}},
 		Endpoints: []DiscoveryEndpoint{{
 			ID: "admin", Role: "admin", Protocol: "graphql-over-http",
-			Authentication: DiscoveryEndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"},
+			Authentication: DiscoveryEndpointAuthentication{AnonymousAccess: "operation_dependent"},
 		}},
 	}
 	publication, err := cfg.Publication(AdvertisedEndpoints{}, []string{"simple", "anonymous"}, discovery.Registry{})
@@ -95,11 +284,11 @@ func TestDiscoveryOmitsLoginWithoutAdvertisedAdminURI(t *testing.T) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/.well-known/gitstore", nil))
 	require.Equal(t, http.StatusOK, response.Code)
-	require.Contains(t, response.Body.String(), `"kind":"SIMPLE"`)
+	require.Contains(t, response.Body.String(), `"kind":"simple"`)
 	require.NotContains(t, response.Body.String(), `"login"`)
 	cfg.Providers[0].Login.Method = "OTHER"
 	_, err = cfg.Publication(AdvertisedEndpoints{}, []string{"simple", "anonymous"}, discovery.Registry{})
-	require.ErrorContains(t, err, "PASSWORD and login")
+	require.ErrorContains(t, err, "password and login")
 }
 
 func TestDiscoveryPublicationUsesImplementationOwnedInventories(t *testing.T) {
@@ -172,7 +361,7 @@ func TestDiscoveryRejectsAliasesOfConfiguredPrivateAdvertisements(t *testing.T) 
 			set(tt.privateRole, tt.privateURI, false)
 			set(tt.publicRole, tt.publicURI, true)
 			endpoint := DiscoveryEndpoint{ID: "public", Role: tt.publicRole, Protocol: tt.protocol,
-				Authentication: DiscoveryEndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"}}
+				Authentication: DiscoveryEndpointAuthentication{AnonymousAccess: "operation_dependent"}}
 			cfg := DiscoveryConfig{Enabled: true, ProfileID: "test", Endpoints: []DiscoveryEndpoint{endpoint}}
 			publication, err := cfg.Publication(policy, nil, discovery.Registry{})
 			require.NoError(t, err)
@@ -199,7 +388,7 @@ func TestDiscoveryAllowsDistinctPrivateAdvertisements(t *testing.T) {
 	}
 	cfg := DiscoveryConfig{Enabled: true, ProfileID: "test", Endpoints: []DiscoveryEndpoint{{
 		ID: "git", Role: "git", Protocol: "git-smart-http",
-		Authentication: DiscoveryEndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"},
+		Authentication: DiscoveryEndpointAuthentication{AnonymousAccess: "operation_dependent"},
 	}}}
 	publication, err := cfg.Publication(policy, nil, discovery.Registry{})
 	require.NoError(t, err)

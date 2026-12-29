@@ -32,6 +32,15 @@ matches the runtime identifier, such as `oidc-jwt`. Directory enrichment
 preserves the subject, issuer and authentication method regardless of the
 selected UserDir. Directory usernames and identity UIDs do not identify User
 bindings or USER namespaces.
+
+Public OIDC client metadata is configured separately under `api.discovery`.
+Its approved metadata source must match the verifier's issuer; advertised
+profiles are constrained by that issuer's validated metadata and never contain
+client secrets or access tokens. Endpoint credential bindings must explicitly
+select Bearer delivery and accepted audiences. This publication does not enroll
+clients, authenticate users, or grant authorization; callers still require
+valid verifier-audience tokens and ordinary AuthZ bindings.
+
 The `subjectUsername` condition matches the resource name to the authenticated
 subject while still requiring a valid directory username and a trusted Staff
 or Customer profile. The sample namespace-creator binding grants only Staff

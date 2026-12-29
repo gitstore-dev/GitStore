@@ -18,8 +18,8 @@ import (
 func testConfig() Config {
 	return Config{
 		Enabled: true, ProfileID: "test", Disclosure: Disclosure{Admin: "https://example.test/admin/graphql"},
-		Endpoints:      []Endpoint{{ID: "admin", Role: RoleAdmin, Protocol: "graphql-over-http", URI: "https://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT", Credentials: []Credential{{ProviderID: "users", Scheme: "BASIC", Deliveries: []string{"AUTHORIZATION_HEADER"}}}}}},
-		Providers:      []Provider{{ID: "users", Kind: "SIMPLE", DisplayName: "Users", Login: &PasswordLogin{Method: "PASSWORD", EndpointID: "admin", Operation: "login"}}},
+		Endpoints:      []Endpoint{{ID: "admin", Role: RoleAdmin, Protocol: "graphql-over-http", URI: "https://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent", Credentials: []Credential{{ProviderID: "users", Scheme: "basic", Deliveries: []string{"authorization_header"}}}}}},
+		Providers:      []Provider{{ID: "users", Kind: "simple", DisplayName: "Users", Login: &PasswordLogin{Method: "password", EndpointID: "admin", Operation: "login"}}},
 		AllowedOrigins: []string{"https://client.test"},
 	}
 }
@@ -193,6 +193,120 @@ func TestCacheTTLBounds(t *testing.T) {
 	}
 }
 
+func TestExpiredMetadataRefreshIsAdmittedAndOnlyRebuiltOnce(t *testing.T) {
+	c := testOIDCDiscoveryConfig()
+	c.Providers[0].MetadataFreshUntil = time.Now().Add(300 * time.Millisecond)
+	h, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := h.current.Load()
+	h.mu.Lock()
+	h.maxConcurrent = 1
+	h.mu.Unlock()
+	if !h.admit() {
+		t.Fatal("failed to hold the only admission slot")
+	}
+	if got := request(h, http.MethodGet, nil); got.Code != http.StatusTooManyRequests {
+		t.Fatalf("request bypassed admission: %d", got.Code)
+	}
+	if got := h.current.Load(); got != before {
+		t.Fatal("rejected request rebuilt expired metadata before admission")
+	}
+	h.release()
+
+	time.Sleep(time.Until(c.Providers[0].MetadataFreshUntil) + 10*time.Millisecond)
+	if got := request(h, http.MethodGet, nil); got.Code != http.StatusOK {
+		t.Fatalf("admitted request failed: %d", got.Code)
+	}
+	rebuilt := h.current.Load()
+	if rebuilt == before || !rebuilt.metadataExpiry.IsZero() {
+		t.Fatal("expired metadata was not marked as processed after one rebuild")
+	}
+	if got := request(h, http.MethodGet, nil); got.Code != http.StatusOK || h.current.Load() != rebuilt {
+		t.Fatal("subsequent request rebuilt an already-expired snapshot")
+	}
+}
+
+func TestMetadataExpiryUsesOneSelectionInstantForResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		method      string
+		conditional bool
+	}{
+		{"GET", http.MethodGet, false},
+		{"conditional GET", http.MethodGet, true},
+		{"conditional HEAD", http.MethodHead, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testOIDCDiscoveryConfig()
+			expiry := time.Now().Add(time.Minute)
+			c.Providers[0].MetadataFreshUntil = expiry
+			h, err := New(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := h.current.Load()
+
+			calls := 0
+			now := func() time.Time {
+				calls++
+				if calls > 1 {
+					return expiry
+				}
+				return expiry.Add(-time.Nanosecond)
+			}
+			r := httptest.NewRequest(tc.method, "http://server/.well-known/gitstore", nil)
+			if tc.conditional {
+				r.Header.Set("If-None-Match", old.etag)
+			}
+			w := httptest.NewRecorder()
+			h.serveHTTP(w, r, now)
+			want := http.StatusOK
+			if tc.conditional {
+				want = http.StatusNotModified
+			}
+			if w.Code != want || w.Header().Get("ETag") != old.etag {
+				t.Fatalf("response crossed its selection boundary: status=%d etag=%q", w.Code, w.Header().Get("ETag"))
+			}
+			if calls != 1 || w.Header().Get("Cache-Control") != "public,max-age=0,must-revalidate" {
+				t.Fatalf("selection and cache lifetime used different instants: calls=%d cache=%q", calls, w.Header().Get("Cache-Control"))
+			}
+			if tc.method == http.MethodHead && w.Body.Len() != 0 {
+				t.Fatalf("HEAD returned a body: %s", w.Body.String())
+			}
+
+			r = httptest.NewRequest(tc.method, "http://server/.well-known/gitstore", nil)
+			if tc.conditional {
+				r.Header.Set("If-None-Match", old.etag)
+			}
+			w = httptest.NewRecorder()
+			h.serveHTTP(w, r, func() time.Time { return expiry })
+			if w.Code != http.StatusOK || w.Header().Get("ETag") == old.etag {
+				t.Fatalf("expired snapshot was reused after the boundary: status=%d etag=%q", w.Code, w.Header().Get("ETag"))
+			}
+			if tc.method == http.MethodGet && !strings.Contains(w.Body.String(), `"metadataState":"unavailable"`) {
+				t.Fatalf("expired metadata remained available: %s", w.Body.String())
+			}
+		})
+	}
+}
+
+func TestResponseCacheLifetimeUsesRemainingMetadataValidity(t *testing.T) {
+	c := testOIDCDiscoveryConfig()
+	c.Providers[0].MetadataFreshUntil = time.Now().Add(1900 * time.Millisecond)
+	h, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	h.serveHTTP(response, httptest.NewRequest(http.MethodGet, "http://server/.well-known/gitstore", nil),
+		func() time.Time { return c.Providers[0].MetadataFreshUntil.Add(-900 * time.Millisecond) })
+	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "public,max-age=0,must-revalidate" {
+		t.Fatalf("cache lifetime exceeded remaining metadata validity: %d %q", response.Code, response.Header().Get("Cache-Control"))
+	}
+}
+
 func TestDisclosureAndBindings(t *testing.T) {
 	c := testConfig()
 	c.Disclosure.Admin = ""
@@ -236,7 +350,7 @@ func TestGitDisclosureCannotAliasUndisclosedAdminEndpoint(t *testing.T) {
 		URITemplate: adminURL + "/{namespace}/{repository}",
 		Variables:   []string{"namespace", "repository"},
 		Authentication: EndpointAuthentication{
-			AnonymousAccess: "OPERATION_DEPENDENT",
+			AnonymousAccess: "operation_dependent",
 		},
 	})
 	if _, err := New(c); err == nil {
@@ -247,7 +361,7 @@ func TestGitDisclosureCannotAliasUndisclosedAdminEndpoint(t *testing.T) {
 func TestCredentialIdentitySetHasCanonicalOrder(t *testing.T) {
 	c := testConfig()
 	first := c.Endpoints[0].Authentication.Credentials[0]
-	second := Credential{ProviderID: "users", Scheme: "BEARER", Deliveries: []string{"AUTHORIZATION_HEADER"}}
+	second := Credential{ProviderID: "users", Scheme: "bearer", Deliveries: []string{"authorization_header"}}
 	c.Endpoints[0].Authentication.Credentials = []Credential{first, second}
 	h, err := New(c)
 	if err != nil {
@@ -341,8 +455,8 @@ func TestProtocolAliasesAndGitTemplate(t *testing.T) {
 	c := testConfig()
 	c.Disclosure.Git = "https://example.test/platform/git"
 	c.Endpoints = append(c.Endpoints,
-		Endpoint{ID: "ws", Role: RoleAdmin, Protocol: "graphql-transport-ws", URI: "wss://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT", Credentials: []Credential{{ProviderID: "users", Scheme: "BEARER", Deliveries: []string{"CONNECTION_INIT_AUTHORIZATION"}}}}},
-		Endpoint{ID: "git", Role: RoleGit, Protocol: "git-smart-http", URITemplate: "https://example.test/platform/git/{namespace}/{repository}", Variables: []string{"namespace", "repository"}, Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"}},
+		Endpoint{ID: "ws", Role: RoleAdmin, Protocol: "graphql-transport-ws", URI: "wss://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent", Credentials: []Credential{{ProviderID: "users", Scheme: "bearer", Deliveries: []string{"connection_init_authorization"}}}}},
+		Endpoint{ID: "git", Role: RoleGit, Protocol: "git-smart-http", URITemplate: "https://example.test/platform/git/{namespace}/{repository}", Variables: []string{"namespace", "repository"}, Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent"}},
 	)
 	h, err := New(c)
 	if err != nil {
