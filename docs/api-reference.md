@@ -438,13 +438,15 @@ and later reappears, its first new observation starts a new interval.
 document. It is null when discovery is disabled, invalid or its metadata has
 expired and the snapshot has not yet been refreshed. `metadataRefresh` reports
 local aggregate source counts without fetching providers: `fresh`, `expired`,
-and `pending` partition `configured`; `failed` counts sources whose latest
-refresh failed and may overlap any of those counts. A failed refresh can retain
-fresh metadata until expiry. `degraded` is true if any source is pending,
-expired, or failed. A null observation means it is unavailable, including
-when discovery configuration is invalid, not healthy or disabled. No source
-addresses or credentials are returned. Diagnostics
-permission does not grant access to configuration.
+and `pending` sum to `configured`. `pending` means no successful metadata
+observation exists. `failed` counts sources whose latest refresh failed,
+excluding shutdown cancellation, and can overlap any of those three counts;
+a failure can retain fresh metadata until expiry. `degraded` is true if any
+source is pending, expired, or failed. Startup pending is intentionally degraded
+until the first successful fetch; this flag is not deployment readiness. A null
+observation means it is unavailable, including when discovery profile or
+required-feature floor validation fails, not healthy or disabled. No source addresses or credentials
+are returned. Diagnostics permission does not grant access to configuration.
 
 ### admissionReport
 

@@ -1183,13 +1183,14 @@ type DeploymentDiagnostics struct {
 }
 
 type DeploymentDiagnosticsResolved struct {
-	SoftwareVersion     string                       `json:"softwareVersion"`
-	BuildRevision       string                       `json:"buildRevision"`
-	AdminSchemaDigest   string                       `json:"adminSchemaDigest"`
-	PublicationRevision *string                      `json:"publicationRevision,omitempty"`
-	MetadataRefresh     *DeploymentMetadataRefresh   `json:"metadataRefresh,omitempty"`
-	Components          []*DeploymentComponentHealth `json:"components"`
-	Providers           *DeploymentProviderSummary   `json:"providers"`
+	SoftwareVersion     string  `json:"softwareVersion"`
+	BuildRevision       string  `json:"buildRevision"`
+	AdminSchemaDigest   string  `json:"adminSchemaDigest"`
+	PublicationRevision *string `json:"publicationRevision,omitempty"`
+	// Local refresh observations, or null when unavailable, including invalid discovery profile or required feature floor.
+	MetadataRefresh *DeploymentMetadataRefresh   `json:"metadataRefresh,omitempty"`
+	Components      []*DeploymentComponentHealth `json:"components"`
+	Providers       *DeploymentProviderSummary   `json:"providers"`
 }
 
 type DeploymentDiagnosticsStatus struct {
@@ -1199,14 +1200,20 @@ type DeploymentDiagnosticsStatus struct {
 	Resolved            *DeploymentDiagnosticsResolved `json:"resolved"`
 }
 
-// Local, redacted counts of configured metadata refresh sources.
+// Local, redacted metadata refresh counts; reading them does not contact providers.
 type DeploymentMetadataRefresh struct {
+	// Configured refresh sources. Fresh, expired, and pending sum to this count.
 	Configured int32 `json:"configured"`
-	Fresh      int32 `json:"fresh"`
-	Expired    int32 `json:"expired"`
-	Pending    int32 `json:"pending"`
-	Failed     int32 `json:"failed"`
-	Degraded   bool  `json:"degraded"`
+	// Sources with validated metadata whose freshness period has not expired.
+	Fresh int32 `json:"fresh"`
+	// Sources with previously validated metadata whose freshness period has expired.
+	Expired int32 `json:"expired"`
+	// Sources without a successful metadata observation, including during startup.
+	Pending int32 `json:"pending"`
+	// Sources whose latest refresh failed, excluding shutdown cancellation; may overlap fresh, expired, or pending.
+	Failed int32 `json:"failed"`
+	// True if any source is pending, expired, or failed, including startup pending. This is not deployment readiness.
+	Degraded bool `json:"degraded"`
 }
 
 type DeploymentProviderSummary struct {

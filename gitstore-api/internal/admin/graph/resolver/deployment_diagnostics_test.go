@@ -61,6 +61,38 @@ func TestDeploymentDiagnosticsMetadataRefreshAuthorization(t *testing.T) {
 	require.EqualValues(t, 1, calls.Load())
 }
 
+func TestDeploymentDiagnosticsMetadataRefreshStates(t *testing.T) {
+	tests := []struct {
+		name     string
+		summary  discovery.MetadataRefreshSummary
+		degraded bool
+	}{
+		{"no sources", discovery.MetadataRefreshSummary{}, false},
+		{"startup pending", discovery.MetadataRefreshSummary{Configured: 1, Pending: 1}, true},
+		{"fresh", discovery.MetadataRefreshSummary{Configured: 1, Fresh: 1}, false},
+		{"failed while fresh", discovery.MetadataRefreshSummary{Configured: 1, Fresh: 1, Failed: 1}, true},
+		{"failed while expired", discovery.MetadataRefreshSummary{Configured: 1, Expired: 1, Failed: 1}, true},
+		{"failed while pending", discovery.MetadataRefreshSummary{Configured: 1, Pending: 1, Failed: 1}, true},
+		{"recovered", discovery.MetadataRefreshSummary{Configured: 1, Fresh: 1}, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			provider := &deploymentDiagnosticsProvider{granted: map[string]bool{"deployment.diagnostics.read": true}}
+			root := deploymentDiagnosticsRoot(t, provider, func(deps *ResolverDeps) {
+				deps.MetadataRefresh = func() (discovery.MetadataRefreshSummary, bool) { return test.summary, true }
+			})
+			ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+			result, err := root.DeploymentDiagnostics(ctx)
+			require.NoError(t, err)
+			require.Equal(t, &model.DeploymentMetadataRefresh{
+				Configured: int32(test.summary.Configured), Fresh: int32(test.summary.Fresh),
+				Expired: int32(test.summary.Expired), Pending: int32(test.summary.Pending),
+				Failed: int32(test.summary.Failed), Degraded: test.degraded,
+			}, result.Status.Resolved.MetadataRefresh)
+		})
+	}
+}
+
 func (p *countingAllowAll) Authorize(ctx context.Context, principal *auth.Principal, action string, resource auth.ResourceContext) (auth.Decision, error) {
 	p.calls.Add(1)
 	return p.AuthZProvider.Authorize(ctx, principal, action, resource)

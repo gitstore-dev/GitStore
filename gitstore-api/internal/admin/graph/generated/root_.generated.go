@@ -10317,18 +10317,25 @@ type DeploymentDiagnosticsResolved {
   buildRevision: String!
   adminSchemaDigest: String!
   publicationRevision: String
+  """Local refresh observations, or null when unavailable, including invalid discovery profile or required feature floor."""
   metadataRefresh: DeploymentMetadataRefresh
   components: [DeploymentComponentHealth!]!
   providers: DeploymentProviderSummary!
 }
 
-"""Local, redacted counts of configured metadata refresh sources."""
+"""Local, redacted metadata refresh counts; reading them does not contact providers."""
 type DeploymentMetadataRefresh {
+  """Configured refresh sources. Fresh, expired, and pending sum to this count."""
   configured: Int!
+  """Sources with validated metadata whose freshness period has not expired."""
   fresh: Int!
+  """Sources with previously validated metadata whose freshness period has expired."""
   expired: Int!
+  """Sources without a successful metadata observation, including during startup."""
   pending: Int!
+  """Sources whose latest refresh failed, excluding shutdown cancellation; may overlap fresh, expired, or pending."""
   failed: Int!
+  """True if any source is pending, expired, or failed, including startup pending. This is not deployment readiness."""
   degraded: Boolean!
 }
 

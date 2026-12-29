@@ -119,6 +119,15 @@ Discovery returns 503/no-store during Admin bootstrap or for an invalid
 publication, and 404/no-store when disabled after bootstrap. Check bootstrap
 and configuration if it remains unavailable.
 
+For metadata refresh availability, query `deploymentDiagnostics` on each
+Admin replica with a principal granted `deployment.diagnostics.read`; the
+[query and count definitions](../api-reference.md#deploymentdiagnostics)
+show how to read `metadataRefresh`. Startup `pending` is intentionally
+`degraded` until the first successful fetch. A failed refresh may overlap a
+still-fresh observation; refresh and recovery are automatic. A null observation
+is unavailable, including after discovery profile or required-feature floor
+validation fails. Check and correct discovery configuration if validation fails.
+
 ## Reload or withdraw discovery
 
 Enable publication only after all serving replicas support it. For an update,

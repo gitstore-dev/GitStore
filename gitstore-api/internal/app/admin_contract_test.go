@@ -264,6 +264,14 @@ func TestDeploymentDiagnosticsMetadataRefreshGraphQL(t *testing.T) {
 	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"metadataRefresh":{"configured":1,"fresh":0,"expired":0,"pending":1,"failed":0,"degraded":true}}}}}}`, read())
 	runtime.invalidateConfig()
 	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"metadataRefresh":null}}}}}`, read())
+	require.NoError(t, runtime.Update(config.DiscoveryConfig{}))
+	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"metadataRefresh":{"configured":0,"fresh":0,"expired":0,"pending":0,"failed":0,"degraded":false}}}}}}`, read())
+	require.Error(t, runtime.Update(config.DiscoveryConfig{Enabled: true, ProfileID: "test", RequiredFeatures: []string{"unknown@1"}}))
+	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"metadataRefresh":null}}}}}`, read())
+	require.Error(t, runtime.Update(config.DiscoveryConfig{Enabled: true}))
+	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"metadataRefresh":null}}}}}`, read())
+	require.NoError(t, runtime.Update(config.DiscoveryConfig{}))
+	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"metadataRefresh":{"configured":0,"fresh":0,"expired":0,"pending":0,"failed":0,"degraded":false}}}}}}`, read())
 }
 
 func TestDeploymentDiagnosticsReportsGitTransportFailure(t *testing.T) {
