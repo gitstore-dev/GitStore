@@ -4,9 +4,11 @@
 
 ## 1. Bootstrap and Publication Authority
 
-**Decision**: One public document at `/.well-known/gitstore` on the Admin listener, accepting a full proxy-prefixed bootstrap URL. Publish complete external addresses/templates, independently of AuthZ readiness but behind its own ingress budget.
+**Decision**: One public document at `/.well-known/gitstore` on the Admin listener, accepting a full proxy-prefixed bootstrap URL. Publish complete external addresses/templates, independently of AuthZ readiness but behind its own ingress budget. Discovery requires an Admin process; a proxy may expose just this path while keeping Admin GraphQL private. A deployment without Admin does not provide discovery. #472 and FR-001 require a shared pre-login surface for the named clients; ADR 0012 permits private Admin and independent roles.
 
 **Rationale**: Clients cannot discover a GraphQL endpoint by querying it first. `internal/app/graphql.go` deliberately isolates Admin and Storefront; `config/endpoints.go` describes policies, not published addresses.
+
+**Existing boundaries**: `config/roles.go` publishes known endpoints only when their `disclose` flag is true; discovery must not bypass that policy through new descriptors. `bootstrapServingHandler` gates Admin requests while bootstrap is pending; preserve that gate while bypassing only the separate authorization-readiness wrapper for discovery. A datastore construction failure can prevent listener startup; after bootstrap, datastore readiness alone need not gate a valid in-memory discovery snapshot.
 
 **Alternatives considered**: Public GraphQL duplicates bootstrap knowledge; Host/forwarded-header inference risks poisoning and cannot reconstruct rewrites; a new listener adds operational cost. Storefront remains a placeholder and is not advertised as usable.
 
@@ -66,17 +68,17 @@
 
 **Rationale**: Existing family covers two APIs/two controllers/one Git and retained assets. Discovery traffic cannot replace domain correctness or turn Storefront 503 throughput into successful catalogue reads.
 
-**Alternatives considered**: New standalone/shortened benchmarks fail coexistence proof; new Make targets duplicate selectors. ADR 0019 remains outside scope; no status flip is justified by discovery registration alone.
+**Alternatives considered**: New standalone/shortened benchmarks fail coexistence proof; new Make targets duplicate selectors. ADR 0019's proposed App installation/grant system is outside implementation scope, but its rule that discovery advertise only active App bindings constrains any future App-backed registrations. Static discovery registration alone neither implements nor accepts that ADR.
 
 ## 8. Prevent Initial Convention Drift
 
-**Decision**: Apply the user's explicit envelope/placement rules and [#40](https://github.com/gitstore-dev/GitStore/issues/40) status vocabulary: every new top-level GraphQL object has apiVersion/kind/metadata; spec/status bodies do not mix parallel domain fields; new observation statuses use shared Condition and typed resolved data. Reuse existing review evidence under status.resolved without changing accessReview. CurrentUser has an envelope and direct fields, with no artificial spec/status. Computed metadata and nullable generation/revision fields must not fabricate persisted state. Batch/key wrappers remain helpers. Enforce shape, rejection-before-effects and parity in default tests; promote the planning SDL once.
+**Decision**: Apply the user's explicit envelope/placement rules and [#40](https://github.com/gitstore-dev/GitStore/issues/40) status vocabulary: every new top-level GraphQL object has apiVersion/kind/metadata; spec/status bodies do not mix parallel domain fields; new observation statuses use shared Condition and typed resolved data. Reuse existing review evidence under status.resolved while preserving current accessReview authorization and hypothetical semantics. CurrentUser has an envelope and direct fields, with no artificial spec/status. Computed metadata and nullable generation/revision fields must not fabricate persisted state. Batch/key wrappers remain helpers. Enforce shape, rejection-before-effects and parity in default tests; promote each implemented SDL fragment without leaving a maintained duplicate.
 
 **Rationale**: [PR #586](https://github.com/gitstore-dev/GitStore/pull/586) corrected identity input conventions and discriminator validation even though generated-source checks were available. Syntactically valid/generated SDL is insufficient. Earlier plan revisions still missed top-level envelopes, mixed review subject beside spec/status, and used an ad hoc diagnostic status vocabulary. Those shapes are corrected here, with explicit structural assertions rather than projection exemptions.
 
 **Alternatives considered**: More prose alone does not fail a regression. Generated-source-only gates accept inconsistent schema semantics. Forcing full resource envelopes onto helpers/protocol metadata contradicts the established classification. A separate global cleanup or optional drift suite defers this feature's obligations.
 
-**Metadata and query correction**: Reuse shared metadata types, nullable only at computed output field where no authoritative record exists. Follow #589 direct query returns/descriptive arguments; do not keep its removed wrapper or input argument as a compatibility precedent. No new Payload/result wrapper.
+**Metadata and query correction**: Reuse shared metadata types, nullable only at computed output field where no authoritative record exists. Independent PR #589 is merged; follow its direct query returns/descriptive arguments, not its removed wrapper or input argument. Preserve its reviewer gate and hypothetical behavior. No new Payload/result wrapper.
 
 **Selector decision**: Only id, namespacePath and inNamespace context. Action definitions supply kind/scope. No name/create branches, resource-specific proposal fields or per-kind union. Context-free cluster checks may omit target only when registered as such. Generic selector simplicity is preserved by explicitly refusing incomplete-context decisions.
 

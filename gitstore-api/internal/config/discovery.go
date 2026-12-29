@@ -115,6 +115,9 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 		}
 		entry := discovery.Provider{ID: p.ID, DisplayName: p.DisplayName, Kind: p.Kind}
 		if p.Login != nil {
+			if p.Login.Method != "PASSWORD" || p.Login.Operation != "login" {
+				return d, fmt.Errorf("api.discovery password login must use PASSWORD and login")
+			}
 			if !slices.Contains(authChain, "anonymous") {
 				return d, fmt.Errorf("api.discovery password login requires anonymous GraphQL access")
 			}
@@ -130,7 +133,9 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 				loginEndpoint.Authentication.AnonymousAccess != "OPERATION_DEPENDENT" {
 				return d, fmt.Errorf("api.discovery password login requires an anonymously reachable Admin GraphQL endpoint")
 			}
-			entry.Login = &discovery.PasswordLogin{Method: p.Login.Method, EndpointID: p.Login.EndpointID, Operation: p.Login.Operation}
+			if advertised.Admin.URI != "" {
+				entry.Login = &discovery.PasswordLogin{Method: p.Login.Method, EndpointID: p.Login.EndpointID, Operation: p.Login.Operation}
+			}
 		}
 		d.Providers = append(d.Providers, entry)
 	}

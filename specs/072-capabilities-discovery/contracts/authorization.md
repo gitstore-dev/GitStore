@@ -1,6 +1,6 @@
 # Authenticated Review and Diagnostics Contract (Proposed)
 
-The additive SDL is [admin.graphqls](admin.graphqls), to merge into the existing Admin schema during implementation. Top-level objects carry the standard apiVersion/kind/metadata envelope. Status follows [#40](https://github.com/gitstore-dev/GitStore/issues/40), reusing `Condition` and typed resolved data. Existing `SubjectAccessReviewStatus` supplies decision evidence under the new self-review's `status.resolved`; no existing `accessReview` input/output or permission changes.
+The additive SDL is [admin.graphqls](admin.graphqls), to promote by implemented slice into the existing Admin schema. Top-level objects carry the standard apiVersion/kind/metadata envelope. Status follows [#40](https://github.com/gitstore-dev/GitStore/issues/40), reusing `Condition` and typed resolved data. Existing `SubjectAccessReviewStatus` supplies decision evidence under the new self-review's `status.resolved`. The independent [#589](https://github.com/gitstore-dev/GitStore/pull/589) is merged: current `accessReview(review: ...)` returns `SubjectAccessReview` directly, rather than the former input argument/payload wrapper. Preserve its reviewer authorization, authoritative evaluation and hypothetical-review behavior.
 
 ## Top-Level Envelopes and Field Placement
 
@@ -56,7 +56,7 @@ query MyAccess($reviews: [SelfSubjectAccessReviewInput!]!) {
 }
 ```
 
-The query accepts 1–32 versioned reviews directly, with no key/check wrapper or caller-supplied scope. Return the same number/order of items, including null failures: index i maps to input i. Action <=128 UTF-8 bytes; use owning name/path bounds and IDs <=1024 bytes. Resolve one authorization scope for all reviews before one capture.
+The query accepts 1–32 versioned reviews directly, with no key/check wrapper or caller-supplied scope. Sequential resolution and evaluation share one ten-second deadline for the entire batch, not a fresh deadline per check. Return the same number/order of items, including null failures: index i maps to input i. Action <=128 UTF-8 bytes; use owning name/path bounds and IDs <=1024 bytes. Resolve one authorization scope for all reviews before one capture.
 
 ## Target Selection Without a Per-Kind Union
 
@@ -92,9 +92,9 @@ For namespace.create with omitted target, derive cluster scope but do not assume
 
 ## Evaluation and Disclosure
 
-Introduce an optional SelfAccessReviewProvider in internal/auth accepting the trusted principal, checks validated against one target-derived scope, and a deadline, returning authoritative decisions/evidence or ErrNotSupported. Indicate supported action/selection-mode cases explicitly. Public-login descriptions are a separate optional capability; existing bit flags keep their meaning.
+Introduce an optional SelfAccessReviewProvider in internal/auth accepting the trusted principal, checks validated against one target-derived scope, and a deadline, returning authoritative decisions/evidence or ErrNotSupported. Its provider-owned support description must identify supported action/selection-mode cases and be the source for any discovery advertisement; a registered name or generic AuthZ capability is insufficient. A discovery deployment need not advertise self-review at all, and must not advertise it unless the selected adapter supports it. Public-login descriptions are a separate optional capability; existing bit flags keep their meaning.
 
-RBAC adapter uses existing `ValidationCapture.Begin(ctx, trustedCaller, namespaceUID)` and `Validation.Authorize`, sharing one immutable validation-start capture for all checks. Never call arbitrary-subject `Review`, require `role.access-review.create`, or fabricate groups. Reuse status rendering/digest integrity checks. Namespace scope includes the ordinary cluster and namespace tiers; cluster scope includes only cluster evidence. Capture time is not a global fence and offers no future guarantee.
+RBAC adapter uses existing `ValidationCapture.Begin(ctx, trustedCaller, namespaceUID)` and `Validation.Authorize`, sharing one immutable validation-start capture for all checks. Self-review alone skips the `role.access-review.create` / `clusterRole.access-review.create` gate; it must not call the privileged arbitrary-subject `Review` entry point or fabricate groups. Existing `accessReview` continues to require its review-action gate even when the requested subject is the caller. Reuse status rendering/digest integrity checks without reusing the arbitrary-review input rule that marks explicit groups hypothetical: authenticated, directory-enriched groups are trusted evaluation facts, not caller overrides, so a definitive self-review remains `hypothetical=false`. Namespace scope includes the ordinary cluster and namespace tiers; cluster scope includes only cluster evidence. Capture time is not a global fence and offers no future guarantee.
 
 Use action-owned context builders shared with mutations; derive authoritative target namespace, owner, lifecycle and incarnation. Review does not write policy, resources, sessions or membership. No permission reservation: normal execution checks authorization anew.
 
@@ -125,15 +125,17 @@ Extend the finite action catalog and any static kind/resource validation with ex
 
 Authorize before collecting protected probes/configuration. Reuse bounded underlying health/registry functions rather than HTTP-to-self. `apiVersion` is the contract group/version; deployed software version belongs at `status.resolved.softwareVersion`, with safe unknown build data when unavailable. Hash the committed Admin schema for `adminSchemaDigest`. Registry summary exposes only provider-plane identifiers, not raw Policy, tier inventories, group membership or credentials. Version/build/schema/publication/provider/component details are exclusively under diagnostics status.resolved; configuration entries are exclusively under configuration status.resolved.
 
+The standalone diagnostics slice reads existing provider-plane identifiers and health; if discovery or its metadata-refresh implementation is absent, represent publication revision as null and other unavailable observations safely rather than depending on or inventing them. Integrate and test real publication/provider observations once those implementations exist.
+
 Configuration entries are a finite explicit projection of implemented settings (publication, authn, authz, userdir and registered optional features). State is CONFIGURED, MISSING or DISABLED; missing fields are safe schema names. No reflective serialization, arbitrary config-key lookup, secret values, credential references or private upstream addresses. Authorized configuration presence indicators are deliberate disclosure; unauthorized requests confirm none of it. Operational health is current observation; publication/support remain distinct.
 
 ## Convention Ownership and Drift Prevention
 
-Follow standard envelope/#40 rules and #589 descriptive query arguments/direct returns. selfAccessReviews takes a list of versioned reviews, not correlation wrappers. Preserve shared metadata, references and field placement; no input-named query argument, mutation Payload or new result wrapper. Coordinate with #589 before implementation. Public discovery/OAuth metadata retain their protocol shapes.
+Follow standard envelope/#40 rules and merged #589's descriptive query arguments/direct returns. selfAccessReviews takes a list of versioned reviews, not correlation wrappers. Preserve shared metadata, references and field placement; no input-named query argument, mutation Payload or new result wrapper. Base changes on the merged schema and preserve arbitrary-review behavior. Public discovery/OAuth metadata retain their protocol shapes.
 
 Extend existing schema contract suites with AST assertions for top-level envelopes using exactly ObjectMeta; shared ObjectMetaInput reuse; no parallel metadata types; no new query-reachable Payload types; exclusive spec/status versus direct body placement; #40 Condition/resolved status shape; request defaults/nullability; owner-type reuse; and no principal/group input overrides. Add HTTP GraphQL tests for omitted, valid explicit and invalid version/kind/metadata, plus direct Go-call validation and review-provider/store spies proving invalid input causes no effects. Every new root operation/input family must be accounted for; unclassified additions fail. Exceptions need reviewed rationale, not a naming or projection-label bypass.
 
-Generated-source freshness proves code matches SDL; it cannot prove SDL follows conventions or that runtime code validates discriminators. Keep both checks in the existing default `make test` / `make pr-ready` path. Runtime SDL is authoritative after implementation: promote this proposed contract once, then remove its duplicate SDL from the spec or replace it with a source pointer in the same PR. No independently maintained second schema snapshot.
+Generated-source freshness proves code matches SDL; it cannot prove SDL follows conventions or that runtime code validates discriminators. Keep both checks in the existing default `make test` / `make pr-ready` path. Runtime SDL is authoritative for each implemented slice: promote its proposed fragment and replace that fragment with a source pointer in the same PR. Unimplemented fragments remain proposed; do not expose them prematurely or maintain a second authoritative snapshot.
 
 ## Normalized Target Reference
 

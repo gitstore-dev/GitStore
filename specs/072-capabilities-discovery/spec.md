@@ -24,6 +24,8 @@ An Admin, Storefront, CLI, or third-party client starts with a deployment discov
 2. **Given** a proxy that changes the external scheme, host, port, or path prefix, **When** discovery is read, **Then** it returns the configured external addresses unchanged and the client needs no path-guessing rules.
 3. **Given** a service is installed but not published, or only provides an unimplemented placeholder, **When** discovery is read, **Then** it is not advertised as a usable endpoint.
 4. **Given** an otherwise published service is temporarily degraded, **When** discovery is read, **Then** its publication remains distinguishable from current operational health.
+5. **Given** an Admin process with a private listener behind a proxy, **When** the operator allowlists only the discovery path publicly, **Then** clients can read discovery without making Admin GraphQL public. A deployment without an Admin process does not provide discovery.
+6. **Given** Admin endpoint disclosure is disabled, **When** a client reads discovery, **Then** it cannot obtain the private Admin URL through an endpoint alias, protocol variant, or dependent login choice.
 
 ---
 
@@ -170,6 +172,7 @@ Shared metadata and query-return rules are part of FR-025/SC-008: reuse ObjectMe
 ## Assumptions and Scope
 
 - This is one feature spanning [#307](https://github.com/gitstore-dev/GitStore/issues/307) and [#472](https://github.com/gitstore-dev/GitStore/issues/472). It defines backend discovery and self-access behavior; adapting Admin, Storefront, or CLI screens/commands can ship independently using the contract.
+- Discovery requires an Admin process. Operators may route its discovery path publicly while keeping Admin GraphQL private; a Storefront-only or other deployment with no Admin process has no discovery endpoint.
 - `me` and self-subject review are the intended user-facing semantics. Exact schema, transport, batched-check representation, publication config keys, cache TTLs, and mixed-version coordination are planning decisions constrained by the requirements above. Earlier conversation JSON examples are illustrative, not approved wire contracts.
 - The public issuer and selected discovery fields are necessary protocol information. This refines #472's restriction on issuer internals while retaining its prohibition on secrets, administrative internals, and policy disclosure.
 - Device authorization execution and any selected registration exchange belong to the provider and client. This feature discovers usable flows and identity bootstrap options; GitStore does not implement an authorization server, automatically register clients, distribute confidential credentials, or become an authentication proxy. Public endpoint discovery can describe an existing proxy.

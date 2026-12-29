@@ -76,6 +76,32 @@ deliveries = ["AUTHORIZATION_HEADER"]
 	require.Equal(t, policy.Admin.URI, publication.Endpoints[0].URI)
 }
 
+func TestDiscoveryOmitsLoginWithoutAdvertisedAdminURI(t *testing.T) {
+	cfg := DiscoveryConfig{
+		Enabled: true, ProfileID: "test",
+		Providers: []DiscoveryProvider{{
+			ID: "users", DisplayName: "Users", Kind: "SIMPLE",
+			Login: &DiscoveryPasswordLogin{Method: "PASSWORD", EndpointID: "admin", Operation: "login"},
+		}},
+		Endpoints: []DiscoveryEndpoint{{
+			ID: "admin", Role: "admin", Protocol: "graphql-over-http",
+			Authentication: DiscoveryEndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"},
+		}},
+	}
+	publication, err := cfg.Publication(AdvertisedEndpoints{}, []string{"simple", "anonymous"}, discovery.Registry{})
+	require.NoError(t, err)
+	handler, err := discovery.New(publication)
+	require.NoError(t, err)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/.well-known/gitstore", nil))
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Contains(t, response.Body.String(), `"kind":"SIMPLE"`)
+	require.NotContains(t, response.Body.String(), `"login"`)
+	cfg.Providers[0].Login.Method = "OTHER"
+	_, err = cfg.Publication(AdvertisedEndpoints{}, []string{"simple", "anonymous"}, discovery.Registry{})
+	require.ErrorContains(t, err, "PASSWORD and login")
+}
+
 func TestDiscoveryPublicationUsesImplementationOwnedInventories(t *testing.T) {
 	cfg := DiscoveryConfig{
 		Enabled: true, ProfileID: "test",
