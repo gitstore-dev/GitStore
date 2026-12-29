@@ -74,9 +74,14 @@ func (i *OIDCIssuer) Provider(t testing.TB, audience string) *oidcjwt.OIDCJWTPro
 
 func (i *OIDCIssuer) Token(t testing.TB, audience string) string {
 	t.Helper()
+	return i.TokenForSubject(t, audience, "oidc-user")
+}
+
+func (i *OIDCIssuer) TokenForSubject(t testing.TB, audience, subject string) string {
+	t.Helper()
 	now := time.Now()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
-		"iss": i.Server.URL, "sub": "oidc-user", "aud": audience,
+		"iss": i.Server.URL, "sub": subject, "aud": audience,
 		"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
 	})
 	token.Header["kid"] = "test-key"

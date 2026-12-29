@@ -54,7 +54,7 @@ There is no blocking shared runtime foundation. Contracts in `contracts/` are th
 - [X] T014 [P] [US2] Add metadata fetcher tests for pinned issuer, DNS/dial/rebinding and private-address validation, local-development exceptions, zero redirects, body/time bounds, retries, queue/workers, cancellation and recovery in `gitstore-api/internal/discovery/metadata_test.go`.
 - [X] T015 [P] [US2] Add profile tests for explicit client identity bootstrap, PKCE/callback constraints, public versus confidential clients, attested grants, independent RFC 8707 resource targets and unsupported DCR/CIMD/device cases in `gitstore-api/internal/discovery/profiles_test.go`.
 - [X] T016 [P] [US2] Add expiry/304, stale observation, unrelated-provider availability and no remote fetch on request tests in `gitstore-api/internal/discovery/profiles_test.go` and `gitstore-api/internal/discovery/http_test.go`.
-- [X] T017 [P] [US2] Test real OIDC Bearer delivery to Git and GraphQL HTTP/WebSocket, incompatible scheme/audience and rejection of OIDC token as Basic password in `gitstore-api/internal/githttp/handler_test.go` and `gitstore-api/internal/app/server_websocket_test.go`.
+- [ ] T017 [P] [US2] Test real OIDC Bearer delivery to Git and GraphQL HTTP/WebSocket, incompatible scheme/audience and rejection of OIDC token as Basic password in `gitstore-api/internal/githttp/handler_test.go` and `gitstore-api/internal/app/server_websocket_test.go`.
 
 ### Implementation
 
@@ -65,8 +65,11 @@ There is no blocking shared runtime foundation. Contracts in `contracts/` are th
 - [X] T022 [US2] Document provider metadata, public client registration, device/PKCE, credential transport and resource/audience prerequisites without secrets in `docs/configuration.md` and `docs/authorization.md`.
 - [ ] T023 [US2] Run focused metadata/profile/transport tests, `graphify update .`, and full default `make pr-ready` for PR C from `Makefile`.
 
-T017 exercises local HTTP listeners, the configured OIDC verifier and Git
-smart-HTTP authentication, using a stub Git backend. It is not deployed
+T017 covers local HTTP listeners, the configured OIDC verifier and Git
+smart-HTTP authentication, using a stub Git backend. WebSocket checks assert
+the current `graphql-transport-ws` rejection close and the `graphql-ws`
+unauthorized payload; distinct upgrade and init subjects verify the init
+identity. The follow-up checks await execution. This is not deployed
 qualification. T023 remains open until the full default `make pr-ready` passes.
 
 ## Phase 5 — US3: Check My Access in a Store Context (P1; PR A)

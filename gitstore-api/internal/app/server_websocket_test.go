@@ -184,9 +184,29 @@ func TestGraphQLHTTPAndWebSocketAuthenticateOIDCTokens(t *testing.T) {
 	provider := issuer.Provider(t, "gitstore-admin")
 	env := newWebSocketTestEnvironmentWithAuth(t, time.Now().Add(time.Minute), provider)
 	good := issuer.Token(t, "gitstore-admin")
+	upgradeToken := issuer.TokenForSubject(t, "gitstore-admin", "upgrade-user")
 	wrongAudience := issuer.Token(t, "wrong-audience")
 	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("oidc-user:"+good))
 
+	requireSubject := func(t *testing.T, conn *websocket.Conn) {
+		t.Helper()
+		require.NoError(t, conn.WriteJSON(map[string]any{
+			"id": "identity", "type": "subscribe", "payload": map[string]any{"query": "{ me { subject } }"},
+		}))
+		var message map[string]any
+		require.NoError(t, conn.ReadJSON(&message))
+		require.Equal(t, "next", message["type"])
+		payload := message["payload"].(map[string]any)
+		require.NotContains(t, payload, "errors")
+		require.Equal(t, "oidc-user", payload["data"].(map[string]any)["me"].(map[string]any)["subject"])
+	}
+	requireInitRejected := func(t *testing.T, err error) {
+		t.Helper()
+		var closeErr *websocket.CloseError
+		require.ErrorAs(t, err, &closeErr)
+		require.Equal(t, websocket.CloseNormalClosure, closeErr.Code)
+		require.Equal(t, "terminated", closeErr.Text)
+	}
 	post := func(t *testing.T, authorization string) map[string]any {
 		t.Helper()
 		body := strings.NewReader(`{"query":"{ me { subject } }"}`)
@@ -225,15 +245,7 @@ func TestGraphQLHTTPAndWebSocketAuthenticateOIDCTokens(t *testing.T) {
 		conn := env.dial(t)
 		response := initWebSocket(t, conn, map[string]any{"Authorization": "Bearer " + good})
 		require.Equal(t, "connection_ack", response["type"])
-		require.NoError(t, conn.WriteJSON(map[string]any{
-			"id": "identity", "type": "subscribe", "payload": map[string]any{"query": "{ me { subject } }"},
-		}))
-		var message map[string]any
-		require.NoError(t, conn.ReadJSON(&message))
-		require.Equal(t, "next", message["type"])
-		payload := message["payload"].(map[string]any)
-		require.NotContains(t, payload, "errors")
-		require.Equal(t, "oidc-user", payload["data"].(map[string]any)["me"].(map[string]any)["subject"])
+		requireSubject(t, conn)
 		require.NoError(t, conn.Close())
 		for name, authorization := range map[string]string{
 			"wrong audience":     "Bearer " + wrongAudience,
@@ -241,9 +253,8 @@ func TestGraphQLHTTPAndWebSocketAuthenticateOIDCTokens(t *testing.T) {
 			"unsupported scheme": "Digest " + good,
 		} {
 			t.Run(name, func(t *testing.T) {
-				response, err := startWebSocketInit(t, env.dial(t), map[string]any{"Authorization": authorization})
-				require.Error(t, err)
-				require.NotEqual(t, "connection_ack", response["type"])
+				_, err := startWebSocketInit(t, env.dial(t), map[string]any{"Authorization": authorization})
+				requireInitRejected(t, err)
 			})
 		}
 	})
@@ -276,7 +287,7 @@ func TestGraphQLHTTPAndWebSocketAuthenticateOIDCTokens(t *testing.T) {
 			{"wrong init audience", map[string]any{"Authorization": "Bearer " + wrongAudience}, false},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				conn, response, err := dialer.Dial(endpoint, http.Header{"Authorization": []string{"Bearer " + good}})
+				conn, response, err := dialer.Dial(endpoint, http.Header{"Authorization": []string{"Bearer " + upgradeToken}})
 				require.NoError(t, err)
 				require.Equal(t, http.StatusSwitchingProtocols, response.StatusCode)
 				defer conn.Close()
@@ -285,10 +296,38 @@ func TestGraphQLHTTPAndWebSocketAuthenticateOIDCTokens(t *testing.T) {
 				if test.allow {
 					require.NoError(t, err)
 					require.Equal(t, "connection_ack", message["type"])
+					requireSubject(t, conn)
 				} else {
-					require.Error(t, err, "upgrade credentials must not replace connection_init credentials")
-					require.NotEqual(t, "connection_ack", message["type"])
+					requireInitRejected(t, err)
 				}
+			})
+		}
+	})
+	t.Run("legacy websocket reports init authentication errors", func(t *testing.T) {
+		endpoint := "ws" + strings.TrimPrefix(env.server.URL, "http") + "/admin/graphql"
+		dialer := websocket.Dialer{Subprotocols: []string{"graphql-ws"}}
+		for _, test := range []struct {
+			name          string
+			upgradeHeader http.Header
+			payload       any
+		}{
+			{"wrong audience", nil, map[string]any{"Authorization": "Bearer " + wrongAudience}},
+			{"basic password", nil, map[string]any{"Authorization": basic}},
+			{"unsupported scheme", nil, map[string]any{"Authorization": "Digest " + good}},
+			{"missing init after upgrade", http.Header{"Authorization": []string{"Bearer " + upgradeToken}}, nil},
+			{"wrong init audience after upgrade", http.Header{"Authorization": []string{"Bearer " + upgradeToken}}, map[string]any{"Authorization": "Bearer " + wrongAudience}},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				conn, response, err := dialer.Dial(endpoint, test.upgradeHeader)
+				require.NoError(t, err)
+				require.Equal(t, http.StatusSwitchingProtocols, response.StatusCode)
+				defer conn.Close()
+				require.Equal(t, "graphql-ws", conn.Subprotocol())
+				require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+				message, err := startWebSocketInit(t, conn, test.payload)
+				require.NoError(t, err)
+				require.Equal(t, "connection_error", message["type"])
+				require.Equal(t, "unauthorized", message["payload"].(map[string]any)["message"])
 			})
 		}
 	})
