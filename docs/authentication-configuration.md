@@ -25,8 +25,9 @@ whether an operation is allowed.
 `simple` is the configuration selector for both `static-users` AuthN and
 `rbac-local` AuthZ. `serviceaccount` constructs both workload AuthN providers.
 There is no configurable `none` UserDir or `allow-all` AuthZ provider.
-Discovery profile enum errors name the field, rejected value and accepted
-lowercase values.
+OIDC provider-kind and client-profile enum errors name the field, rejected
+value and accepted lowercase values. Other discovery enum errors retain their
+existing validation messages.
 
 The local providers are useful for development but are not production
 alternatives: do not use static users or `rbac-local` as a production identity
@@ -54,13 +55,11 @@ and using this stack and [Configure local authorization](authorization.md)
 for policy examples.
 
 To advertise the existing local password login, merge this discovery-only
-fragment into the Compose configuration:
+fragment into the Compose configuration. `config/config.toml` already defines
+`[api.advertised.admin]`; update its existing `uri` and `disclose` values for
+your local address instead of repeating that TOML table.
 
 ```toml
-[api.advertised.admin]
-uri = "http://localhost:4000/admin/graphql"
-disclose = true
-
 [api.discovery]
 enabled = true
 profile_id = "local"
@@ -113,6 +112,10 @@ configuration.
 This TOML profile overlays an already provisioned Scylla cluster, OIDC issuer,
 Kratos directory and GitStore API/Git gRPC secret configuration. It is not an
 infrastructure install manifest or a production qualification result.
+
+Copy the issuer string exactly from the IdP's `issuer` metadata value,
+including any path and trailing slash. Do not normalize it or substitute the
+Discovery document URI; use the same exact issuer in the Kratos mapping.
 
 ```toml
 [api.datastore]
@@ -179,8 +182,11 @@ Inject
 secret, or use the API's dedicated signing-key file option. Inject
 `GITSTORE_API__USERDIR__KRATOS__ADMIN_TOKEN` only if the Kratos Admin gateway
 requires it. These credentials must not be shared with the Git service or
-controller-manager. Configure the required API/Git gRPC HMAC secret separately
-as described in the configuration reference.
+controller-manager. Configure the required shared API/Git gRPC HMAC secret as
+`GITSTORE_GRPC_AUTH__HMAC_SECRET`. Kratos `timeout` is a request deadline
+limited to two seconds; the sample uses that maximum. Scylla `hosts`, `keyspace`
+and `tls` are the configured connection fields; add `username` and `password`
+through secrets when the cluster requires them.
 
 `anonymous` is last so it cannot shadow credential providers. Remove it if the
 deployment does not intentionally need an anonymous principal; anonymous
@@ -195,13 +201,14 @@ part of this profile.
 An OIDC discovery provider is published only when the OIDC authentication
 provider is enabled. GitStore derives its Discovery URI from the configured
 issuer, including an issuer path, and verifies that metadata's standard
-`issuer` field exactly matches the verifier issuer.
+`issuer` field exactly matches the verifier issuer. Copy `issuer_uri` exactly
+from the IdP's `issuer` value, including any path and trailing slash.
+
+Set the existing `[api.advertised.admin]` table's URI and disclosure policy in
+the main configuration; do not repeat that table when merging this discovery
+fragment.
 
 ```toml
-[api.advertised.admin]
-uri = "https://api.example.net/admin/graphql"
-disclose = true
-
 [api.discovery]
 enabled = true
 profile_id = "production"
@@ -255,9 +262,11 @@ provider; GitStore does not register clients or hold their secrets. Register
 the sample `client_id` and each callback with that issuer. Callback restrictions
 are linked to the client profile, support multiple entries, and are published
 as public metadata for native, browser and confidential clients. Only HTTPS
-callback URIs are accepted for browser/confidential clients. Do not list
-callback values whose disclosure is not intended. The former singular
-`callback` configuration key is rejected; use `callbacks[]`.
+callback URIs are accepted for browser/confidential clients. `loopback`
+callbacks use only `host`, `path` and `dynamic_port`; `https` callbacks use
+only `uri`. Cross-kind fields are rejected. Do not list callback values whose
+disclosure is not intended. The former singular `callback` configuration key
+is rejected; use `callbacks[]`.
 
 `resource_target` tells a client which OAuth `resource` value to request and
 for which grants. `accepted_audiences` is public endpoint information, not a

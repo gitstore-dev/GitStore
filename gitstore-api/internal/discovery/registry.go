@@ -691,13 +691,14 @@ func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh 
 func validCallback(callback CallbackConstraints, applicationKind string) bool {
 	switch callback.Kind {
 	case "LOOPBACK":
-		if applicationKind != "NATIVE" || callback.Path == "" || !strings.HasPrefix(callback.Path, "/") ||
+		if applicationKind != "NATIVE" || callback.URI != "" || callback.Path == "" || !strings.HasPrefix(callback.Path, "/") ||
 			strings.ContainsAny(callback.Path, "?#") || (callback.Host != "127.0.0.1" && callback.Host != "localhost" && callback.Host != "::1") {
 			return false
 		}
 		return callback.DynamicPort
 	case "HTTPS":
-		if (applicationKind != "BROWSER" && applicationKind != "CONFIDENTIAL") || callback.URI == "" {
+		if (applicationKind != "BROWSER" && applicationKind != "CONFIDENTIAL") ||
+			callback.URI == "" || callback.Host != "" || callback.Path != "" || callback.DynamicPort {
 			return false
 		}
 		u, err := url.Parse(callback.URI)
