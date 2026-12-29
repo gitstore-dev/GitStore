@@ -24,6 +24,9 @@ const discoveryPath = "/.well-known/gitstore"
 
 var errDiscoveryNotMounted = errors.New("discovery is not mounted")
 var errDiscoveryAuthReload = errors.New("authentication reload failed")
+var errSelfReviewProviderUnsupported = errors.New("selected authorization provider does not support self-review")
+var errSelfReviewCapabilitiesInvalid = errors.New("selected authorization provider self-review capability description is invalid")
+var errSelfReviewCapabilitiesConflict = errors.New("selected authorization provider self-review capability has conflicting context requirements")
 
 const selfAccessReviewFeature = discovery.SelfAccessReviewFeatureID
 
@@ -125,17 +128,22 @@ func (r *discoveryRuntime) updateLocked(settings config.DiscoveryConfig) error {
 func (r *discoveryRuntime) updateLockedMode(settings config.DiscoveryConfig, metadataOnly bool) error {
 	settings = cloneDiscoverySettings(settings)
 	var selfReview *discovery.SelfAccessReview
-	features := []string{"discovery@1"}
+	var err error
 	if slices.Contains(settings.RequiredFeatures, selfAccessReviewFeature) {
-		selfReview = selectedSelfAccessReview(r.selectedAuthZ())
-		if selfReview != nil {
-			features = append(features, selfAccessReviewFeature)
-		}
+		selfReview, err = selectedSelfAccessReview(r.selectedAuthZ())
 	}
-	err := validateDiscoveryFloor(settings.RequiredFeatures, features, selfReview)
 	var publication discovery.Config
 	if err == nil {
 		publication, err = settings.Publication(r.advertised, r.authChain, r.registered, r.oidc)
+	}
+	if err == nil {
+		features := slices.Clone(publication.Features)
+		if selfReview != nil && !slices.Contains(features, selfAccessReviewFeature) {
+			features = append(features, selfAccessReviewFeature)
+		}
+		publication.Features = features
+		publication.SelfAccessReview = selfReview
+		err = validateDiscoveryFloor(settings.RequiredFeatures, features, selfReview)
 	}
 	if err == nil && r.authReloadFailed && r.hasProviderBoundPublication(settings) {
 		err = errDiscoveryAuthReload
@@ -167,8 +175,6 @@ func (r *discoveryRuntime) updateLockedMode(settings config.DiscoveryConfig, met
 		r.updateHandler(discovery.Config{Enabled: settings.Enabled}, metadataOnly)
 		_ = r.metadata.Configure(nil)
 	} else {
-		publication.Features = features
-		publication.SelfAccessReview = selfReview
 		err = r.updateHandler(publication, metadataOnly)
 		if err != nil {
 			_ = r.metadata.Configure(nil)
@@ -198,41 +204,45 @@ func (r *discoveryRuntime) hasProviderBoundPublication(settings config.Discovery
 		slices.Contains(settings.RequiredFeatures, selfAccessReviewFeature))
 }
 
-func selectedSelfAccessReview(provider auth.AuthZProvider) *discovery.SelfAccessReview {
+func selectedSelfAccessReview(provider auth.AuthZProvider) (*discovery.SelfAccessReview, error) {
 	capabilityProvider, ok := provider.(auth.SelfAccessReviewProvider)
 	if !ok {
-		return nil
+		return nil, errSelfReviewProviderUnsupported
 	}
 	capabilities := capabilityProvider.SelfAccessReviewCapabilities()
+	if len(capabilities) == 0 {
+		return nil, errSelfReviewProviderUnsupported
+	}
 	if len(capabilities) > 128 {
-		return nil
+		return nil, errSelfReviewCapabilitiesInvalid
 	}
 	checks := make(map[string]discovery.SelfAccessReviewCheck)
 	for _, capability := range capabilities {
-		if _, ok := auth.LookupAction(capability.Action); !ok || len(capability.Selectors) > 4 {
-			continue
+		if _, ok := auth.LookupAction(capability.Action); !ok || len(capability.Selectors) == 0 || len(capability.Selectors) > 4 {
+			return nil, errSelfReviewCapabilitiesInvalid
 		}
 		for _, selector := range capability.Selectors {
 			switch selector {
 			case auth.SelfReviewSelectorID, auth.SelfReviewSelectorNamespacePath,
 				auth.SelfReviewSelectorInNamespace, auth.SelfReviewSelectorOmitted:
 			default:
-				continue
+				return nil, errSelfReviewCapabilitiesInvalid
 			}
 			key := capability.Action + "\x00" + string(selector)
 			check, exists := checks[key]
-			if !exists {
-				check = discovery.SelfAccessReviewCheck{
-					Action: capability.Action, Selector: string(selector), ContextRequired: capability.ContextRequired,
+			if exists {
+				if check.ContextRequired != capability.ContextRequired {
+					return nil, errSelfReviewCapabilitiesConflict
 				}
-			} else {
-				check.ContextRequired = check.ContextRequired || capability.ContextRequired
+				continue
 			}
-			checks[key] = check
+			checks[key] = discovery.SelfAccessReviewCheck{
+				Action: capability.Action, Selector: string(selector), ContextRequired: capability.ContextRequired,
+			}
 		}
 	}
 	if len(checks) == 0 || len(checks) > 256 {
-		return nil
+		return nil, errSelfReviewCapabilitiesInvalid
 	}
 	supported := make([]discovery.SelfAccessReviewCheck, 0, len(checks))
 	for _, check := range checks {
@@ -246,7 +256,7 @@ func selectedSelfAccessReview(provider auth.AuthZProvider) *discovery.SelfAccess
 	})
 	return &discovery.SelfAccessReview{
 		Feature: selfAccessReviewFeature, SupportedChecks: supported,
-	}
+	}, nil
 }
 
 func (r *discoveryRuntime) updateHandler(publication discovery.Config, preserveAdmission bool) error {

@@ -53,15 +53,14 @@ func (*discoverySelfReviewProvider) BeginSelfAccessReview(context.Context, *auth
 func TestDiscoverySelfReviewAdvertisementFollowsSelectedProviderAndFloor(t *testing.T) {
 	settings := config.DiscoveryConfig{
 		Enabled: true, ProfileID: "public",
-		RequiredFeatures: []string{selfAccessReviewFeature},
+		RequiredFeatures: []string{"discovery@1", selfAccessReviewFeature},
 	}
 	capable := &discoverySelfReviewProvider{
 		name: "private-provider-marker",
 		capabilities: []auth.SelfAccessReviewCapability{
 			{Action: "product.list", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorInNamespace}},
+			{Action: "product.list", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorInNamespace}},
 			{Action: "namespace.create", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorOmitted}, ContextRequired: true},
-			{Action: "private.policy.read", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorID}},
-			{Action: "product.read", Selectors: []auth.SelfReviewSelector{"unknown"}},
 		},
 	}
 	providers := auth.NewProviderRegistry(nil, auth.NewDecisionLogger(capable, zap.NewNop()), nil)
@@ -119,7 +118,7 @@ func TestDiscoverySelfReviewAdvertisementFollowsSelectedProviderAndFloor(t *test
 	epoch = runtime.beginAuthReload()
 	providers.Swap(nil, auth.NewDecisionLogger(&discoverySelfReviewProvider{name: "opa"}, zap.NewNop()), nil)
 	runtime.authReloadResult(epoch, nil)
-	require.Error(t, runtime.Ready(), "a replica missing the required provider capability must not stay ready")
+	require.ErrorIs(t, runtime.Ready(), errSelfReviewProviderUnsupported, "a replica missing the required provider capability must not stay ready")
 	response = read()
 	require.Equal(t, http.StatusServiceUnavailable, response.Code)
 	require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
@@ -128,6 +127,59 @@ func TestDiscoverySelfReviewAdvertisementFollowsSelectedProviderAndFloor(t *test
 	optional.RequiredFeatures = nil
 	require.NoError(t, runtime.Update(optional))
 	require.NotContains(t, read().Body.String(), `"selfAccessReview"`)
+}
+
+func TestRequiredSelfReviewRejectsInvalidProviderCapabilityDescriptions(t *testing.T) {
+	tests := []struct {
+		name         string
+		capabilities []auth.SelfAccessReviewCapability
+		wantErr      error
+	}{
+		{
+			name: "conflicting duplicate",
+			capabilities: []auth.SelfAccessReviewCapability{
+				{Action: "product.list", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorInNamespace}},
+				{Action: "product.list", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorInNamespace}, ContextRequired: true},
+			},
+			wantErr: errSelfReviewCapabilitiesConflict,
+		},
+		{
+			name: "unregistered action",
+			capabilities: []auth.SelfAccessReviewCapability{
+				{Action: "private.policy.read", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorID}},
+			},
+			wantErr: errSelfReviewCapabilitiesInvalid,
+		},
+		{
+			name: "unknown selector",
+			capabilities: []auth.SelfAccessReviewCapability{
+				{Action: "product.read", Selectors: []auth.SelfReviewSelector{"unknown"}},
+			},
+			wantErr: errSelfReviewCapabilitiesInvalid,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			settings := config.DiscoveryConfig{
+				Enabled: true, ProfileID: "public",
+				RequiredFeatures: []string{selfAccessReviewFeature},
+			}
+			provider := &discoverySelfReviewProvider{name: "private-provider-marker", capabilities: test.capabilities}
+			registry := auth.NewProviderRegistry(nil, auth.NewDecisionLogger(provider, zap.NewNop()), nil)
+			runtime, err := newDiscoveryRuntimeWithProviders(
+				settings, config.AdvertisedEndpoints{}, nil, registeredDiscoveryCapabilities(), registry,
+			)
+			require.ErrorIs(t, err, test.wantErr)
+			require.ErrorIs(t, runtime.Ready(), test.wantErr)
+			response := httptest.NewRecorder()
+			runtime.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+			require.Equal(t, http.StatusServiceUnavailable, response.Code)
+			require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+			require.NotContains(t, response.Body.String(), "private-provider-marker")
+			require.NotContains(t, response.Body.String(), "private.policy.read")
+			require.NotContains(t, response.Body.String(), `"selfAccessReview"`)
+		})
+	}
 }
 
 func TestDiscoveryWithdrawalWithInvalidAuthentication(t *testing.T) {
