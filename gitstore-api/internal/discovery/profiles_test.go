@@ -131,15 +131,6 @@ func TestOIDCProfilesAndBindingsFailClosed(t *testing.T) {
 		{"loopback callback with HTTPS URI", func(c *Config) {
 			c.Providers[0].ClientProfiles[0].Callbacks[0].URI = "https://app.example.test/callback"
 		}},
-		{"HTTPS callback with loopback fields", func(c *Config) {
-			profile := &c.Providers[0].ClientProfiles[0]
-			profile.ApplicationKind = "BROWSER"
-			profile.ConfiguredFlows = []string{"AUTHORIZATION_CODE_PKCE"}
-			profile.Callbacks = []CallbackConstraints{{
-				Kind: "HTTPS", URI: "https://app.example.test/callback",
-				Host: "127.0.0.1", Path: "/callback", DynamicPort: true,
-			}}
-		}},
 		{"duplicate callback", func(c *Config) { c.Providers[0].ClientProfiles[0].Callbacks = append(c.Providers[0].ClientProfiles[0].Callbacks, c.Providers[0].ClientProfiles[0].Callbacks[0]) }},
 		{"too many callbacks", func(c *Config) { c.Providers[0].ClientProfiles[0].Callbacks = append(c.Providers[0].ClientProfiles[0].Callbacks, make([]CallbackConstraints, 15)...) }},
 	} {
@@ -151,6 +142,33 @@ func TestOIDCProfilesAndBindingsFailClosed(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHTTPSCallbackRejectsLoopbackFields(t *testing.T) {
+	browserProfile := func() Config {
+		config := testOIDCDiscoveryConfig()
+		profile := &config.Providers[0].ClientProfiles[0]
+		profile.ApplicationKind = "BROWSER"
+		profile.ConfiguredFlows = []string{"AUTHORIZATION_CODE_PKCE"}
+		profile.Callbacks = []CallbackConstraints{{Kind: "HTTPS", URI: "https://app.example.test/callback"}}
+		return config
+	}
+
+	t.Run("valid HTTPS callback", func(t *testing.T) {
+		if _, err := New(browserProfile()); err != nil {
+			t.Fatalf("valid browser callback profile rejected: %v", err)
+		}
+	})
+
+	t.Run("reject loopback fields", func(t *testing.T) {
+		config := browserProfile()
+		config.Providers[0].ClientProfiles[0].Callbacks[0].Host = "127.0.0.1"
+		config.Providers[0].ClientProfiles[0].Callbacks[0].Path = "/callback"
+		config.Providers[0].ClientProfiles[0].Callbacks[0].DynamicPort = true
+		if _, err := New(config); err == nil || !strings.Contains(err.Error(), `invalid OIDC client callback "HTTPS"`) {
+			t.Fatalf("callback fields should be rejected specifically, got %v", err)
+		}
+	})
 }
 
 func TestConfidentialOIDCProfileSupportsServerSideAuthorizationCode(t *testing.T) {

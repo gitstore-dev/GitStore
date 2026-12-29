@@ -597,8 +597,11 @@ func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh 
 	}
 	seenCallbacks := map[CallbackConstraints]bool{}
 	for _, callback := range profile.Callbacks {
-		if !validCallback(callback, profile.ApplicationKind) || seenCallbacks[callback] {
-			return ClientProfile{}, fmt.Errorf("invalid or duplicate OIDC client callback")
+		if !validCallback(callback, profile.ApplicationKind) {
+			return ClientProfile{}, fmt.Errorf("invalid OIDC client callback %q: fields or URI are incompatible with its kind", callback.Kind)
+		}
+		if seenCallbacks[callback] {
+			return ClientProfile{}, fmt.Errorf("duplicate OIDC client callback %q", callback.Kind)
 		}
 		seenCallbacks[callback] = true
 	}
