@@ -225,7 +225,7 @@ func TestCapabilitiesDiscoveryProtectedAndMetadataIntegration(t *testing.T) {
 		require.NotContains(t, string(body), `"discoveryUrl"`)
 		require.NotContains(t, string(body), `"callback":`)
 		for _, provider := range document.Authentication.Providers {
-			if provider.Kind != "OIDC" || provider.MetadataState != "AVAILABLE" {
+			if provider.Kind != "oidc" || provider.MetadataState != "available" {
 				continue
 			}
 			var metadata struct {
@@ -242,8 +242,8 @@ func TestCapabilitiesDiscoveryProtectedAndMetadataIntegration(t *testing.T) {
 						Kind string `json:"kind"`
 					}
 					require.NoError(t, json.Unmarshal(callback, &descriptor))
-					require.Contains(t, []string{"LOOPBACK", "HTTPS"}, descriptor.Kind,
-						"lowercase configuration must retain the public contract's callback enum values")
+					require.Contains(t, []string{"loopback", "https"}, descriptor.Kind,
+						"GitStore-defined public discovery enum values must use lowercase snake_case")
 				}
 			}
 		}
@@ -382,7 +382,7 @@ func TestCapabilitiesDiscoveryMetadataLifecycleIntegration(t *testing.T) {
 		require.NoError(t, err)
 		matches := 0
 		for _, provider := range document.Authentication.Providers {
-			if provider.Kind == "OIDC" && provider.DiscoveryURI == controlOrigin+"/.well-known/openid-configuration" {
+			if provider.Kind == "oidc" && provider.DiscoveryURI == controlOrigin+"/.well-known/openid-configuration" {
 				matches++
 			}
 		}
@@ -450,7 +450,7 @@ func TestCapabilitiesDiscoveryMetadataLifecycleIntegration(t *testing.T) {
 		func(state capabilitiesMetadataRefresh, document capabilitiesDiscoveryDocument, body []byte) bool {
 			return state.Configured == 1 && state.Fresh == 0 && state.Expired == 1 &&
 				state.Degraded && capabilitiesAvailableOIDCProviders(document) == 0 &&
-				bytes.Contains(body, []byte(`"reason":"METADATA_EXPIRED"`))
+				bytes.Contains(body, []byte(`"reason":"metadata_expired"`))
 		})
 	require.NoError(t, setAvailable(t.Context(), true))
 	waitFor("recovered", refreshObservationTimeout,
@@ -737,7 +737,7 @@ func capabilitiesDecodeProtected(diagnostics, configuration gqlResponse) (capabi
 func capabilitiesAvailableOIDCProviders(document capabilitiesDiscoveryDocument) int {
 	available := 0
 	for _, provider := range document.Authentication.Providers {
-		if provider.Kind == "OIDC" && provider.MetadataState == "AVAILABLE" && len(provider.Metadata) > 0 &&
+		if provider.Kind == "oidc" && provider.MetadataState == "available" && len(provider.Metadata) > 0 &&
 			string(provider.Metadata) != "null" && provider.DiscoveryURI != "" {
 			available++
 		}
@@ -748,12 +748,12 @@ func capabilitiesAvailableOIDCProviders(document capabilitiesDiscoveryDocument) 
 func TestCapabilitiesDiscoveryOIDCURIAndCallbacksContract(t *testing.T) {
 	var document capabilitiesDiscoveryDocument
 	require.NoError(t, json.Unmarshal([]byte(`{"authentication":{"providers":[{
-		"kind":"OIDC","metadataState":"AVAILABLE",
+		"kind":"oidc","metadataState":"available",
 		"discoveryUri":"https://issuer.example/.well-known/openid-configuration",
 		"metadata":{"issuer":"https://issuer.example"},
 		"clientProfiles":[{"id":"browser","callbacks":[
-			{"kind":"HTTPS","uri":"https://client.example/callback"},
-			{"kind":"HTTPS","uri":"https://client.example/alternate"}
+			{"kind":"https","uri":"https://client.example/callback"},
+			{"kind":"https","uri":"https://client.example/alternate"}
 		]}]
 	}]}}`), &document))
 	require.Equal(t, 1, capabilitiesAvailableOIDCProviders(document))
@@ -762,7 +762,7 @@ func TestCapabilitiesDiscoveryOIDCURIAndCallbacksContract(t *testing.T) {
 
 	document = capabilitiesDiscoveryDocument{}
 	require.NoError(t, json.Unmarshal([]byte(`{"authentication":{"providers":[{
-		"kind":"OIDC","metadataState":"AVAILABLE",
+		"kind":"oidc","metadataState":"available",
 		"discoveryUrl":"https://issuer.example/.well-known/openid-configuration",
 		"metadata":{"issuer":"https://issuer.example"}
 	}]}}`), &document))

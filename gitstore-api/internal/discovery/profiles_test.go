@@ -159,14 +159,14 @@ func TestOIDCDeviceFlowRequiresRegistrationAndProviderSupport(t *testing.T) {
 		want       string
 	}{
 		{"unregistered", false, true, ""},
-		{"registered and supported", true, true, "AVAILABLE"},
-		{"registered but unsupported", true, false, "UNAVAILABLE"},
+		{"registered and supported", true, true, "available"},
+		{"registered but unsupported", true, false, "unavailable"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			config := testOIDCDiscoveryConfig()
 			provider := &config.Providers[0]
 			if test.configured {
-				provider.ClientProfiles[0].ConfiguredFlows = append(provider.ClientProfiles[0].ConfiguredFlows, "DEVICE_AUTHORIZATION")
+				provider.ClientProfiles[0].ConfiguredFlows = append(provider.ClientProfiles[0].ConfiguredFlows, "device_authorization")
 				provider.ClientProfiles[0].ResourceTarget.Grants = append(provider.ClientProfiles[0].ResourceTarget.Grants, "urn:ietf:params:oauth:grant-type:device_code")
 			}
 			if !test.supported {
@@ -186,7 +186,7 @@ func TestOIDCDeviceFlowRequiresRegistrationAndProviderSupport(t *testing.T) {
 			}
 			got := ""
 			for _, flow := range doc.Authentication.Providers[0].ClientProfiles[0].Flows {
-				if flow.Name == "DEVICE_AUTHORIZATION" {
+				if flow.Name == "device_authorization" {
 					got = flow.Availability
 				}
 			}
@@ -216,7 +216,7 @@ func TestOIDCDiscoveryRequestsNeverFetchMetadata(t *testing.T) {
 	now := config.Providers[0].MetadataFreshUntil
 	recorder := httptest.NewRecorder()
 	handler.serveHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil), func() time.Time { return now })
-	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"metadataState":"UNAVAILABLE"`) {
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"metadataState":"unavailable"`) {
 		t.Fatalf("expiry not reflected: %d %s", recorder.Code, recorder.Body.String())
 	}
 	if hits.Load() != 0 {

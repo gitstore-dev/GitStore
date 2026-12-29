@@ -11,6 +11,10 @@ The public document lists configured endpoints and optional capabilities; it
 does not grant access or reveal authorization policy. Configure the external
 addresses and proxy allowlist separately from listener addresses.
 
+GitStore-defined enum values in this JSON document use lowercase snake_case,
+such as `oidc`, `available` and `loopback`. OIDC/OAuth metadata retains its
+protocol-defined values. GraphQL field names and enum values are unchanged.
+
 Self-review is listed only when `admin.self-access-review@1` is in the
 publication floor and the selected authorization provider supplies a valid
 capability description. Its `selfAccessReview` object contains the supported
