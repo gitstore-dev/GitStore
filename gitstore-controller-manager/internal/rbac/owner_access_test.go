@@ -13,13 +13,14 @@ import (
 
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/graphqlclient"
 	namespacecontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/namespace"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
 // The API owns Relay ID decoding: the controller only ever holds the opaque
 // Namespace ID and must compare it verbatim, whatever it encodes.
 const opaqueNamespaceID = "opaque-namespace-id"
+const opaqueRoleID = "opaque-role-id"
+const opaqueRoleBindingID = "opaque-role-binding-id"
 
 func TestOwnerAccessRecoversCommittedResponseLossWithoutAnotherCreate(t *testing.T) {
 	namespace := namespacecontroller.Namespace{UID: opaqueNamespaceID, Name: "shop", Tier: "USER",
@@ -27,8 +28,8 @@ func TestOwnerAccessRecoversCommittedResponseLossWithoutAnotherCreate(t *testing
 	binding := ownerBinding(namespace)
 	binding.Spec.RoleRef.Kind = "CLUSTER_ROLE"
 	binding.Spec.Subjects[0].Kind = "USER"
-	binding.ID = "binding-node"
-	binding.Metadata.UID = uuid.NewString()
+	binding.ID = opaqueRoleBindingID
+	binding.Metadata.UID = opaqueRoleBindingID
 	binding.Metadata.ResourceVersion, binding.Metadata.Revision = "uid-bound-version", "main@sha1:"+strings.Repeat("a", 40)
 	var mu sync.Mutex
 	created, creates := false, 0
@@ -71,8 +72,8 @@ func TestOwnerAccessUsesSubjectAndRefusesOrdinaryOrOldNamespaceCollisions(t *tes
 			binding := ownerBinding(namespace)
 			binding.Spec.RoleRef.Kind = "CLUSTER_ROLE"
 			binding.Spec.Subjects[0].Kind = "USER"
-			binding.ID = "binding-node"
-			binding.Metadata.UID = uuid.NewString()
+			binding.ID = opaqueRoleBindingID
+			binding.Metadata.UID = opaqueRoleBindingID
 			binding.Metadata.ResourceVersion, binding.Metadata.Revision = "uid-bound-version", "main@sha1:"+strings.Repeat("a", 40)
 			switch scenario {
 			case "ordinary collision":

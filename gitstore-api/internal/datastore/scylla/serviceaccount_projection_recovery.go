@@ -37,8 +37,7 @@ func serviceAccountDeletionAuthority(ctx context.Context, store serviceAccountCo
 	if err != nil {
 		return nil, err
 	}
-	if !row.EnrollmentComplete || row.UID != parsed || reservation.UID != parsed ||
-		row.Name != reservation.Name || !row.CreationTimestamp.Equal(reservation.CreationTimestamp) {
+	if !row.EnrollmentComplete || row.UID != parsed || !sameServiceAccountReservation(row, reservation) {
 		return nil, datastore.ErrNotFound
 	}
 	return row, nil
@@ -98,8 +97,7 @@ func restoreCompletedServiceAccountListing(ctx context.Context, store serviceAcc
 	if err != nil {
 		return false, err
 	}
-	if reservation == nil || reservation.UID != authority.UID || reservation.Name != authority.Name ||
-		!reservation.CreationTimestamp.Equal(authority.CreationTimestamp) {
+	if !sameServiceAccountReservation(authority, reservation) {
 		return false, fmt.Errorf("service account %q UID reservation conflicts: %w", authority.Name, datastore.ErrConflict)
 	}
 	listing, err := store.serviceAccountListingProjection(ctx, authority)
@@ -130,7 +128,7 @@ func resolveServiceAccountListing(ctx context.Context, store serviceAccountCompl
 	if err != nil {
 		return nil, err
 	}
-	if !row.EnrollmentComplete || row.UID != listing.UID || !row.CreationTimestamp.Equal(reservation.CreationTimestamp) ||
+	if !row.EnrollmentComplete || row.UID != listing.UID || !sameServiceAccountReservation(row, reservation) ||
 		row.Name != listing.Name || !row.CreationTimestamp.Equal(listing.CreationTimestamp) {
 		return nil, datastore.ErrNotFound
 	}

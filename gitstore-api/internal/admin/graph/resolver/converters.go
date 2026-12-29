@@ -403,11 +403,13 @@ func ownerRefsFromJSONStrict(raw json.RawMessage) ([]*model.OwnerReference, erro
 	}
 	refs := make([]*model.OwnerReference, 0, len(stored))
 	for _, ref := range stored {
-		uid := ref.UID
-		if nodeKind, ok := ownerReferenceNodeKind(ref.Kind); ok {
-			if encoded, err := EncodeNodeID(nodeKind, ref.UID); err == nil {
-				uid = encoded
-			}
+		nodeKind, ok := ownerReferenceNodeKind(ref.Kind)
+		if !ok {
+			return nil, fmt.Errorf("unsupported owner reference kind %q", ref.Kind)
+		}
+		uid, err := EncodeNodeID(nodeKind, ref.UID)
+		if err != nil {
+			return nil, fmt.Errorf("encode owner reference UID for kind %q: %w", ref.Kind, err)
 		}
 		refs = append(refs, &model.OwnerReference{
 			APIVersion:         ref.APIVersion,

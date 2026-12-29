@@ -51,7 +51,11 @@ func (r *serviceAccountResolver) Groups(ctx context.Context, obj *model.ServiceA
 	if !ok {
 		return []string{}, nil
 	}
-	groups, err := directory.ListServiceAccountGroups(ctx, obj.Metadata.UID)
+	uid, err := decodeNodeIDAs(nodeKindServiceAccount, obj.Metadata.UID)
+	if err != nil {
+		return nil, actorDirectoryError(auth.ErrDirectoryUnavailable)
+	}
+	groups, err := directory.ListServiceAccountGroups(ctx, uid)
 	if errors.Is(err, auth.ErrProfileNotFound) || errors.Is(err, auth.ErrNotSupported) {
 		return []string{}, nil
 	}

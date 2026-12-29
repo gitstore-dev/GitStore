@@ -20,6 +20,9 @@ The API authentication chain must include the `serviceaccount` provider, which
 handles both assertion exchange and access-token verification. The controller
 is configured with the ServiceAccount name and API-assigned UID, assertion and
 access-token audiences, and a `SecretRef` identifying its signing record.
+Use the opaque `metadata.uid` returned by the API unchanged as the configured
+UID; do not decode or reconstruct it. Enrollment persists it for the controller.
+Raw UIDs are not accepted in assertions.
 ServiceAccounts are cluster-scoped; do not configure a namespace. Static
 controller API tokens are not supported.
 The API-side settings are described in

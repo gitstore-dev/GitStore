@@ -185,12 +185,16 @@ redirects and proxy inheritance. Add each legitimate endpoint host explicitly;
 | `endpoints[].authentication.credentials[].client_profile_ids` | string list | OIDC client profiles allowed to use the endpoint credential binding |
 | `endpoints[].authentication.credentials[].accepted_audiences` | string list | Public audience identifiers the endpoint accepts; the API still validates each token against its configured verifier |
 
-Configuration enum values use lowercase `snake_case`. The existing public
-GitStore discovery contract retains its uppercase GitStore enum spellings for
-these non-protocol values. Standard OIDC metadata names and values, including
-`issuer`, `jwks_uri` and `token_endpoint_auth_method`, retain their protocol
-spellings. Provider metadata is public and contains no client secret or token;
-validated callbacks are published for every supported client kind.
+Configuration enum values use lowercase `snake_case`. Discovery JSON serializes
+GitStore-defined enum fields in uppercase: `SIMPLE` and `PASSWORD` are already
+used by the runtime discovery endpoint, and the new OIDC profile values (such as
+`OIDC`, `NATIVE` and `AUTHORIZATION_CODE_PKCE`) follow that response convention.
+The OIDC-specific values are new to the runtime contract, not pre-existing
+compatibility promises; uppercase is a GitStore convention, not an OIDC
+requirement. Standard OIDC metadata names and values, including `issuer`,
+`jwks_uri` and `token_endpoint_auth_method`, retain their protocol spellings.
+Provider metadata is public and contains no client secret or token; validated
+callbacks are published for every supported client kind.
 
 Add `admin.self-access-review@1` to `required_features` to publish the
 `selfAccessReview` capability. Each serving API validates that its selected

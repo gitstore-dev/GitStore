@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	_ "embed"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -474,14 +473,8 @@ func readTranslationIntegrationTarget(t *testing.T, fixture, controller rbacNati
 	observation := private.TranslationTargetObservation
 	require.NotEmpty(t, observation.NamespaceUID)
 	require.NotEmpty(t, observation.Evidence.ContentDigest)
-	publicIdentity, err := base64.StdEncoding.DecodeString(public.Target.Metadata.UID)
-	require.NoError(t, err)
-	nodeKind := authored.Kind
-	if nodeKind == "CategoryTaxonomy" {
-		nodeKind = "Category"
-	}
 	// Separate public and controller reads can straddle a target update.
-	if string(publicIdentity) != "gid://GitStore/"+nodeKind+"/"+observation.Evidence.UID ||
+	if public.Target.Metadata.UID != observation.Evidence.UID ||
 		public.Target.Metadata.Generation != observation.Evidence.Generation ||
 		public.Target.Metadata.Revision != observation.Evidence.Revision {
 		return translationIntegrationTargetSample{}, false
@@ -516,7 +509,7 @@ func requireTranslationIntegrationTargetAbsent(t *testing.T, fixture rbacNativeF
 }
 
 func TestTranslationIntegrationTargetReadsJoinCurrentEvidence(t *testing.T) {
-	const uid = "target-lifetime"
+	const uid = translationIntegrationProductID
 	const body = "Authored target body.\n"
 	var reads atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -529,7 +522,7 @@ func TestTranslationIntegrationTargetReadsJoinCurrentEvidence(t *testing.T) {
 		var data any
 		if strings.Contains(request.Query, "translationTargetObservation") {
 			data = map[string]any{"translationTargetObservation": map[string]any{
-				"namespaceUID": "namespace-lifetime",
+				"namespaceUID": translationIntegrationNamespaceID,
 				"evidence":     map[string]any{"uid": uid, "generation": 2, "revision": "revision-2", "contentDigest": "digest-2"},
 			}}
 		} else {
@@ -539,7 +532,7 @@ func TestTranslationIntegrationTargetReadsJoinCurrentEvidence(t *testing.T) {
 			}
 			data = map[string]any{"target": map[string]any{
 				"metadata": map[string]any{
-					"uid":        base64.StdEncoding.EncodeToString([]byte("gid://GitStore/Product/" + uid)),
+					"uid":        uid,
 					"generation": generation, "revision": revision,
 				},
 				"body": body,

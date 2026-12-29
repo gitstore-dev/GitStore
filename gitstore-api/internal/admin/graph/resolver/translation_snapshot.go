@@ -76,9 +76,17 @@ func (r *Resolver) readTranslationValidationSnapshot(ctx context.Context, namesp
 	if err != nil {
 		return nil, err
 	}
+	namespaceID, err := EncodeNodeID(nodeKindNamespace, source.NamespaceID)
+	if err != nil {
+		return nil, translationReadUnavailable(err)
+	}
+	bindingModel, err := translationBindingModel(binding)
+	if err != nil {
+		return nil, err
+	}
 	return &model.TranslationValidationSnapshot{
-		SourceID: sourceID, SourceVersion: sourceVersion, SourceDigest: source.SourceDigest, NamespaceUID: source.NamespaceID,
-		Binding:     translationBindingModel(binding),
+		SourceID: sourceID, SourceVersion: sourceVersion, SourceDigest: source.SourceDigest, NamespaceUID: namespaceID,
+		Binding:     bindingModel,
 		Observation: observation,
 		Target:      target,
 	}, nil
@@ -147,13 +155,13 @@ func (r *Resolver) translationValidationObservedTarget(ctx context.Context, name
 		return fail(translationControllerError(datastore.ErrConflict))
 	}
 	evidence := material.evidence
+	evidenceModel, err := translationTargetEvidenceModel(evidence)
+	if err != nil {
+		return fail(translationReadUnavailable(err))
+	}
 	return &model.TranslationValidationTarget{
 		Namespace: namespace, Fields: fields,
-		Evidence: &model.TranslationTargetEvidence{
-			APIVersion: evidence.APIVersion, Kind: evidence.Kind, Namespace: evidence.Namespace, Name: evidence.Name,
-			UID: evidence.UID, Generation: int32(evidence.Generation), Revision: evidence.Revision,
-			ResourceVersion: evidence.ResourceVersion, ContentDigest: evidence.ContentDigest,
-		},
+		Evidence: evidenceModel,
 	}, evidence, nil
 }
 
@@ -177,6 +185,13 @@ func translationStoredObservation(raw json.RawMessage, authorized catalog.Transl
 	if stored.Resolved != nil {
 		if target := stored.Resolved.Target; target != nil && *target != authorized {
 			stored.Resolved.Target = nil
+		}
+		if target := stored.Resolved.Target; target != nil {
+			uid, err := encodeTranslationTargetUID(target.Kind, target.UID)
+			if err != nil {
+				return nil, translationReadUnavailable(err)
+			}
+			target.UID = uid
 		}
 		encoded, err := json.Marshal(stored.Resolved)
 		if err != nil {

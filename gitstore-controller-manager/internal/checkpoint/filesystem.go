@@ -144,14 +144,28 @@ type DiskWork struct {
 }
 
 type DiskSchedule struct {
-	Token         uint64
-	QueuedAt      time.Time
-	Due           int64
-	Priority      byte
-	Attempts      int
-	LastError     string
-	QuarantinedAt time.Time
+	Token    uint64
+	QueuedAt time.Time
+	Due      int64
+	Priority byte
+	Attempts int
+	// RetryBackoffStep saturates independently from Attempts.
+	RetryBackoffStep         int `json:"retryBackoffStep,omitempty"`
+	LastError                string
+	QuarantinedAt            time.Time
+	QuarantineClassification QuarantineClassification `json:"quarantineClassification,omitempty"`
+	// RetryableQuarantine reads checkpoints written before classifications were explicit.
+	RetryableQuarantine bool `json:"retryableQuarantine,omitempty"`
 }
+
+type QuarantineClassification string
+
+const (
+	QuarantineUnclassified QuarantineClassification = ""
+	QuarantineRecoverable  QuarantineClassification = "recoverable"
+	QuarantineTerminal     QuarantineClassification = "terminal"
+	QuarantineReplayed     QuarantineClassification = "replayed"
+)
 
 type DiskPoison struct {
 	Key types.WorkItemKey
@@ -779,7 +793,17 @@ func (s *DiskStore) schedule(generation uint64, logical string, token uint64) (D
 	if err := json.Unmarshal(data, &state); err != nil {
 		return state, fmt.Errorf("checkpoint: invalid work schedule: %w", err)
 	}
-	if state.Token != token || state.Priority > 1 || state.Due < 0 ||
+	if state.Token != token || state.Priority > 1 || state.Due < 0 || state.Attempts < 0 ||
+		state.RetryBackoffStep < 0 || state.RetryableQuarantine && state.QuarantinedAt.IsZero() ||
+		(state.RetryableQuarantine && state.QuarantineClassification != QuarantineUnclassified &&
+			state.QuarantineClassification != QuarantineRecoverable) ||
+		(state.QuarantineClassification != QuarantineUnclassified &&
+			state.QuarantineClassification != QuarantineRecoverable &&
+			state.QuarantineClassification != QuarantineTerminal &&
+			state.QuarantineClassification != QuarantineReplayed) ||
+		(state.QuarantineClassification == QuarantineRecoverable || state.QuarantineClassification == QuarantineTerminal) &&
+			state.QuarantinedAt.IsZero() ||
+		state.QuarantineClassification == QuarantineReplayed && !state.QuarantinedAt.IsZero() ||
 		!state.QueuedAt.IsZero() && state.QueuedAt.UnixNano() <= 0 {
 		return state, errors.New("checkpoint: inconsistent work schedule")
 	}
@@ -1616,9 +1640,32 @@ func (s *DiskStore) enqueue(ctx context.Context, key types.WorkItemKey, renew bo
 // DeferWork preserves a captured obligation on disk instead of allocating a
 // timer or quarantine entry per resource. A nonempty failure quarantines it.
 func (s *DiskStore) DeferWork(ctx context.Context, key types.WorkItemKey, token uint64, delay time.Duration, failure string, attempts int) (bool, error) {
+	return s.deferWork(ctx, key, token, delay, failure, attempts, QuarantineUnclassified, 0)
+}
+
+// DeferRetryableWork quarantines an exhausted transient while marking it
+// eligible for an explicitly opted-in periodic recovery sweep.
+func (s *DiskStore) DeferRetryableWork(ctx context.Context, key types.WorkItemKey, token uint64, failure string, attempts int) (bool, error) {
+	return s.deferWork(ctx, key, token, 0, failure, attempts, QuarantineRecoverable, 0)
+}
+
+// DeferTerminalWork records that a quarantined failure is deterministic and
+// must not be replayed by a recoverable-work sweep.
+func (s *DiskStore) DeferTerminalWork(ctx context.Context, key types.WorkItemKey, token uint64, failure string, attempts int) (bool, error) {
+	return s.deferWork(ctx, key, token, 0, failure, attempts, QuarantineTerminal, 0)
+}
+
+// DeferInconsistentWork durably schedules another validation-snapshot attempt.
+func (s *DiskStore) DeferInconsistentWork(ctx context.Context, key types.WorkItemKey, token uint64, delay time.Duration, attempts, backoffStep int) (bool, error) {
+	return s.deferWork(ctx, key, token, delay, "", attempts, QuarantineUnclassified, backoffStep)
+}
+
+func (s *DiskStore) deferWork(ctx context.Context, key types.WorkItemKey, token uint64, delay time.Duration, failure string, attempts int, classification QuarantineClassification, backoffStep int) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if token == 0 || delay < 0 || attempts < 0 {
+	if token == 0 || delay < 0 || attempts < 0 || backoffStep < 0 ||
+		classification != QuarantineUnclassified && classification != QuarantineRecoverable && classification != QuarantineTerminal ||
+		classification != QuarantineUnclassified && failure == "" {
 		return false, errors.New("checkpoint: invalid deferred work")
 	}
 	logical, err := s.logical(key)
@@ -1637,13 +1684,18 @@ func (s *DiskStore) DeferWork(ctx context.Context, key types.WorkItemKey, token 
 	if err != nil {
 		return false, err
 	}
-	state := DiskSchedule{Token: token, Due: time.Now().Add(delay).UnixMilli(), Attempts: attempts, QueuedAt: prior.QueuedAt}
+	state := DiskSchedule{
+		Token: token, Due: time.Now().Add(delay).UnixMilli(), Attempts: attempts,
+		RetryBackoffStep: backoffStep, QueuedAt: prior.QueuedAt,
+	}
 	if failure != "" {
 		state.LastError = failure
 		if len(state.LastError) > 2048 {
 			state.LastError = state.LastError[:2048] + " [truncated]"
 		}
 		state.QuarantinedAt = time.Now().UTC()
+		state.QuarantineClassification = classification
+		state.RetryableQuarantine = classification == QuarantineRecoverable
 	}
 	batch := newDiskBatch()
 	if err := s.queueWork(batch, active, logical, state); err != nil {
@@ -1651,6 +1703,45 @@ func (s *DiskStore) DeferWork(ctx context.Context, key types.WorkItemKey, token 
 	}
 	err = s.write(ctx, batch)
 	return err == nil, err
+}
+
+// ReplayLegacyQuarantine atomically schedules one retry for an unclassified
+// quarantined item. The replay marker survives resyncs until reconciliation
+// explicitly classifies the outcome.
+func (s *DiskStore) ReplayLegacyQuarantine(ctx context.Context, key types.WorkItemKey) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	logical, err := s.logical(key)
+	if err != nil {
+		return false, err
+	}
+	active, err := s.number("active")
+	if err != nil {
+		return false, err
+	}
+	token, err := s.token(diskPrefix(active, "w/"), logical)
+	if err != nil || token == 0 {
+		return false, err
+	}
+	state, err := s.schedule(active, logical, token)
+	if err != nil {
+		return false, err
+	}
+	if state.QuarantinedAt.IsZero() || state.QuarantineClassification != QuarantineUnclassified || state.RetryableQuarantine {
+		return false, nil
+	}
+	state.QuarantinedAt = time.Time{}
+	state.QuarantineClassification = QuarantineReplayed
+	state.LastError = ""
+	state.Due = time.Now().UnixMilli()
+	batch := newDiskBatch()
+	if err := s.queueWork(batch, active, logical, state); err != nil {
+		return false, err
+	}
+	if err := s.write(ctx, batch); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *DiskStore) WorkSchedule(ctx context.Context, key types.WorkItemKey) (DiskSchedule, error) {

@@ -18,6 +18,14 @@ Eventual consistency is a primary tenet (see the root `AGENTS.md`): writers and 
   `Update*(ctx, resource, expectedResourceVersion)` methods. Reuse indexed
   `RepositoryID`/`NamespaceID` fields and status blobs for ownership and
   existence checks instead of adding redundant schema.
+- Public GraphQL resource IDs are opaque: return kind-qualified IDs for `id`,
+  `uid` and resource-reference `*UID` fields, including metadata, status,
+  mutation payloads and nested references. A resource's `metadata.uid` must
+  equal its `id`. Encode and decode only inside `gitstore-api`; validate the
+  expected resource kind on input and never expose or accept raw datastore
+  UIDs as GraphQL IDs. Preserve internal UID/version/fence checks. Cover new
+  and changed resource surfaces with output, round-trip, raw-ID rejection and
+  wrong-kind tests, including their clients.
 - `internal/watchjournal` is the only watch mechanism. Namespaced catalog
   kinds register `{kind, table, payload}` sources in
   `internal/datastore/scylla/catalog_cdc.go` (`RunCatalogCDC`), not new runners.

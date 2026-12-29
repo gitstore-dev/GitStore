@@ -257,15 +257,19 @@ func TestUsersAddCreatesFileWithHashedPassword(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var list staticusers.UserList
+	var list struct {
+		APIVersion string                           `yaml:"apiVersion"`
+		Kind       string                           `yaml:"kind"`
+		Users      map[string]staticusers.UserEntry `yaml:"users"`
+	}
 	if err := yaml.Unmarshal(b, &list); err != nil {
 		t.Fatal(err)
 	}
-	if list.Version != "v1" || len(list.Users) != 1 {
+	if list.APIVersion != "authentication.gitstore.dev/v1beta1" || list.Kind != "SimpleAuthenticationConfiguration" || len(list.Users) != 1 {
 		t.Fatalf("user list = %#v", list)
 	}
-	user := list.Users[0]
-	if user.Username != "alice" || user.Email != "alice@example.com" || user.DisplayName != "Alice Doe" {
+	user := list.Users["alice"]
+	if user.FullName != "Alice Doe" || user.PrimaryEmail != "alice@example.com" || user.Kind != "Staff" || user.ID == "" {
 		t.Fatalf("user = %#v", user)
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte("secret")); err != nil {
@@ -316,13 +320,17 @@ func TestValidateLocalConfigRejectsMalformedInputs(t *testing.T) {
 
 func TestUsersAddRejectsDuplicateWithoutChangingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "users.yaml")
-	original := []byte("version: v1\nusers:\n  - username: alice\n    password_hash: old\n")
+	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := []byte("apiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers:\n  alice:\n    id: 8fa2f138-8e45-4491-93b0-cf2fd07961a1\n    kind: Staff\n    passwordHash: \"" + string(hash) + "\"\n    fullName: Alice\n    primaryEmail: alice@example.test\n    groups: []\n")
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
 	code := run([]string{
-		"users", "add", "--file", path, "--username", "alice", "--password-stdin",
+		"users", "add", "--file", path, "--username", "alice", "--display-name", "Alice", "--email", "alice@example.test", "--password-stdin",
 	}, strings.NewReader("new-secret\n"), &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "already exists") {
 		t.Fatalf("run() code = %d, stderr = %q", code, stderr.String())

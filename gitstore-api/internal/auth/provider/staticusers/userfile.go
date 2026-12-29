@@ -12,19 +12,32 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/google/uuid"
 	"gopkg.in/yaml.v3"
 )
 
-const newUsersFile = "version: v1\nusers: []\n"
+const newUsersFile = "apiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers: {}\n"
 
-// AddUser appends one user to a simple-provider YAML file. Existing comments and
-// ordering are retained, and the validated result replaces the file atomically.
-func AddUser(path string, user UserEntry) error {
-	if strings.TrimSpace(user.Username) == "" {
+// AddUser adds a Staff actor to a static-users YAML file. Existing comments
+// and ordering are retained, and the validated result replaces the file atomically.
+func AddUser(path, username string, user UserEntry) error {
+	if strings.TrimSpace(username) == "" {
 		return errors.New("staticusers: username is required")
 	}
 	if user.PasswordHash == "" {
 		return errors.New("staticusers: password hash is required")
+	}
+	if user.FullName == "" || user.PrimaryEmail == "" {
+		return errors.New("staticusers: full name and primary email are required")
+	}
+	if user.Kind == "" {
+		user.Kind = "Staff"
+	}
+	if user.Kind != "Staff" {
+		return errors.New("staticusers: users add can only create Staff actors")
+	}
+	if user.ID == "" {
+		user.ID = uuid.NewString()
 	}
 
 	original, mode, existed, err := readUsersFile(path)
@@ -43,17 +56,19 @@ func AddUser(path string, user UserEntry) error {
 	if err != nil {
 		return fmt.Errorf("staticusers: parse %q: %w", path, err)
 	}
-	if users.Kind != yaml.SequenceNode {
-		return fmt.Errorf("staticusers: parse %q: users must be a sequence", path)
+	if users.Kind != yaml.MappingNode {
+		return fmt.Errorf("staticusers: parse %q: users must be a mapping", path)
 	}
-	for _, entry := range users.Content {
-		username, lookupErr := mappingValue(entry, "username")
-		if lookupErr == nil && username.Value == user.Username {
-			return fmt.Errorf("%w: %q", ErrUserExists, user.Username)
+	for i := 0; i+1 < len(users.Content); i += 2 {
+		if users.Content[i].Value == username {
+			return fmt.Errorf("%w: %q", ErrUserExists, username)
 		}
 	}
 	users.Style = 0
-	users.Content = append(users.Content, userNode(user))
+	users.Content = append(users.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: username},
+		userNode(user),
+	)
 
 	var output bytes.Buffer
 	encoder := yaml.NewEncoder(&output)
@@ -90,9 +105,13 @@ func usersRoot(document *yaml.Node) (*yaml.Node, error) {
 		return nil, errors.New("document root must be a mapping")
 	}
 	root := document.Content[0]
-	version, err := mappingValue(root, "version")
-	if err != nil || version.Value != "v1" {
-		return nil, errors.New("version must be v1")
+	apiVersion, err := mappingValue(root, "apiVersion")
+	if err != nil || apiVersion.Value != authenticationAPIVersion {
+		return nil, fmt.Errorf("apiVersion must be %s", authenticationAPIVersion)
+	}
+	kind, err := mappingValue(root, "kind")
+	if err != nil || kind.Value != authenticationConfigKind {
+		return nil, fmt.Errorf("kind must be %s", authenticationConfigKind)
 	}
 	return root, nil
 }
@@ -117,14 +136,18 @@ func userNode(user UserEntry) *yaml.Node {
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value},
 		)
 	}
-	appendScalar("username", user.Username)
-	appendScalar("password_hash", user.PasswordHash)
-	if user.DisplayName != "" {
-		appendScalar("display_name", user.DisplayName)
+	appendScalar("id", user.ID)
+	appendScalar("kind", user.Kind)
+	appendScalar("passwordHash", user.PasswordHash)
+	appendScalar("fullName", user.FullName)
+	appendScalar("primaryEmail", user.PrimaryEmail)
+	groups := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
+	for _, group := range user.Groups {
+		groups.Content = append(groups.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: group})
 	}
-	if user.Email != "" {
-		appendScalar("email", user.Email)
-	}
+	node.Content = append(node.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "groups"}, groups,
+	)
 	return node
 }
 

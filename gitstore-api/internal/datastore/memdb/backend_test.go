@@ -58,12 +58,45 @@ func TestMemdbServiceAccountClusterUniquenessAndRecreate(t *testing.T) {
 	err = ds.CreateServiceAccount(ctx, &datastore.ServiceAccount{UID: original.UID, Name: "different"})
 	require.ErrorIs(t, err, datastore.ErrAlreadyExists, "UID cannot be reserved by two names")
 	require.NoError(t, ds.DeleteServiceAccount(ctx, original.UID))
+	require.ErrorIs(t, ds.CreateServiceAccount(ctx, original), datastore.ErrAlreadyExists, "deleted identity cannot be recreated")
+	require.ErrorIs(t, ds.CreateServiceAccount(ctx, &datastore.ServiceAccount{UID: original.UID, Name: "different"}), datastore.ErrAlreadyExists)
 	require.NoError(t, ds.CreateServiceAccount(ctx, &datastore.ServiceAccount{UID: "00000000-0000-0000-0001-000000000001", Name: "controller", ResourceVersion: "1", CreationTimestamp: time.Now()}))
 	_, err = ds.GetServiceAccountByUID(ctx, original.UID)
 	require.True(t, errors.Is(err, datastore.ErrNotFound), "old UID never routes to a replacement")
 	require.ErrorIs(t, ds.DeleteServiceAccount(ctx, original.UID), datastore.ErrNotFound)
 	_, err = ds.GetServiceAccountByUID(ctx, "00000000-0000-0000-0001-000000000001")
 	require.NoError(t, err, "stale deletion cannot remove replacement")
+}
+
+func TestLocalServiceAccountProvisionIsAtomicAndRetiresUID(t *testing.T) {
+	ds := newBackend(t)
+	manager := ds.(datastore.LocalServiceAccountManager)
+	ctx := t.Context()
+	account := &datastore.ServiceAccount{
+		UID: "00000000-0000-4000-8000-000000000001", Name: "local",
+		CreationActor: datastore.LocalServiceAccountActor, ResourceVersion: "1",
+		PublicKeys: []datastore.ServiceAccountPublicKey{{KeyID: "one", Algorithm: "Ed25519", PublicKey: []byte("public")}},
+	}
+	conflict := &datastore.ServiceAccount{UID: "00000000-0000-4000-8000-000000000002", Name: "other"}
+	require.NoError(t, ds.CreateServiceAccount(ctx, conflict))
+	second := *account
+	second.UID, second.Name = conflict.UID, conflict.Name
+	require.ErrorIs(t, manager.ProvisionLocalServiceAccounts(ctx, []*datastore.ServiceAccount{account, &second}), datastore.ErrConflict)
+	_, err := ds.GetServiceAccountByUID(ctx, account.UID)
+	require.ErrorIs(t, err, datastore.ErrNotFound, "a later conflict must roll back earlier inserts")
+	require.NoError(t, manager.ProvisionLocalServiceAccounts(ctx, []*datastore.ServiceAccount{account}))
+	require.NoError(t, manager.ProvisionLocalServiceAccounts(ctx, []*datastore.ServiceAccount{account}), "restart is idempotent")
+	_, err = ds.UpdateServiceAccountKeys(ctx, account.UID, nil, nil, account.ResourceVersion)
+	require.ErrorIs(t, err, datastore.ErrConflict)
+	require.NoError(t, ds.SetServiceAccountDisabled(ctx, account.UID, true))
+	require.ErrorIs(t, manager.ProvisionLocalServiceAccounts(ctx, []*datastore.ServiceAccount{account}), datastore.ErrConflict)
+	require.ErrorIs(t, ds.SetServiceAccountDisabled(ctx, account.UID, false), datastore.ErrConflict)
+	require.NoError(t, ds.DeleteServiceAccount(ctx, account.UID))
+	require.ErrorIs(t, manager.ProvisionLocalServiceAccounts(ctx, []*datastore.ServiceAccount{account}), datastore.ErrConflict)
+	account.UID = "00000000-0000-4000-8000-000000000003"
+	require.NoError(t, manager.ProvisionLocalServiceAccounts(ctx, []*datastore.ServiceAccount{account}))
+	require.NoError(t, ds.DeleteServiceAccount(ctx, account.UID), "an explicit deletion does not require an inaccessible disable operation")
+	require.ErrorIs(t, manager.ProvisionLocalServiceAccounts(ctx, []*datastore.ServiceAccount{account}), datastore.ErrConflict)
 }
 
 func productFixture(uid, namespace, name string) *datastore.Product {

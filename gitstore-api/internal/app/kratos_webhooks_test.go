@@ -24,7 +24,7 @@ import (
 
 func TestDisabledKratosWebhookRoutesReturnNotFound(t *testing.T) {
 	usersPath := filepath.Join(t.TempDir(), "users.yaml")
-	require.NoError(t, os.WriteFile(usersPath, []byte("version: v1\nusers:\n  - username: fixture\n    password_hash: unused\n"), 0600))
+	require.NoError(t, os.WriteFile(usersPath, []byte("apiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers:\n  fixture:\n    id: 11111111-1111-4111-8111-111111111111\n    kind: Staff\n    passwordHash: \"$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy\"\n    fullName: Fixture\n    primaryEmail: fixture@example.test\n    groups: []\n"), 0600))
 	directory, err := staticusers.NewDirectory(config.StaticUsersConfig{UsersFile: usersPath}, zap.NewNop())
 	require.NoError(t, err)
 	server, err := kratosWebhookServer(config.KratosUserDirConfig{WebhookURI: "http://127.0.0.1:8085"},
@@ -99,7 +99,7 @@ func TestKratosWebhooksFollowReloadedDirectoryAndInvalidateItsCache(t *testing.T
 	cfg.Api.Auth.AuthZ.Provider = "simple"
 	cfg.Api.Auth.UserDir.Provider = "kratos"
 	configureTestSimpleAuthZ(cfg)
-	configureTestSimpleUserDir(cfg)
+	configureTestSimpleUserDir(t, cfg)
 	cfg.Api.Auth.Kratos = config.KratosUserDirConfig{
 		AdminURI: directory.URL, WebhookURI: "http://127.0.0.1:8085",
 		Timeout: time.Second, MaxConcurrent: 2, MaxResponseBytes: 1 << 20, CacheEntries: 16, CacheTTL: time.Minute,

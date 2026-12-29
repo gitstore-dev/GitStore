@@ -23,14 +23,22 @@ import (
 )
 
 func humanActorToModel(profile *auth.UserProfile) (model.Actor, error) {
-	if profile == nil || profile.Metadata == nil || profile.Metadata.UID != profile.Subject ||
+	if profile == nil || profile.Metadata == nil || profile.Metadata.UID == "" ||
 		profile.Metadata.Generation < -1 || profile.Metadata.Generation > math.MaxInt32 ||
 		!model.ActorLifecycleState(profile.Lifecycle).IsValid() {
 		return nil, auth.ErrDirectoryUnavailable
 	}
 	meta := profile.Metadata
+	actorUID := profileActorUID(profile)
+	metadataUID := ""
+	switch profile.Kind {
+	case auth.ProfileStaff:
+		metadataUID = mustEncodeNodeID(nodeKindStaff, actorUID)
+	case auth.ProfileCustomer:
+		metadataUID = mustEncodeNodeID(nodeKindCustomer, actorUID)
+	}
 	metadata := &model.ObjectMeta{
-		UID: meta.UID, Name: profile.Username, Generation: int32(meta.Generation),
+		UID: metadataUID, Name: profile.Username, Generation: int32(meta.Generation),
 		ResourceVersion: meta.ResourceVersion, CreationTimestamp: meta.CreationTimestamp,
 		Owner: resourceOwnerFromSub(meta.OwnerSub), OwnerReferences: []*model.OwnerReference{}, Finalizers: []string{},
 		Labels: stringMapToJSONMap(meta.Labels), Annotations: stringMapToJSONMap(meta.Annotations),
@@ -42,14 +50,14 @@ func humanActorToModel(profile *auth.UserProfile) (model.Actor, error) {
 	switch profile.Kind {
 	case auth.ProfileStaff:
 		return &model.Staff{
-			ID: mustEncodeNodeID(nodeKindStaff, profile.Subject), APIVersion: authenticationAPIVersion,
+			ID: metadataUID, APIVersion: authenticationAPIVersion,
 			Kind: nodeKindStaff, Metadata: metadata, FullName: profile.DisplayName, Identities: identities, Groups: groups,
 			Lifecycle: lifecycle, PrimaryEmail: profile.Email, EmailVerified: profile.EmailVerified,
 			EmailDeliverable: profile.EmailDeliverable, ContactConsent: consent,
 		}, nil
 	case auth.ProfileCustomer:
 		return &model.Customer{
-			ID: mustEncodeNodeID(nodeKindCustomer, profile.Subject), APIVersion: authenticationAPIVersion,
+			ID: metadataUID, APIVersion: authenticationAPIVersion,
 			Kind: nodeKindCustomer, Metadata: metadata, FullName: profile.DisplayName, Identities: identities, Groups: groups,
 			Lifecycle: lifecycle, PrimaryEmail: profile.Email, EmailVerified: profile.EmailVerified,
 			EmailDeliverable: profile.EmailDeliverable, ContactConsent: consent,
@@ -57,6 +65,16 @@ func humanActorToModel(profile *auth.UserProfile) (model.Actor, error) {
 	default:
 		return nil, auth.ErrProfileNotFound
 	}
+}
+
+func profileActorUID(profile *auth.UserProfile) string {
+	if profile != nil && profile.Metadata != nil && profile.Metadata.UID != "" {
+		return profile.Metadata.UID
+	}
+	if profile == nil {
+		return ""
+	}
+	return profile.Subject
 }
 
 func (r *queryResolver) actorNode(ctx context.Context, kind, uid string) (model.Node, error) {
@@ -88,7 +106,7 @@ func (r *queryResolver) actorNode(ctx context.Context, kind, uid string) (model.
 		}
 		return serviceAccountToModel(account), nil
 	}
-	if profile == nil || profile.Subject != uid ||
+	if profile == nil || profileActorUID(profile) != uid ||
 		(kind == nodeKindStaff && profile.Kind != auth.ProfileStaff) ||
 		(kind == nodeKindCustomer && profile.Kind != auth.ProfileCustomer) {
 		return nil, nodeLookupError(kind, datastore.ErrNotFound)
@@ -438,7 +456,7 @@ func (r *mutationResolver) changeActor(ctx context.Context, id, operation string
 	if kind == nodeKindCustomer {
 		expected = auth.ProfileCustomer
 	}
-	if profile == nil || profile.Subject != uid || profile.Kind != expected {
+	if profile == nil || profileActorUID(profile) != uid || profile.Kind != expected {
 		return nil, actorDirectoryError(auth.ErrProfileNotFound)
 	}
 	if operation != "updateUser" && (principal.Subject == uid || principal.Subject == profile.Username ||

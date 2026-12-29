@@ -19,6 +19,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/vektah/gqlparser/v2/gqlerror"
@@ -191,6 +192,9 @@ func TestCreateServiceAccountValidatesKeysAndDuplicates(t *testing.T) {
 	persisted, err := h.store.GetServiceAccountBySubject(ctx, "manager")
 	require.NoError(t, err)
 	assert.Equal(t, "admin", persisted.CreationActor)
+	assert.Equal(t, created.ServiceAccount.ID, created.ServiceAccount.Metadata.UID)
+	assert.Equal(t, mustEncodeNodeID(nodeKindServiceAccount, persisted.UID), created.ServiceAccount.Metadata.UID)
+	assert.NotEqual(t, persisted.UID, created.ServiceAccount.Metadata.UID)
 
 	_, err = h.resolver.CreateServiceAccount(ctx, input)
 	require.ErrorContains(t, err, "already exists")
@@ -357,6 +361,8 @@ func TestIssueServiceAccountTokenRequiresMatchingAssertionIdentityAndClampsTTL(t
 	adminCtx := serviceAccountAdminContext()
 	created, err := h.resolver.CreateServiceAccount(adminCtx, serviceAccountCreateInput(t, "", "manager", "key-1"))
 	require.NoError(t, err)
+	account, err := h.store.GetServiceAccountBySubject(adminCtx, "manager")
+	require.NoError(t, err)
 	ttl := int32(7200)
 	input := &model.IssueServiceAccountTokenInput{
 		APIVersion: "authentication.gitstore.dev/v1beta1",
@@ -367,12 +373,17 @@ func TestIssueServiceAccountTokenRequiresMatchingAssertionIdentityAndClampsTTL(t
 	assertionCtx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{
 		Subject:           datastore.ServiceAccountSubject("manager"),
 		AuthMethod:        "serviceaccount-assertion",
-		ServiceAccountUID: created.ServiceAccount.Metadata.UID,
+		ServiceAccountUID: account.UID,
 	})
 	before := time.Now()
 	issued, err := h.resolver.IssueServiceAccountToken(assertionCtx, input)
 	require.NoError(t, err)
 	assert.NotEmpty(t, issued.TokenRequest.Status.Token)
+	var claims jwt.MapClaims
+	_, _, err = jwt.NewParser().ParseUnverified(issued.TokenRequest.Status.Token, &claims)
+	require.NoError(t, err)
+	assert.Equal(t, account.UID, claims["sa_uid"])
+	assert.Equal(t, created.ServiceAccount.Metadata.UID, issued.TokenRequest.Metadata.UID)
 	assert.WithinDuration(t, before.Add(time.Hour), issued.TokenRequest.Status.ExpirationTimestamp, 2*time.Second)
 	// spec.expirationSeconds echoes the effective (clamped) lifetime, not the 7200s request.
 	require.NotNil(t, issued.TokenRequest.Spec.ExpirationSeconds)
@@ -383,10 +394,11 @@ func TestIssueServiceAccountTokenRequiresMatchingAssertionIdentityAndClampsTTL(t
 	})
 	require.NoError(t, err)
 	assert.Equal(t, auth.OutcomeAllow, decision.Outcome)
-	assert.Equal(t, created.ServiceAccount.Metadata.UID, principal.ServiceAccountUID)
+	assert.Equal(t, account.UID, principal.ServiceAccountUID)
 
 	for _, principal := range []*auth.Principal{
-		{Subject: datastore.ServiceAccountSubject("other"), AuthMethod: "serviceaccount-assertion", ServiceAccountUID: created.ServiceAccount.Metadata.UID},
+		{Subject: datastore.ServiceAccountSubject("other"), AuthMethod: "serviceaccount-assertion", ServiceAccountUID: account.UID},
+		{Subject: datastore.ServiceAccountSubject("manager"), AuthMethod: "serviceaccount-assertion", ServiceAccountUID: created.ServiceAccount.Metadata.UID},
 		{Subject: datastore.ServiceAccountSubject("manager"), AuthMethod: "serviceaccount-assertion", ServiceAccountUID: "other-uid"},
 		{Subject: "admin", AuthMethod: "static-admin"},
 	} {

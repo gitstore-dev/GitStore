@@ -65,7 +65,7 @@ func TestAdmissionDiscoveryPaginationAndScope(t *testing.T) {
 	}
 	_, err = root.Query().AdmissionReports(ctx, h.targetNamespace.Name, &one, continuation, nil, nil, nil)
 	require.Error(t, err)
-	q := fmt.Sprintf(`spec.repositoryRef.uid:"%s" spec.target.commit:"%s"`, h.repository.UID, first.Spec.Target.Commit)
+	q := fmt.Sprintf(`spec.repositoryRef.uid:"%s" spec.target.commit:"%s"`, admissionNodeID(t, "Repository", h.repository.UID), first.Spec.Target.Commit)
 	_, err = root.Query().AdmissionReports(ctx, h.sourceNamespace.Name, &one, continuation, nil, nil, &q)
 	require.Error(t, err)
 	tampered := *continuation
@@ -100,7 +100,7 @@ func TestAdmissionDiscoveryHistoryDeletionAndAuthorization(t *testing.T) {
 			require.NoError(t, err)
 			root, err := resolver.NewResolver(resolver.ResolverDeps{Store: h.store, Registry: auth.NewProviderRegistry(nil, &reportAuthZ{deny: deny}, nil), Logger: zap.NewNop()})
 			require.NoError(t, err)
-			q := fmt.Sprintf(`spec.repositoryRef.uid:"%s" spec.target.previousCommit:"%s" spec.target.ref:"refs/heads/main"`, h.repository.UID, old.Spec.Target.PreviousCommit)
+			q := fmt.Sprintf(`spec.repositoryRef.uid:"%s" spec.target.previousCommit:"%s" spec.target.ref:"refs/heads/main"`, admissionNodeID(t, "Repository", h.repository.UID), old.Spec.Target.PreviousCommit)
 			var after *string
 			found := []string{}
 			for i := 0; i < 95; i++ {
@@ -119,7 +119,7 @@ func TestAdmissionDiscoveryHistoryDeletionAndAuthorization(t *testing.T) {
 				after = page.PageInfo.EndCursor
 			}
 			if deny == "" {
-				require.Equal(t, []string{old.UID}, found)
+				require.Equal(t, []string{admissionNodeID(t, "AdmissionReport", old.UID)}, found)
 			} else {
 				require.Empty(t, found)
 			}
@@ -174,7 +174,7 @@ func TestAdmissionDiscoveryPinnedHighWaterAndBackward(t *testing.T) {
 	bad := int32(101)
 	_, err = root.Query().AdmissionReports(t.Context(), first.Namespace, &bad, nil, nil, nil, nil)
 	require.Error(t, err)
-	q := `spec.repositoryRef.uid:"` + h.repository.UID + `" spec.target.commit:"` + strings.Repeat("d", 40) + `"`
+	q := `spec.repositoryRef.uid:"` + admissionNodeID(t, "Repository", h.repository.UID) + `" spec.target.commit:"` + strings.Repeat("d", 40) + `"`
 	page, err = root.Query().AdmissionReports(t.Context(), first.Namespace, nil, nil, nil, nil, &q)
 	require.NoError(t, err)
 	require.Empty(t, page.Edges)
@@ -206,15 +206,17 @@ func TestAdmissionDiscoveryHTTPAndCanonicalWorkBudget(t *testing.T) {
 				Data   map[string]any
 			}
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+			opaqueID := admissionNodeID(t, "AdmissionReport", r.UID)
 			if deny == "admissionReport.list" {
 				require.NotEmpty(t, result.Errors)
 			} else {
 				require.Empty(t, result.Errors, response.Body.String())
-				if deny == "" {
-					require.Contains(t, response.Body.String(), r.UID)
-				} else {
-					require.NotContains(t, response.Body.String(), r.UID)
-				}
+			}
+			if deny == "" {
+				require.Contains(t, response.Body.String(), opaqueID)
+			} else {
+				require.NotContains(t, response.Body.String(), r.UID)
+				require.NotContains(t, response.Body.String(), opaqueID)
 			}
 		})
 	}
@@ -233,4 +235,37 @@ func TestAdmissionDiscoveryHTTPAndCanonicalWorkBudget(t *testing.T) {
 		cost := complexity.Calculate(t.Context(), schema, doc.Operations[0], nil, security.ComplexityOptions(schema.Schema())...)
 		require.Equal(t, tc.allowed, cost <= limit.Complexity, "cost %d", cost)
 	}
+}
+
+func TestAdmissionDiscoveryRepositoryFilterRequiresOpaqueRepositoryID(t *testing.T) {
+	h := newRepositoryAuthzHarness(t)
+	report := reportForHarness(t, h)
+	root, err := resolver.NewResolver(resolver.ResolverDeps{Store: h.store, Registry: auth.NewProviderRegistry(nil, &reportAuthZ{}, nil), Logger: zap.NewNop()})
+	require.NoError(t, err)
+	commit := report.Spec.Target.Commit
+	queryFor := func(repositoryID string) string {
+		return fmt.Sprintf(`spec.repositoryRef.uid:"%s" spec.target.commit:"%s"`, repositoryID, commit)
+	}
+
+	validQuery := queryFor(admissionNodeID(t, "Repository", h.repository.UID))
+	page, err := root.Query().AdmissionReports(t.Context(), report.Namespace, nil, nil, nil, nil, &validQuery)
+	require.NoError(t, err)
+	require.Len(t, page.Edges, 1)
+	require.Equal(t, admissionNodeID(t, "AdmissionReport", report.UID), page.Edges[0].Node.Metadata.UID)
+
+	for _, id := range []string{
+		h.repository.UID,
+		admissionNodeID(t, "AdmissionReport", h.repository.UID),
+	} {
+		invalidQuery := queryFor(id)
+		_, err := root.Query().AdmissionReports(t.Context(), report.Namespace, nil, nil, nil, nil, &invalidQuery)
+		require.Error(t, err)
+	}
+}
+
+func admissionNodeID(t *testing.T, kind, uid string) string {
+	t.Helper()
+	id, err := resolver.EncodeNodeID(kind, uid)
+	require.NoError(t, err)
+	return id
 }

@@ -33,13 +33,13 @@ CONTROLLER_SECRET_KEY ?= privateKey
 API_SERVICEACCOUNT_SIGNING_KEY_PATH ?= $(ROOT)/.gitstore/secrets/api-issuer/privateKey
 CONTROLLER_SERVICEACCOUNT_NAME ?= gitstore-controller-manager
 CONTROLLER_SERVICEACCOUNT_KEY_ID ?= controller-key
+CONTROLLER_PUBLIC_KEY_PATH ?= $(ROOT)/.gitstore/public-keys/controller.pem
 # Custom destinations get a sibling record; explicitly empty requests PEM only.
 RECORD_OUTPUT_PATH ?= $(if $(DESTINATION_PATH),$(DESTINATION_PATH).json,$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME).json)
-# CONTROLLER_SERVICEACCOUNT_UID is intentionally left unset by default: the
-# real UID is assigned by the API at enrollment time (`make dev` automates
-# enrollment) and is not a value operators should hardcode.
-CONTROLLER_SERVICEACCOUNT_UID ?=
-# DEV_ADMIN_USERNAME/DEV_ADMIN_PASSWORD are used by enrollment and `make dev`
+# API-generated opaque ID for the shipped local actor. Set an empty value to
+# use the identity file produced by explicit remote enrollment.
+CONTROLLER_SERVICEACCOUNT_UID ?= Z2lkOi8vR2l0U3RvcmUvU2VydmljZUFjY291bnQvZjU2YWQyODgtZTVjOC00ZTUxLTliYTktNjYxZGQ2MDAzYmJh
+# DEV_ADMIN_USERNAME/DEV_ADMIN_PASSWORD are used by explicit enrollment
 # against a locally running API. They default to the admin fixture already
 # checked into config/users.yaml for local development and must not be used
 # against any non-local environment (use ADMIN_USERNAME/ADMIN_PASSWORD with
@@ -257,8 +257,7 @@ git: ## Run gitstore-git-service locally in the foreground.
 
 # enroll-controller-serviceaccount registers the controller-manager's signing
 # key with a running API and resolves the real, API-assigned ServiceAccount
-# UID (there is no valid hardcoded default for this value — it is created by
-# the enrollment mutation). Safe to re-run: --replace-existing-key makes it
+# UID assigned by the enrollment mutation. Safe to re-run: --replace-existing-key makes it
 # idempotent. Requires the API to already be listening on API_URL's host:port.
 CONTROLLER_SERVICEACCOUNT_IDENTITY_FILE ?= $(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME)/serviceaccount.env
 
@@ -308,31 +307,33 @@ controller: ## Run gitstore-controller-manager locally in the foreground.
 		go run ./cmd/controller
 
 api: ## Run gitstore-api locally in the foreground.
-	@mkdir -p "$$(dirname "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")"
-	@test -f "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" || \
-		( cd "$(API_DIR)" && go run ./cmd/server gitctl generate-signing-key --private-key-path "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" )
+	@cd "$(API_DIR)" && go run ./cmd/server gitctl bootstrap api --private-key-path "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)"
 	@cd "$(API_DIR)" && \
+		GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN="simple,serviceaccount,anonymous" \
+		GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE="$(USERS_FILE)" \
+		GITSTORE_API__AUTHORIZATION__SIMPLE__POLICY_FILE="$(POLICY_FILE)" \
 		GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY="$$(cat "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")" \
 		go run ./cmd/server
 
-dev: ## Generate/enroll local credentials and run all three core services in the foreground.
+dev: ## Prepare local credentials offline and run all three core services in the foreground.
 	@set -u; \
 	mkdir -p "$(GIT_DATA_DIR)"; \
 	mkdir -p "$(CONTROLLER_CHECKPOINT_DIR)"; \
-	tmp=$$(mktemp -d); \
-	fifo="$$tmp/done"; \
-	mkfifo "$$fifo"; \
-	if [ ! -f "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME)/$(CONTROLLER_SECRET_KEY)" ]; then \
-		mkdir -p "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME)"; \
-		( cd "$(API_DIR)" && go run ./cmd/server gitctl generate-signing-key --private-key-path "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME)/$(CONTROLLER_SECRET_KEY)" ); \
-	fi; \
-	( cd "$(API_DIR)" && go run ./cmd/server gitctl generate-signing-key \
+	( cd "$(API_DIR)" && go run ./cmd/server gitctl bootstrap controller \
 		--private-key-path "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME)/$(CONTROLLER_SECRET_KEY)" \
-		--record-output-path "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME).json" --key-id "$(CONTROLLER_SERVICEACCOUNT_KEY_ID)" ) || exit $$?; \
-	if [ ! -f "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" ]; then \
-		mkdir -p "$$(dirname "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")"; \
-		( cd "$(API_DIR)" && go run ./cmd/server gitctl generate-signing-key --private-key-path "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" ); \
+		--record-output-path "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME).json" --key-id "$(CONTROLLER_SERVICEACCOUNT_KEY_ID)" \
+		--public-key-path "$(CONTROLLER_PUBLIC_KEY_PATH)" ) || exit $$?; \
+	( cd "$(API_DIR)" && go run ./cmd/server gitctl bootstrap api \
+		--private-key-path "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" ) || exit $$?; \
+	if cmp -s "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME)/$(CONTROLLER_SECRET_KEY)"; then \
+		echo "API issuer and controller signing keys must be distinct" >&2; exit 1; \
 	fi; \
+	umask 077; \
+	tmp="$(ROOT)/.gitstore/dev-$$$$"; \
+	mkdir -p "$(ROOT)/.gitstore"; \
+	mkdir "$$tmp" || exit $$?; \
+	fifo="$$tmp/done"; \
+	mkfifo "$$fifo" || { rmdir "$$tmp"; exit 1; }; \
 	cleanup() { \
 		trap - INT TERM EXIT; \
 		[ -n "$${git_pid:-}" ] && kill "$$git_pid" 2>/dev/null || true; \
@@ -347,60 +348,55 @@ dev: ## Generate/enroll local credentials and run all three core services in the
 	trap 'cleanup; exit 143' TERM; \
 	trap 'cleanup' EXIT; \
 	( set +e; \
-		cd "$(GIT_SERVICE_DIR)" || { printf 'git-service 1\n' > "$$fifo"; exit 0; }; \
+		cd "$(GIT_SERVICE_DIR)" || { printf 'git-service 1\n' > "$$tmp/git-service.status"; printf 'git-service 1\n' > "$$fifo"; exit 0; }; \
 		GITSTORE_GIT_SERVICE__DATA_DIR="$(GIT_DATA_DIR)" cargo run --bin git-service & child=$$!; \
 		trap 'kill "$$child" 2>/dev/null; wait "$$child" 2>/dev/null; exit 143' INT TERM; \
 		wait "$$child"; status=$$?; \
+		printf 'git-service %s\n' "$$status" > "$$tmp/git-service.status"; \
 		printf 'git-service %s\n' "$$status" > "$$fifo"; \
 	) & git_pid=$$!; \
 	( set +e; \
-		cd "$(API_DIR)" || { printf 'api 1\n' > "$$fifo"; exit 0; }; \
+		cd "$(API_DIR)" || { printf 'api 1\n' > "$$tmp/api.status"; printf 'api 1\n' > "$$fifo"; exit 0; }; \
 		echo "api: waiting for git-service grpc on 127.0.0.1:$(GIT_GRPC_PORT)..."; \
 		waited=0; \
-		until (exec 3<>/dev/tcp/127.0.0.1/$(GIT_GRPC_PORT)) 2>/dev/null; do \
+		until bash -c 'exec 3<>/dev/tcp/127.0.0.1/$$1' _ "$(GIT_GRPC_PORT)" 2>/dev/null; do \
+			if [ -s "$$tmp/git-service.status" ]; then \
+				printf 'api 1\n' > "$$tmp/api.status"; printf 'api 1\n' > "$$fifo"; exit 0; \
+			fi; \
 			waited=$$((waited + 1)); \
 			if [ "$$waited" -ge 120 ]; then \
 				echo "api: timed out waiting for git-service grpc on 127.0.0.1:$(GIT_GRPC_PORT)" >&2; \
-				break; \
+				printf 'api 1\n' > "$$tmp/api.status"; printf 'api 1\n' > "$$fifo"; exit 0; \
 			fi; \
 			sleep 0.5; \
 		done; \
-		exec 3<&- 2>/dev/null || true; \
-		exec 3>&- 2>/dev/null || true; \
 		GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN="simple,serviceaccount,anonymous" \
+		GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE="$(USERS_FILE)" \
+		GITSTORE_API__AUTHORIZATION__SIMPLE__POLICY_FILE="$(POLICY_FILE)" \
 		GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY="$$(cat "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")" \
 		go run ./cmd/server & child=$$!; \
 		trap 'kill "$$child" 2>/dev/null; wait "$$child" 2>/dev/null; exit 143' INT TERM; \
 		wait "$$child"; status=$$?; \
+		printf 'api %s\n' "$$status" > "$$tmp/api.status"; \
 		printf 'api %s\n' "$$status" > "$$fifo"; \
 	) & api_pid=$$!; \
 	echo "controller: waiting for API health at $(API_HEALTH_URL)..."; \
 	waited=0; \
 	until curl --silent --fail --output /dev/null "$(API_HEALTH_URL)" 2>/dev/null; do \
+		for component in git-service api; do \
+			if [ -s "$$tmp/$$component.status" ]; then \
+				echo "$$(cat "$$tmp/$$component.status") exited before API readiness" >&2; exit 1; \
+			fi; \
+		done; \
 		waited=$$((waited + 1)); \
 		if [ "$$waited" -ge 120 ]; then \
 			echo "controller: timed out waiting for API health at $(API_HEALTH_URL)" >&2; \
-			break; \
+			exit 1; \
 		fi; \
 		sleep 0.5; \
 	done; \
 	resolved_uid="$(CONTROLLER_SERVICEACCOUNT_UID)"; \
-	if [ -z "$$resolved_uid" ]; then \
-		echo "controller: enrolling ServiceAccount with the API..."; \
-		if ( cd "$(API_DIR)" && go run ./cmd/server gitctl enroll-serviceaccount \
-			--api-url "$(API_URL)" \
-			--admin-username "$(DEV_ADMIN_USERNAME)" \
-			--admin-password "$(DEV_ADMIN_PASSWORD)" \
-			--name "$(CONTROLLER_SERVICEACCOUNT_NAME)" \
-			--key-id "$(CONTROLLER_SERVICEACCOUNT_KEY_ID)" \
-			--replace-existing-key \
-			--private-key-path "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME)/$(CONTROLLER_SECRET_KEY)" \
-			--identity-output-path "$(CONTROLLER_SERVICEACCOUNT_IDENTITY_FILE)" ); then \
-			resolved_uid=$$(sed -n 's/^GITSTORE_CONTROLLER__SERVICEACCOUNT__UID=//p' "$(CONTROLLER_SERVICEACCOUNT_IDENTITY_FILE)"); \
-		else \
-			echo "controller: enrollment failed; the controller-manager will not be able to authenticate" >&2; \
-		fi; \
-	fi; \
+	[ -n "$$resolved_uid" ] || { echo "controller: local ServiceAccount UID is required" >&2; exit 1; }; \
 	( set +e; \
 		cd "$(CONTROLLER_MANAGER_DIR)" || { printf 'controller 1\n' > "$$fifo"; exit 0; }; \
 		GITSTORE_CONTROLLER__API_URI="$(API_URL)" \
@@ -501,11 +497,13 @@ else ifeq ($(TEST_TARGET),datastore)
 ifeq ($(DATASTORE),memdb)
 	@cd "$(API_DIR)" && go test -tags memdb -count=1 ./internal/datastore/... ./tests/contract/datastore/...
 else ifeq ($(DATASTORE),scylla)
-	# Both packages share one Scylla instance; keep fixture DDL out of the other package's LWT races.
+	# Serialize the Scylla packages and app lifecycle fixture to keep DDL out of other tests' LWT races.
 	# SCYLLA_TEST_TIER=fast (default) skips the slow native-projection suites and stops at the first failure; full runs everything.
 	@case "$(SCYLLA_TEST_TIER)" in fast|full) ;; *) echo "SCYLLA_TEST_TIER must be 'fast' or 'full'"; exit 2;; esac
 	@cd "$(API_DIR)" && GITSTORE_TEST_SCYLLA_ADDR="$(SCYLLA_TEST_ADDR)" \
 		go test -p 1 -tags scylla -count=1 $(if $(filter full,$(SCYLLA_TEST_TIER)),-timeout 60m,-failfast -timeout 15m -skip '^TestProductVariantNative') ./internal/datastore/scylla/... ./tests/contract/datastore/...
+	@cd "$(API_DIR)" && GITSTORE_TEST_SCYLLA_ADDR="$(SCYLLA_TEST_ADDR)" \
+		go test -p 1 -tags scylla -count=1 $(if $(filter full,$(SCYLLA_TEST_TIER)),-timeout 60m,-failfast -timeout 15m) -run '^TestConfiguredServiceAccountDeletionAndReplacementScylla$$' ./internal/app
 else
 	@echo "test TARGET=datastore requires DATASTORE=memdb or DATASTORE=scylla" >&2; exit 2
 endif

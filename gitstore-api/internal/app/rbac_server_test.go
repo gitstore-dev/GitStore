@@ -310,7 +310,7 @@ func TestRBACProviderReloadRefusesHotEntryIntoOPA(t *testing.T) {
 			cfg.Api.Auth.AuthN.Chain = []string{"anonymous"}
 			cfg.Api.Auth.AuthZ.Provider, cfg.Api.Auth.UserDir.Provider = provider, "simple"
 			cfg.Api.Auth.RBACLocal.PolicyFile = filepath.Join("..", "..", "..", "config", "policy.yaml")
-			configureTestSimpleUserDir(cfg)
+			configureTestSimpleUserDir(t, cfg)
 			registry, shutdowns, err := constructProviderRegistryWithOPA(cfg, nil, zap.NewNop(), nil, nil)
 			require.NoError(t, err)
 			runtime := &providerRegistryRuntime{cfg: cfg, registry: registry, shutdowns: shutdowns, log: zap.NewNop()}
@@ -379,7 +379,7 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	cfg.Api.GitService.Uri = listener.Addr().String()
 	cfg.GrpcAuth.HmacSecret = secret
 	usersPath := filepath.Join(t.TempDir(), "users.yaml")
-	require.NoError(t, os.WriteFile(usersPath, []byte("version: v1\nusers:\n  - username: fixture\n    password_hash: unused\n"), 0600))
+	require.NoError(t, os.WriteFile(usersPath, []byte("apiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers:\n  fixture:\n    id: 11111111-1111-4111-8111-111111111111\n    kind: Staff\n    passwordHash: \"$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy\"\n    fullName: Fixture\n    primaryEmail: fixture@example.test\n    groups: []\n"), 0600))
 	cfg.Api.Auth.StaticUsers.UsersFile = usersPath
 	cfg.Api.Auth.OPA = config.OPAConfig{WritesEnabled: cfg.Api.Auth.OPA.WritesEnabled, InitialAdminSubject: "first-admin", MaxStaleness: 5 * time.Second,
 		ValidationTimeout: 30 * time.Second, RebuildWorkers: 1, DirtyQueueCapacity: 8, SnapshotRetries: 1,

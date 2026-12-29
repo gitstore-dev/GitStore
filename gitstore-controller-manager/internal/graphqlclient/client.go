@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -170,6 +171,29 @@ func (e *Error) Error() string {
 func IsConflictCode(code any) bool {
 	c, _ := code.(string)
 	return c == "RESOURCE_VERSION_CONFLICT" || c == "CONFLICT"
+}
+
+// IsImmutableInputError identifies structured GraphQL rejections caused by
+// invalid or unsupported input. Permission and admission-policy denials are
+// deliberately left recoverable because their backing state can change.
+func IsImmutableInputError(err error) bool {
+	var graphErr *Error
+	if !errors.As(err, &graphErr) || graphErr == nil {
+		return false
+	}
+	code, _ := graphErr.Extensions["code"].(string)
+	if retryable, ok := graphErr.Extensions["retryable"].(bool); ok {
+		if retryable {
+			return false
+		}
+	}
+	switch {
+	case code == "BAD_USER_INPUT", code == "UNSUPPORTED_KIND",
+		strings.HasPrefix(code, "INVALID_"):
+		return true
+	default:
+		return false
+	}
 }
 
 type gqlRequest struct {

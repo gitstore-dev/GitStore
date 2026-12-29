@@ -20,6 +20,8 @@ import (
 	"time"
 )
 
+const opaqueServiceAccountUID = "Z2lkOi8vR2l0U3RvcmUvU2VydmljZUFjY291bnQvYQ=="
+
 func TestPrivateKeyTokenSignerEd25519ClaimsAndSignature(t *testing.T) {
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -39,7 +41,7 @@ func TestPrivateKeyTokenSignerEd25519ClaimsAndSignature(t *testing.T) {
 	}
 	if assertion.Claims.Issuer != "system:serviceaccount:manager" ||
 		assertion.Claims.Subject != assertion.Claims.Issuer ||
-		assertion.Claims.ServiceAccountUID != "sa-uid-1" {
+		assertion.Claims.ServiceAccountUID != opaqueServiceAccountUID {
 		t.Errorf("claims identity = %+v", assertion.Claims)
 	}
 	if len(assertion.Claims.Audience) != 1 || assertion.Claims.Audience[0] != "gitstore-api/serviceaccount-token" {
@@ -141,7 +143,7 @@ func TestPrivateKeyTokenSignerRejectsInvalidKeysAndAssertionInputs(t *testing.T)
 func newSigner(t *testing.T, key any) (*PrivateKeyTokenSigner, []byte) {
 	t.Helper()
 	value := privateKeyPEM(t, key)
-	signer, err := NewPrivateKeyTokenSigner(value, "key-1", "sa-uid-1")
+	signer, err := NewPrivateKeyTokenSigner(value, "key-1", opaqueServiceAccountUID)
 	if err != nil {
 		t.Fatalf("NewPrivateKeyTokenSigner() error: %v", err)
 	}

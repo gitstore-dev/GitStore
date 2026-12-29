@@ -410,8 +410,8 @@ func TestServiceAccountRepairUsesGlobalAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Actions) != 2 {
-		t.Fatalf("missing reservation and listing repairs: %+v", plan)
+	if len(plan.Actions) != 1 || actionTable(plan.Actions[0]) != "service_accounts_by_cluster_bucket" {
+		t.Fatalf("only the listing is a repairable projection: %+v", plan)
 	}
 	for _, action := range plan.Actions {
 		if action.UID != account.UID || action.After.Name != account.Name || action.ExpectedResourceVersion != "1" {
@@ -426,13 +426,27 @@ func TestServiceAccountRepairUsesGlobalAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Actions) != 2 {
+	if len(plan.Actions) != 1 {
 		t.Fatalf("interrupted deletion not repaired: %+v", plan)
 	}
 	for _, action := range plan.Actions {
 		if !action.RequireAbsentResource || action.Type != RepairDelete {
 			t.Fatalf("unguarded deletion: %+v", action)
 		}
+	}
+}
+
+func TestServiceAccountUIDReservationsAreNotProjectionRepairTargets(t *testing.T) {
+	store := &scyllaProjectionRepairStore{}
+	row := ProjectionRecord{Table: "service_accounts_by_cluster_uid", UID: "11111111-1111-1111-1111-111111111111", Name: "controller"}
+	if _, err := store.insertProjection(t.Context(), row); !errors.Is(err, datastore.ErrConflict) {
+		t.Fatalf("reservation insertion must be fenced: %v", err)
+	}
+	if _, err := store.updateProjection(t.Context(), row, row); !errors.Is(err, datastore.ErrConflict) {
+		t.Fatalf("reservation update must be fenced: %v", err)
+	}
+	if _, err := store.deleteProjection(t.Context(), row); !errors.Is(err, datastore.ErrConflict) {
+		t.Fatalf("reservation deletion must be fenced: %v", err)
 	}
 }
 

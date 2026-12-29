@@ -13,11 +13,11 @@ import (
 
 func TestAddUserPreservesCommentsOrderAndMode(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "users.yaml")
-	original := "# operator comment\nversion: v1\nusers:\n  - username: alice\n    password_hash: old-hash\n"
+	original := "# operator comment\napiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers:\n  alice:\n    id: " + testActorID("alice") + "\n    kind: Staff\n    passwordHash: " + testPasswordHash(t) + "\n    fullName: Alice\n    primaryEmail: alice@example.test\n    groups: []\n"
 	if err := os.WriteFile(path, []byte(original), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	if err := AddUser(path, UserEntry{Username: "bob", PasswordHash: "new-hash"}); err != nil {
+	if err := AddUser(path, "bob", UserEntry{PasswordHash: testPasswordHash(t), FullName: "Bob", PrimaryEmail: "bob@example.test"}); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(path)
@@ -39,10 +39,10 @@ func TestAddUserPreservesCommentsOrderAndMode(t *testing.T) {
 
 func TestAddUserRejectsDuplicate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "users.yaml")
-	if err := os.WriteFile(path, []byte("version: v1\nusers:\n  - username: alice\n    password_hash: old\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, testUsersYAML(testHumanActorYAML("alice", testPasswordHash(t))), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := AddUser(path, UserEntry{Username: "alice", PasswordHash: "new"})
+	err := AddUser(path, "alice", UserEntry{PasswordHash: testPasswordHash(t), FullName: "Alice", PrimaryEmail: "alice@example.test"})
 	if !errors.Is(err, ErrUserExists) {
 		t.Fatalf("AddUser() error = %v, want ErrUserExists", err)
 	}

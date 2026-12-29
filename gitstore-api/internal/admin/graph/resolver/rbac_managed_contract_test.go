@@ -115,6 +115,17 @@ func TestManagedBindingGraphQLUsesCommonAdmissionAndProtectsControllerFields(t *
 	_, rejected := managedContractRequest(t, root, administrator, create, input)
 	require.Len(t, rejected, 1, "broad administrator authority cannot select the managed template")
 	require.Zero(t, git.commits)
+	for _, invalidID := range []string{parent.UID, mustEncodeNodeID(nodeKindRole, parent.UID)} {
+		invalidInput := maps.Clone(input)
+		invalidMetadata := maps.Clone(input["metadata"].(map[string]any))
+		invalidAnnotations := maps.Clone(annotations)
+		invalidAnnotations[rbac.ManagedNamespaceUIDAnnotation] = invalidID
+		invalidMetadata["annotations"] = invalidAnnotations
+		invalidInput["metadata"] = invalidMetadata
+		_, rejected = managedContractRequest(t, root, controller, create, invalidInput)
+		require.Len(t, rejected, 1, "managed Namespace UID input must be an opaque Namespace ID")
+		require.Equal(t, "BAD_USER_INPUT", rejected[0].Extensions["code"])
+	}
 	data, rejected := managedContractRequest(t, root, controller, create, input)
 	require.Empty(t, rejected)
 	node := data["createRoleBinding"]["roleBinding"].(map[string]any)
@@ -124,7 +135,9 @@ func TestManagedBindingGraphQLUsesCommonAdmissionAndProtectsControllerFields(t *
 	require.Equal(t, resource.Metadata.Annotations[rbac.ManagedNamespaceUIDAnnotation], parent.UID)
 	rbacStore, err := root.rbacStore()
 	require.NoError(t, err)
-	stored, err := rbacStore.GetRBACByUID(t.Context(), metadata["uid"].(string))
+	bindingUID, err := decodeNodeIDAs(nodeKindRoleBinding, metadata["uid"].(string))
+	require.NoError(t, err)
+	stored, err := rbacStore.GetRBACByUID(t.Context(), bindingUID)
 	require.NoError(t, err)
 	require.Equal(t, parent.UID, stored.Metadata.Annotations[rbac.ManagedNamespaceUIDAnnotation], "storage keeps the raw UID")
 	version := metadata["resourceVersion"].(string)
@@ -132,14 +145,14 @@ func TestManagedBindingGraphQLUsesCommonAdmissionAndProtectsControllerFields(t *
 	require.NoError(t, err)
 	statusQuery := `mutation($input: UpdateResourceStatusInput!) { updateResourceStatus(input: $input) { object } }`
 	statusInput := map[string]any{"kind": "RoleBinding", "namespace": "shop", "name": rbac.ManagedBindingName, "resourceVersion": version,
-		"resolved": map[string]any{"roleUID": role.Metadata.UID, "roleKind": "ClusterRole", "roleName": "namespace-full-control"}}
+		"resolved": map[string]any{"roleUID": mustEncodeNodeID(nodeKindClusterRole, role.Metadata.UID), "roleKind": "ClusterRole", "roleName": "namespace-full-control"}}
 	_, rejected = managedContractRequest(t, root, administrator, statusQuery, statusInput)
 	require.Len(t, rejected, 1)
 	require.Equal(t, "FORBIDDEN", rejected[0].Extensions["code"])
 	data, rejected = managedContractRequest(t, root, controller, statusQuery, statusInput)
 	require.Empty(t, rejected)
 	resolved := data["updateResourceStatus"]["object"].(map[string]any)
-	require.Equal(t, role.Metadata.UID, resolved["status"].(map[string]any)["resolved"].(map[string]any)["roleUID"])
+	require.Equal(t, mustEncodeNodeID(nodeKindClusterRole, role.Metadata.UID), resolved["status"].(map[string]any)["resolved"].(map[string]any)["roleUID"])
 	version = resolved["metadata"].(map[string]any)["resourceVersion"].(string)
 	require.Equal(t, 1, git.commits, "controller observations must not author another Git spec commit")
 	git.mu.Lock()

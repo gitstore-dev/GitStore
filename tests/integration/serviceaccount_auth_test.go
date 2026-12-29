@@ -73,6 +73,7 @@ func (h *serviceAccountAuthHarness) createServiceAccount(name, publicKeyPEM stri
 		mutation CreateServiceAccount($input: CreateServiceAccountInput!) {
 			createServiceAccount(input: $input) {
 				serviceAccount {
+					id
 					metadata {
 						uid
 						namespace
@@ -125,6 +126,7 @@ func (h *serviceAccountAuthHarness) createServiceAccount(name, publicKeyPEM stri
 		Data struct {
 			CreateServiceAccount struct {
 				ServiceAccount struct {
+					ID       string `json:"id"`
 					Metadata struct {
 						UID string `json:"uid"`
 					} `json:"metadata"`
@@ -137,6 +139,7 @@ func (h *serviceAccountAuthHarness) createServiceAccount(name, publicKeyPEM stri
 	require.NoError(h.t, err)
 	require.Empty(h.t, result.Errors, "GraphQL errors: %v", result.Errors)
 	require.NotEmpty(h.t, result.Data.CreateServiceAccount.ServiceAccount.Metadata.UID)
+	require.Equal(h.t, result.Data.CreateServiceAccount.ServiceAccount.ID, result.Data.CreateServiceAccount.ServiceAccount.Metadata.UID)
 
 	return result.Data.CreateServiceAccount.ServiceAccount.Metadata.UID
 }
@@ -152,6 +155,7 @@ func (h *serviceAccountAuthHarness) issueServiceAccountToken(name, uid string, p
 		mutation IssueServiceAccountToken($input: IssueServiceAccountTokenInput!) {
 			issueServiceAccountToken(input: $input) {
 				tokenRequest {
+					metadata { uid }
 					status {
 						token
 						expirationTimestamp
@@ -200,6 +204,9 @@ func (h *serviceAccountAuthHarness) issueServiceAccountToken(name, uid string, p
 		Data struct {
 			IssueServiceAccountToken struct {
 				TokenRequest struct {
+					Metadata struct {
+						UID string `json:"uid"`
+					} `json:"metadata"`
 					Status struct {
 						Token string `json:"token"`
 					} `json:"status"`
@@ -212,6 +219,7 @@ func (h *serviceAccountAuthHarness) issueServiceAccountToken(name, uid string, p
 	require.NoError(h.t, err)
 	require.Empty(h.t, result.Errors, "GraphQL errors: %v", result.Errors)
 	require.NotEmpty(h.t, result.Data.IssueServiceAccountToken.TokenRequest.Status.Token)
+	require.Equal(h.t, uid, result.Data.IssueServiceAccountToken.TokenRequest.Metadata.UID)
 
 	return result.Data.IssueServiceAccountToken.TokenRequest.Status.Token
 }
@@ -278,6 +286,42 @@ func (h *serviceAccountAuthHarness) queryWithToken(query string, token string) (
 	require.NoError(h.t, err)
 
 	return result, nil
+}
+
+func TestServiceAccountAuthRejectsRawAssertionUID(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	h := newServiceAccountAuthHarness(t)
+	const name = "opaque-uid-controller"
+	key := generateEd25519PEM(t)
+	uid := h.createServiceAccount(name, extractPublicKeyPEM(t, key))
+	access := h.issueServiceAccountToken(name, uid, key)
+	var claims jwt.MapClaims
+	_, _, err := jwt.NewParser().ParseUnverified(access, &claims)
+	require.NoError(t, err)
+	rawUID, ok := claims["sa_uid"].(string)
+	require.True(t, ok)
+	require.NotEmpty(t, rawUID)
+	require.NotEqual(t, uid, rawUID)
+
+	body := `{"query":"mutation { issueServiceAccountToken(input: { apiVersion: \"authentication.gitstore.dev/v1beta1\", kind: \"TokenRequest\", metadata: { name: \"opaque-uid-controller\" }, spec: { audiences: [\"gitstore-api\"] } }) { tokenRequest { status { token } } } }"}`
+	req, err := http.NewRequest(http.MethodPost, h.apiURL+"/admin/graphql", strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+h.signClientAssertion(name, rawUID, key))
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		var result struct {
+			Errors []any `json:"errors"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+		require.NotEmpty(t, result.Errors)
+	} else {
+		require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	}
 }
 
 // TestServiceAccountAuth_ControllerHasLimitedPrivilege_T022 verifies that a service account

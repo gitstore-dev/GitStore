@@ -92,16 +92,18 @@ func admissionReportToGraphQL(r *datastore.AdmissionReport) *model.AdmissionRepo
 	}
 	ref := spec.RepositoryRef
 	repositoryAPIVersion, repositoryKind := "gitstore.dev/v1beta1", "Repository"
-	out := &model.AdmissionReport{ID: mustEncodeNodeID(nodeKindAdmissionReport, r.UID), APIVersion: r.APIVersion, Kind: r.Kind,
-		Metadata: &model.ObjectMeta{Name: r.Name, Namespace: &r.Namespace, UID: r.UID, ResourceVersion: r.ResourceVersion, Generation: 1, CreationTimestamp: r.CreationTimestamp,
+	reportID := mustEncodeNodeID(nodeKindAdmissionReport, r.UID)
+	repositoryUID := mustEncodeNodeID(nodeKindRepository, ref.UID)
+	out := &model.AdmissionReport{ID: reportID, APIVersion: r.APIVersion, Kind: r.Kind,
+		Metadata: &model.ObjectMeta{Name: r.Name, Namespace: &r.Namespace, UID: reportID, ResourceVersion: r.ResourceVersion, Generation: 1, CreationTimestamp: r.CreationTimestamp,
 			Owner: &model.ResourceOwner{Kind: model.OwnerKindServiceAccount, Name: r.OwnerName}, OwnerReferences: []*model.OwnerReference{}, Finalizers: []string{}},
-		Spec: &model.AdmissionReportSpec{RepositoryRef: &model.CatalogObjectReference{APIVersion: &repositoryAPIVersion, Kind: &repositoryKind, Name: ref.Name, Namespace: &ref.Namespace, UID: &ref.UID}, ExecutionID: spec.ExecutionID, BatchID: spec.BatchID, Attempt: int32(spec.Attempt), Phase: model.AdmissionReportPhasePostReceive,
+		Spec: &model.AdmissionReportSpec{RepositoryRef: &model.CatalogObjectReference{APIVersion: &repositoryAPIVersion, Kind: &repositoryKind, Name: ref.Name, Namespace: &ref.Namespace, UID: &repositoryUID}, ExecutionID: spec.ExecutionID, BatchID: spec.BatchID, Attempt: int32(spec.Attempt), Phase: model.AdmissionReportPhasePostReceive,
 			Producer: &model.AdmissionReportProducer{Name: spec.Producer.Name, Version: spec.Producer.Version}, Target: &model.AdmissionReportTarget{Origin: model.AdmissionReportTargetOrigin(spec.Target.Origin), Ref: spec.Target.Ref, Commit: reportOptional(spec.Target.Commit), PreviousCommit: reportOptional(spec.Target.PreviousCommit), SourceCursor: reportOptional(spec.Target.SourceCursor), InputDigest: spec.Target.InputDigest, ScopeDigest: spec.Target.ScopeDigest}},
 		Status: &model.AdmissionReportStatus{Conditions: []*model.Condition{}, Resolved: resolved}}
 	if spec.PreviousAttemptUID != "" {
 		version, kind := r.APIVersion, r.Kind
-		uid := spec.PreviousAttemptUID
-		out.Spec.PreviousAttemptRef = &model.CatalogObjectReference{APIVersion: &version, Kind: &kind, Namespace: &r.Namespace, Name: "admission-" + uid, UID: &uid}
+		uid := mustEncodeNodeID(nodeKindAdmissionReport, spec.PreviousAttemptUID)
+		out.Spec.PreviousAttemptRef = &model.CatalogObjectReference{APIVersion: &version, Kind: &kind, Namespace: &r.Namespace, Name: "admission-" + spec.PreviousAttemptUID, UID: &uid}
 	}
 	return out
 }

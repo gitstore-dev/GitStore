@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"slices"
 	"strings"
 	"sync"
@@ -33,12 +34,15 @@ import (
 )
 
 const (
-	defaultMaxAttempts     = 5
-	defaultInitialInterval = 100 * time.Millisecond
-	defaultMaxInterval     = 30 * time.Second
-	defaultMultiplier      = 2.0
-	defaultStallThreshold  = 5 * time.Minute
-	defaultWorkerCount     = 4
+	defaultMaxAttempts                 = 5
+	defaultInitialInterval             = 100 * time.Millisecond
+	defaultMaxInterval                 = 30 * time.Second
+	defaultMultiplier                  = 2.0
+	defaultStallThreshold              = 5 * time.Minute
+	defaultWorkerCount                 = 4
+	inconsistentSnapshotBase           = 250 * time.Millisecond
+	inconsistentSnapshotMax            = 30 * time.Second
+	inconsistentSnapshotMaxBackoffStep = 8
 
 	// MaxWorkerBudget bounds concurrent disk-backed reconciles across all
 	// kinds; MaxDispatchKeys bounds the keys one kind leases at once.
@@ -71,6 +75,11 @@ type Manager struct {
 	log   *zap.Logger
 
 	workers chan struct{}
+}
+
+type poisonResyncState struct {
+	pending bool
+	after   string
 }
 
 // New creates an uninitialised Manager. Call Register for each kind, then Start.
@@ -326,7 +335,8 @@ func (m *Manager) ListPoisonPage(ctx context.Context, kind, after string, limit 
 			}
 			for _, item := range page {
 				items = append(items, &retry.PoisonItem{Key: item.Key, Attempts: item.Attempts,
-					LastError: item.LastError, QuarantinedAt: item.QuarantinedAt})
+					LastError: item.LastError, QuarantinedAt: item.QuarantinedAt,
+					Retryable: item.QuarantineClassification == checkpoint.QuarantineRecoverable || item.RetryableQuarantine})
 			}
 			if len(items) == limit {
 				return items, name + "\x00" + next, nil
@@ -503,6 +513,54 @@ func (m *Manager) scheduleRequeue(ctx context.Context, ks *kindState, key WorkIt
 	})
 }
 
+func inconsistentSnapshotDelay(key WorkItemKey, backoffStep int) time.Duration {
+	backoffStep = max(1, min(backoffStep, inconsistentSnapshotMaxBackoffStep))
+	base := inconsistentSnapshotBase
+	for i := 1; i < backoffStep && base < inconsistentSnapshotMax; i++ {
+		base *= 2
+		if base > inconsistentSnapshotMax {
+			base = inconsistentSnapshotMax
+		}
+	}
+	hash := fnv.New64a()
+	_, _ = fmt.Fprintf(hash, "%s\x00%s\x00%s\x00%d", key.Kind, key.Namespace, key.Name, backoffStep)
+	jitterPercent := 80 + int(hash.Sum64()%41)
+	delay := base * time.Duration(jitterPercent) / 100
+	if delay > inconsistentSnapshotMax {
+		return inconsistentSnapshotMax
+	}
+	return delay
+}
+
+func (m *Manager) deferInconsistentSnapshot(ctx context.Context, ks *kindState, key WorkItemKey, log *zap.Logger) {
+	backoffStep := 1
+	if ks.reg.Disk != nil {
+		state, err := ks.reg.Disk.WorkSchedule(ctx, key)
+		if err != nil {
+			m.storageError(ks, err)
+			return
+		}
+		attempts := state.Attempts
+		if attempts < int(^uint(0)>>1) {
+			attempts++
+		}
+		backoffStep := state.RetryBackoffStep
+		if backoffStep < inconsistentSnapshotMaxBackoffStep {
+			backoffStep++
+		}
+		delay := inconsistentSnapshotDelay(key, backoffStep)
+		_, err = ks.reg.Disk.DeferInconsistentWork(ctx, key, m.lease(ks, key), delay, attempts, backoffStep)
+		m.storageError(ks, err)
+		if err == nil {
+			log.Warn("validation snapshot remains inconsistent; deferring with bounded backoff",
+				zap.Int("attempt", attempts), zap.Int("backoff_step", backoffStep), zap.Duration("backoff", delay))
+		}
+		return
+	}
+	delay := inconsistentSnapshotDelay(key, backoffStep)
+	m.requeueUnavailable(ctx, ks, key, delay, "validation snapshot remains inconsistent", log)
+}
+
 func (m *Manager) requeueUnavailable(ctx context.Context, ks *kindState, key WorkItemKey, delay time.Duration, reason string, log *zap.Logger) {
 	log.Warn(reason+"; deferring without quarantine", zap.Duration("backoff", delay))
 	if ks.reg.Disk != nil {
@@ -550,6 +608,10 @@ func (m *Manager) handleTransient(
 		m.requeueUnavailable(ctx, ks, key, max(time.Second, r.BackoffHint), "credentials unavailable for reconciliation", log)
 		return
 	}
+	if errors.Is(r.Err, types.ErrInconsistentSnapshot) {
+		m.deferInconsistentSnapshot(ctx, ks, key, log)
+		return
+	}
 	if errors.Is(r.Err, types.ErrAPIUnavailable) {
 		m.requeueUnavailable(ctx, ks, key, max(time.Second, r.BackoffHint), "API unavailable for reconciliation", log)
 		return
@@ -571,7 +633,9 @@ func (m *Manager) handleTransient(
 		if r.Err != nil {
 			lastErrStr = r.Err.Error()
 		}
-		m.quarantine(ctx, ks, &retry.PoisonItem{Key: key, Attempts: 1, LastError: lastErrStr})
+		m.quarantine(ctx, ks, &retry.PoisonItem{
+			Key: key, Attempts: 1, LastError: lastErrStr, Retryable: retryableTransientFailure(r.Err),
+		})
 		return
 	}
 
@@ -582,7 +646,8 @@ func (m *Manager) handleTransient(
 		switch iv := inner.(type) {
 		case types.TransientFailure:
 			if errors.Is(iv.Err, types.ErrRateLimited) || errors.Is(iv.Err, types.ErrCredentialsUnavailable) ||
-				errors.Is(iv.Err, types.ErrAPIUnavailable) || errors.Is(iv.Err, checkpoint.ErrSnapshotInProgress) {
+				errors.Is(iv.Err, types.ErrAPIUnavailable) || errors.Is(iv.Err, types.ErrInconsistentSnapshot) ||
+				errors.Is(iv.Err, checkpoint.ErrSnapshotInProgress) {
 				return backoff.Permanent(iv.Err)
 			}
 			return iv.Err
@@ -599,6 +664,10 @@ func (m *Manager) handleTransient(
 	})
 
 	if ctx.Err() != nil {
+		return
+	}
+	if errors.Is(lastErr, types.ErrInconsistentSnapshot) {
+		m.deferInconsistentSnapshot(ctx, ks, key, log)
 		return
 	}
 	if errors.Is(lastErr, checkpoint.ErrSnapshotInProgress) {
@@ -657,8 +726,20 @@ func (m *Manager) handleTransient(
 			Key:       key,
 			Attempts:  attempts + 1, // +1 for the initial call before RunWithRetry
 			LastError: lastErrStr,
+			Retryable: retryableTransientFailure(lastErr),
 		})
 	}
+}
+
+func retryableTransientFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, checkpoint.ErrDurableBound) || errors.Is(err, checkpoint.ErrWorkBackpressure) {
+		return false
+	}
+	var panicErr *PanicError
+	return !errors.As(err, &panicErr)
 }
 
 // logPanic checks if result is a TransientFailure wrapping a PanicError and
@@ -712,7 +793,12 @@ func (m *Manager) quarantine(ctx context.Context, ks *kindState, item *retry.Poi
 	if failure == "" {
 		failure = "reconciliation failed without error detail"
 	}
-	_, err := ks.reg.Disk.DeferWork(ctx, item.Key, m.lease(ks, item.Key), 0, failure, item.Attempts)
+	var err error
+	if item.Retryable {
+		_, err = ks.reg.Disk.DeferRetryableWork(ctx, item.Key, m.lease(ks, item.Key), failure, item.Attempts)
+	} else {
+		_, err = ks.reg.Disk.DeferTerminalWork(ctx, item.Key, m.lease(ks, item.Key), failure, item.Attempts)
+	}
 	m.storageError(ks, err)
 }
 
@@ -795,6 +881,7 @@ func (m *Manager) runDiskDispatchLoop(ctx context.Context, ks *kindState) {
 
 func (m *Manager) runDiskMaintenance(ctx context.Context, ks *kindState) {
 	var resync <-chan time.Time
+	var poisonResync poisonResyncState
 	if ks.reg.ResyncInterval > 0 {
 		ticker := time.NewTicker(ks.reg.ResyncInterval)
 		defer ticker.Stop()
@@ -820,6 +907,9 @@ func (m *Manager) runDiskMaintenance(ctx context.Context, ks *kindState) {
 			if err := ks.reg.Disk.RequestFanout(ctx, "*"); err != nil {
 				m.storageError(ks, err)
 			}
+			if ks.reg.RequeueQuarantinedOnResync {
+				poisonResync = poisonResyncState{pending: true}
+			}
 		default:
 		}
 		select {
@@ -827,7 +917,7 @@ func (m *Manager) runDiskMaintenance(ctx context.Context, ks *kindState) {
 		case <-ctx.Done():
 			return
 		}
-		progressed, err := m.maintainDiskPage(ctx, ks)
+		progressed, err := m.maintainDiskPage(ctx, ks, &poisonResync)
 		<-budget.Turns
 		if err != nil && !errors.Is(err, checkpoint.ErrSnapshotInProgress) {
 			m.storageError(ks, err)
@@ -843,24 +933,52 @@ func (m *Manager) runDiskMaintenance(ctx context.Context, ks *kindState) {
 	}
 }
 
-func (m *Manager) maintainDiskPage(ctx context.Context, ks *kindState) (bool, error) {
+func (m *Manager) maintainDiskPage(ctx context.Context, ks *kindState, poisonResync *poisonResyncState) (bool, error) {
+	progressed := false
+	if poisonResync != nil && poisonResync.pending {
+		page, after, err := ks.reg.Disk.PoisonPage(ctx, poisonResync.after, checkpoint.DiskPageItems)
+		if err != nil {
+			return false, err
+		}
+		if len(page) == 0 {
+			*poisonResync = poisonResyncState{}
+		} else {
+			for _, poison := range page {
+				if poison.QuarantineClassification == checkpoint.QuarantineTerminal ||
+					poison.QuarantineClassification == checkpoint.QuarantineReplayed {
+					continue
+				}
+				var err error
+				if poison.QuarantineClassification == checkpoint.QuarantineUnclassified && !poison.RetryableQuarantine {
+					_, err = ks.reg.Disk.ReplayLegacyQuarantine(ctx, poison.Key)
+				} else {
+					err = ks.reg.Disk.Enqueue(ctx, poison.Key)
+				}
+				if err != nil {
+					return false, err
+				}
+			}
+			poisonResync.after = after
+			progressed = true
+		}
+	}
 	work, err := ks.reg.Disk.RelatedPending(ctx, "", checkpoint.DiskPageItems)
 	if err != nil {
-		return false, err
+		return progressed, err
 	}
 	for _, related := range work {
 		if ks.reg.RelatedEnqueue == nil {
-			return false, fmt.Errorf("no durable related-work handler for %s", ks.reg.Kind)
+			return progressed, fmt.Errorf("no durable related-work handler for %s", ks.reg.Kind)
 		}
 		if err := ks.reg.RelatedEnqueue(ctx, related.Key); err != nil {
-			return false, err
+			return progressed, err
 		}
 		if _, err := ks.reg.Disk.AcknowledgeRelated(ctx, related.Key, related.Token); err != nil {
-			return false, err
+			return progressed, err
 		}
 	}
 	fanout, err := ks.reg.Disk.ProcessFanout(ctx)
-	return len(work) > 0 || fanout, err
+	return progressed || len(work) > 0 || fanout, err
 }
 
 func reconcileAttempt(ctx context.Context, reconciler types.Reconciler, key WorkItemKey, log *zap.Logger) types.ReconcileResult {

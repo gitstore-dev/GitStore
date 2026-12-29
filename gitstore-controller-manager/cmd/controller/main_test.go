@@ -287,10 +287,16 @@ func TestExistingUSERNamespaceCatchupPagesAndPendingWorkSurviveReplacement(t *te
 }
 
 func TestTranslationSourceIndexesUseOnlyMatchingPrivateBinding(t *testing.T) {
-	for _, scenario := range []string{"matching", "source-replaced", "source-updated", "unavailable"} {
+	const (
+		translationID          = "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDAw"
+		replacementTranslation = "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDA2"
+		namespaceID            = "Z2lkOi8vR2l0U3RvcmUvTmFtZXNwYWNlLzEyM2U0NTY3LWU4OWItMTJkMy1hNDU2LTQyNjYxNDE3NDAwMQ=="
+		targetID               = "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdC8xMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2MTQxNzQwMDI="
+	)
+	for _, scenario := range []string{"matching", "source-replaced", "source-updated", "not-found", "unavailable"} {
 		t.Run(scenario, func(t *testing.T) {
 			source := translationcontroller.Resource{
-				Metadata: translationcontroller.Metadata{UID: "opaque-source-id", Namespace: "shop", Name: "fr", ResourceVersion: "1", Generation: 1},
+				Metadata: translationcontroller.Metadata{UID: translationID, Namespace: "shop", Name: "fr", ResourceVersion: "1", Generation: 1},
 				Spec:     json.RawMessage(`{"targetRef":{"apiVersion":"catalog.gitstore.dev/v1beta1","kind":"Product","name":"laptop"}}`),
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -298,10 +304,16 @@ func TestTranslationSourceIndexesUseOnlyMatchingPrivateBinding(t *testing.T) {
 					http.Error(w, "unavailable", http.StatusServiceUnavailable)
 					return
 				}
+				if scenario == "not-found" {
+					require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"errors": []any{
+						map[string]any{"message": "binding not found", "extensions": map[string]any{"code": "NOT_FOUND"}},
+					}}))
+					return
+				}
 				binding := map[string]any{"translationID": source.Metadata.UID, "sourceVersion": "1",
-					"bindingVersion": "1", "referenceEpoch": "epoch", "namespaceUID": "raw-namespace", "boundUID": "raw-target"}
+					"bindingVersion": "1", "referenceEpoch": "epoch", "namespaceUID": namespaceID, "boundUID": targetID}
 				if scenario == "source-replaced" {
-					binding["translationID"] = "replacement-id"
+					binding["translationID"] = replacementTranslation
 				}
 				if scenario == "source-updated" {
 					binding["sourceVersion"] = "2"
@@ -313,7 +325,8 @@ func TestTranslationSourceIndexesUseOnlyMatchingPrivateBinding(t *testing.T) {
 			raw, err := json.Marshal(source)
 			require.NoError(t, err)
 			item := checkpoint.DiskItem{Key: types.WorkItemKey{Kind: "Translation", Namespace: "shop", Name: "fr"}, Version: "1", Value: raw}
-			require.NoError(t, prepareTranslationSource(client)(t.Context(), source, &item))
+			err = prepareTranslationSource(client, zap.NewNop())(t.Context(), source, &item)
+			require.NoError(t, err)
 			store, err := checkpoint.OpenDiskStore(t.TempDir(), "Translation")
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, store.Close()) })
@@ -327,8 +340,8 @@ func TestTranslationSourceIndexesUseOnlyMatchingPrivateBinding(t *testing.T) {
 			_, err = store.Acknowledge(t.Context(), item.Key, work[0].Token)
 			require.NoError(t, err)
 			target := translationcontroller.TargetObservation{
-				Target: translationcontroller.DependencyTarget{NamespaceUID: "raw-namespace", APIVersion: "catalog.gitstore.dev/v1beta1",
-					Kind: "Product", Name: "laptop", UID: "raw-target"},
+				Target: translationcontroller.DependencyTarget{NamespaceUID: namespaceID, APIVersion: "catalog.gitstore.dev/v1beta1",
+					Kind: "Product", Name: "laptop", UID: targetID},
 				ResourceVersion: "1", Generation: 1, ContentDigest: "material",
 			}
 			require.NoError(t, translationcontroller.QueueTargetChange(t.Context(), store, nil, &target))
@@ -342,7 +355,7 @@ func TestTranslationSourceIndexesUseOnlyMatchingPrivateBinding(t *testing.T) {
 			if scenario == "matching" {
 				require.EqualValues(t, 1, store.Counts().Pending)
 			} else {
-				require.Zero(t, store.Counts().Pending, "stale or unavailable bindings cannot supply raw namespace/UID identity")
+				require.Zero(t, store.Counts().Pending, "stale or absent bindings cannot supply mismatched opaque identity")
 				require.NoError(t, translationcontroller.QueueNamespaceChange(t.Context(), store, "shop"))
 				for range 8 {
 					progress, err := store.ProcessFanout(t.Context())
@@ -355,6 +368,339 @@ func TestTranslationSourceIndexesUseOnlyMatchingPrivateBinding(t *testing.T) {
 			}
 		})
 	}
+}
+
+type staticPagedList[T any] struct {
+	items      []T
+	cursor     string
+	calls      atomic.Int32
+	watchCalls chan struct{}
+}
+
+func (l *staticPagedList[T]) ListPages(_ context.Context, visit func([]T) error) (string, error) {
+	l.calls.Add(1)
+	return l.cursor, visit(l.items)
+}
+
+func (l *staticPagedList[T]) List(context.Context) (listwatch.ListResponse[T], error) {
+	return listwatch.ListResponse[T]{Items: l.items, ResourceVersion: l.cursor}, nil
+}
+
+func (l *staticPagedList[T]) Watch(ctx context.Context, _ string) (listwatch.Watcher[T], error) {
+	if l.watchCalls != nil {
+		select {
+		case l.watchCalls <- struct{}{}:
+		default:
+		}
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+type bindingValidationStub struct {
+	client              *translationcontroller.GraphQLClient
+	namespaceUID        string
+	blockedName         string
+	validationAvailable *atomic.Bool
+}
+
+func (s bindingValidationStub) ValidationSnapshot(ctx context.Context, key types.WorkItemKey, sourceID, sourceVersion string) (*translationcontroller.ValidationSnapshot, error) {
+	if key.Name == s.blockedName && (s.validationAvailable == nil || !s.validationAvailable.Load()) {
+		return nil, errors.New("validation snapshot is temporarily inconsistent")
+	}
+	binding, err := s.client.GetBinding(ctx, key.Namespace, key.Name)
+	if err != nil {
+		return nil, err
+	}
+	return &translationcontroller.ValidationSnapshot{
+		SourceID: sourceID, SourceVersion: sourceVersion, SourceDigest: "source-digest",
+		NamespaceUID: s.namespaceUID, Binding: binding,
+	}, nil
+}
+
+func (bindingValidationStub) BindTarget(context.Context, string, string, *translationcontroller.BindingState, string) (*translationcontroller.BindingState, error) {
+	return nil, errors.New("unexpected target binding mutation")
+}
+
+type noopTranslationStatusClient struct{}
+
+func (noopTranslationStatusClient) Apply(context.Context, types.WorkItemKey, *status.StatusPatch) error {
+	return nil
+}
+
+func runRunnerToWatch(t *testing.T, run func(context.Context) error, watchCalls <-chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+	select {
+	case <-watchCalls:
+		cancel()
+	case err := <-done:
+		cancel()
+		require.FailNow(t, "runner exited before opening watch", "error: %v", err)
+	case <-time.After(5 * time.Second):
+		cancel()
+		require.FailNow(t, "runner did not finish its staged snapshot")
+	}
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "runner did not stop after cancellation")
+	}
+}
+
+func TestTranslationSnapshotIsolatesBindingErrorsAndRefreshesUIDIndexesOnRetry(t *testing.T) {
+	const (
+		opaqueTranslationID = "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDA2"
+		opaqueHealthyID     = "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDA3"
+		opaqueInvalidID     = "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDA4"
+		opaqueQuarantineID  = "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDA5"
+		opaqueNamespaceID   = "Z2lkOi8vR2l0U3RvcmUvTmFtZXNwYWNlLzEyM2U0NTY3LWU4OWItMTJkMy1hNDU2LTQyNjYxNDE3NDAwMQ=="
+		opaqueProductID     = "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdC8xMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2MTQxNzQwMDI="
+		opaquePhoneID       = "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdC8xMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2MTQxNzQwMDM="
+		opaqueOldBoundID    = "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdC8xMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2MTQxNzQwMTA="
+		opaqueNewBoundID    = "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdC8xMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2MTQxNzQwMTE="
+	)
+	const rawTranslationID, rawNamespaceID, rawProductID = "legacy-translation-uid", "legacy-namespace-uid", "legacy-product-uid"
+
+	sourceStore, err := checkpoint.OpenDiskStore(t.TempDir(), "Translation")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sourceStore.Close()) })
+	failedSource := translationcontroller.Resource{
+		Metadata: translationcontroller.Metadata{UID: opaqueTranslationID, Namespace: "shop", Name: "fr", ResourceVersion: "2", Generation: 1},
+		Spec:     json.RawMessage(`{"targetRef":{"apiVersion":"catalog.gitstore.dev/v1beta1","kind":"Product","name":"laptop"}}`),
+	}
+	healthySource := translationcontroller.Resource{
+		Metadata: translationcontroller.Metadata{UID: opaqueHealthyID, Namespace: "shop", Name: "de", ResourceVersion: "2", Generation: 1},
+		Spec:     json.RawMessage(`{"targetRef":{"apiVersion":"catalog.gitstore.dev/v1beta1","kind":"Product","name":"phone"}}`),
+	}
+	invalidSource := translationcontroller.Resource{
+		Metadata: translationcontroller.Metadata{UID: opaqueInvalidID, Namespace: "shop", Name: "broken", ResourceVersion: "2", Generation: 1},
+		Spec:     json.RawMessage(`{"targetRef":{}}`),
+	}
+	quarantinedSource := translationcontroller.Resource{
+		Metadata: translationcontroller.Metadata{UID: opaqueQuarantineID, Namespace: "shop", Name: "stale-binding", ResourceVersion: "2", Generation: 1},
+		Spec:     json.RawMessage(`{"targetRef":{"apiVersion":"catalog.gitstore.dev/v1beta1","kind":"Product","name":"tablet"}}`),
+	}
+	oldSource := failedSource
+	oldSource.Metadata.UID, oldSource.Metadata.ResourceVersion = rawTranslationID, "1"
+	oldBoundUID := rawProductID
+	oldBinding := &translationcontroller.BindingState{
+		TranslationID: rawTranslationID, SourceVersion: "1", BindingVersion: "1", ReferenceEpoch: "old",
+		NamespaceUID: rawNamespaceID, BoundUID: &oldBoundUID,
+	}
+	oldIndexes, err := translationcontroller.SourceDependencyIndexes(oldSource, oldBinding)
+	require.NoError(t, err)
+	oldValue, err := json.Marshal(oldSource)
+	require.NoError(t, err)
+	generation, err := sourceStore.BeginSnapshot(t.Context())
+	require.NoError(t, err)
+	sourceKey := types.WorkItemKey{Kind: "Translation", Namespace: "shop", Name: "fr"}
+	require.NoError(t, sourceStore.PutSnapshotPage(t.Context(), generation, []checkpoint.DiskItem{
+		{Key: sourceKey, Version: "1", Value: oldValue, Indexes: oldIndexes},
+	}))
+	require.NoError(t, sourceStore.FinishSnapshot(t.Context(), generation, "legacy-raw-id-cursor"))
+
+	var bindingCalls atomic.Int32
+	var failedBindingCalls atomic.Int32
+	var repairedBindingCalls atomic.Int32
+	var healthyBindingCalls atomic.Int32
+	var repaired atomic.Bool
+	var quarantineRepaired atomic.Bool
+	bindingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Variables struct {
+				Name string `json:"name"`
+			} `json:"variables"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+		bindingCalls.Add(1)
+		if request.Variables.Name == failedSource.Metadata.Name && !repaired.Load() {
+			failedBindingCalls.Add(1)
+			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"errors": []any{
+				map[string]any{"message": "repair required", "extensions": map[string]any{
+					"code": "TRANSLATION_UNAVAILABLE", "retryable": true,
+				}},
+			}}))
+			return
+		}
+		source, targetUID := failedSource, opaqueProductID
+		switch request.Variables.Name {
+		case healthySource.Metadata.Name:
+			source, targetUID = healthySource, opaquePhoneID
+			healthyBindingCalls.Add(1)
+		case invalidSource.Metadata.Name:
+			source = invalidSource
+			repairedBindingCalls.Add(1)
+		case quarantinedSource.Metadata.Name:
+			source, targetUID = quarantinedSource, opaqueOldBoundID
+			if quarantineRepaired.Load() {
+				targetUID = opaqueNewBoundID
+			}
+			repairedBindingCalls.Add(1)
+		default:
+			repairedBindingCalls.Add(1)
+		}
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"translationBinding": map[string]any{
+				"translationID": source.Metadata.UID, "sourceVersion": source.Metadata.ResourceVersion, "bindingVersion": "2",
+				"referenceEpoch": "new", "namespaceUID": opaqueNamespaceID, "boundUID": targetUID,
+			},
+		}}))
+	}))
+	defer bindingServer.Close()
+	bindingClient := translationcontroller.NewGraphQLClient(graphqlclient.New(bindingServer.URL, graphqlclient.NewStaticToken("enrolled")))
+	sourcePages := &staticPagedList[translationcontroller.Resource]{
+		items: []translationcontroller.Resource{failedSource, healthySource, invalidSource, quarantinedSource}, cursor: "opaque-source-cursor", watchCalls: make(chan struct{}, 4),
+	}
+	sourceCache := cache.New[translationcontroller.Resource]()
+	sourceRunner := &listwatch.Runner[translationcontroller.Resource]{
+		Kind: "Translation", ListWatcher: sourcePages, Cache: sourceCache, Disk: sourceStore,
+		DiskProjectionVersion: "opaque-graph-identities-v1", MaxBackoff: time.Second,
+		RequeueUnchanged: true,
+		KeyFunc: func(resource translationcontroller.Resource) types.WorkItemKey {
+			return types.WorkItemKey{Kind: "Translation", Namespace: resource.Metadata.Namespace, Name: resource.Metadata.Name}
+		},
+		RevisionFunc:    func(resource translationcontroller.Resource) string { return resource.Metadata.ResourceVersion },
+		PrepareDiskItem: prepareTranslationSource(bindingClient, zap.NewNop()),
+	}
+
+	runRunnerToWatch(t, sourceRunner.Run, sourcePages.watchCalls)
+	sourceCache.EndRecovery()
+	require.EqualValues(t, 1, sourcePages.calls.Load(), "the persistent per-source binding error must not restart the whole list")
+	require.EqualValues(t, 1, failedBindingCalls.Load())
+	require.EqualValues(t, 1, healthyBindingCalls.Load(), "the unaffected source still gets its authoritative UID indexes")
+	_, cursor, err := sourceStore.Active(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "opaque-source-cursor", cursor)
+	failedKey := sourceKey
+	healthyKey := types.WorkItemKey{Kind: "Translation", Namespace: "shop", Name: "de"}
+	failedItem, found, _, err := sourceStore.Read(t.Context(), failedKey)
+	require.NoError(t, err)
+	require.True(t, found)
+	healthyItem, found, _, err := sourceStore.Read(t.Context(), healthyKey)
+	require.NoError(t, err)
+	require.True(t, found)
+	invalidKey := types.WorkItemKey{Kind: "Translation", Namespace: "shop", Name: "broken"}
+	invalidItem, found, _, err := sourceStore.Read(t.Context(), invalidKey)
+	require.NoError(t, err)
+	require.True(t, found)
+	quarantinedKey := types.WorkItemKey{Kind: "Translation", Namespace: "shop", Name: "stale-binding"}
+	quarantinedItem, found, _, err := sourceStore.Read(t.Context(), quarantinedKey)
+	require.NoError(t, err)
+	require.True(t, found)
+	fallbackIndexes, err := translationcontroller.SourceDependencyIndexes(failedSource, nil)
+	require.NoError(t, err)
+	healthyTargetUID := opaquePhoneID
+	healthyIndexes, err := translationcontroller.SourceDependencyIndexes(healthySource, &translationcontroller.BindingState{
+		TranslationID: opaqueHealthyID, SourceVersion: "2", BindingVersion: "2", ReferenceEpoch: "new",
+		NamespaceUID: opaqueNamespaceID, BoundUID: &healthyTargetUID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, fallbackIndexes, failedItem.Indexes)
+	require.Equal(t, healthyIndexes, healthyItem.Indexes)
+	namespaceIndex, err := translationcontroller.NamespaceDependencyIndex("shop")
+	require.NoError(t, err)
+	require.Equal(t, []string{namespaceIndex}, invalidItem.Indexes, "an invalid dependency projection falls back safely without blocking the staged list")
+	oldQuarantineUID := opaqueOldBoundID
+	quarantinedOldIndexes, err := translationcontroller.SourceDependencyIndexes(quarantinedSource, &translationcontroller.BindingState{
+		TranslationID: opaqueQuarantineID, SourceVersion: "2", BindingVersion: "2", ReferenceEpoch: "new",
+		NamespaceUID: opaqueNamespaceID, BoundUID: &oldQuarantineUID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, quarantinedOldIndexes, quarantinedItem.Indexes)
+	newQuarantineUID := opaqueNewBoundID
+	quarantinedNewIndexes, err := translationcontroller.SourceDependencyIndexes(quarantinedSource, &translationcontroller.BindingState{
+		TranslationID: opaqueQuarantineID, SourceVersion: "2", BindingVersion: "2", ReferenceEpoch: "new",
+		NamespaceUID: opaqueNamespaceID, BoundUID: &newQuarantineUID,
+	})
+	require.NoError(t, err)
+	repairedTargetUID := opaqueProductID
+	repairedIndexes, err := translationcontroller.SourceDependencyIndexes(failedSource, &translationcontroller.BindingState{
+		TranslationID: opaqueTranslationID, SourceVersion: "2", BindingVersion: "2", ReferenceEpoch: "new",
+		NamespaceUID: opaqueNamespaceID, BoundUID: &repairedTargetUID,
+	})
+	require.NoError(t, err)
+	staleIndexes := oldIndexes[2:]
+	for _, staleIndex := range staleIndexes {
+		staleCount, err := sourceStore.IndexCount(t.Context(), staleIndex)
+		require.NoError(t, err)
+		require.Zero(t, staleCount, "staged publication must remove the old raw namespace/UID membership")
+	}
+	pending, err := sourceStore.Pending(t.Context(), "", 64)
+	require.NoError(t, err)
+	require.Len(t, pending, 4, "all Translation items converge to reconciliation after staged publication")
+
+	reconciler := translationcontroller.NewReconcilerWithLookup(sourceRunner.Lookup,
+		bindingValidationStub{
+			client: bindingClient, namespaceUID: opaqueNamespaceID,
+			blockedName: quarantinedSource.Metadata.Name, validationAvailable: &quarantineRepaired,
+		}, noopTranslationStatusClient{}).
+		WithIndexRefresher(func(ctx context.Context, source translationcontroller.Resource, binding *translationcontroller.BindingState) error {
+			return refreshTranslationSourceIndexes(ctx, sourceStore, source, binding, zap.NewNop())
+		})
+	mgr := manager.New()
+	require.NoError(t, mgr.Register(manager.ReconcilerRegistration{
+		Kind: "Translation", Reconciler: reconciler, Cache: sourceCache, Disk: sourceStore,
+		InitialInterval: 10 * time.Millisecond, MaxInterval: 50 * time.Millisecond, MaxAttempts: 2,
+		ResyncInterval: 200 * time.Millisecond, RequeueQuarantinedOnResync: true,
+	}))
+	ctx, cancel := context.WithCancel(t.Context())
+	managerDone := make(chan error, 1)
+	go func() { managerDone <- mgr.Start(ctx) }()
+	defer func() {
+		cancel()
+		select {
+		case err := <-managerDone:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "manager did not stop after cancellation")
+		}
+	}()
+	require.Eventually(t, func() bool {
+		return mgr.IsQuarantined(quarantinedKey)
+	}, 5*time.Second, 10*time.Millisecond, "a generic Translation failure reaches durable quarantine")
+	quarantineRepaired.Store(true)
+	require.Eventually(t, func() bool {
+		count, countErr := sourceStore.IndexCount(t.Context(), quarantinedNewIndexes[len(quarantinedNewIndexes)-1])
+		return countErr == nil && count == 1 && !mgr.IsQuarantined(quarantinedKey)
+	}, 5*time.Second, 20*time.Millisecond, "wildcard resync retries after binding repair without source or target changes")
+	quarantinedOldIndex := quarantinedOldIndexes[len(quarantinedOldIndexes)-1]
+	count, err := sourceStore.IndexCount(t.Context(), quarantinedOldIndex)
+	require.NoError(t, err)
+	require.Zero(t, count, "repair replaces the quarantined Translation's prior UID index")
+	initialFailedCalls := failedBindingCalls.Load()
+	require.Eventually(t, func() bool {
+		return failedBindingCalls.Load() > initialFailedCalls
+	}, 5*time.Second, 10*time.Millisecond, "manager attempts the unavailable binding without quarantining it")
+	repaired.Store(true)
+	require.Eventually(t, func() bool {
+		count, countErr := sourceStore.IndexCount(t.Context(), repairedIndexes[len(repairedIndexes)-1])
+		return countErr == nil && count == 1
+	}, 5*time.Second, 20*time.Millisecond, "the persisted retry recovers after binding repair without a source or target edit")
+	require.False(t, mgr.IsQuarantined(failedKey), "recoverable API unavailability must not quarantine Translation work")
+	require.False(t, mgr.IsQuarantined(invalidKey), "an invalid source must not poison unrelated Translation work")
+	require.False(t, mgr.IsQuarantined(quarantinedKey), "the repaired Translation remains recovered")
+	failedItem, found, _, err = sourceStore.Read(t.Context(), failedKey)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, repairedIndexes, failedItem.Indexes)
+	for _, staleIndex := range staleIndexes {
+		staleCount, err := sourceStore.IndexCount(t.Context(), staleIndex)
+		require.NoError(t, err)
+		require.Zero(t, staleCount, "repair replaces rather than retaining stale namespace/UID membership")
+	}
+	healthyUIDIndex := healthyIndexes[len(healthyIndexes)-1]
+	count, err = sourceStore.IndexCount(t.Context(), healthyUIDIndex)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, count, "the unaffected source retains its correct UID index")
+	repairedUIDIndex := repairedIndexes[len(repairedIndexes)-1]
+	count, err = sourceStore.IndexCount(t.Context(), repairedUIDIndex)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, count, "the repaired source receives its current opaque UID index")
+	require.GreaterOrEqual(t, repairedBindingCalls.Load(), int32(3), "repaired bindings are fetched during automatic reconciliation")
 }
 
 type targetProofStub struct{ version string }
@@ -414,8 +760,19 @@ func TestVariantParentHookComposesAndUsesOpaqueProductIdentity(t *testing.T) {
 }
 
 func (s *targetProofStub) ObserveTarget(_ context.Context, namespace, apiVersion, kind, name string) (*translationcontroller.TargetObservation, error) {
+	targetUIDs := map[string]string{
+		"Product":          "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdC8xMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2MTQxNzQwMDI=",
+		"ProductVariant":   "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdFZhcmlhbnQvMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDA0",
+		"CategoryTaxonomy": "Z2lkOi8vR2l0U3RvcmUvQ2F0ZWdvcnkvMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDEx",
+		"Collection":       "Z2lkOi8vR2l0U3RvcmUvQ29sbGVjdGlvbi8xMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2MTQxNzQwMDg=",
+		"File":             "Z2lkOi8vR2l0U3RvcmUvRmlsZS8xMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2MTQxNzQwMDk=",
+	}
+	uid := targetUIDs[kind]
+	if uid == "" {
+		return nil, fmt.Errorf("unsupported target kind %q", kind)
+	}
 	return &translationcontroller.TargetObservation{
-		Target:          translationcontroller.DependencyTarget{NamespaceUID: "raw-namespace", APIVersion: apiVersion, Kind: kind, Name: name, UID: "raw-" + kind},
+		Target:          translationcontroller.DependencyTarget{NamespaceUID: "Z2lkOi8vR2l0U3RvcmUvTmFtZXNwYWNlLzEyM2U0NTY3LWU4OWItMTJkMy1hNDU2LTQyNjYxNDE3NDAwMQ==", APIVersion: apiVersion, Kind: kind, Name: name, UID: uid},
 		ResourceVersion: s.version, Generation: 1, ContentDigest: "material",
 	}, nil
 }
@@ -427,6 +784,20 @@ func TestAllFiveTranslationTargetHooksAndNamespaceLifetimeUseDurableIndexes(t *t
 	generation, err := store.BeginSnapshot(t.Context())
 	require.NoError(t, err)
 	kinds := []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"}
+	sourceIDs := map[string]string{
+		"Product":          "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTcwMDA4",
+		"ProductVariant":   "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTcwMDA5",
+		"CategoryTaxonomy": "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTcwMDEw",
+		"Collection":       "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTcwMDEx",
+		"File":             "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTcwMDEy",
+	}
+	targetIDs := map[string]string{
+		"Product":          "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdC8xMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2MTQxNzQwMDI=",
+		"ProductVariant":   "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdFZhcmlhbnQvMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDA0",
+		"CategoryTaxonomy": "Z2lkOi8vR2l0U3RvcmUvQ2F0ZWdvcnkvMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDEx",
+		"Collection":       "Z2lkOi8vR2l0U3RvcmUvQ29sbGVjdGlvbi8xMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2MTQxNzQwMDg=",
+		"File":             "Z2lkOi8vR2l0U3RvcmUvRmlsZS8xMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2MTQxNzQwMDk=",
+	}
 	var items []checkpoint.DiskItem
 	for _, kind := range kinds {
 		apiVersion := "catalog.gitstore.dev/v1beta1"
@@ -434,13 +805,13 @@ func TestAllFiveTranslationTargetHooksAndNamespaceLifetimeUseDurableIndexes(t *t
 			apiVersion = "storage.gitstore.dev/v1beta1"
 		}
 		source := translationcontroller.Resource{
-			Metadata: translationcontroller.Metadata{UID: "source-" + kind, Namespace: "shop", Name: kind, ResourceVersion: "1", Generation: 1},
+			Metadata: translationcontroller.Metadata{UID: sourceIDs[kind], Namespace: "shop", Name: kind, ResourceVersion: "1", Generation: 1},
 			Spec:     json.RawMessage(fmt.Sprintf(`{"targetRef":{"apiVersion":%q,"kind":%q,"name":"target"}}`, apiVersion, kind)),
 		}
-		uid := "raw-" + kind
+		uid := targetIDs[kind]
 		indexes, err := translationcontroller.SourceDependencyIndexes(source, &translationcontroller.BindingState{
 			TranslationID: source.Metadata.UID, SourceVersion: "1", BindingVersion: "1", ReferenceEpoch: "epoch",
-			NamespaceUID: "raw-namespace", BoundUID: &uid,
+			NamespaceUID: "Z2lkOi8vR2l0U3RvcmUvTmFtZXNwYWNlLzEyM2U0NTY3LWU4OWItMTJkMy1hNDU2LTQyNjYxNDE3NDAwMQ==", BoundUID: &uid,
 		})
 		require.NoError(t, err)
 		raw, err := json.Marshal(source)

@@ -157,6 +157,7 @@ type memdbDatastore struct {
 	targetWatchMutationMu    sync.Mutex
 	translationMutationMu    sync.Mutex
 	serviceAccountMutationMu sync.Mutex
+	serviceAccountUsedUIDs   map[string]struct{}
 	namespaceWatchMu         sync.RWMutex
 	namespaceWatchEpoch      string
 	namespaceWatchSequence   uint64
@@ -2179,12 +2180,61 @@ func cloneTimePointer(value *time.Time) *time.Time {
 
 // ── ServiceAccount ───────────────────────────────────────────────────────────
 
+func (m *memdbDatastore) ProvisionLocalServiceAccounts(_ context.Context, accounts []*datastore.ServiceAccount) error {
+	m.serviceAccountMutationMu.Lock()
+	defer m.serviceAccountMutationMu.Unlock()
+	txn := m.db.Txn(true)
+	defer txn.Abort()
+	var inserted []*datastore.ServiceAccount
+	for _, account := range accounts {
+		if account == nil || account.UID == "" || account.Name == "" || account.CreationActor != datastore.LocalServiceAccountActor {
+			return fmt.Errorf("%w: invalid configured ServiceAccount", datastore.ErrInvalidArgument)
+		}
+		byName, err := txn.First("service_account", "name", account.Name)
+		if err != nil {
+			return err
+		}
+		byUID, err := txn.First("service_account", "id", account.UID)
+		if err != nil {
+			return err
+		}
+		if byName != nil || byUID != nil {
+			if byName == nil || byUID == nil {
+				return fmt.Errorf("%w: configured ServiceAccount %q conflicts with an existing identity", datastore.ErrConflict, account.Name)
+			}
+			if err := datastore.ValidateLocalServiceAccount(byName.(*datastore.ServiceAccount), account); err != nil {
+				return fmt.Errorf("configured ServiceAccount %q: %w", account.Name, err)
+			}
+			continue
+		}
+		if _, used := m.serviceAccountUsedUIDs[account.UID]; used {
+			return fmt.Errorf("%w: configured ServiceAccount %q UID has been retired", datastore.ErrConflict, account.Name)
+		}
+		if err := txn.Insert("service_account", cloneServiceAccount(account)); err != nil {
+			return fmt.Errorf("memdb: insert configured ServiceAccount: %w", err)
+		}
+		inserted = append(inserted, account)
+	}
+	txn.Commit()
+	if m.serviceAccountUsedUIDs == nil {
+		m.serviceAccountUsedUIDs = make(map[string]struct{})
+	}
+	for _, account := range inserted {
+		m.serviceAccountUsedUIDs[account.UID] = struct{}{}
+		m.recordCommittedServiceAccount(datastore.ResourceWatchAdded, account)
+	}
+	return nil
+}
+
 func (m *memdbDatastore) CreateServiceAccount(_ context.Context, sa *datastore.ServiceAccount) error {
 	if sa == nil || sa.UID == "" || sa.Name == "" {
 		return fmt.Errorf("%w: service account uid and global name are required", datastore.ErrInvalidArgument)
 	}
 	m.serviceAccountMutationMu.Lock()
 	defer m.serviceAccountMutationMu.Unlock()
+	if _, used := m.serviceAccountUsedUIDs[sa.UID]; used {
+		return fmt.Errorf("%w: service account uid %s was already used", datastore.ErrAlreadyExists, sa.UID)
+	}
 	txn := m.db.Txn(true)
 	if raw, _ := txn.First("service_account", "id", sa.UID); raw != nil {
 		txn.Abort()
@@ -2199,6 +2249,10 @@ func (m *memdbDatastore) CreateServiceAccount(_ context.Context, sa *datastore.S
 		return fmt.Errorf("memdb: insert service account: %w", err)
 	}
 	txn.Commit()
+	if m.serviceAccountUsedUIDs == nil {
+		m.serviceAccountUsedUIDs = make(map[string]struct{})
+	}
+	m.serviceAccountUsedUIDs[sa.UID] = struct{}{}
 	m.recordCommittedServiceAccount(datastore.ResourceWatchAdded, sa)
 	return nil
 }
@@ -2270,6 +2324,10 @@ func (m *memdbDatastore) SetServiceAccountDisabled(_ context.Context, uid string
 		return fmt.Errorf("%w: service account uid %s", datastore.ErrNotFound, uid)
 	}
 	updated := cloneServiceAccount(raw.(*datastore.ServiceAccount))
+	if updated.CreationActor == datastore.LocalServiceAccountActor && updated.Disabled && !disabled {
+		txn.Abort()
+		return fmt.Errorf("%w: disabled configured ServiceAccount cannot be re-enabled", datastore.ErrConflict)
+	}
 	updated.Disabled = disabled
 	datastore.AdvanceServiceAccountSystemVersion(updated)
 	updated.UpdateTimestamp = time.Now().UTC()

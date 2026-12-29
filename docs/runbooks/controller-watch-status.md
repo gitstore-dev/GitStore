@@ -314,12 +314,17 @@ unpublished category membership cannot be dispatched. Synchronous transactions
 couple watch changes with their cursor and work obligations; acknowledgements
 must match the captured work token. A stale completion cannot erase newer work.
 Interrupted staging is discarded before resuming the last published cursor.
-Expired cursors trigger a streamed replacement. Retired generations are removed
-in bounded batches before recovered work is released; LevelDB compaction may
-reclaim their physical table space later. Budget storage for simultaneous
-generations and compaction, not just one steady-state catalog. Cleanup advances
-an exclusive key cursor instead of repeatedly scanning already-deleted keys;
-interrupted cleanup resumes safely from the remaining persisted rows.
+Expired cursors trigger a streamed replacement. A persisted projection-version
+change also triggers one bounded, staged relist for every disk-backed controller
+kind, even when its watch cursor is still valid. This refreshes stored GraphQL
+identities and derived indexes; it is automatic and does not require checkpoint
+deletion. Expect temporary list and reconciliation load during that upgrade.
+Retired generations are removed in bounded batches before recovered work is
+released; LevelDB compaction may reclaim their physical table space later.
+Budget storage for simultaneous generations and compaction, not just one
+steady-state catalog. Cleanup advances an exclusive key cursor instead of
+repeatedly scanning already-deleted keys; interrupted cleanup resumes safely
+from the remaining persisted rows.
 
 The manager reserves at most its configured worker count. Ready-work indexes
 prioritize live changes over snapshot replay; absolute retry deadlines and

@@ -540,7 +540,9 @@ query FindAdmission($namespace: String!, $query: String!, $after: String) {
 }
 ```
 
-For example, `spec.repositoryRef.uid:"<repository-uid>" spec.target.commit:"<full-oid>"`.
+For example, use the API-provided opaque Repository ID (the Repository's `id`
+or `metadata.uid`), not a raw UID:
+`spec.repositoryRef.uid:"<repository-id>" spec.target.commit:"<full-oid>"`.
 Use `spec.target.previousCommit` for a deleted revision; an optional exact
 `spec.target.ref` narrows either route. Explicit `AND` is also accepted. Other
 terms/combinations fail explicitly. Discovery requires `admissionReport.list`;
@@ -609,8 +611,9 @@ errors, never `NOT_FOUND`; they fail the batch rather than returning a
 success-shaped partial result. Error messages do not expose underlying
 datastore details. Staff, Customer and ServiceAccount implement both Actor and
 Node. Staff and Customer also implement the human-only User interface.
-Human IDs use directory UIDs; ServiceAccount IDs use GitStore source UIDs,
-not mirror IDs. Human reads require `user.read`; workload reads require
+Human IDs identify directory records; ServiceAccount `id` and `metadata.uid`
+are the same opaque ID identifying the GitStore source, not a mirror. Pass
+these IDs unchanged. Human reads require `user.read`; workload reads require
 `serviceAccount.read`.
 Batch hydration uses at most eight concurrent resource reads per request.
 Cancellation stops scheduling new reads and cancels in-flight File lookups.

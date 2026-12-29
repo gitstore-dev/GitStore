@@ -415,6 +415,33 @@ func TestMutationUnavailableIsDeferredWithoutReplaying(t *testing.T) {
 	}
 }
 
+func TestIsImmutableInputError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"bad input", &graphqlclient.Error{Extensions: map[string]any{"code": "BAD_USER_INPUT"}}, true},
+		{"specific invalid input", &graphqlclient.Error{Extensions: map[string]any{"code": "INVALID_STATUS_INPUT"}}, true},
+		{"explicitly nonretryable invalid input", &graphqlclient.Error{Extensions: map[string]any{"code": "INVALID_STATUS_INPUT", "retryable": false}}, true},
+		{"forbidden may be granted later", &graphqlclient.Error{Extensions: map[string]any{"code": "FORBIDDEN"}}, false},
+		{"admission policy may change", &graphqlclient.Error{Extensions: map[string]any{"code": "ADMISSION_REJECTED"}}, false},
+		{"explicitly nonretryable policy rejection", &graphqlclient.Error{Extensions: map[string]any{"code": "AUTHORIZATION_UNAVAILABLE", "retryable": false}}, false},
+		{"explicitly retryable", &graphqlclient.Error{Extensions: map[string]any{"code": "BAD_USER_INPUT", "retryable": true}}, false},
+		{"conflict", &graphqlclient.Error{Extensions: map[string]any{"code": "CONFLICT", "retryable": false}}, false},
+		{"not found may converge", &graphqlclient.Error{Extensions: map[string]any{"code": "NOT_FOUND"}}, false},
+		{"precondition may converge", &graphqlclient.Error{Extensions: map[string]any{"code": "FAILED_PRECONDITION"}}, false},
+		{"unknown GraphQL error", &graphqlclient.Error{Extensions: map[string]any{"code": "INTERNAL"}}, false},
+		{"unstructured error", errors.New("connection reset"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wrapped := fmt.Errorf("translation request: %w", tt.err)
+			require.Equal(t, tt.want, graphqlclient.IsImmutableInputError(wrapped))
+		})
+	}
+}
+
 func TestUnavailableCooldownIsSharedOnlyForSharedDependencies(t *testing.T) {
 	for _, tc := range []struct {
 		name, code string

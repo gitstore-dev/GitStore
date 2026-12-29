@@ -22,6 +22,7 @@ import (
 // finalizers/repository_id/spec/body/status — see models.go.
 type serviceAccountRow struct {
 	EnrollmentComplete bool       `db:"enrollment_complete"`
+	EnrollmentToken    gocql.UUID `db:"enrollment_token"`
 	CreationTimestamp  time.Time  `db:"creation_timestamp"`
 	UID                gocql.UUID `db:"uid"`
 	Name               string     `db:"name"`
@@ -39,6 +40,7 @@ type serviceAccountIndexRow struct {
 	Name              string     `db:"name"`
 	UID               gocql.UUID `db:"uid"`
 	CreationTimestamp time.Time  `db:"creation_timestamp"`
+	EnrollmentToken   gocql.UUID `db:"enrollment_token"`
 }
 
 type serviceAccountListingRow struct {
@@ -142,41 +144,68 @@ func (s *scyllaDatastore) CreateServiceAccount(ctx context.Context, sa *datastor
 	if err != nil {
 		return err
 	}
+	row.EnrollmentToken, err = gocql.RandomUUID()
+	if err != nil {
+		return err
+	}
 	sa.CreationTimestamp = row.CreationTimestamp
+	if err := createServiceAccountEnrollment(ctx, s, row); err != nil {
+		return err
+	}
+	sa.ResourceVersion = row.ResourceVersion
+	return nil
+}
+
+type serviceAccountCreationStore interface {
+	insertServiceAccountAuthority(context.Context, *serviceAccountRow) (bool, error)
+	reserveServiceAccountUID(context.Context, *serviceAccountRow) (bool, error)
+	serviceAccountUIDReservation(context.Context, gocql.UUID) (*serviceAccountIndexRow, error)
+	deleteIncompleteServiceAccountAuthoritative(context.Context, *serviceAccountRow) error
+	insertServiceAccountListingProjection(context.Context, *serviceAccountRow) error
+	completeServiceAccountEnrollment(context.Context, *serviceAccountRow) error
+}
+
+func createServiceAccountEnrollment(ctx context.Context, store serviceAccountCreationStore, row *serviceAccountRow) error {
 	// Name is authoritative. Incomplete enrollment is never usable by AuthN.
-	applied, err := s.insertAuthoritative(ctx, s.serviceAccountByNameTable, row)
+	applied, err := store.insertServiceAccountAuthority(ctx, row)
 	if err != nil {
 		return err
 	}
 	if !applied {
 		return datastore.ErrAlreadyExists
 	}
-	const reserve = "INSERT INTO service_accounts_by_cluster_uid (uid,name,creation_timestamp) VALUES (?,?,?) IF NOT EXISTS"
-	applied, err = s.session.Query(reserve, nil).WithContext(ctx).Bind(row.UID, row.Name, row.CreationTimestamp).ExecCASRelease()
+	applied, err = store.reserveServiceAccountUID(ctx, row)
 	if err != nil {
 		return err
 	}
 	if !applied {
-		reservation, err := s.serviceAccountUIDReservation(ctx, row.UID)
+		reservation, err := store.serviceAccountUIDReservation(ctx, row.UID)
 		if err != nil {
 			return err
 		}
-		if reservation.UID != row.UID || reservation.Name != row.Name ||
-			!reservation.CreationTimestamp.Equal(row.CreationTimestamp) {
-			if err := s.deleteIncompleteServiceAccountAuthoritative(ctx, row); err != nil {
+		if !sameServiceAccountReservation(row, reservation) {
+			if err := store.deleteIncompleteServiceAccountAuthoritative(ctx, row); err != nil {
 				return err
 			}
 			return datastore.ErrAlreadyExists
 		}
 	}
-	if err := s.insertServiceAccountListingProjection(ctx, row); err != nil {
+	if err := store.insertServiceAccountListingProjection(ctx, row); err != nil {
 		return err
 	}
-	if err := s.completeServiceAccountEnrollment(ctx, row); err != nil {
+	if err := store.completeServiceAccountEnrollment(ctx, row); err != nil {
 		return err
 	}
-	sa.ResourceVersion = row.ResourceVersion
 	return nil
+}
+
+func (s *scyllaDatastore) insertServiceAccountAuthority(ctx context.Context, row *serviceAccountRow) (bool, error) {
+	return s.insertAuthoritative(ctx, s.serviceAccountByNameTable, row)
+}
+
+func (s *scyllaDatastore) reserveServiceAccountUID(ctx context.Context, row *serviceAccountRow) (bool, error) {
+	const stmt = "INSERT INTO service_accounts_by_cluster_uid (uid,name,creation_timestamp,enrollment_token) VALUES (?,?,?,?) IF NOT EXISTS"
+	return s.session.Query(stmt, nil).WithContext(ctx).Bind(row.UID, row.Name, row.CreationTimestamp, row.EnrollmentToken).ExecCASRelease()
 }
 
 func (s *scyllaDatastore) completeServiceAccountEnrollment(ctx context.Context, row *serviceAccountRow) error {
@@ -287,10 +316,18 @@ func sameServiceAccountEnrollmentIncarnation(left, right *serviceAccountRow) boo
 	return left != nil && right != nil &&
 		left.Name != "" && left.Name == right.Name &&
 		left.UID != (gocql.UUID{}) && left.UID == right.UID &&
+		left.EnrollmentToken == right.EnrollmentToken &&
 		!left.CreationTimestamp.IsZero() && left.CreationTimestamp.Equal(right.CreationTimestamp) &&
 		left.Generation == right.Generation &&
 		left.DeletionTimestamp == nil && right.DeletionTimestamp == nil &&
 		sameServiceAccountDeletionTimestamp(left.DeletionTimestamp, right.DeletionTimestamp)
+}
+
+func sameServiceAccountReservation(row *serviceAccountRow, reservation *serviceAccountIndexRow) bool {
+	return row != nil && reservation != nil &&
+		row.UID == reservation.UID && row.Name == reservation.Name &&
+		row.CreationTimestamp.Equal(reservation.CreationTimestamp) &&
+		row.EnrollmentToken == reservation.EnrollmentToken
 }
 
 func sameServiceAccountDeletionTimestamp(left, right *time.Time) bool {
@@ -306,9 +343,7 @@ func serviceAccountEnrollmentEvidenceMatches(authority *serviceAccountRow, reser
 		authority.CreationTimestamp.IsZero() || authority.ResourceVersion == "" || authority.DeletionTimestamp != nil {
 		return false
 	}
-	return reservation.UID == authority.UID &&
-		reservation.Name == authority.Name &&
-		reservation.CreationTimestamp.Equal(authority.CreationTimestamp) &&
+	return sameServiceAccountReservation(authority, reservation) &&
 		serviceAccountListingMatches(authority, listing)
 }
 
@@ -370,7 +405,7 @@ func (s *scyllaDatastore) GetServiceAccountByUID(ctx context.Context, uid string
 	if err != nil {
 		return nil, err
 	}
-	if !row.EnrollmentComplete || row.UID != parsed || !row.CreationTimestamp.Equal(idx.CreationTimestamp) {
+	if !row.EnrollmentComplete || row.UID != parsed || !sameServiceAccountReservation(row, idx) {
 		return nil, datastore.ErrNotFound
 	}
 	return fromServiceAccountRow(row)
@@ -388,7 +423,7 @@ func (s *scyllaDatastore) GetServiceAccountBySubject(ctx context.Context, name s
 	if err != nil {
 		return nil, err
 	}
-	if idx.UID != row.UID || idx.Name != name || !row.CreationTimestamp.Equal(idx.CreationTimestamp) {
+	if idx.Name != name || !sameServiceAccountReservation(row, idx) {
 		return nil, datastore.ErrNotFound
 	}
 	return fromServiceAccountRow(row)
@@ -529,6 +564,9 @@ func (s *scyllaDatastore) SetServiceAccountDisabled(ctx context.Context, uid str
 	if err != nil {
 		return err
 	}
+	if sa.CreationActor == datastore.LocalServiceAccountActor && sa.Disabled && !disabled {
+		return fmt.Errorf("%w: disabled configured ServiceAccount cannot be re-enabled", datastore.ErrConflict)
+	}
 	expected := sa.ResourceVersion
 	sa.Disabled = disabled
 	datastore.AdvanceServiceAccountSystemVersion(sa)
@@ -549,9 +587,8 @@ func (s *scyllaDatastore) DeleteServiceAccount(ctx context.Context, uid string) 
 		return err
 	}
 	_ = s.deleteServiceAccountListingProjection(ctx, row)
-	// Release only our own routing reservation, never a replacement account.
-	_, err = s.session.Query("DELETE FROM service_accounts_by_cluster_uid WHERE uid=? IF name=? AND creation_timestamp=?", nil).WithContext(ctx).Bind(row.UID, row.Name, row.CreationTimestamp).ExecCASRelease()
-	return err
+	// UID reservations are permanent: they also record retired identities.
+	return nil
 }
 
 func (s *scyllaDatastore) insertServiceAccountListingProjection(ctx context.Context, row *serviceAccountRow) error {
@@ -632,8 +669,8 @@ func (s *scyllaDatastore) deleteServiceAccountAuthoritative(ctx context.Context,
 }
 
 func (s *scyllaDatastore) deleteIncompleteServiceAccountAuthoritative(ctx context.Context, row *serviceAccountRow) error {
-	const stmt = "DELETE FROM service_accounts_by_cluster_name WHERE name=? IF uid=? AND resource_version=? AND creation_timestamp=? AND enrollment_complete=false"
+	const stmt = "DELETE FROM service_accounts_by_cluster_name WHERE name=? IF uid=? AND resource_version=? AND creation_timestamp=? AND enrollment_token=? AND enrollment_complete=false"
 	_, err := s.session.Query(stmt, nil).WithContext(ctx).
-		Bind(row.Name, row.UID, row.ResourceVersion, row.CreationTimestamp).ExecCASRelease()
+		Bind(row.Name, row.UID, row.ResourceVersion, row.CreationTimestamp, row.EnrollmentToken).ExecCASRelease()
 	return err
 }

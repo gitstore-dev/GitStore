@@ -18,6 +18,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const (
+	opaqueTranslationID      = "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDAw"
+	opaqueOtherTranslationID = "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDA2"
+	opaqueNamespaceID        = "Z2lkOi8vR2l0U3RvcmUvTmFtZXNwYWNlLzEyM2U0NTY3LWU4OWItMTJkMy1hNDU2LTQyNjYxNDE3NDAwMQ=="
+	opaqueOtherNamespaceID   = "Z2lkOi8vR2l0U3RvcmUvTmFtZXNwYWNlLzEyM2U0NTY3LWU4OWItMTJkMy1hNDU2LTQyNjYxNDE3NDAwNw=="
+	opaqueProductID          = "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdC8xMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2MTQxNzQwMDI="
+)
+
 func TestGraphQLClientOperationsMatchSchema(t *testing.T) {
 	schemavalidate.Validate(t, []schemavalidate.Operation{
 		{Name: "translationQuery", Query: translationQuery},
@@ -39,15 +47,15 @@ func TestGraphQLClientValidationSnapshot(t *testing.T) {
 					Variables map[string]any `json:"variables"`
 				}
 				require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
-				require.Equal(t, "source-ID", request.Variables["sourceID"])
+				require.Equal(t, opaqueTranslationID, request.Variables["sourceID"])
 				require.Equal(t, "7", request.Variables["sourceVersion"])
-				binding := map[string]any{"translationID": "source-ID", "sourceVersion": "7", "bindingVersion": "9", "referenceEpoch": "epoch", "namespaceUID": "namespace-UID"}
+				binding := map[string]any{"translationID": opaqueTranslationID, "sourceVersion": "7", "bindingVersion": "9", "referenceEpoch": "epoch", "namespaceUID": opaqueNamespaceID}
 				evidence := map[string]any{"apiVersion": "catalog.gitstore.dev/v1beta1", "kind": "Product",
-					"namespace": "shop", "name": "laptop", "uid": "target-UID", "generation": 2,
+					"namespace": "shop", "name": "laptop", "uid": opaqueProductID, "generation": 2,
 					"resourceVersion": "4", "revision": "target-revision", "contentDigest": "material"}
 				target := map[string]any{"namespace": "shop", "evidence": evidence, "fields": map[string]any{"title": nil}}
-				snapshot := map[string]any{"sourceID": "source-ID", "sourceVersion": "7", "sourceDigest": "source-digest",
-					"namespaceUID": "namespace-UID", "binding": binding, "target": target}
+				snapshot := map[string]any{"sourceID": opaqueTranslationID, "sourceVersion": "7", "sourceDigest": "source-digest",
+					"namespaceUID": opaqueNamespaceID, "binding": binding, "target": target}
 				condition := map[string]any{"type": "Ready", "status": "TRUE", "observedGeneration": 2,
 					"lastTransitionTime": "2026-01-01T00:00:00Z"}
 				snapshot["observation"] = map[string]any{"observedGeneration": 2, "lastAppliedRevision": "accepted-source",
@@ -56,13 +64,13 @@ func TestGraphQLClientValidationSnapshot(t *testing.T) {
 				case "absent":
 					snapshot["target"] = nil
 				case "source":
-					snapshot["sourceID"] = "replacement"
+					snapshot["sourceID"] = opaqueOtherTranslationID
 				case "version":
 					snapshot["sourceVersion"] = "8"
 				case "binding":
 					binding["sourceVersion"] = "6"
 				case "binding-namespace":
-					binding["namespaceUID"] = "recreated-namespace"
+					binding["namespaceUID"] = opaqueOtherNamespaceID
 				case "namespace":
 					evidence["namespace"] = "other"
 				case "target":
@@ -81,7 +89,7 @@ func TestGraphQLClientValidationSnapshot(t *testing.T) {
 			defer server.Close()
 			client := NewGraphQLClient(graphqlclient.New(server.URL, graphqlclient.NewStaticToken("token")))
 			snapshot, err := client.ValidationSnapshot(t.Context(),
-				types.WorkItemKey{Kind: "Translation", Namespace: "shop", Name: "fr"}, "source-ID", "7")
+				types.WorkItemKey{Kind: "Translation", Namespace: "shop", Name: "fr"}, opaqueTranslationID, "7")
 			if invalid != "" && invalid != "absent" {
 				require.Error(t, err)
 				require.Nil(t, snapshot)
@@ -96,8 +104,8 @@ func TestGraphQLClientValidationSnapshot(t *testing.T) {
 				require.Nil(t, snapshot.Target, "authorized absence must survive the API client boundary")
 				return
 			}
-			require.Equal(t, "namespace-UID", snapshot.Target.Observation.Target.NamespaceUID)
-			require.Equal(t, "target-UID", snapshot.Target.Observation.Target.UID)
+			require.Equal(t, opaqueNamespaceID, snapshot.Target.Observation.Target.NamespaceUID)
+			require.Equal(t, opaqueProductID, snapshot.Target.Observation.Target.UID)
 			require.Contains(t, snapshot.Target.Fields, "title")
 			require.Nil(t, snapshot.Target.Fields["title"])
 			require.NotContains(t, snapshot.Target.Fields, "media")
@@ -110,9 +118,9 @@ func TestGraphQLClientTargetObservationRejectsIncompleteOrMisdirectedProof(t *te
 		t.Run(invalid, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				evidence := map[string]any{"apiVersion": "catalog.gitstore.dev/v1beta1", "kind": "Product",
-					"namespace": "shop", "name": "laptop", "uid": "raw-target-UID", "generation": 2,
+					"namespace": "shop", "name": "laptop", "uid": opaqueProductID, "generation": 2,
 					"resourceVersion": "4", "revision": "target-revision", "contentDigest": "material"}
-				observation := map[string]any{"namespaceUID": "namespace-UID", "evidence": evidence}
+				observation := map[string]any{"namespaceUID": opaqueNamespaceID, "evidence": evidence}
 				response := map[string]any{"translationTargetObservation": observation}
 				switch invalid {
 				case "omitted":
@@ -145,8 +153,8 @@ func TestGraphQLClientTargetObservationRejectsIncompleteOrMisdirectedProof(t *te
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, "raw-target-UID", observed.Target.UID)
-			require.Equal(t, "namespace-UID", observed.Target.NamespaceUID)
+			require.Equal(t, opaqueProductID, observed.Target.UID)
+			require.Equal(t, opaqueNamespaceID, observed.Target.NamespaceUID)
 			require.Equal(t, "material", observed.ContentDigest)
 		})
 	}
@@ -160,29 +168,30 @@ func TestGraphQLClientBindingAndDependentOperations(t *testing.T) {
 		}
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
 		field := "translationBinding"
-		binding := map[string]any{"translationID": "source-ID", "sourceVersion": "7", "bindingVersion": "9", "referenceEpoch": "epoch", "namespaceUID": "namespace-UID"}
+		binding := map[string]any{"translationID": opaqueTranslationID, "sourceVersion": "7", "bindingVersion": "9", "referenceEpoch": "epoch", "namespaceUID": opaqueNamespaceID}
 		if strings.Contains(request.Query, "bindTranslationTarget(") {
 			field = "bindTranslationTarget"
 			input := request.Variables["input"].(map[string]any)
-			require.Equal(t, "source-ID", input["translationID"])
+			require.Equal(t, opaqueTranslationID, input["translationID"])
+			require.Equal(t, opaqueProductID, input["targetUID"])
 			require.Equal(t, "7", input["sourceVersion"])
 			require.Equal(t, "9", input["bindingVersion"])
 			require.Equal(t, "epoch", input["referenceEpoch"])
 			require.NotContains(t, input, "epochs", "the API, not the client, owns historical binding preservation")
-			binding["boundUID"] = "target-UID"
+			binding["boundUID"] = opaqueProductID
 			binding["bindingVersion"] = "10"
 		}
 		if strings.Contains(request.Query, "scanTranslationDependents(") {
 			target := request.Variables["target"].(map[string]any)
-			require.Equal(t, "namespace-UID", target["namespaceUID"])
-			require.Equal(t, "target-UID", target["uid"])
+			require.Equal(t, opaqueNamespaceID, target["namespaceUID"])
+			require.Equal(t, opaqueProductID, target["uid"])
 			require.Equal(t, float64(1), request.Variables["limit"])
 			require.Equal(t, "prior", request.Variables["continuation"])
 			require.NotContains(t, request.Variables, "first")
 			require.NotContains(t, request.Variables, "after")
 			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
 				"scanTranslationDependents": map[string]any{"items": []any{
-					map[string]any{"translationID": "source-ID", "sourceVersion": "7", "referenceEpoch": "epoch"},
+					map[string]any{"translationID": opaqueTranslationID, "sourceVersion": "7", "referenceEpoch": "epoch"},
 				}, "continuation": "next"},
 			}}))
 			return
@@ -198,16 +207,16 @@ func TestGraphQLClientBindingAndDependentOperations(t *testing.T) {
 	state, err := client.GetBinding(t.Context(), "shop", "fr")
 	require.NoError(t, err)
 	require.Nil(t, state.BoundUID)
-	bound, err := client.BindTarget(t.Context(), "shop", "fr", state, "target-UID")
+	bound, err := client.BindTarget(t.Context(), "shop", "fr", state, opaqueProductID)
 	require.NoError(t, err)
-	require.Equal(t, "target-UID", *bound.BoundUID)
+	require.Equal(t, opaqueProductID, *bound.BoundUID)
 	scan, err := client.ScanDependents(t.Context(), "shop", DependencyTarget{
-		NamespaceUID: "namespace-UID", APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", Name: "target", UID: "target-UID",
+		NamespaceUID: opaqueNamespaceID, APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", Name: "target", UID: opaqueProductID,
 	}, "prior", 1)
 	require.NoError(t, err)
 	require.Len(t, scan.Items, 1)
 	require.Equal(t, "next", scan.Continuation)
-	require.Equal(t, "source-ID", scan.Items[0].TranslationID)
+	require.Equal(t, opaqueTranslationID, scan.Items[0].TranslationID)
 }
 
 func TestGraphQLClientDependentScanProgress(t *testing.T) {
@@ -243,8 +252,8 @@ func TestGraphQLClientDependentScanProgress(t *testing.T) {
 			}))
 			defer server.Close()
 			client := NewGraphQLClient(graphqlclient.New(server.URL, graphqlclient.NewStaticToken("token")))
-			target := DependencyTarget{NamespaceUID: "namespace-UID", APIVersion: "catalog.gitstore.dev/v1beta1",
-				Kind: "Product", Name: "target", UID: "target-UID"}
+			target := DependencyTarget{NamespaceUID: opaqueNamespaceID, APIVersion: "catalog.gitstore.dev/v1beta1",
+				Kind: "Product", Name: "target", UID: opaqueProductID}
 			scan, err := client.ScanDependents(t.Context(), "shop", target, "", 1)
 			if scenario == "legacy-response" {
 				require.Error(t, err, "the old result must not be mistaken for an exhausted scan")
@@ -273,8 +282,8 @@ func TestGraphQLClientRejectsMissingOrUnwrappedBindingPayload(t *testing.T) {
 	for _, shape := range []string{"null-payload", "missing-binding", "unwrapped-binding"} {
 		t.Run(shape, func(t *testing.T) {
 			observed := &BindingState{
-				TranslationID: "source-ID", SourceVersion: "7", BindingVersion: "9",
-				ReferenceEpoch: "epoch", NamespaceUID: "namespace-UID",
+				TranslationID: opaqueTranslationID, SourceVersion: "7", BindingVersion: "9",
+				ReferenceEpoch: "epoch", NamespaceUID: opaqueNamespaceID,
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				var payload any
@@ -283,7 +292,7 @@ func TestGraphQLClientRejectsMissingOrUnwrappedBindingPayload(t *testing.T) {
 					payload = map[string]any{}
 				case "unwrapped-binding":
 					bound := *observed
-					uid := "target-UID"
+					uid := opaqueProductID
 					bound.BoundUID = &uid
 					payload = bound
 				}
@@ -291,7 +300,7 @@ func TestGraphQLClientRejectsMissingOrUnwrappedBindingPayload(t *testing.T) {
 			}))
 			defer server.Close()
 			client := NewGraphQLClient(graphqlclient.New(server.URL, graphqlclient.NewStaticToken("token")))
-			bound, err := client.BindTarget(t.Context(), "shop", "fr", observed, "target-UID")
+			bound, err := client.BindTarget(t.Context(), "shop", "fr", observed, opaqueProductID)
 			require.Error(t, err)
 			require.Nil(t, bound)
 		})
@@ -303,7 +312,7 @@ func TestGraphQLClientPreservesSourceAndStatusBoundaries(t *testing.T) {
 		require.Equal(t, "Bearer controller-token", r.Header.Get("Authorization"))
 		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
 			"translation": map[string]any{
-				"metadata": map[string]any{"uid": "uid", "namespace": "shop", "name": "fr",
+				"metadata": map[string]any{"uid": opaqueTranslationID, "namespace": "shop", "name": "fr",
 					"resourceVersion": "7", "generation": 3, "revision": "new-source"},
 				"spec": map[string]any{"locale": "fr-CA", "targetRef": map[string]any{"name": "Product-ID"}},
 				"body": "  # Bonjour\r\n\r\n",
@@ -322,7 +331,7 @@ func TestGraphQLClientPreservesSourceAndStatusBoundaries(t *testing.T) {
 	require.Equal(t, "UNKNOWN", resource.Status.Conditions[0].Status)
 	require.Equal(t, "  # Bonjour\r\n\r\n", resource.Body)
 	require.Contains(t, string(resource.Spec), "Product-ID")
-	byID, err := client.GetByID(t.Context(), "uid")
+	byID, err := client.GetByID(t.Context(), opaqueTranslationID)
 	require.NoError(t, err)
 	require.Equal(t, resource, byID)
 	var invalid Resource
@@ -341,7 +350,7 @@ func TestGraphQLClientStatusCASAndFailureMapping(t *testing.T) {
 				}
 				require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
 				input := request.Variables.Input
-				require.Equal(t, "source-lifetime-id", input["uid"])
+				require.Equal(t, opaqueTranslationID, input["uid"])
 				require.Equal(t, "7", input["resourceVersion"])
 				require.Equal(t, "authored-revision", input["lastAppliedRevision"])
 				require.Equal(t, float64(3), input["observedGeneration"])
@@ -360,7 +369,7 @@ func TestGraphQLClientStatusCASAndFailureMapping(t *testing.T) {
 			client := NewGraphQLClient(graphqlclient.New(server.URL, graphqlclient.NewStaticToken("token")))
 			generation, revision := int64(3), "authored-revision"
 			err := client.Apply(t.Context(), types.WorkItemKey{Kind: "Translation", Namespace: "shop", Name: "fr"},
-				&status.StatusPatch{UID: "source-lifetime-id", ResourceVersion: "7", ObservedGeneration: &generation, LastAppliedRevision: &revision,
+				&status.StatusPatch{UID: opaqueTranslationID, ResourceVersion: "7", ObservedGeneration: &generation, LastAppliedRevision: &revision,
 					Conditions: []*status.Condition{{Type: "Ready", Status: "UNKNOWN"}}})
 			switch code {
 			case "":

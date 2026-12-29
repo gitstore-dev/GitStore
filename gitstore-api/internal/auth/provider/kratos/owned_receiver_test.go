@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -561,7 +562,7 @@ func verifyOwnedDirectoryPolicy(t *testing.T, cfg config.KratosUserDirConfig, pr
 	hash, err := bcrypt.GenerateFromPassword([]byte("owned-only"), bcrypt.MinCost)
 	require.NoError(t, err)
 	userFile := filepath.Join(t.TempDir(), "users.yaml")
-	require.NoError(t, os.WriteFile(userFile, []byte("version: v1\nusers:\n  - username: "+profile.Username+"\n    password_hash: "+string(hash)+"\n"), 0600))
+	require.NoError(t, os.WriteFile(userFile, []byte(fmt.Sprintf("apiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers:\n  %q:\n    id: 11111111-1111-4111-8111-111111111111\n    kind: Staff\n    passwordHash: %q\n    fullName: %q\n    primaryEmail: owned@example.test\n    groups: []\n", profile.Username, string(hash), profile.Username)), 0600))
 	static, err := staticusers.New(config.AuthConfig{StaticUsers: config.StaticUsersConfig{
 		UsersFile: userFile,
 		JWT:       config.JWTConfig{Secret: "owned-only-signing-key-not-a-secret", Issuer: "owned-static", TTL: time.Minute},

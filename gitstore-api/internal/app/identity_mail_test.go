@@ -123,7 +123,7 @@ func TestIdentityMailInvitationsSurviveReload(t *testing.T) {
 	cfg.Api.Auth.AuthZ.Provider = "simple"
 	cfg.Api.Auth.UserDir.Provider = "kratos"
 	configureTestSimpleAuthZ(cfg)
-	configureTestSimpleUserDir(cfg)
+	configureTestSimpleUserDir(t, cfg)
 	cfg.Api.Auth.Kratos = config.KratosUserDirConfig{
 		AdminURI: directory.URL, Timeout: time.Second, MaxConcurrent: 2, MaxResponseBytes: 1 << 20,
 		CacheEntries: 16, CacheTTL: time.Minute,
