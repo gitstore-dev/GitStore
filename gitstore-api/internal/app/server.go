@@ -1031,7 +1031,7 @@ func (r *providerRegistryRuntime) unchangedAuthenticationFailure(err, unchanged 
 	if simpleCount != 1 {
 		return err
 	}
-	active, ok := r.registry.AuthN().Provider("static-users").(*staticusers.StaticUsersProvider)
+	active, ok := r.registry.AuthN().Provider("simple").(*staticusers.StaticUsersProvider)
 	if !ok {
 		return err
 	}
