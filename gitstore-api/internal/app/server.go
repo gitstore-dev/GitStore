@@ -543,9 +543,9 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 		}
 	}()
 	var httpEndpoints []httpEndpoint
-	discoveryRuntime, discoveryErr := newDiscoveryRuntime(
+	discoveryRuntime, discoveryErr := newDiscoveryRuntimeWithProviders(
 		cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain,
-		registeredDiscoveryCapabilities(), cfg.Api.Auth.OIDC)
+		registeredDiscoveryCapabilities(), registry, cfg.Api.Auth.OIDC)
 	if discoveryErr != nil {
 		log.Warn("Discovery publication invalid")
 	}

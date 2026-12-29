@@ -90,6 +90,7 @@ func cloneConfig(c Config) Config {
 	c.RequiredFeatures = append([]string(nil), c.RequiredFeatures...)
 	c.AllowedOrigins = append([]string(nil), c.AllowedOrigins...)
 	c.Features = append([]string(nil), c.Features...)
+	c.SelfAccessReview = cloneSelfAccessReview(c.SelfAccessReview)
 	c.Endpoints = append([]Endpoint(nil), c.Endpoints...)
 	for i := range c.Endpoints {
 		c.Endpoints[i].Variables = append([]string(nil), c.Endpoints[i].Variables...)
@@ -125,6 +126,15 @@ func cloneConfig(c Config) Config {
 		c.Registered.Search[i].SupportedTerms = append([]string(nil), c.Registered.Search[i].SupportedTerms...)
 	}
 	return c
+}
+
+func cloneSelfAccessReview(review *SelfAccessReview) *SelfAccessReview {
+	if review == nil {
+		return nil
+	}
+	copy := *review
+	copy.SupportedChecks = append([]SelfAccessReviewCheck(nil), review.SupportedChecks...)
+	return &copy
 }
 
 func cloneProvider(provider Provider) Provider {

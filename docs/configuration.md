@@ -188,6 +188,14 @@ authentication = { anonymous_access = "OPERATION_DEPENDENT", credentials = [{ pr
 | `endpoints` | `[]` | IDs, roles, protocols and authentication bindings; URIs derive from the matching `api.advertised.*.uri` |
 | `providers` | `[]` | Public provider descriptors; supported kinds are `SIMPLE` and `OIDC` |
 
+Add `admin.self-access-review@1` to `required_features` to publish the
+`selfAccessReview` capability. Each serving API validates that its selected
+authorization provider explicitly supports self-review; a replica that does
+not meet the floor remains unready and must not receive discovery traffic.
+Without that floor entry, self-review support is omitted from public discovery.
+The advertised action/selector pairs come from the provider's capability
+description rather than its name or policy contents.
+
 An OIDC discovery provider is published only when the `oidc` authentication
 provider is configured with an issuer and audience, and the public metadata
 source uses that same expected issuer. Metadata retrieval requires an explicit

@@ -463,6 +463,40 @@ func TestFeatureFloorAndCanonicalRevision(t *testing.T) {
 	}
 }
 
+func TestSelfReviewFeatureFloorRequiresItsProviderDescriptor(t *testing.T) {
+	c := testConfig()
+	c.Features = []string{"discovery@1", "admin.self-access-review@1"}
+	c.RequiredFeatures = []string{"admin.self-access-review@1"}
+	c.SelfAccessReview = &SelfAccessReview{
+		Feature: "admin.self-access-review@1",
+		SupportedChecks: []SelfAccessReviewCheck{{
+			Action: "product.list", Selector: "inNamespace",
+		}},
+	}
+	h, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response := request(h, http.MethodGet, nil); response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), `"selfAccessReview"`) ||
+		!strings.Contains(response.Body.String(), `"action":"product.list"`) {
+		t.Fatalf("self-review capability was not published: %s", response.Body.String())
+	}
+
+	for _, invalid := range []func(*Config){
+		func(c *Config) { c.SelfAccessReview = nil },
+		func(c *Config) { c.RequiredFeatures = nil },
+		func(c *Config) { c.SelfAccessReview.Feature = "other@1" },
+		func(c *Config) { c.SelfAccessReview.SupportedChecks[0].Selector = "unknown" },
+	} {
+		candidate := cloneConfig(c)
+		invalid(&candidate)
+		if _, err := New(candidate); err == nil {
+			t.Fatal("invalid self-review feature descriptor was accepted")
+		}
+	}
+}
+
 func TestAggregateAdmissionAndConcurrency(t *testing.T) {
 	c := testConfig()
 	c.Burst = 2

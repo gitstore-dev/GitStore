@@ -4,6 +4,37 @@ This reference documents the current GraphQL contract exposed by `gitstore-api`.
 
 Catalogue reads are GraphQL-first. Catalogue writes are Git-driven today: author Markdown/frontmatter resources, commit them, and push through Git Smart HTTP. Product (`createProduct`, `updateProduct`, `deleteProduct`), ProductVariant (`createProductVariant`, `updateProductVariant`, `deleteProductVariant`), Category (`createCategory`, `updateCategory`, `deleteCategory`) and Collection (`createCollection`, `updateCollection`) GraphQL mutations commit to Git on the caller's behalf and return only their own admitted revision. Collection deletion is not yet available over GraphQL.
 
+## Public discovery
+
+`GET /.well-known/gitstore` is available only on an enabled Admin listener.
+The public document lists configured endpoints and optional capabilities; it
+does not grant access or reveal authorization policy. Configure the external
+addresses and proxy allowlist separately from listener addresses.
+
+Self-review is listed only when `admin.self-access-review@1` is in the
+publication floor and the selected authorization provider supplies a valid
+capability description. Its `selfAccessReview` object contains the supported
+action/selector pairs and whether additional context is required. Provider
+identity, policy contents and resource visibility are never included in the
+self-review descriptor. If a serving replica lacks the configured floor, it
+stays unready rather than publishing or serving a misleading capability. A
+descriptor has this shape:
+
+```json
+{
+  "selfAccessReview": {
+    "feature": "admin.self-access-review@1",
+    "supportedChecks": [
+      {
+        "action": "product.list",
+        "selector": "inNamespace",
+        "contextRequired": false
+      }
+    ]
+  }
+}
+```
+
 ## Translations
 
 Translation admission and reads are disabled by default and require compatible,

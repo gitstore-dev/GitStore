@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 
+	"github.com/gitstore-dev/gitstore/api/internal/auth"
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/discovery"
 	"github.com/gitstore-dev/gitstore/api/internal/query"
@@ -22,6 +24,8 @@ const discoveryPath = "/.well-known/gitstore"
 
 var errDiscoveryNotMounted = errors.New("discovery is not mounted")
 var errDiscoveryAuthReload = errors.New("authentication reload failed")
+
+const selfAccessReviewFeature = discovery.SelfAccessReviewFeatureID
 
 // registeredDiscoveryCapabilities is sourced from implementation owners, not
 // operator publication settings.
@@ -40,6 +44,8 @@ type discoveryRuntime struct {
 	authChain  []string
 	registered discovery.Registry
 	oidc       config.OIDCConfig
+	providers  *auth.ProviderRegistry
+	selfReview *discovery.SelfAccessReview
 
 	mu                   sync.RWMutex
 	reloadEpoch          uint64
@@ -54,10 +60,14 @@ type discoveryRuntime struct {
 }
 
 func newDiscoveryRuntime(settings config.DiscoveryConfig, advertised config.AdvertisedEndpoints, authChain []string, registered discovery.Registry, verifier ...config.OIDCConfig) (*discoveryRuntime, error) {
+	return newDiscoveryRuntimeWithProviders(settings, advertised, authChain, registered, nil, verifier...)
+}
+
+func newDiscoveryRuntimeWithProviders(settings config.DiscoveryConfig, advertised config.AdvertisedEndpoints, authChain []string, registered discovery.Registry, providers *auth.ProviderRegistry, verifier ...config.OIDCConfig) (*discoveryRuntime, error) {
 	handler, _ := discovery.New(discovery.Config{})
 	runtime := &discoveryRuntime{
 		handler: handler, advertised: advertised, authChain: append([]string(nil), authChain...),
-		registered: registered, metadata: discovery.NewMetadataManager(nil),
+		registered: registered, metadata: discovery.NewMetadataManager(nil), providers: providers,
 	}
 	if len(verifier) > 0 {
 		runtime.oidc = verifier[0]
@@ -114,12 +124,20 @@ func (r *discoveryRuntime) updateLocked(settings config.DiscoveryConfig) error {
 
 func (r *discoveryRuntime) updateLockedMode(settings config.DiscoveryConfig, metadataOnly bool) error {
 	settings = cloneDiscoverySettings(settings)
-	err := validateDiscoveryFloor(settings.RequiredFeatures)
+	var selfReview *discovery.SelfAccessReview
+	features := []string{"discovery@1"}
+	if slices.Contains(settings.RequiredFeatures, selfAccessReviewFeature) {
+		selfReview = selectedSelfAccessReview(r.selectedAuthZ())
+		if selfReview != nil {
+			features = append(features, selfAccessReviewFeature)
+		}
+	}
+	err := validateDiscoveryFloor(settings.RequiredFeatures, features, selfReview)
 	var publication discovery.Config
 	if err == nil {
 		publication, err = settings.Publication(r.advertised, r.authChain, r.registered, r.oidc)
 	}
-	if err == nil && r.authReloadFailed && hasConfiguredAuthProvider(settings) {
+	if err == nil && r.authReloadFailed && r.hasProviderBoundPublication(settings) {
 		err = errDiscoveryAuthReload
 	}
 	if err == nil && r.authReloadFallback && !withinAuthBaseline(settings, r.authBaseline) {
@@ -149,16 +167,86 @@ func (r *discoveryRuntime) updateLockedMode(settings config.DiscoveryConfig, met
 		r.updateHandler(discovery.Config{Enabled: settings.Enabled}, metadataOnly)
 		_ = r.metadata.Configure(nil)
 	} else {
+		publication.Features = features
+		publication.SelfAccessReview = selfReview
 		err = r.updateHandler(publication, metadataOnly)
 		if err != nil {
 			_ = r.metadata.Configure(nil)
 		}
 	}
 	r.settings, r.err = settings, err
+	if err != nil {
+		r.selfReview = nil
+	} else {
+		r.selfReview = selfReview
+	}
 	if err == nil && !r.authReloadFailed {
 		r.authBaseline = cloneDiscoverySettings(settings)
 	}
 	return err
+}
+
+func (r *discoveryRuntime) selectedAuthZ() auth.AuthZProvider {
+	if r.providers == nil {
+		return nil
+	}
+	return r.providers.AuthZ()
+}
+
+func (r *discoveryRuntime) hasProviderBoundPublication(settings config.DiscoveryConfig) bool {
+	return settings.Enabled && (hasConfiguredAuthProvider(settings) || r.selfReview != nil ||
+		slices.Contains(settings.RequiredFeatures, selfAccessReviewFeature))
+}
+
+func selectedSelfAccessReview(provider auth.AuthZProvider) *discovery.SelfAccessReview {
+	capabilityProvider, ok := provider.(auth.SelfAccessReviewProvider)
+	if !ok {
+		return nil
+	}
+	capabilities := capabilityProvider.SelfAccessReviewCapabilities()
+	if len(capabilities) > 128 {
+		return nil
+	}
+	checks := make(map[string]discovery.SelfAccessReviewCheck)
+	for _, capability := range capabilities {
+		if _, ok := auth.LookupAction(capability.Action); !ok || len(capability.Selectors) > 4 {
+			continue
+		}
+		for _, selector := range capability.Selectors {
+			switch selector {
+			case auth.SelfReviewSelectorID, auth.SelfReviewSelectorNamespacePath,
+				auth.SelfReviewSelectorInNamespace, auth.SelfReviewSelectorOmitted:
+			default:
+				continue
+			}
+			key := capability.Action + "\x00" + string(selector)
+			check, exists := checks[key]
+			if !exists {
+				check = discovery.SelfAccessReviewCheck{
+					Action: capability.Action, Selector: string(selector), ContextRequired: capability.ContextRequired,
+				}
+			} else {
+				check.ContextRequired = check.ContextRequired || capability.ContextRequired
+			}
+			checks[key] = check
+		}
+	}
+	if len(checks) == 0 || len(checks) > 256 {
+		return nil
+	}
+	supported := make([]discovery.SelfAccessReviewCheck, 0, len(checks))
+	for _, check := range checks {
+		supported = append(supported, check)
+	}
+	sort.Slice(supported, func(i, j int) bool {
+		if supported[i].Action == supported[j].Action {
+			return supported[i].Selector < supported[j].Selector
+		}
+		return supported[i].Action < supported[j].Action
+	})
+	return &discovery.SelfAccessReview{
+		Feature: selfAccessReviewFeature, SupportedChecks: supported,
+	}
 }
 
 func (r *discoveryRuntime) updateHandler(publication discovery.Config, preserveAdmission bool) error {
@@ -324,9 +412,9 @@ func cloneDiscoverySettings(settings config.DiscoveryConfig) config.DiscoveryCon
 	return settings
 }
 
-func validateDiscoveryFloor(features []string) error {
+func validateDiscoveryFloor(required, features []string, selfReview *discovery.SelfAccessReview) error {
 	_, err := discovery.New(discovery.Config{
-		Enabled: true, ProfileID: "floor", Features: []string{"discovery@1"}, RequiredFeatures: features,
+		Enabled: true, ProfileID: "floor", Features: features, RequiredFeatures: required, SelfAccessReview: selfReview,
 	})
 	return err
 }
@@ -375,7 +463,7 @@ func (r *discoveryRuntime) beginSignalReload(withAuth bool) (uint64, uint64) {
 		r.authReloadEpoch++
 		authEpoch = r.authReloadEpoch
 		r.authReloadFailed = true
-		if hasConfiguredAuthProvider(r.settings) && r.err == nil {
+		if r.hasProviderBoundPublication(r.settings) && r.err == nil {
 			_ = r.handler.Update(discovery.Config{Enabled: true})
 			r.err = errDiscoveryAuthReload
 		}

@@ -31,6 +31,105 @@ import (
 	"go.uber.org/zap"
 )
 
+type discoverySelfReviewProvider struct {
+	name         string
+	capabilities []auth.SelfAccessReviewCapability
+}
+
+func (p *discoverySelfReviewProvider) Name() string { return p.name }
+
+func (p *discoverySelfReviewProvider) Authorize(context.Context, *auth.Principal, string, auth.ResourceContext) (auth.Decision, error) {
+	return auth.Deny(p.name, "test"), nil
+}
+
+func (p *discoverySelfReviewProvider) SelfAccessReviewCapabilities() []auth.SelfAccessReviewCapability {
+	return p.capabilities
+}
+
+func (*discoverySelfReviewProvider) BeginSelfAccessReview(context.Context, *auth.Principal, auth.SelfReviewScope, []auth.SelfReviewCheck) (auth.SelfReviewEvaluation, error) {
+	return nil, auth.ErrNotSupported
+}
+
+func TestDiscoverySelfReviewAdvertisementFollowsSelectedProviderAndFloor(t *testing.T) {
+	settings := config.DiscoveryConfig{
+		Enabled: true, ProfileID: "public",
+		RequiredFeatures: []string{selfAccessReviewFeature},
+	}
+	capable := &discoverySelfReviewProvider{
+		name: "private-provider-marker",
+		capabilities: []auth.SelfAccessReviewCapability{
+			{Action: "product.list", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorInNamespace}},
+			{Action: "namespace.create", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorOmitted}, ContextRequired: true},
+			{Action: "private.policy.read", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorID}},
+			{Action: "product.read", Selectors: []auth.SelfReviewSelector{"unknown"}},
+		},
+	}
+	providers := auth.NewProviderRegistry(nil, auth.NewDecisionLogger(capable, zap.NewNop()), nil)
+	runtime, err := newDiscoveryRuntimeWithProviders(
+		settings, config.AdvertisedEndpoints{}, nil, registeredDiscoveryCapabilities(), providers,
+	)
+	require.NoError(t, err)
+
+	read := func() *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		runtime.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+		return response
+	}
+	response := read()
+	require.Equal(t, http.StatusOK, response.Code)
+	var document struct {
+		SelfAccessReview discovery.SelfAccessReview `json:"selfAccessReview"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &document))
+	require.Equal(t, selfAccessReviewFeature, document.SelfAccessReview.Feature)
+	require.Equal(t, []discovery.SelfAccessReviewCheck{
+		{Action: "namespace.create", Selector: "omitted", ContextRequired: true},
+		{Action: "product.list", Selector: "inNamespace", ContextRequired: false},
+	}, document.SelfAccessReview.SupportedChecks)
+	require.NotContains(t, response.Body.String(), "private-provider-marker")
+	require.NotContains(t, response.Body.String(), "private.policy.read")
+	require.NotContains(t, response.Body.String(), "unknown")
+
+	optional := cloneDiscoverySettings(settings)
+	optional.RequiredFeatures = nil
+	require.NoError(t, runtime.Update(optional))
+	withoutFloor := read()
+	require.NotContains(t, withoutFloor.Body.String(), `"selfAccessReview"`)
+	require.NotEqual(t, response.Header().Get("ETag"), withoutFloor.Header().Get("ETag"))
+
+	require.NoError(t, runtime.Update(settings))
+	epoch := runtime.beginAuthReload()
+	providers.Swap(nil, auth.NewDecisionLogger(&discoverySelfReviewProvider{
+		name: "second-private-provider",
+		capabilities: []auth.SelfAccessReviewCapability{
+			{Action: "clusterRole.read", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorID}},
+		},
+	}, zap.NewNop()), nil)
+	runtime.authReloadResult(epoch, nil)
+	require.NoError(t, runtime.Ready())
+	response = read()
+	require.Equal(t, http.StatusOK, response.Code)
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &document))
+	require.Equal(t, []discovery.SelfAccessReviewCheck{
+		{Action: "clusterRole.read", Selector: "id", ContextRequired: false},
+	}, document.SelfAccessReview.SupportedChecks)
+	require.NotContains(t, response.Body.String(), "product.list")
+	require.NotContains(t, response.Body.String(), "second-private-provider")
+
+	epoch = runtime.beginAuthReload()
+	providers.Swap(nil, auth.NewDecisionLogger(&discoverySelfReviewProvider{name: "opa"}, zap.NewNop()), nil)
+	runtime.authReloadResult(epoch, nil)
+	require.Error(t, runtime.Ready(), "a replica missing the required provider capability must not stay ready")
+	response = read()
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+	require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+	require.NotContains(t, response.Body.String(), `"selfAccessReview"`)
+
+	optional.RequiredFeatures = nil
+	require.NoError(t, runtime.Update(optional))
+	require.NotContains(t, read().Body.String(), `"selfAccessReview"`)
+}
+
 func TestDiscoveryWithdrawalWithInvalidAuthentication(t *testing.T) {
 	cfg := roleTestConfig(t)
 	cfg.Api.Discovery = config.DiscoveryConfig{Enabled: true, ProfileID: "initial"}

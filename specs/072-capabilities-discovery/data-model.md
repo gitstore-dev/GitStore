@@ -40,7 +40,7 @@ Resource target: optional `parameter=resource`, absolute fragment-free `value`, 
 
 ## DiscoverySnapshot
 
-`schemaVersion=1.0.0`, `revision`, `profileId`, endpoints, `authentication.providers` with linked profiles, extensions, search. Typed registrations own IDs/versions. Duplicate IDs/unknown publication references reject profile validation; registrations create no App or policy grant.
+`schemaVersion=1.0.0`, `revision`, `profileId`, endpoints, `authentication.providers` with linked profiles, extensions, search, and optional `selfAccessReview`. The self-review descriptor is published only when its `admin.self-access-review@1` floor is required and the selected AuthZ adapter explicitly describes supported action/selector pairs. It contains only those pairs and a context-required indicator, not adapter identity or policy details. Typed registrations own IDs/versions. Duplicate IDs/unknown publication references reject profile validation; registrations create no App or policy grant.
 
 Canonical payload excludes `revision` for hashing, sorts object keys and identity sets but preserves semantic AuthN order. `revision=sha256:<hex digest>`; ETag is its quoted value. No generated-at timestamp. Render off the request path on profile/observation-state changes. Public observations may conservatively differ across replicas during an upstream failure; identical public content has identical validators and cannot advertise beyond the common floor. HTTP TTL never exceeds 60 seconds or remaining relevant metadata validity.
 

@@ -23,6 +23,8 @@ const (
 	RoleAdmin      = "admin"
 	RoleGit        = "git"
 	RoleStorefront = "storefront"
+
+	SelfAccessReviewFeatureID = "admin.self-access-review@1"
 )
 
 // Disclosure is the independently configured advertised endpoint policy.
@@ -34,13 +36,14 @@ type Disclosure struct {
 }
 
 type Config struct {
-	Enabled    bool
-	ProfileID  string
-	Disclosure Disclosure
-	Endpoints  []Endpoint
-	Providers  []Provider
-	Extensions []Extension
-	Search     []Search
+	Enabled          bool
+	ProfileID        string
+	Disclosure       Disclosure
+	Endpoints        []Endpoint
+	Providers        []Provider
+	Extensions       []Extension
+	Search           []Search
+	SelfAccessReview *SelfAccessReview
 	// Registered is supplied by implementation owners, not publication config.
 	Registered Registry
 	// Features lists locally implemented, selected features. The required floor
@@ -170,6 +173,17 @@ type Search struct {
 	SupportedTerms []string `json:"supportedTerms"`
 }
 
+type SelfAccessReview struct {
+	Feature         string                  `json:"feature"`
+	SupportedChecks []SelfAccessReviewCheck `json:"supportedChecks"`
+}
+
+type SelfAccessReviewCheck struct {
+	Action          string `json:"action"`
+	Selector        string `json:"selector"`
+	ContextRequired bool   `json:"contextRequired"`
+}
+
 // Registry contains capabilities attested by their implementing owners.
 type Registry struct {
 	Extensions []Extension
@@ -290,10 +304,33 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 	}
 	features := map[string]bool{}
 	for _, f := range c.Features {
-		if !featureID.MatchString(f) || f != "discovery@1" || features[f] {
+		if !featureID.MatchString(f) || (f != "discovery@1" && f != SelfAccessReviewFeatureID) || features[f] {
 			return d, fmt.Errorf("invalid or duplicate local feature")
 		}
 		features[f] = true
+	}
+	if features[SelfAccessReviewFeatureID] != (c.SelfAccessReview != nil) {
+		return d, fmt.Errorf("self-review feature support does not match its public descriptor")
+	}
+	if c.SelfAccessReview != nil {
+		if c.SelfAccessReview.Feature != SelfAccessReviewFeatureID ||
+			len(c.SelfAccessReview.SupportedChecks) == 0 || len(c.SelfAccessReview.SupportedChecks) > 256 {
+			return d, fmt.Errorf("invalid self-review feature descriptor")
+		}
+		seenChecks := map[string]bool{}
+		for _, check := range c.SelfAccessReview.SupportedChecks {
+			switch check.Selector {
+			case "id", "namespacePath", "inNamespace", "omitted":
+			default:
+				return d, fmt.Errorf("invalid self-review selector")
+			}
+			key := check.Action + "\x00" + check.Selector
+			if !identifier.MatchString(check.Action) || seenChecks[key] {
+				return d, fmt.Errorf("invalid or duplicate self-review check")
+			}
+			seenChecks[key] = true
+		}
+		d.SelfAccessReview = cloneSelfAccessReview(c.SelfAccessReview)
 	}
 	required := map[string]bool{}
 	for _, f := range c.RequiredFeatures {
@@ -301,6 +338,9 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 			return d, fmt.Errorf("unsupported or duplicate required feature")
 		}
 		required[f] = true
+	}
+	if c.SelfAccessReview != nil && !required[SelfAccessReviewFeatureID] {
+		return d, fmt.Errorf("self-review advertisement requires its publication floor")
 	}
 	providers := map[string]Provider{}
 	for _, p := range c.Providers {

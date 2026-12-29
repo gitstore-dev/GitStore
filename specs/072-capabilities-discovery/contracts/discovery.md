@@ -100,6 +100,26 @@ CIMD descriptor requires validated advertised provider support plus explicit dep
 
 No automatic priority/fallback between methods. A CLI selects an explicitly compatible method; unavailable prerequisites are actionable states. Token authentication metadata is method-specific: do not copy one protocol's defaults into another. Pre-registered confidential clients may be described for a server-side consumer but must not be represented as directly usable native public profiles.
 
+## Selected-provider Self-Review
+
+When `requiredFeatures` includes `admin.self-access-review@1`, publish a
+`selfAccessReview` object only if the selected authorization adapter describes
+at least one registered action/selector pair. The object contains the feature
+identifier and a bounded, canonical `supportedChecks` list of action,
+selector, and `contextRequired` values. It never contains the adapter name,
+policy contents, principal/group data, or resource visibility. Ignore
+unregistered actions and unknown selectors; do not infer support from provider
+names or generic authorization capability.
+
+The feature is omitted when it is not in the required floor, even if a local
+adapter supports it. If the floor requires it but the selected adapter does not
+describe usable cases, discovery is invalid and returns 503/no-store; that
+replica is not eligible to serve the publication. AuthZ reload withdraws the
+old snapshot before provider replacement and rebuilds it from the newly
+selected adapter. Operators must apply and verify the same floor across every
+eligible serving replica; configuration cannot make an older binary that
+ignores the floor safe.
+
 ## Provider and Feature Registration Rules
 
 - Publish login descriptors only for providers that implement a new optional public-login-description capability. Internal `CapAuthenticate` alone advertises no interactive flow. When Admin is disclosed, provider kind `SIMPLE` describes the existing Admin `login` mutation with the published Admin endpoint ID; otherwise omit that dependent login choice. Bearer-only providers need no login choice.
