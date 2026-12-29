@@ -45,6 +45,7 @@ type Resolver struct {
 	namespaceWatch               config.WatchJournalConfig
 	namespaceMetrics             *watchjournal.Metrics
 	serviceAccountAudience       string
+	serviceAccountDeletionGuard  func(*datastore.ServiceAccount, func() error) error
 	connectionRegistry           *wsregistry.Registry
 	rbacBuiltinsResources        []*rbac.Resource
 	rbacBuiltinDigest            string
@@ -76,6 +77,7 @@ type ResolverDeps struct {
 	// ServiceAccountAudience is the configured audience value for service
 	// account token issuance (spec 061).
 	ServiceAccountAudience       string
+	ServiceAccountDeletionGuard  func(*datastore.ServiceAccount, func() error) error
 	ConnectionRegistry           *wsregistry.Registry
 	RBACValidator                *admission.RBACValidator
 	TranslationActivation        cataloggrpc.TranslationActivation
@@ -153,6 +155,7 @@ func NewResolver(deps ResolverDeps) (*Resolver, error) {
 		namespaceWatch:               deps.NamespaceWatch,
 		namespaceMetrics:             deps.NamespaceMetrics,
 		serviceAccountAudience:       deps.ServiceAccountAudience,
+		serviceAccountDeletionGuard:  deps.ServiceAccountDeletionGuard,
 		connectionRegistry:           deps.ConnectionRegistry,
 		rbacBuiltinsResources:        builtinResources,
 		rbacBuiltinDigest:            builtins.Digest(),

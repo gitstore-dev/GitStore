@@ -365,3 +365,11 @@ func TestCollectionMembershipTableIsBucketedVersionedAndDerivedOnly(t *testing.T
 		assert.NotContains(t, string(raw), locator, "the Collection locator tables are untouched")
 	}
 }
+
+func TestServiceAccountEnrollmentTokenMigrationFencesBothAuthorities(t *testing.T) {
+	raw, err := migrations.Files.ReadFile("014_serviceaccount_enrollment_token.cql")
+	require.NoError(t, err)
+	cql := strings.ToLower(string(raw))
+	require.Contains(t, cql, "alter table service_accounts_by_cluster_name add enrollment_token uuid")
+	require.Contains(t, cql, "alter table service_accounts_by_cluster_uid add enrollment_token uuid")
+}

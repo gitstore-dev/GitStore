@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -31,20 +32,22 @@ func runBootstrap(args []string, stdout, stderr io.Writer) int {
 	keyPath := flags.String("private-key-path", "", "absolute component-owned PKCS#8 PEM path")
 	uid := flags.Int("owner-uid", -1, "optional numeric owner of prepared files and newly created directories")
 	gid := flags.Int("owner-gid", -1, "optional numeric group of prepared files and newly created directories")
-	var recordPath, keyID string
+	var recordPath, keyID, publicPath string
 	if component == "controller" {
 		flags.StringVar(&recordPath, "record-output-path", "", "absolute controller-only signing-record path")
 		flags.StringVar(&keyID, "key-id", "", "public key ID used for enrollment")
+		flags.StringVar(&publicPath, "public-key-path", "", "optional absolute API-readable public-key path")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return 2
 	}
 	if flags.NArg() != 0 || !filepath.IsAbs(*keyPath) || *uid < -1 || *gid < -1 ||
-		(component == "controller" && (!filepath.IsAbs(recordPath) || strings.TrimSpace(keyID) == "" || len(keyID) > 128 || overlappingBootstrapPaths(*keyPath, recordPath))) {
+		(component == "controller" && (!filepath.IsAbs(recordPath) || strings.TrimSpace(keyID) == "" || len(keyID) > 128 || overlappingBootstrapPaths(*keyPath, recordPath) ||
+			(publicPath != "" && (!filepath.IsAbs(publicPath) || overlappingBootstrapPaths(*keyPath, publicPath) || overlappingBootstrapPaths(recordPath, publicPath))))) {
 		fmt.Fprintln(stderr, "bootstrap requires explicit absolute, distinct output paths and valid ownership/key ID options")
 		return 2
 	}
-	if err := prepareBootstrap(*keyPath, recordPath, keyID, *uid, *gid); err != nil {
+	if err := prepareBootstrap(*keyPath, recordPath, keyID, publicPath, *uid, *gid); err != nil {
 		// Paths, file contents and parser diagnostics may contain private material.
 		fmt.Fprintln(stderr, "bootstrap could not prepare credentials; check paths, permissions, ownership and existing material (existing keys are never replaced)")
 		return 1
@@ -58,7 +61,7 @@ func overlappingBootstrapPaths(a, b string) bool {
 	return a == b || strings.HasPrefix(a, b+string(os.PathSeparator)) || strings.HasPrefix(b, a+string(os.PathSeparator))
 }
 
-func prepareBootstrap(keyPath, recordPath, keyID string, uid, gid int) error {
+func prepareBootstrap(keyPath, recordPath, keyID, publicPath string, uid, gid int) error {
 	key, err := openBootstrapOutput(keyPath, uid, gid)
 	if err != nil {
 		return err
@@ -80,10 +83,23 @@ func prepareBootstrap(keyPath, recordPath, keyID string, uid, gid int) error {
 			return err
 		}
 	}
+	var public *bootstrapOutput
+	var previousPublic []byte
+	if publicPath != "" {
+		public, err = openPublicBootstrapOutput(publicPath)
+		if err != nil {
+			return err
+		}
+		defer public.root.Close()
+		previousPublic, err = public.read()
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	material, err := key.read()
 	if errors.Is(err, os.ErrNotExist) {
-		if previousRecord != nil {
-			return errors.New("existing record requires its original private key")
+		if previousRecord != nil || previousPublic != nil {
+			return errors.New("existing record or public key requires its original private key")
 		}
 		_, signer, generateErr := ed25519.GenerateKey(rand.Reader)
 		if generateErr != nil {
@@ -103,8 +119,24 @@ func prepareBootstrap(keyPath, recordPath, keyID string, uid, gid int) error {
 	if err != nil {
 		return err
 	}
-	if _, err := parseEnrollmentPrivateKey(material); err != nil {
+	signer, err := parseEnrollmentPrivateKey(material)
+	if err != nil {
 		return err
+	}
+	var publicPEM string
+	if public != nil {
+		if _, ok := signer.Public().(ed25519.PublicKey); !ok {
+			return errors.New("local controller key must be Ed25519")
+		}
+		var encoded []byte
+		encoded, publicPEM, _, err = encodeEnrollmentKeyPair(signer)
+		clear(encoded)
+		if err != nil {
+			return err
+		}
+		if previousPublic != nil && !equivalentPublicKey(previousPublic, []byte(publicPEM)) {
+			return errors.New("existing public key differs")
+		}
 	}
 	if record != nil {
 		data, err := json.Marshal(struct {
@@ -119,31 +151,53 @@ func prepareBootstrap(keyPath, recordPath, keyID string, uid, gid int) error {
 			return err
 		}
 	}
+	if public != nil {
+		if err := public.ensure([]byte(publicPEM), -1, -1, equivalentPublicKey); err != nil {
+			return err
+		}
+	}
 	return key.ownership(uid, gid)
+}
+
+func equivalentPublicKey(a, b []byte) bool {
+	left, restLeft := pem.Decode(a)
+	right, restRight := pem.Decode(b)
+	return left != nil && right != nil && left.Type == "PUBLIC KEY" && right.Type == "PUBLIC KEY" &&
+		len(bytes.TrimSpace(restLeft)) == 0 && len(bytes.TrimSpace(restRight)) == 0 &&
+		bytes.Equal(left.Bytes, right.Bytes)
 }
 
 type bootstrapOutput struct {
 	root               *os.Root
 	name               string
 	tightenPermissions bool
+	public             bool
 }
 
 func openBootstrapOutput(path string, uid, gid int) (*bootstrapOutput, error) {
+	return openBootstrapOutputMode(path, uid, gid, false)
+}
+
+func openPublicBootstrapOutput(path string) (*bootstrapOutput, error) {
+	return openBootstrapOutputMode(path, -1, -1, true)
+}
+
+func openBootstrapOutputMode(path string, uid, gid int, public bool) (*bootstrapOutput, error) {
 	if !filepath.IsAbs(path) {
 		return nil, errors.New("absolute output path required")
 	}
 	path = filepath.Clean(path)
-	if err := prepareBootstrapDirectory(filepath.Dir(path), uid, gid); err != nil {
+	if err := prepareBootstrapDirectory(filepath.Dir(path), uid, gid, public); err != nil {
 		return nil, err
 	}
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, err
 	}
-	return &bootstrapOutput{root: root, name: filepath.Base(path)}, nil
+	return &bootstrapOutput{root: root, name: filepath.Base(path), public: public}, nil
 }
 
-func prepareBootstrapDirectory(path string, uid, gid int) error {
+func prepareBootstrapDirectory(path string, uid, gid int, public bool) error {
 	info, err := os.Stat(path)
 	if err == nil {
 		if !info.IsDir() {
@@ -154,17 +208,22 @@ func prepareBootstrapDirectory(path string, uid, gid int) error {
 	if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := prepareBootstrapDirectory(filepath.Dir(path), uid, gid); err != nil {
+	if err := prepareBootstrapDirectory(filepath.Dir(path), uid, gid, public); err != nil {
 		return err
 	}
 	if err := os.Mkdir(path, 0700); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return prepareBootstrapDirectory(path, uid, gid)
+			return prepareBootstrapDirectory(path, uid, gid, public)
 		}
 		return err
 	}
 	if uid != -1 || gid != -1 {
-		return os.Chown(path, uid, gid)
+		if err := os.Chown(path, uid, gid); err != nil {
+			return err
+		}
+	}
+	if public {
+		return os.Chmod(path, 0755)
 	}
 	return nil
 }
@@ -174,7 +233,7 @@ func (o *bootstrapOutput) open() (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !before.Mode().IsRegular() || (!o.tightenPermissions && before.Mode().Perm()&0077 != 0) || before.Size() > 64*1024 {
+	if !before.Mode().IsRegular() || (!o.public && !o.tightenPermissions && before.Mode().Perm()&0077 != 0) || before.Size() > 64*1024 {
 		return nil, errors.New("existing output must be a bounded private regular file")
 	}
 	f, err := o.root.OpenFile(o.name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
@@ -182,7 +241,7 @@ func (o *bootstrapOutput) open() (*os.File, error) {
 		return nil, err
 	}
 	after, err := f.Stat()
-	if err != nil || !os.SameFile(before, after) || !after.Mode().IsRegular() || (!o.tightenPermissions && after.Mode().Perm()&0077 != 0) {
+	if err != nil || !os.SameFile(before, after) || !after.Mode().IsRegular() || (!o.public && !o.tightenPermissions && after.Mode().Perm()&0077 != 0) {
 		_ = f.Close()
 		return nil, errors.New("output changed while opening")
 	}
@@ -204,7 +263,7 @@ func (o *bootstrapOutput) read() ([]byte, error) {
 }
 
 func (o *bootstrapOutput) ownership(uid, gid int) error {
-	if uid == -1 && gid == -1 && !o.tightenPermissions {
+	if uid == -1 && gid == -1 && !o.tightenPermissions && !o.public {
 		return nil
 	}
 	f, err := o.open()
@@ -219,6 +278,9 @@ func (o *bootstrapOutput) ownership(uid, gid int) error {
 	}
 	if o.tightenPermissions {
 		return f.Chmod(0600)
+	}
+	if o.public {
+		return f.Chmod(0644)
 	}
 	return nil
 }
@@ -242,6 +304,11 @@ func (o *bootstrapOutput) publish(data []byte, uid, gid int) error {
 	if uid != -1 || gid != -1 {
 		if err := f.Chown(uid, gid); err != nil {
 			return err
+		}
+		if o.public {
+			if err := f.Chmod(0644); err != nil {
+				return err
+			}
 		}
 	}
 	if err := f.Sync(); err != nil {

@@ -16,6 +16,8 @@ type PoisonItem struct {
 	Attempts      int
 	LastError     string
 	QuarantinedAt time.Time
+	// Retryable marks exhausted transient failures, not terminal failures.
+	Retryable bool `json:"-"`
 }
 
 // QuarantineStore is a thread-safe store for poison items.

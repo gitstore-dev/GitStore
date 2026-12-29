@@ -43,7 +43,7 @@ func newTestConfig(t *testing.T, duration string) config.AuthConfig {
 		StaticUsers: config.StaticUsersConfig{
 			UsersFile: func() string {
 				path := filepath.Join(t.TempDir(), "users.yaml")
-				require.NoError(t, os.WriteFile(path, []byte("version: v1\nusers:\n  - username: admin\n    password_hash: \""+mustBcrypt(t, "testpass")+"\"\n"), 0600))
+				require.NoError(t, os.WriteFile(path, []byte("apiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers:\n  admin:\n    id: 11111111-1111-4111-8111-111111111111\n    kind: Staff\n    passwordHash: \""+mustBcrypt(t, "testpass")+"\"\n    fullName: Admin\n    primaryEmail: admin@example.test\n    groups: []\n"), 0600))
 				return path
 			}(),
 			JWT: config.JWTConfig{

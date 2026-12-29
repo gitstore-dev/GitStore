@@ -121,7 +121,7 @@ func newTestRegistry(t *testing.T) (*auth.ProviderRegistry, *staticusers.StaticU
 	require.NoError(t, err)
 
 	usersFile := filepath.Join(t.TempDir(), "users.yaml")
-	require.NoError(t, os.WriteFile(usersFile, []byte("version: v1\nusers:\n  - username: admin\n    password_hash: \""+string(hash)+"\"\n"), 0600))
+	require.NoError(t, os.WriteFile(usersFile, []byte("apiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers:\n  admin:\n    id: 11111111-1111-4111-8111-111111111111\n    kind: Staff\n    passwordHash: \""+string(hash)+"\"\n    fullName: Admin\n    primaryEmail: admin@example.test\n    groups: []\n"), 0600))
 	cfg := config.AuthConfig{
 		StaticUsers: config.StaticUsersConfig{
 			UsersFile: usersFile,

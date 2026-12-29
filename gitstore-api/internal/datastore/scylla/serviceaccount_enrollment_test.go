@@ -13,6 +13,74 @@ import (
 	"github.com/gocql/gocql"
 )
 
+type interleavedServiceAccountCreation struct {
+	authority   *serviceAccountRow
+	reservation *serviceAccountIndexRow
+	oldToken    gocql.UUID
+	deleted     bool
+	completed   bool
+}
+
+func (s *interleavedServiceAccountCreation) insertServiceAccountAuthority(_ context.Context, row *serviceAccountRow) (bool, error) {
+	copy := *row
+	s.authority = &copy
+	return true, nil
+}
+
+func (s *interleavedServiceAccountCreation) reserveServiceAccountUID(_ context.Context, row *serviceAccountRow) (bool, error) {
+	// Inject the other startup's reservation after authority insertion and
+	// immediately before the creator attempts its own reservation.
+	token := row.EnrollmentToken
+	if s.oldToken != (gocql.UUID{}) {
+		token = s.oldToken
+	}
+	s.reservation = &serviceAccountIndexRow{UID: row.UID, Name: row.Name, CreationTimestamp: row.CreationTimestamp, EnrollmentToken: token}
+	return false, nil
+}
+
+func (s *interleavedServiceAccountCreation) serviceAccountUIDReservation(context.Context, gocql.UUID) (*serviceAccountIndexRow, error) {
+	return s.reservation, nil
+}
+
+func (s *interleavedServiceAccountCreation) deleteIncompleteServiceAccountAuthoritative(context.Context, *serviceAccountRow) error {
+	s.deleted = true
+	s.authority = nil
+	return nil
+}
+
+func (s *interleavedServiceAccountCreation) insertServiceAccountListingProjection(context.Context, *serviceAccountRow) error {
+	return nil
+}
+
+func (s *interleavedServiceAccountCreation) completeServiceAccountEnrollment(context.Context, *serviceAccountRow) error {
+	s.completed = true
+	return nil
+}
+
+func TestServiceAccountCreationReservationInterleaving(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		oldToken    gocql.UUID
+		wantRetired bool
+	}{
+		{name: "concurrent resume wins reservation"},
+		{name: "retired reservation with same name and timestamp", oldToken: gocql.TimeUUID(), wantRetired: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := &interleavedServiceAccountCreation{oldToken: test.oldToken}
+			row := &serviceAccountRow{UID: gocql.TimeUUID(), Name: "controller", CreationTimestamp: time.Now(), EnrollmentToken: gocql.TimeUUID()}
+			err := createServiceAccountEnrollment(t.Context(), store, row)
+			if test.wantRetired {
+				if !errors.Is(err, datastore.ErrAlreadyExists) || !store.deleted || store.completed {
+					t.Fatalf("retired claim not fenced: err=%v deleted=%t completed=%t", err, store.deleted, store.completed)
+				}
+			} else if err != nil || store.deleted || !store.completed || store.authority == nil {
+				t.Fatalf("concurrent enrollment not preserved: err=%v deleted=%t completed=%t", err, store.deleted, store.completed)
+			}
+		})
+	}
+}
+
 func TestServiceAccountEnrollmentEvidenceRequiresExactProjections(t *testing.T) {
 	uid, err := gocql.ParseUUID("11111111-1111-1111-1111-111111111111")
 	if err != nil {

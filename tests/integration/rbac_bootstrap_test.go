@@ -64,7 +64,7 @@ func rbacBootstrapEnrollController(t *testing.T, fixture rbacNativeFixture) func
 		controller := fixture
 		controller.token = assertion
 		issued := controller.query(t, api,
-			`mutation($input:IssueServiceAccountTokenInput!){issueServiceAccountToken(input:$input){tokenRequest{status{token expirationTimestamp}}}}`,
+			`mutation($input:IssueServiceAccountTokenInput!){issueServiceAccountToken(input:$input){tokenRequest{metadata{uid} status{token expirationTimestamp}}}}`,
 			map[string]any{"input": map[string]any{
 				"metadata": map[string]any{"name": name},
 				"spec":     map[string]any{"audiences": []string{"gitstore-api"}, "expirationSeconds": 60},
@@ -73,7 +73,8 @@ func rbacBootstrapEnrollController(t *testing.T, fixture rbacNativeFixture) func
 		var token struct {
 			IssueServiceAccountToken struct {
 				TokenRequest struct {
-					Status struct {
+					Metadata struct{ UID string }
+					Status   struct {
 						Token               string
 						ExpirationTimestamp time.Time
 					}
@@ -85,11 +86,41 @@ func rbacBootstrapEnrollController(t *testing.T, fixture rbacNativeFixture) func
 		require.NotEmpty(t, status.Token)
 		require.True(t, status.ExpirationTimestamp.After(time.Now()))
 		require.True(t, status.ExpirationTimestamp.Before(time.Now().Add(65*time.Second)))
+		require.Equal(t, record.UID, token.IssueServiceAccountToken.TokenRequest.Metadata.UID)
 		var claims jwt.MapClaims
 		_, _, err = jwt.NewParser().ParseUnverified(status.Token, &claims)
 		require.NoError(t, err)
 		require.Equal(t, "system:serviceaccount:"+name, claims["sub"])
-		require.Equal(t, record.UID, claims["sa_uid"])
+		rawUID, ok := claims["sa_uid"].(string)
+		require.True(t, ok)
+		require.NotEmpty(t, rawUID)
+		// Independently issue another token with the same API-provided identity.
+		// API-side tests compare the claim directly with the datastore UID.
+		nextAssertion, err := record.assertion(key, name)
+		require.NoError(t, err)
+		proof := fixture
+		proof.token = nextAssertion
+		proofResult := proof.query(t, api,
+			`mutation($input:IssueServiceAccountTokenInput!){issueServiceAccountToken(input:$input){tokenRequest{metadata{uid} status{token}}}}`,
+			map[string]any{"input": map[string]any{
+				"metadata": map[string]any{"name": name},
+				"spec":     map[string]any{"audiences": []string{"gitstore-api"}, "expirationSeconds": 60},
+			}})
+		require.Empty(t, proofResult.Errors)
+		var verified struct {
+			IssueServiceAccountToken struct {
+				TokenRequest struct {
+					Metadata struct{ UID string }
+					Status   struct{ Token string }
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(proofResult.Data, &verified))
+		require.Equal(t, record.UID, verified.IssueServiceAccountToken.TokenRequest.Metadata.UID)
+		var verifiedClaims jwt.MapClaims
+		_, _, err = jwt.NewParser().ParseUnverified(verified.IssueServiceAccountToken.TokenRequest.Status.Token, &verifiedClaims)
+		require.NoError(t, err)
+		require.Equal(t, rawUID, verifiedClaims["sa_uid"])
 		controller.token = status.Token
 		return controller
 	}

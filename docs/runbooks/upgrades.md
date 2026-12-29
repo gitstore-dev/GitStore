@@ -37,6 +37,12 @@ Custom policies must also use `categoryTaxonomy.delete` instead of
 
 ## Client and authorization compatibility
 
+- The first controller rollout that adopts typed opaque GraphQL IDs performs
+  one bounded, staged relist for every disk-backed controller kind to refresh
+  checkpoint projections and indexes. Keep the existing per-replica checkpoint
+  volumes and API access available during the rollout; expect temporary list
+  and reconciliation load. The relist is automatic, retains the prior snapshot
+  until the replacement publishes, and does not require deleting checkpoints.
 - Category reads require namespace-scoped `categoryTaxonomy.list` for
   `categories` and `categoryTaxonomy.read` for `category(by:)`. Grant these to
   callers that read categories, including storefront, anonymous, and controller
@@ -97,6 +103,11 @@ existing incompatible deployment, preserve its keyspace and compatible image
 until a data-preserving upgrade approach is available. Do not edit the migration
 ledger or reset the old keyspace to force startup. A nonempty keyspace without
 recorded migration history is also rejected.
+
+For the ServiceAccount enrollment-fencing upgrade, stop older API writers
+before applying the migration or starting the new API. Existing live accounts
+are retained. Do not mix older writers with the new version: older deletion
+paths can release UID reservations that the new version keeps permanently.
 
 ### ProductVariant resource-keyed baseline
 

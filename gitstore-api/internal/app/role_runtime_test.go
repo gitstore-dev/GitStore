@@ -41,7 +41,7 @@ func roleTestConfig(t *testing.T) *config.Config {
 	cfg, err := config.Load()
 	require.NoError(t, err)
 	cfg.Api.Auth.RBACLocal.PolicyFile = filepath.Join("..", "..", "..", "config", "policy.yaml")
-	cfg.Api.Auth.StaticUsers.UsersFile = filepath.Join("..", "..", "..", "config", "users.yaml")
+	cfg.Api.Auth.StaticUsers.UsersFile = testSimpleUsersFile(t)
 	ports := []*int{&cfg.Api.AdminPort, &cfg.Api.StorefrontPort, &cfg.Api.GitPort, &cfg.Api.GrpcPort}
 	var reservations []net.Listener
 	for _, port := range ports {

@@ -41,7 +41,12 @@ func TestProviderRegistryReloadPreservesUsableBindingInvariant(t *testing.T) {
 	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
 	require.NoError(t, err)
 	writeUsers := func(username string) {
-		require.NoError(t, os.WriteFile(usersPath, []byte("version: v1\nusers:\n  - username: "+username+"\n    password_hash: "+string(hash)+"\n"), 0600))
+		id := "11111111-1111-4111-8111-111111111111"
+		if username == "bob" {
+			id = "22222222-2222-4222-8222-222222222222"
+		}
+		users := fmt.Sprintf("apiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers:\n  %q:\n    id: %s\n    kind: Staff\n    passwordHash: %q\n    fullName: %q\n    primaryEmail: %s@example.test\n    groups: []\n", username, id, string(hash), username, username)
+		require.NoError(t, os.WriteFile(usersPath, []byte(users), 0600))
 	}
 	writePolicy := func(username string) {
 		require.NoError(t, os.WriteFile(policyPath, []byte("apiVersion: rbac.authorization.gitstore.dev/v1beta1\nkind: RbacLocalConfiguration\nclusterRoles:\n  admin:\n    rules: [{resources: ['*'], verbs: ['*']}]\nclusterRoleBindings:\n  - roleRef: {kind: ClusterRole, name: admin}\n    subjects: [{kind: User, name: "+username+"}]\n"), 0600))
@@ -109,7 +114,7 @@ func TestProviderRegistryReloadPreservesUsableBindingInvariant(t *testing.T) {
 		t.Cleanup(shutdown.Shutdown)
 	}
 	// One bound administrator must not hide another active user with no grant.
-	require.NoError(t, os.WriteFile(usersPath, []byte("version: v1\nusers:\n  - username: alice\n    password_hash: "+string(hash)+"\n  - username: bob\n    password_hash: "+string(hash)+"\n"), 0600))
+	require.NoError(t, os.WriteFile(usersPath, []byte(fmt.Sprintf("apiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers:\n  alice:\n    id: 11111111-1111-4111-8111-111111111111\n    kind: Staff\n    passwordHash: %q\n    fullName: Alice\n    primaryEmail: alice@example.test\n    groups: []\n  bob:\n    id: 22222222-2222-4222-8222-222222222222\n    kind: Staff\n    passwordHash: %q\n    fullName: Bob\n    primaryEmail: bob@example.test\n    groups: []\n", string(hash), string(hash))), 0600))
 	require.Error(t, reloader.Reload(), "all active local users need an effective grant")
 	assertLoginDecision(t, registry, "alice", auth.OutcomeAllow)
 	assertLoginDecision(t, registry, "bob", auth.OutcomeDeny)

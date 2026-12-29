@@ -144,21 +144,19 @@ Choose an alternate shared file with
 `make compose CONFIG_FILE=./config/config.stage.toml`; the selected host path
 is mounted at the same container path for every service.
 
-Run native Git and API services in separate terminals (with their required
-environment configuration):
-
-```bash
-make git
-make api
-```
-
-Once the API is listening, follow the controller setup below. Alternatively,
-`make dev` generates/enrolls local credentials and runs all three core services
-together in the foreground with shutdown trapping:
+Run all three native services together in the foreground with shutdown trapping:
 
 ```bash
 make dev
 ```
+
+Startup prepares the API issuer key and the controller's signing record offline,
+and publishes only the controller's public key to the API. It preserves existing
+credentials and stops on conflicts. The local ServiceAccount has a fixed
+identity; no administrator login or enrollment is needed.
+
+After credentials have been prepared, `make git`, `make api`, and
+`make controller` can also run the services in separate terminals.
 
 Bootstrap local control-plane resources through GraphQL:
 
@@ -180,31 +178,51 @@ Useful variables:
 | `DEFAULT_BRANCH`  | `main`                          | Repository default branch                   |
 | `CONFIG_FILE`     | `./config/config.toml`          | Shared local Compose configuration          |
 
-### Native controller credentials: generate → enroll → run
+### Controller credentials and enrollment
 
-With a running local API and the shipped development identity/policy fixtures:
+The local configuration uses the controller identity and public key in
+`config/users.yaml`. `make dev` prepares
+`.gitstore/secrets/controller-manager/privateKey`,
+`.gitstore/secrets/controller-manager.json`, and
+`.gitstore/public-keys/controller.pem`. The private PEM and record stay with
+the controller; only the public key is read by the API. The API issuer key is
+separate. Existing keys and matching records are reused; conflicting credentials
+stop startup without replacement. The API rejects configured ServiceAccount
+keys matching any issuer key, including keys retained for verification during
+rotation, and rejects assertions using an enrolled issuer key. `make controller`
+requires the existing record and uses the configured local opaque ServiceAccount ID.
+Remove the controller entry and reload the API before explicitly deleting the
+old account; deletion is rejected while its entry is loaded. Then configure a
+fresh UID and key and restart the API and controller. Additions and key changes
+require an API restart; removal alone can be reloaded. Restarting memdb loses
+its in-memory data; use persistent Scylla when that data must survive.
+Deletion revokes the old identity; always use a fresh UID. Scylla retains
+deleted UID reservations, while memdb retains them only until restart.
+Removed or mismatched configured identities cannot authenticate. UIDs deleted
+before permanent reservations were introduced cannot be detected retrospectively.
 
-```bash
-make secret TARGET=signing-key
-make enroll-controller-serviceaccount
-make controller
+For example, send this mutation to the admin GraphQL endpoint with an
+administrator token after removing the entry from `config/users.yaml` and
+confirming the API reload:
+
+```graphql
+mutation {
+  deleteServiceAccount(input: {metadata: {name: "gitstore-controller-manager"}}) {
+    serviceAccount { id }
+  }
+}
 ```
 
-Each command has a separate responsibility:
-
-| Command | Result with native defaults |
-|---------|-----------------------------|
-| `make secret TARGET=signing-key` | Creates `.gitstore/secrets/controller-manager/privateKey` and `.gitstore/secrets/controller-manager.json`, containing the matching private key and `controller-key` ID. No API connection is needed. |
-| `make enroll-controller-serviceaccount` | Registers the public key with the API and saves its assigned UID to `.gitstore/secrets/controller-manager/serviceaccount.env`. Does not write the JSON record or generate private material. |
-| `make controller` | Uses that JSON record and UID to run the controller. Missing material is an error; startup does not generate it. |
-
 The PEM and JSON record are private files (mode `0600`); never commit them or
-mount the controller record into the API/Git service. Re-running generation
-preserves an existing key and identical record. A different record/key ID is
-rejected, not overwritten; follow the
-[rotation runbook](runbooks/secret-material-rotation.md) for rotation.
+mount the controller record into the API/Git service. Follow the
+[controller authentication runbook](runbooks/controller-auth.md#rotate-or-revoke-credentials)
+for the complete replacement procedure and separately enrolled key rotation.
 
-Enrollment uses `API_URL` (default `http://localhost:4000/admin/graphql`) and
+For a separately enrolled ServiceAccount, prepare a signing record with
+`make secret TARGET=signing-key`, then run `make enroll-controller-serviceaccount`
+against the API and start `make controller CONTROLLER_SERVICEACCOUNT_UID=`.
+The empty override selects the enrolled identity file instead of the local
+fixture ID. Enrollment uses `API_URL` (default `http://localhost:4000/admin/graphql`) and
 `DEV_ADMIN_USERNAME` / `DEV_ADMIN_PASSWORD` (local fixtures: `admin` / `admin123`).
 Use these fixture credentials only with local development APIs, never deployed
 environments. Enrollment re-enrolls the selected key ID with
@@ -214,7 +232,7 @@ ServiceAccount namespace is accepted.
 
 Use the same `CONTROLLER_SECRET_DIR` (absolute path), `CONTROLLER_SECRET_NAME`,
 `CONTROLLER_SECRET_KEY`, and `CONTROLLER_SERVICEACCOUNT_KEY_ID` overrides across
-all three commands. For example, export them before running the sequence.
+preparation, enrollment and startup.
 `CONTROLLER_SERVICEACCOUNT_NAME` selects the account, while
 `CONTROLLER_SERVICEACCOUNT_IDENTITY_FILE` can override the UID file destination.
 Changing the account name also requires matching policy bindings.
@@ -235,9 +253,8 @@ enrollment or controller startup. For a separate API issuer PEM without a
 controller record, use `RECORD_OUTPUT_PATH=` explicitly. Never reuse the
 controller private key as the API issuer key.
 
-`make compose` and `make dev` already automate their own generation and
-enrollment; the manual sequence above is for separately started native services.
-Compose keeps its credentials in dedicated volumes, separate from native files.
+`make compose` prepares credentials offline in dedicated volumes, separate
+from native files. No local enrollment job or identity overlay is used.
 
 ### Private profiling
 

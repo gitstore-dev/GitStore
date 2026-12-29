@@ -27,6 +27,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/nodeid"
 	"github.com/golang-jwt/jwt/v5"
 	"go.uber.org/zap"
 )
@@ -77,6 +78,9 @@ type Provider struct {
 	clockSkew         time.Duration
 	store             ServiceAccountStore
 	logger            *zap.Logger
+	issuerKeys        interface {
+		IsIssuerPublicKey([]byte) (bool, error)
+	}
 }
 
 // New constructs a Provider from the resolved ServiceAccountConfig.
@@ -102,6 +106,13 @@ func New(cfg config.ServiceAccountConfig, store ServiceAccountStore, logger *zap
 }
 
 func (p *Provider) Name() string { return providerName }
+
+// SetIssuerKeyChecker configures the issuer key ring before serving requests.
+func (p *Provider) SetIssuerKeyChecker(checker interface {
+	IsIssuerPublicKey([]byte) (bool, error)
+}) {
+	p.issuerKeys = checker
+}
 
 func (p *Provider) Capabilities() auth.Capability {
 	return auth.CapAuthenticate
@@ -149,7 +160,8 @@ func (p *Provider) Authenticate(ctx context.Context, req auth.AuthRequest) (*aut
 	if sa.DeletionTimestamp != nil {
 		return nil, auth.Deny(providerName, "service account is deleted"), nil
 	}
-	if sa.UID != peek.ServiceAccountUID {
+	expectedUID := nodeid.Encode("ServiceAccount", sa.UID)
+	if expectedUID != peek.ServiceAccountUID {
 		return nil, auth.Deny(providerName, "sa_uid does not match current service account"), nil
 	}
 
@@ -159,6 +171,15 @@ func (p *Provider) Authenticate(ctx context.Context, req auth.AuthRequest) (*aut
 	enrolledKey, ok := findEnrolledKey(sa.PublicKeys, kid)
 	if !ok {
 		return nil, auth.Deny(providerName, "no enrolled key matches kid"), nil
+	}
+	if p.issuerKeys != nil {
+		conflict, err := p.issuerKeys.IsIssuerPublicKey(enrolledKey.PublicKey)
+		if err != nil {
+			return nil, auth.Deny(providerName, "enrolled key is unparsable"), nil
+		}
+		if conflict {
+			return nil, auth.Deny(providerName, "service account key must differ from token issuer keys"), nil
+		}
 	}
 	pubKey, method, err := parseEnrolledPublicKey(enrolledKey)
 	if err != nil {
@@ -191,7 +212,7 @@ func (p *Provider) Authenticate(ctx context.Context, req auth.AuthRequest) (*aut
 	if claims.Subject != expectedSubject {
 		return nil, auth.Deny(providerName, "sub does not match iss"), nil
 	}
-	if claims.ServiceAccountUID != sa.UID {
+	if claims.ServiceAccountUID != expectedUID {
 		return nil, auth.Deny(providerName, "sa_uid does not match current service account"), nil
 	}
 	if claims.IssuedAt == nil || claims.ExpiresAt == nil {

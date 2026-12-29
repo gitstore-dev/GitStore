@@ -43,8 +43,13 @@ persisted, namespaced discovery state in the existing
 Page bounds limit per-turn logical work, not the physical cost of Scylla's
 underlying scan. For completed, non-deleting accounts with a matching UID
 reservation, maintenance restores only a missing listing row. Incomplete
-enrollments and stale or conflicting reservations or listing rows are retained
-and reported, not automatically completed, deleted, or rewritten. Listing
+ordinary enrollments and conflicting reservations or listing rows are retained
+and reported, not automatically completed, deleted, or rewritten. Local
+configuration-managed enrollment resumes using an incarnation token shared
+between its authority and UID reservation. UID reservations are permanent
+identity claims, not repairable projections; deletion retains them to prevent
+UID reuse. Existing completed accounts remain readable after the incremental
+schema upgrade. Listing
 reads validate the reservation and completed authority, so a delayed restore
 after deletion does not become visible. This limited repair does not resolve
 all ServiceAccount enrollment or projection inconsistencies.

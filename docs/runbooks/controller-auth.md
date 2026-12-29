@@ -12,7 +12,10 @@ credential. For the credential flow and signing-record model, see the
 - The API issuer key and controller enrollment key are different secrets. Mount
   each read-only into its owning service only.
 - If a controller private key may be exposed, treat it as compromised: remove
-  its enrolled `kid` or disable the ServiceAccount before investigating.
+  its enrolled `kid` when supported, or explicitly delete the ServiceAccount
+  before investigating. Configuration-managed keys cannot be rotated through
+  the API; first remove the declaration and reload as described below, then
+  delete and replace the account with a new UID.
 
 Check the controller from its host or container:
 
@@ -126,6 +129,9 @@ read-only into the controller only. Then repeat the `/health` check above; requi
 `"credentialReady":true`. Keep administrator credentials out of the
 controller's steady-state environment.
 
+The controller identity must contain the opaque UID returned by the API.
+Raw UIDs are rejected during token renewal.
+
 Enrollment does not grant authorization. The controller's ServiceAccount
 subject is `system:serviceaccount:<name>`; see the guide's
 [authorization model](../controller-authentication.md#authorization-and-readiness).
@@ -147,14 +153,65 @@ restarting to discard the valid snapshot. Changing a file or receiving HTTP
 
 ## Rotate or revoke credentials
 
-**Controller key:** keep the ServiceAccount UID unchanged. Enroll a replacement
+**Dynamically enrolled controller key:** keep the ServiceAccount UID unchanged. Enroll a replacement
 public key under a distinct `kid` while retaining the old key. Roll controllers
 one at a time with the new key and matching signing record; require
 `"credentialReady":true` and resumed watches on every replica. Remove the old
 `kid` only after all replicas have renewed and the old access-token lifetime
-has elapsed. For suspected compromise, remove the `kid` or disable the account
+has elapsed. For suspected compromise, remove the `kid` or explicitly delete the account
 immediately; affected controllers remain unready until rolled to a valid key.
 For record replacement details, see [signing-material rotation](secret-material-rotation.md#rotate-the-enrolled-key).
+
+**Configuration-managed local controller:** API key rotation does not apply.
+Keep an independent administrator credential available and stop the affected
+controller. Expect interrupted reconciliation until replacement is ready.
+
+1. Remove the ServiceAccount entry from the active simple-users file, leaving
+   the administrator entry intact. Send SIGHUP to every participating API
+   process and confirm `auth providers reloaded atomically` on each, or restart
+   each with persistent storage and confirm readiness. Do not delete the
+   account until every participating process has loaded the removal. Removing
+   the entry disables its authentication; editing the file alone does not. Do
+   not restart a memdb API
+   here: its in-memory data does not survive restart.
+2. With the administrator credential, send this mutation to the admin GraphQL
+   endpoint and verify it returns the old account's `id` without errors:
+
+   ```graphql
+   mutation {
+     deleteServiceAccount(input: {metadata: {name: "gitstore-controller-manager"}}) {
+       serviceAccount { id }
+     }
+   }
+   ```
+
+   Deletion is rejected while the entry is loaded. It retires the old UID; do
+   not put that UID back into the file.
+3. Generate a new private key, signing record and public PEM at unused paths;
+   never reuse the old private key, especially after suspected compromise. Keep
+   existing key material intact and handle it through the incident process.
+   Generate the new material
+   using `api gitctl bootstrap controller` with `--private-key-path`,
+   `--record-output-path`, `--public-key-path`, and `--key-id`. Keep the record
+   and private key controller-only. Add the ServiceAccount entry back with a
+   fresh UUID in `id`, the new `kid`, and the path to the new public PEM.
+   Reloading additions or changed keys is rejected: restart every participating
+   API process to provision the replacement. Preserve the datastore; restarting
+   memdb discards all in-memory data, so use persistent Scylla when it must survive.
+4. Query the API for the replacement's opaque ID, and use that returned value
+   (not the UUID from the file) as the controller ServiceAccount UID:
+
+   ```graphql
+   { actor(by: {serviceAccountName: "gitstore-controller-manager"}) {
+       ... on ServiceAccount { id }
+   } }
+   ```
+
+   Configure the controller with the matching new signing record and `kid`,
+   start it, and verify `"credentialReady":true` and resumed watches. For native
+   `make controller`, pass the returned ID as `CONTROLLER_SERVICEACCOUNT_UID`
+   and use matching `CONTROLLER_SECRET_DIR` and `CONTROLLER_SECRET_NAME`.
+   Do not use the separately enrolled-key rotation command on this account.
 
 **API issuer key:** use the deployment's secret provisioning and provider
 reload procedure. Install an old-then-new PEM bundle on every API replica first,
@@ -166,11 +223,14 @@ Replacing an old-only bundle directly with a new-only bundle invalidates
 still-live tokens.
 
 **Deleted ServiceAccount:** deletion invalidates its UID; recreating the same
-name does not restore the old identity. Keep the controller stopped or out of
+name does not restore the old identity. Scylla retains UID reservations for
+deletions made with the current API; memdb retains them only until restart,
+and earlier deletions may have left no reservation. Always use a new UID.
+Keep the controller stopped or out of
 service while unready. Create and enroll a new account, update its new UID,
 key reference, and `kid` together, then roll controllers one at a time and
-verify readiness and watch resume. Remove the old private-key secret under the
-deployment's incident process.
+verify readiness and watch resume. Retain or dispose of the old private-key
+secret only under the deployment's incident process; never silently remove it.
 
 For multiple API replicas, use the same production datastore so a replayed
 assertion accepted by one replica is rejected by every other replica. Verify

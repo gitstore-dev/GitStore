@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/graphqlclient"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/status"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/types"
 	contract "github.com/gitstore-dev/gitstore/translation"
@@ -22,6 +23,7 @@ type reconciliationFixture struct {
 	snapshot    *ValidationSnapshot
 	snapshotErr error
 	bindErr     error
+	bindResult  *BindingState
 	writeErr    error
 	patches     []*status.StatusPatch
 	binds       int
@@ -55,6 +57,9 @@ func (f *reconciliationFixture) BindTarget(_ context.Context, _, _ string, obser
 	f.binds++
 	if f.bindErr != nil {
 		return nil, f.bindErr
+	}
+	if f.bindResult != nil {
+		return f.bindResult, nil
 	}
 	bound := *observed
 	bound.BoundUID = &uid
@@ -100,6 +105,80 @@ func TestReconcilerMaterializesValidationWithoutChangingTarget(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before, after, "validation must not translate or otherwise mutate target content")
 	require.Contains(t, string(fixture.source.Spec), `"locale":"iw-IL"`)
+}
+
+func TestInvalidSourceProjectionIsTerminal(t *testing.T) {
+	fixture := newReconciliationFixture()
+	fixture.source.Metadata.Namespace = "other"
+
+	result := fixture.reconciler().Reconcile(t.Context(), reconciliationKey())
+	failure, ok := result.(types.TerminalFailure)
+	require.True(t, ok)
+	require.ErrorContains(t, failure.Err, "invalid source projection")
+}
+
+func TestReconciliationFailureClassifiesStructuredAPIRejections(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		extensions map[string]any
+		terminal   bool
+	}{
+		{"bad input", map[string]any{"code": "BAD_USER_INPUT"}, true},
+		{"invalid projection input", map[string]any{"code": "INVALID_SOURCE_UID"}, true},
+		{"permission denial can be granted later", map[string]any{"code": "FORBIDDEN"}, false},
+		{"admission policy can change", map[string]any{"code": "ADMISSION_REJECTED"}, false},
+		{"retryable dependency", map[string]any{"code": "TRANSLATION_UNAVAILABLE", "retryable": true}, false},
+		{"unknown server error", map[string]any{"code": "INTERNAL"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			result := reconciliationFailure(&graphqlclient.Error{Extensions: tt.extensions})
+			if tt.terminal {
+				require.IsType(t, types.TerminalFailure{}, result)
+			} else {
+				require.IsType(t, types.TransientFailure{}, result)
+			}
+		})
+	}
+}
+
+func TestRecoverableSnapshotInconsistenciesDoNotBecomeQuarantinableFailures(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*reconciliationFixture)
+	}{
+		{
+			name: "incomplete snapshot",
+			mutate: func(f *reconciliationFixture) {
+				f.snapshot.Binding = nil
+			},
+		},
+		{
+			name: "contradictory target snapshot",
+			mutate: func(f *reconciliationFixture) {
+				f.snapshot.Target.Observation.Generation = 0
+			},
+		},
+		{
+			name: "changed binding acknowledgement",
+			mutate: func(f *reconciliationFixture) {
+				ack := *f.snapshot.Binding
+				ack.TranslationID = "different-source"
+				uid := "target-uid"
+				ack.BoundUID = &uid
+				f.bindResult = &ack
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fixture := newReconciliationFixture()
+			tt.mutate(fixture)
+			result, ok := fixture.reconciler().Reconcile(t.Context(), reconciliationKey()).(types.TransientFailure)
+			require.True(t, ok)
+			require.ErrorIs(t, result.Err, types.ErrInconsistentSnapshot)
+			require.Empty(t, fixture.patches, "inconsistent snapshots must not be published")
+		})
+	}
 }
 
 func TestReconcilerUsesSharedDescriptorsForEveryDeliveredKind(t *testing.T) {

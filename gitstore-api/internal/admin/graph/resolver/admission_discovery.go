@@ -55,7 +55,9 @@ func (r *queryResolver) admissionReportConnection(ctx context.Context, namespace
 	if expression != nil {
 		text = *expression
 	}
-	plan, err := query.Compile(text, query.AdmissionReports)
+	plan, err := query.Compile(text, query.AdmissionReports, func(id string) (string, error) {
+		return decodeNodeIDAs(nodeKindRepository, id)
+	})
 	if err != nil {
 		var e *query.Error
 		errors.As(err, &e)

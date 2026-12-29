@@ -308,6 +308,15 @@ func (r *mutationResolver) updateRBACStatusGeneric(ctx context.Context, input mo
 	if err != nil {
 		return nil, err
 	}
+	if input.UID != nil {
+		uid, err := decodeNodeIDAs(string(kind), *input.UID)
+		if err != nil {
+			return nil, rbacLifecycleError(rbac.ErrInvalid)
+		}
+		if uid != before.Metadata.UID {
+			return nil, rbacLifecycleError(rbac.ErrConflict)
+		}
+	}
 	if input.LastAppliedRevision != nil && *input.LastAppliedRevision != before.Metadata.Revision || input.ObservedGeneration != nil &&
 		(*input.ObservedGeneration < 0 || int64(*input.ObservedGeneration) > before.Metadata.Generation) ||
 		kind.IsRole() && input.Resolved != nil {
@@ -332,7 +341,19 @@ func (r *mutationResolver) updateRBACStatusGeneric(ctx context.Context, input mo
 			if err != nil {
 				return nil, rbacLifecycleError(err)
 			}
-			expected = map[string]any{"roleUID": resolvedUID, "roleKind": string(spec.RoleRef.Kind), "roleName": spec.RoleRef.Name}
+			roleID, err := EncodeNodeID(string(spec.RoleRef.Kind), resolvedUID)
+			if err != nil {
+				return nil, rbacLifecycleError(err)
+			}
+			roleUID, ok := input.Resolved["roleUID"].(string)
+			if !ok {
+				return nil, rbacLifecycleError(rbac.ErrInvalid)
+			}
+			rawRoleUID, err := decodeNodeIDAs(string(spec.RoleRef.Kind), roleUID)
+			if err != nil || rawRoleUID != resolvedUID {
+				return nil, rbacLifecycleError(rbac.ErrInvalid)
+			}
+			expected = map[string]any{"roleUID": roleID, "roleKind": string(spec.RoleRef.Kind), "roleName": spec.RoleRef.Name}
 		}
 		if !reflect.DeepEqual(input.Resolved, expected) {
 			return nil, rbacLifecycleError(rbac.ErrInvalid)

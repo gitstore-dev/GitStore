@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -426,6 +427,9 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 			_ = store.Close()
 		}
 	}()
+	if err := provisionLocalServiceAccounts(context.Background(), rawStore, authReloader.localServiceAccounts); err != nil {
+		return nil, fmt.Errorf("provision configured ServiceAccounts: %w", err)
+	}
 	log.Info("auth providers ready",
 		zap.Strings("authn_chain", cfg.Api.Auth.AuthN.Chain),
 		zap.String("authz_provider", cfg.Api.Auth.AuthZ.Provider),
@@ -551,6 +555,7 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 			NamespaceWatch:               cfg.Api.Watch.Journal,
 			NamespaceMetrics:             namespaceWatchMetrics(namespaceWatch),
 			ServiceAccountAudience:       cfg.Api.Auth.ServiceAccount.Audience,
+			ServiceAccountDeletionGuard:  authReloader.guardServiceAccountDeletion,
 			RateLimitPerSecond:           cfg.Api.RateLimit.PerSecond,
 			RateLimitBurst:               cfg.Api.RateLimit.Burst,
 			PushLimits:                   cfg.PushLimits,
@@ -744,7 +749,9 @@ func buildProviderRegistryWithOPA(cfg *config.Config, store serviceAccountStore,
 	}
 	runtime := &providerRegistryRuntime{
 		cfg: cfg, store: store, log: log, revocations: revocations, registry: registry, shutdowns: shutdowns, preparedOPA: prepared,
-		evidenceDirectory: cfg.Api.Auth.OPA.EvidenceDirectory,
+		evidenceDirectory:       cfg.Api.Auth.OPA.EvidenceDirectory,
+		localServiceAccounts:    configuredServiceAccounts(shutdowns),
+		declaredServiceAccounts: declaredServiceAccounts(shutdowns),
 	}
 	if len(journals) > 0 {
 		runtime.journal = journals[0]
@@ -753,19 +760,67 @@ func buildProviderRegistryWithOPA(cfg *config.Config, store serviceAccountStore,
 }
 
 type providerRegistryRuntime struct {
-	mu                    sync.Mutex
-	cfg                   *config.Config
-	store                 serviceAccountStore
-	log                   *zap.Logger
-	revocations           staticusers.RevocationStore
-	registry              *auth.ProviderRegistry
-	shutdowns             []providerShutdowner
-	closed                bool
-	journal               datastore.ResourceWatchJournal
-	invalidateConnections func()
-	sendInvitation        func(context.Context, *auth.UserProfile, string) error
-	preparedOPA           *opa.Provider
-	evidenceDirectory     string
+	mu                      sync.Mutex
+	cfg                     *config.Config
+	store                   serviceAccountStore
+	log                     *zap.Logger
+	revocations             staticusers.RevocationStore
+	registry                *auth.ProviderRegistry
+	shutdowns               []providerShutdowner
+	closed                  bool
+	journal                 datastore.ResourceWatchJournal
+	invalidateConnections   func()
+	sendInvitation          func(context.Context, *auth.UserProfile, string) error
+	preparedOPA             *opa.Provider
+	evidenceDirectory       string
+	localServiceAccounts    []staticusers.LocalServiceAccount
+	declaredServiceAccounts []staticusers.LocalServiceAccount
+}
+
+func configuredServiceAccounts(providers []providerShutdowner) []staticusers.LocalServiceAccount {
+	for _, provider := range providers {
+		if _, ok := provider.(*serviceaccountjwt.Provider); ok {
+			return declaredServiceAccounts(providers)
+		}
+	}
+	return nil
+}
+
+func declaredServiceAccounts(providers []providerShutdowner) []staticusers.LocalServiceAccount {
+	for _, provider := range providers {
+		if local, ok := provider.(*staticusers.StaticUsersProvider); ok {
+			accounts := local.LocalServiceAccounts()
+			if len(accounts) != 0 {
+				return accounts
+			}
+		}
+	}
+	return nil
+}
+
+func (r *providerRegistryRuntime) guardServiceAccountDeletion(account *datastore.ServiceAccount, deleteAccount func() error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, declared := range r.declaredServiceAccounts {
+		if declared.Name == account.Name || declared.ID == account.UID {
+			return fmt.Errorf("%w: ServiceAccount is declared in active local configuration; remove it and reload before deletion", datastore.ErrConflict)
+		}
+	}
+	return deleteAccount()
+}
+
+func onlyRemovedServiceAccounts(current, next []staticusers.LocalServiceAccount) bool {
+	byName := make(map[string]staticusers.LocalServiceAccount, len(current))
+	for _, account := range current {
+		byName[account.Name] = account
+	}
+	for _, account := range next {
+		previous, found := byName[account.Name]
+		if !found || !reflect.DeepEqual(previous, account) {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *providerRegistryRuntime) setInvalidationHandler(handler func()) {
@@ -824,6 +879,14 @@ func (r *providerRegistryRuntime) Reload() (err error) {
 	if err != nil {
 		return err
 	}
+	newDeclared := declaredServiceAccounts(newShutdowns)
+	newConfigured := configuredServiceAccounts(newShutdowns)
+	if !onlyRemovedServiceAccounts(r.localServiceAccounts, newConfigured) {
+		for _, provider := range newShutdowns {
+			provider.Shutdown()
+		}
+		return errors.New("changing configured ServiceAccounts requires a controlled restart")
+	}
 	oldShutdowns := r.shutdowns
 	if directory, ok := newRegistry.UserDir().(interface{ SetInvalidationHandler(func()) }); ok {
 		directory.SetInvalidationHandler(r.invalidateConnections)
@@ -835,6 +898,11 @@ func (r *providerRegistryRuntime) Reload() (err error) {
 	}
 	r.registry.Swap(newRegistry.AuthN(), newRegistry.AuthZ(), newRegistry.UserDir())
 	r.shutdowns = newShutdowns
+	if len(newDeclared) < len(r.declaredServiceAccounts) && r.invalidateConnections != nil {
+		r.invalidateConnections()
+	}
+	r.declaredServiceAccounts = newDeclared
+	r.localServiceAccounts = newConfigured
 	for _, provider := range oldShutdowns {
 		provider.Shutdown()
 	}
@@ -875,6 +943,7 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 		}
 	}
 	var staticUsersProvider *staticusers.StaticUsersProvider
+	localLookup := &configuredServiceAccountLookup{serviceAccountStore: store}
 	for _, name := range chain {
 		switch name {
 		case "simple":
@@ -889,12 +958,12 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 		case "anonymous":
 			authnProviders = append(authnProviders, anonymous.New())
 		case "serviceaccount":
-			assertion, err := serviceaccountassertion.New(cfg.Api.Auth.ServiceAccount, store, log)
+			assertion, err := serviceaccountassertion.New(cfg.Api.Auth.ServiceAccount, localLookup, log)
 			if err != nil {
 				cleanup()
 				return nil, nil, fmt.Errorf("init serviceaccount assertion provider: %w", err)
 			}
-			jwt, err := serviceaccountjwt.New(cfg.Api.Auth.ServiceAccount, store, log)
+			jwt, err := serviceaccountjwt.New(cfg.Api.Auth.ServiceAccount, localLookup, log)
 			if err != nil {
 				cleanup()
 				return nil, nil, fmt.Errorf("init serviceaccount JWT provider: %w", err)
@@ -956,6 +1025,7 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 				return nil, nil, fmt.Errorf("init simple user directory: %w", err)
 			}
 			staticUsersProvider = p
+			shutdowns = append(shutdowns, p)
 		}
 		userdirProvider = staticUsersProvider
 	case "kratos":
@@ -982,6 +1052,9 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 		return nil, nil, fmt.Errorf("unknown userdir provider %q", cfg.Api.Auth.UserDir.Provider)
 	}
 
+	if staticUsersProvider != nil {
+		localLookup.setAccounts(staticUsersProvider.LocalServiceAccounts())
+	}
 	if staticUsersProvider != nil && rbacProvider != nil {
 		profiles := make([]*auth.UserProfile, 0)
 		for _, username := range staticUsersProvider.Usernames() {
@@ -996,6 +1069,10 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 			cleanup()
 			return nil, nil, fmt.Errorf("startup failed: %w (policy %s)", err, cfg.Api.Auth.RBACLocal.PolicyFile)
 		}
+	}
+	if err := validateServiceAccountKeySeparation(authnProviders, staticUsersProvider); err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("startup failed: %w", err)
 	}
 	return auth.NewProviderRegistry(auth.NewChainedAuthN(authnProviders...), authzProvider, userdirProvider), shutdowns, nil
 }

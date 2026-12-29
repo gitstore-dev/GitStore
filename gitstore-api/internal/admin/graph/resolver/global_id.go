@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
+	"github.com/gitstore-dev/gitstore/api/internal/nodeid"
 	"github.com/vektah/gqlparser/v2/gqlerror"
 )
 
@@ -63,7 +64,7 @@ func EncodeNodeID(kind, rawID string) (string, error) {
 	if rawID == "" {
 		return "", fmt.Errorf("raw ID is required")
 	}
-	return base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("gid://GitStore/%s/%s", kind, rawID))), nil
+	return nodeid.Encode(kind, rawID), nil
 }
 
 // DecodeNodeID decodes and validates a GraphQL Node global ID.

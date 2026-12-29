@@ -54,11 +54,15 @@ func (r *Resolver) readTranslationTargetObservation(ctx context.Context, namespa
 		return nil, translationReadUnavailable()
 	}
 	evidence := facts.evidence
-	return &model.TranslationTargetObservation{NamespaceUID: snapshot.UID, Evidence: &model.TranslationTargetEvidence{
-		APIVersion: evidence.APIVersion, Kind: evidence.Kind, Namespace: evidence.Namespace, Name: evidence.Name,
-		UID: evidence.UID, Generation: int32(evidence.Generation), Revision: evidence.Revision,
-		ResourceVersion: evidence.ResourceVersion, ContentDigest: evidence.ContentDigest,
-	}}, nil
+	namespaceID, err := EncodeNodeID(nodeKindNamespace, snapshot.UID)
+	if err != nil {
+		return nil, translationReadUnavailable(err)
+	}
+	evidenceModel, err := translationTargetEvidenceModel(evidence)
+	if err != nil {
+		return nil, translationReadUnavailable(err)
+	}
+	return &model.TranslationTargetObservation{NamespaceUID: namespaceID, Evidence: evidenceModel}, nil
 }
 
 func (r *Resolver) requireTranslationController(ctx context.Context) error {
@@ -136,16 +140,59 @@ func (r *Resolver) translationControllerBinding(ctx context.Context, namespace, 
 	return source, binding, nil
 }
 
-func translationBindingModel(binding *datastore.TranslationBinding) *model.TranslationBinding {
+func translationBindingModel(binding *datastore.TranslationBinding) (*model.TranslationBinding, error) {
+	if binding == nil || len(binding.Epochs) == 0 {
+		return nil, translationReadUnavailable()
+	}
+	last := binding.Epochs[len(binding.Epochs)-1]
+	namespaceID, err := EncodeNodeID(nodeKindNamespace, last.Target.NamespaceUID)
+	if err != nil {
+		return nil, translationReadUnavailable(err)
+	}
 	result := &model.TranslationBinding{
 		TranslationID: mustEncodeNodeID(nodeKindTranslation, binding.TranslationUID),
 		SourceVersion: binding.SourceVersion, BindingVersion: binding.ResourceVersion, ReferenceEpoch: binding.CurrentEpoch,
-		NamespaceUID: binding.Epochs[len(binding.Epochs)-1].Target.NamespaceUID,
+		NamespaceUID: namespaceID,
 	}
-	if uid := binding.Epochs[len(binding.Epochs)-1].BoundUID; uid != "" {
-		result.BoundUID = &uid
+	if last.BoundUID != "" {
+		id, err := encodeTranslationTargetUID(last.Target.Kind, last.BoundUID)
+		if err != nil {
+			return nil, translationReadUnavailable(err)
+		}
+		result.BoundUID = &id
 	}
-	return result
+	return result, nil
+}
+
+func encodeTranslationTargetUID(kind, uid string) (string, error) {
+	nodeKind, ok := ownerReferenceNodeKind(kind)
+	if !ok {
+		return "", errors.New("unsupported Translation target kind")
+	}
+	return EncodeNodeID(nodeKind, uid)
+}
+
+func decodeTranslationTargetUID(kind, id string) (string, error) {
+	nodeKind, ok := ownerReferenceNodeKind(kind)
+	if !ok {
+		return "", errors.New("unsupported Translation target kind")
+	}
+	return decodeNodeIDAs(nodeKind, id)
+}
+
+func translationTargetEvidenceModel(evidence catalog.TranslationTargetEvidence) (*model.TranslationTargetEvidence, error) {
+	if evidence.Generation < 1 || evidence.Generation > math.MaxInt32 {
+		return nil, errors.New("invalid Translation target generation")
+	}
+	uid, err := encodeTranslationTargetUID(evidence.Kind, evidence.UID)
+	if err != nil {
+		return nil, err
+	}
+	return &model.TranslationTargetEvidence{
+		APIVersion: evidence.APIVersion, Kind: evidence.Kind, Namespace: evidence.Namespace, Name: evidence.Name,
+		UID: uid, Generation: int32(evidence.Generation), Revision: evidence.Revision,
+		ResourceVersion: evidence.ResourceVersion, ContentDigest: evidence.ContentDigest,
+	}, nil
 }
 
 type translationTargetIdentity struct {
@@ -238,7 +285,11 @@ func (r *Resolver) readTranslationBinding(ctx context.Context, namespace, name s
 	if err != nil || *scope != *after {
 		return nil, translationReadUnavailable(err)
 	}
-	return translationBindingModel(binding), nil
+	result, err := translationBindingModel(binding)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (r *Resolver) bindTranslationTarget(ctx context.Context, input model.BindTranslationTargetInput) (*model.TranslationBinding, error) {
@@ -251,8 +302,12 @@ func (r *Resolver) bindTranslationTarget(ctx context.Context, input model.BindTr
 		input.BindingVersion != binding.ResourceVersion || input.ReferenceEpoch != binding.CurrentEpoch {
 		return nil, translationControllerError(datastore.ErrConflict)
 	}
-	targetUID, err := uuid.Parse(input.TargetUID)
-	if err != nil || targetUID.String() != input.TargetUID {
+	targetUID, err := decodeTranslationTargetUID(binding.Epochs[len(binding.Epochs)-1].Target.Kind, input.TargetUID)
+	if err != nil {
+		return nil, translationControllerError(datastore.ErrInvalidArgument)
+	}
+	parsedTargetUID, err := uuid.Parse(targetUID)
+	if err != nil || parsedTargetUID.String() != targetUID {
 		return nil, translationControllerError(datastore.ErrInvalidArgument)
 	}
 	last := &binding.Epochs[len(binding.Epochs)-1]
@@ -264,10 +319,10 @@ func (r *Resolver) bindTranslationTarget(ctx context.Context, input model.BindTr
 		return nil, err
 	}
 	if last.BoundUID != "" {
-		if last.BoundUID != input.TargetUID {
+		if last.BoundUID != targetUID {
 			return nil, translationControllerError(datastore.ErrConflict)
 		}
-		return translationBindingModel(binding), nil
+		return translationBindingModel(binding)
 	}
 	targets, ok := r.store.(datastore.TranslationTargetFenceStore)
 	if !ok {
@@ -277,12 +332,12 @@ func (r *Resolver) bindTranslationTarget(ctx context.Context, input model.BindTr
 	if err != nil {
 		return nil, translationControllerError(err)
 	}
-	if evidence == nil || evidence.UID != input.TargetUID || facts.uid != evidence.UID ||
+	if evidence == nil || evidence.UID != targetUID || facts.uid != evidence.UID ||
 		facts.version != evidence.ResourceVersion ||
 		(last.VersionPin != "" && last.VersionPin != evidence.ResourceVersion) {
 		return nil, translationControllerError(datastore.ErrConflict)
 	}
-	last.BoundUID = input.TargetUID
+	last.BoundUID = targetUID
 	binding.ResourceVersion, err = datastore.AdvanceTranslationIndexVersion(binding.ResourceVersion)
 	if err != nil {
 		return nil, translationReadUnavailable(err)
@@ -315,7 +370,11 @@ func (r *Resolver) scanTranslationDependents(ctx context.Context, input model.Tr
 	if err != nil {
 		return nil, translationControllerError(err)
 	}
-	if namespace == nil || namespace.Name != input.Namespace || namespace.UID != input.NamespaceUID {
+	namespaceUID, err := decodeNodeIDAs(nodeKindNamespace, input.NamespaceUID)
+	if err != nil {
+		return nil, translationControllerError(datastore.ErrInvalidArgument)
+	}
+	if namespace == nil || namespace.Name != input.Namespace || namespace.UID != namespaceUID {
 		return nil, translationControllerError(datastore.ErrConflict)
 	}
 	capable, ok := r.store.(datastore.TranslationIndexCapable)
@@ -334,7 +393,10 @@ func (r *Resolver) scanTranslationDependents(ctx context.Context, input model.Tr
 		cursor = *continuation
 	}
 	if input.UID != nil {
-		targetUID = *input.UID
+		targetUID, err = decodeTranslationTargetUID(input.Kind, *input.UID)
+		if err != nil {
+			return nil, translationControllerError(datastore.ErrInvalidArgument)
+		}
 	}
 	page, err := capable.TranslationIndexStore().ListTranslationDependents(ctx, target, targetUID, cursor, size)
 	if err != nil {

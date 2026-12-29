@@ -204,7 +204,7 @@ func TestRBACInspectionShowsUnresolvedConditionsAndImmutableResolvedUID(t *testi
 	require.NoError(t, err)
 	data, rejected = managedContractRequest(t, root, auditor, query, map[string]any{"id": node["id"]})
 	require.Empty(t, rejected)
-	require.Equal(t, roleUID, data["roleBinding"]["status"].(map[string]any)["resolved"].(map[string]any)["roleUID"])
+	require.Equal(t, mustEncodeNodeID(nodeKindClusterRole, roleUID), data["roleBinding"]["status"].(map[string]any)["resolved"].(map[string]any)["roleUID"])
 	resolved.Status = json.RawMessage(`{"resolved":{"roleRef":{"uid":"` + uuid.NewString() + `"}}}`)
 	state, err := store.ReadRBACTier(t.Context(), key.TierID)
 	require.NoError(t, err)

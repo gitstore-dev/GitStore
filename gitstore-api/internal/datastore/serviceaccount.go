@@ -4,10 +4,41 @@
 package datastore
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// LocalServiceAccountActor marks an identity owned by local configuration.
+const LocalServiceAccountActor = "system:config:serviceaccount"
+
+// LocalServiceAccountManager validates and enrolls local identities before the
+// API publishes the corresponding provider configuration.
+type LocalServiceAccountManager interface {
+	ProvisionLocalServiceAccounts(context.Context, []*ServiceAccount) error
+}
+
+// ValidateLocalServiceAccount checks an existing local identity without changing it.
+func ValidateLocalServiceAccount(existing, configured *ServiceAccount) error {
+	if existing == nil || configured == nil || existing.UID != configured.UID ||
+		existing.Name != configured.Name || existing.CreationActor != LocalServiceAccountActor ||
+		existing.Disabled || existing.DeletionTimestamp != nil || len(existing.PublicKeys) != len(configured.PublicKeys) {
+		return fmt.Errorf("%w: configured ServiceAccount identity differs from persisted identity", ErrConflict)
+	}
+	keys := make(map[string]ServiceAccountPublicKey, len(existing.PublicKeys))
+	for _, key := range existing.PublicKeys {
+		keys[key.KeyID] = key
+	}
+	for _, key := range configured.PublicKeys {
+		found, ok := keys[key.KeyID]
+		if !ok || found.Algorithm != key.Algorithm || !bytes.Equal(found.PublicKey, key.PublicKey) {
+			return fmt.Errorf("%w: configured ServiceAccount keys differ from persisted identity", ErrConflict)
+		}
+	}
+	return nil
+}
 
 // ServiceAccountSubject derives the canonical cluster-scoped subject.
 func ServiceAccountSubject(name string) string {
@@ -39,6 +70,9 @@ func ParseServiceAccountSubject(subject string) (name string, ok bool) {
 // the mutated result, mirroring how ApplyFileStatusPatch centralises the
 // resource-version bump for File so memdb and Scylla never duplicate it.
 func ApplyServiceAccountKeyUpdate(sa *ServiceAccount, add []ServiceAccountPublicKey, removeKeyIDs []string, expectedResourceVersion string) error {
+	if sa.CreationActor == LocalServiceAccountActor {
+		return fmt.Errorf("%w: ServiceAccount keys are managed by local configuration", ErrConflict)
+	}
 	if sa.ResourceVersion != expectedResourceVersion {
 		return ErrConflict
 	}

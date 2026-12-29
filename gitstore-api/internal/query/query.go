@@ -29,7 +29,7 @@ func invalid(reason string) error { return &Error{Reason: reason} }
 
 // Compile implements the first exact-index capability of the shared query
 // owner. Boolean/ranked and other resource capabilities are not advertised.
-func Compile(source string, registry Registry) (Plan, error) {
+func Compile(source string, registry Registry, decodeRepositoryID func(string) (string, error)) (Plan, error) {
 	var plan Plan
 	if len(source) > 8192 || !utf8.ValidString(source) {
 		return plan, invalid("QUERY_LIMIT_EXCEEDED")
@@ -81,11 +81,18 @@ func Compile(source string, registry Registry) (Plan, error) {
 		seen[field] = true
 		switch field {
 		case "spec.repositoryRef.uid":
-			id, err := uuid.Parse(value)
-			if err != nil || id == uuid.Nil || id.String() != value {
+			if decodeRepositoryID == nil {
 				return Plan{}, invalid("QUERY_SYNTAX_INVALID")
 			}
-			plan.RepositoryUID = value
+			uid, err := decodeRepositoryID(value)
+			if err != nil {
+				return Plan{}, invalid("QUERY_SYNTAX_INVALID")
+			}
+			id, err := uuid.Parse(uid)
+			if err != nil || id == uuid.Nil || id.String() != uid {
+				return Plan{}, invalid("QUERY_SYNTAX_INVALID")
+			}
+			plan.RepositoryUID = uid
 		case "spec.target.commit", "spec.target.previousCommit":
 			b, err := hex.DecodeString(value)
 			if err != nil || (len(b) != 20 && len(b) != 32) || strings.ToLower(value) != value {

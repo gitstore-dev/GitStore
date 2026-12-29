@@ -159,9 +159,10 @@ uri = ""
 per_second = 40
 burst = 10
 
-# The UID is provisioned by the Compose enrollment job into a controller-only mount.
+# The API's opaque ID for the local account configured in users.yaml.
 [controller.serviceaccount]
 name = "gitstore-controller-manager"
+uid = "Z2lkOi8vR2l0U3RvcmUvU2VydmljZUFjY291bnQvZjU2YWQyODgtZTVjOC00ZTUxLTliYTktNjYxZGQ2MDAzYmJh"
 key_ref = { kind = "SecretRef", name = "gitstore-controller-manager-signing-key" }
 assertion_audience = "gitstore-api/serviceaccount-token"
 access_token_audience = "gitstore-api"

@@ -15,6 +15,9 @@ Eventual consistency is a primary tenet (see the root `AGENTS.md`): reconcilers 
 - Use `internal/graphqlclient.Client` for `POST /admin/graphql` and
   `graphql-transport-ws` subscriptions against the API's gqlgen
   `transport.Websocket`.
+- Treat GraphQL resource IDs, UIDs and referenced UIDs as opaque values:
+  preserve and forward them unchanged. Never encode, decode or construct them
+  in the controller or its fixtures; only `gitstore-api` owns that mapping.
 - State belongs in `<Kind>.disk` on the existing per-replica checkpoint
   volume. Retain legacy JSON checkpoints but do not load them; first upgrade
   streams a cold list. Never overlap processes on one checkpoint directory.

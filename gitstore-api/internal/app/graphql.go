@@ -62,7 +62,8 @@ type GraphQLHandlerDeps struct {
 	PushLimits config.PushLimitsConfig
 	// ServiceAccountAudience is the configured audience value that the server
 	// issues tokens for. Must be provided to the resolver (spec 061).
-	ServiceAccountAudience string
+	ServiceAccountAudience      string
+	ServiceAccountDeletionGuard func(*datastore.ServiceAccount, func() error) error
 	// RateLimitPerSecond/RateLimitBurst configure the per-client-IP token
 	// bucket guarding /admin/graphql. A zero RateLimitPerSecond falls back to
 	// defaultRateLimitPerSecond/defaultRateLimitBurst (the same defaults
@@ -122,6 +123,7 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 		NamespaceMetrics:             deps.NamespaceMetrics,
 		PushLimits:                   deps.PushLimits,
 		ServiceAccountAudience:       deps.ServiceAccountAudience,
+		ServiceAccountDeletionGuard:  deps.ServiceAccountDeletionGuard,
 		ConnectionRegistry:           connectionRegistry,
 	})
 	if err != nil {
