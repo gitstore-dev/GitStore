@@ -164,7 +164,7 @@ func TestAuthenticatorValidBearerSetsPrincipal(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	require.NotNil(t, captured)
 	assert.Equal(t, "admin", captured.Subject)
-	assert.Equal(t, "static-users", captured.AuthMethod)
+	assert.Equal(t, "simple", captured.AuthMethod)
 
 	assert.NotEmpty(t, captured.TokenID)
 }
