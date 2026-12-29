@@ -362,14 +362,21 @@ membership, credentials or provider configuration and do not imply that a
 provider supports any particular feature. `apiVersion` identifies the resource
 contract, not the deployed software version.
 
+The result contains at most 32 components and 16 AuthN provider identifiers.
+If health observations are empty, exceed 32 components, or contain an unsafe
+component identifier, the result instead reports `admin-api` as `UNKNOWN`.
+The query has a three-second overall deadline, with up to two seconds for
+authorization and up to one second for the health probe; an earlier request
+deadline also applies. Provider identification shares the overall deadline.
+
 Condition `lastTransitionTime` records when this API instance first observed
 the current status, or observed it change. It is not a persisted or
 deployment-wide transition history: replicas may disagree, restarts reset it,
 and transitions between observations can be missed. If a component disappears
 and later reappears, its first new observation starts a new interval.
 
-`publicationRevision` is null when no publication observation is available.
-Discovery and metadata-refresh observations may be absent or unknown; their
+`publicationRevision` is always null: publication revision, discovery health
+and metadata-refresh health are not currently observed by this query. Their
 absence is not evidence that a feature is disabled or healthy. Diagnostics
 permission does not grant access to configuration.
 
