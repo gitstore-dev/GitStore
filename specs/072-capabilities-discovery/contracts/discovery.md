@@ -20,9 +20,9 @@ The example is a proposed fixture with Admin explicitly configured for public di
   "revision": "sha256:<computed digest>",
   "profileId": "store-production-v1",
   "endpoints": [
-    {"id": "admin", "protocol": "graphql-over-http", "url": "https://shop.example.com/platform/admin/graphql", "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["AUTHORIZATION_HEADER"], "clientProfileIds": ["cli"]}]}},
-    {"id": "admin-subscriptions", "protocol": "graphql-transport-ws", "url": "wss://shop.example.com/platform/admin/graphql", "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["CONNECTION_INIT_AUTHORIZATION"], "clientProfileIds": ["cli"]}]}},
-    {"id": "git", "protocol": "git-smart-http", "urlTemplate": "https://shop.example.com/platform/git/{namespace}/{repository}", "variables": ["namespace", "repository"], "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["AUTHORIZATION_HEADER"], "clientProfileIds": ["cli"]}]}}
+    {"id": "admin", "protocol": "graphql-over-http", "uri": "https://shop.example.com/platform/admin/graphql", "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["AUTHORIZATION_HEADER"], "clientProfileIds": ["cli"]}]}},
+    {"id": "admin-subscriptions", "protocol": "graphql-transport-ws", "uri": "wss://shop.example.com/platform/admin/graphql", "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["CONNECTION_INIT_AUTHORIZATION"], "clientProfileIds": ["cli"]}]}},
+    {"id": "git", "protocol": "git-smart-http", "uriTemplate": "https://shop.example.com/platform/git/{namespace}/{repository}", "variables": ["namespace", "repository"], "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["AUTHORIZATION_HEADER"], "clientProfileIds": ["cli"]}]}}
   ],
   "authentication": {
     "providers": [{
