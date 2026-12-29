@@ -1,5 +1,62 @@
 # Authentication Types and Mutations
 
+"""The authenticated caller. Identity comes from the trusted request context."""
+type CurrentUser {
+  apiVersion: String!
+  kind: String!
+  metadata: ObjectMeta
+  subject: String!
+  selfAccessReviews(reviews: [SelfSubjectAccessReviewInput!]!): [SelfSubjectAccessReview]!
+}
+
+"""A selector-only access check evaluated for the authenticated caller."""
+input SelfSubjectAccessReviewInput {
+  apiVersion: String! = "authorization.gitstore.dev/v1beta1"
+  kind: String! = "SelfSubjectAccessReview"
+  metadata: ObjectMetaInput
+  spec: SelfSubjectAccessReviewSpecInput!
+}
+
+input SelfSubjectAccessReviewSpecInput {
+  action: String!
+  target: SelfAccessReviewTargetInput
+}
+
+"""Select one target; the canonical action determines its resource kind."""
+input SelfAccessReviewTargetInput @oneOf {
+  id: ID
+  namespacePath: ResourceNamespacePath
+  inNamespace: NamespaceBy
+}
+
+"""A namespaced resource selected by its namespace and name."""
+input ResourceNamespacePath {
+  namespace: String!
+  name: String!
+}
+
+"""An access review for the authenticated caller."""
+type SelfSubjectAccessReview {
+  apiVersion: String!
+  kind: String!
+  metadata: ObjectMeta
+  spec: SelfSubjectAccessReviewSpec!
+  status: SelfSubjectAccessReviewStatus!
+}
+
+type SelfSubjectAccessReviewSpec {
+  principal: SubjectAccessReviewPrincipal!
+  action: String!
+  targetRef: CatalogObjectReference
+}
+
+type SelfSubjectAccessReviewStatus {
+  observedGeneration: Int
+  lastAppliedRevision: String
+  conditions: [Condition!]!
+  resolved: SubjectAccessReviewStatus!
+}
+
 """OIDC-compatible token response."""
 type TokenResponse {
   """Access token used for authenticated API calls."""
@@ -98,6 +155,10 @@ type RefreshTokenPayload {
 }
 
 # Add authentication mutations to the Mutation type
+extend type Query {
+  me: CurrentUser
+}
+
 extend type Mutation {
   """
   Authenticate with username and password

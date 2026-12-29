@@ -73,6 +73,20 @@ func TestConservativeCoverageScopeActionsNamesAndConditions(t *testing.T) {
 			[]auth.AuthorizationPermission{{Action: "product.read"}}, false},
 		{"owner is not transferable proof", false, false, []rbac.Rule{{Resources: []string{"product"}, Verbs: []string{"read"}, When: []rbac.Condition{{Token: "owner"}}}},
 			[]auth.AuthorizationPermission{{Action: "product.read", ResourceNames: []string{"widget"}}}, false},
+		{"unconditional product create", false, false, []rbac.Rule{{Resources: []string{"product"}, Verbs: []string{"create"}}},
+			[]auth.AuthorizationPermission{{Action: "product.create"}}, true},
+		{"owner conditional product create", false, false, []rbac.Rule{{Resources: []string{"product"}, Verbs: []string{"create"}, When: []rbac.Condition{{Token: "owner"}}}},
+			[]auth.AuthorizationPermission{{Action: "product.create"}}, false},
+		{"visibility conditional product create", false, false, []rbac.Rule{{Resources: []string{"product"}, Verbs: []string{"create"}, When: []rbac.Condition{{Attr: "visibility", Op: "eq", Value: new("PUBLIC")}}}},
+			[]auth.AuthorizationPermission{{Action: "product.create"}}, false},
+		{"named product create", false, false, []rbac.Rule{{Resources: []string{"product"}, Verbs: []string{"create"}, ResourceNames: []string{"widget"}}},
+			[]auth.AuthorizationPermission{{Action: "product.create"}}, false},
+		{"unconditional namespace create", true, true, []rbac.Rule{{Resources: []string{"namespace"}, Verbs: []string{"create"}}},
+			[]auth.AuthorizationPermission{{Action: "namespace.create"}}, true},
+		{"username conditional namespace create", true, true, []rbac.Rule{{Resources: []string{"namespace"}, Verbs: []string{"create"}, When: []rbac.Condition{{Token: "subjectUsername"}}}},
+			[]auth.AuthorizationPermission{{Action: "namespace.create"}}, false},
+		{"tier conditional namespace create", true, true, []rbac.Rule{{Resources: []string{"namespace"}, Verbs: []string{"create"}, When: []rbac.Condition{{Attr: "tier", Op: "eq", Value: new("USER")}}}},
+			[]auth.AuthorizationPermission{{Action: "namespace.create"}}, false},
 		{"named authority may be combined", false, false, []rbac.Rule{
 			{Resources: []string{"product"}, Verbs: []string{"read"}, ResourceNames: []string{"widget"}},
 			{Resources: []string{"product"}, Verbs: []string{"read"}, ResourceNames: []string{"gadget"}},
@@ -116,7 +130,36 @@ func TestCoverageFailsClosedBeforeTrustedMastersAndSupportsConcurrentPins(t *tes
 			if err != nil || !result.Covered {
 				t.Errorf("concurrent coverage: %v, %v", result, err)
 			}
+
 		})
 	}
 	wg.Wait()
+}
+
+func TestCreateCoverageDoesNotDependOnSelectedRule(t *testing.T) {
+	engine, err := NewEngine(t.Context())
+	require.NoError(t, err)
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	rules := []rbac.Rule{
+		{Resources: []string{"product"}, Verbs: []string{"create"}, When: []rbac.Condition{{Token: "owner"}}},
+		{Resources: []string{"product"}, Verbs: []string{"create"}},
+	}
+	cluster, namespace := coverageFixture(t, false, rules)
+	proof, err := engine.Covers(t.Context(), cluster, namespace, principal, auth.AuthorizationCoverageRequest{
+		NamespaceUID: testUID("shop"), Namespace: "shop",
+		Permissions: []auth.AuthorizationPermission{{Action: "product.create"}},
+	})
+	require.NoError(t, err)
+	require.True(t, proof.Covered)
+	first, err := engine.Evaluate(t.Context(), cluster, namespace, principal, "product.create",
+		auth.ResourceContext{Kind: "product", Name: "first", OwnerSub: "alice", Attrs: map[string]any{"namespace": "shop", "visibility": "PRIVATE"}})
+	require.NoError(t, err)
+	second, err := engine.Evaluate(t.Context(), cluster, namespace, principal, "product.create",
+		auth.ResourceContext{Kind: "product", Name: "second", Attrs: map[string]any{"namespace": "shop", "visibility": "PUBLIC"}})
+	require.NoError(t, err)
+	require.Equal(t, auth.OutcomeAllow, first.Outcome)
+	require.Equal(t, first.Outcome, second.Outcome)
+	require.NotEqual(t, first.Reason, second.Reason)
+	require.Equal(t, proof.PolicyDigest, first.PolicyDigest)
+	require.Equal(t, proof.PolicyDigest, second.PolicyDigest)
 }

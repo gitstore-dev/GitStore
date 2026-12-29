@@ -259,7 +259,7 @@ func newScyllaDatastoreWithRepair(t *testing.T) datastore.Datastore {
 }
 
 func TestContractScylla(t *testing.T) {
-	RunContractSuite(t, newScyllaDatastoreWithRepair(t))
+	RunContractSuiteWithoutInstrumentation(t, newScyllaDatastoreWithRepair(t))
 }
 
 func TestPaginationScylla(t *testing.T) {

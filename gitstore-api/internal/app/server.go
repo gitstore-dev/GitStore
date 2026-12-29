@@ -455,6 +455,7 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 			return nil, fmt.Errorf("initialize RBAC runtime: %w", err)
 		}
 		providerShutdowns = append([]providerShutdowner{dynamic}, providerShutdowns...)
+		prepared.ConfigureSelfAccessReview(dynamic.validationCapture(registry), dynamic.Ready)
 		if cfg.Api.Auth.OPA.WritesEnabled {
 			builtins, err := rbac.ReleaseBuiltins()
 			if err != nil {

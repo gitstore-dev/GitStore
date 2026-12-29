@@ -21,6 +21,9 @@ import (
 
 // ErrNotSupported is returned by providers for operations they do not implement.
 var ErrNotSupported = errors.New("auth: operation not supported by this provider")
+
+// ErrSelfReviewContextRequired means an unspecified proposal may affect the decision.
+var ErrSelfReviewContextRequired = errors.New("auth: self-review requires proposal context")
 var ErrAuthorizationUnavailable = errors.New("auth: authorization snapshot unavailable")
 
 var ErrProfileNotFound = errors.New("auth: directory profile not found")
@@ -127,6 +130,11 @@ func normalizeAuthenticatedPrincipal(provider string, principal *Principal) (*Pr
 	if !ValidTrustedPrincipal(&normalized) {
 		return nil, false
 	}
+	normalized.reviewIdentity = &reviewIdentity{
+		subject: normalized.Subject, issuer: normalized.Issuer, method: normalized.AuthMethod,
+		tokenID: normalized.TokenID, serviceAccountUID: normalized.ServiceAccountUID,
+		groups: append([]string(nil), normalized.Groups...),
+	}
 	return &normalized, true
 }
 
@@ -181,6 +189,14 @@ type Principal struct {
 	Username          string      `json:"username,omitempty"`
 	ProfileKind       ProfileKind `json:"profile_kind,omitempty"`
 	ProfileExpiresAt  time.Time   `json:"-"`
+	reviewIdentity    *reviewIdentity
+}
+
+// reviewIdentity is captured at the AuthN boundary before UserDir adds groups.
+// It is intentionally not serializable or constructible from token claims.
+type reviewIdentity struct {
+	subject, issuer, method, tokenID, serviceAccountUID string
+	groups                                              []string
 }
 
 // Anonymous returns a Principal with no identity.
@@ -236,6 +252,104 @@ type AuthZProvider interface {
 	Authorize(ctx context.Context, p *Principal, action string, res ResourceContext) (Decision, error)
 }
 
+type SelfReviewSelector string
+
+const (
+	SelfReviewSelectorID            SelfReviewSelector = "id"
+	SelfReviewSelectorNamespacePath SelfReviewSelector = "namespacePath"
+	SelfReviewSelectorInNamespace   SelfReviewSelector = "inNamespace"
+	SelfReviewSelectorOmitted       SelfReviewSelector = "omitted"
+)
+
+// SelfAccessReviewCapability describes a single canonical action and the
+// selector modes recognized by this provider. ContextRequired means these
+// selectors cannot produce a decision without proposal facts unavailable here.
+type SelfAccessReviewCapability struct {
+	Action          string
+	Selectors       []SelfReviewSelector
+	ContextRequired bool
+}
+
+// SelfAccessReviewProvider is optional. Its finite capability description is
+// the source for self-review support discovery; callers must not fall back to
+// another AuthZ provider when the selected provider does not implement it.
+// Actual decisions use the same pinned authoritative evaluation as ordinary
+// authorization and are subject to its deadline and availability.
+type SelfAccessReviewProvider interface {
+	SelfAccessReviewCapabilities() []SelfAccessReviewCapability
+	BeginSelfAccessReview(ctx context.Context, principal *Principal, scope SelfReviewScope, checks []SelfReviewCheck) (SelfReviewEvaluation, error)
+}
+
+// SelfReviewScope is resolved from the target before the provider captures policy.
+type SelfReviewScope struct {
+	NamespaceUID     string
+	NamespaceVersion string
+	NamespaceIsRoot  bool
+}
+
+type SelfReviewCheck struct {
+	Action   string
+	Selector SelfReviewSelector
+	Resource ResourceContext
+}
+
+type SelfReviewEvidence struct {
+	Decision      Decision
+	CatalogDigest string
+	BuiltinDigest string
+	Revisions     []SelfReviewRevision
+}
+
+type SelfReviewRevision struct {
+	TierID, NamespaceUID, GitRevision, TierRevision string
+	CapturedAt                                      time.Time
+}
+
+type SelfReviewEvaluation interface {
+	Authorize(ctx context.Context, index int) (SelfReviewEvidence, error)
+	Close()
+}
+
+// SupportsSelfAccessReview reports only explicitly described support for a
+// registered action/selector pair. Providers without the optional capability
+// are unsupported; this helper deliberately does not try another provider.
+func SupportsSelfAccessReview(provider AuthZProvider, action string, selector SelfReviewSelector) bool {
+	_, ok := LookupSelfAccessReviewCapability(provider, action, selector)
+	return ok
+}
+
+// LookupSelfAccessReviewCapability returns the selected provider's exact
+// action/selector description. A supported evaluation can still require context.
+func LookupSelfAccessReviewCapability(provider AuthZProvider, action string, selector SelfReviewSelector) (SelfAccessReviewCapability, bool) {
+	if _, ok := LookupAction(action); !ok {
+		return SelfAccessReviewCapability{}, false
+	}
+	capabilities, ok := provider.(SelfAccessReviewProvider)
+	if !ok {
+		return SelfAccessReviewCapability{}, false
+	}
+	for _, capability := range capabilities.SelfAccessReviewCapabilities() {
+		if capability.Action != action {
+			continue
+		}
+		for _, supported := range capability.Selectors {
+			if supported == selector {
+				return capability, true
+			}
+		}
+	}
+	return SelfAccessReviewCapability{}, false
+}
+
+// RequireSelfAccessReviewCapability returns ErrNotSupported when the selected
+// provider does not explicitly advertise this action/selector pair.
+func RequireSelfAccessReviewCapability(provider AuthZProvider, action string, selector SelfReviewSelector) error {
+	if !SupportsSelfAccessReview(provider, action, selector) {
+		return ErrNotSupported
+	}
+	return nil
+}
+
 // AuthorizationModel contains authoritative validation-start data, never an
 // ordinary serving-cache hint. Providers must validate and privately own the
 // selected data before returning an evaluation.
@@ -266,6 +380,18 @@ type PinnedAuthorization interface {
 
 type AuthorizationPinProvider interface {
 	PinAuthorization(context.Context, AuthorizationModel) (PinnedAuthorization, error)
+}
+
+// AuthorizationContextProofProvider is an optional capability of the captured
+// evaluator, not of an arbitrary live provider. It proves a selector-only create
+// decision for all unspecified proposal fields using that same policy snapshot.
+// For product.create ResourceContext must contain the authoritative Namespace
+// owner and namespace; for namespace.create no proposed fields are known.
+// Proposed name, tier and visibility are ignored, never treated as defaults.
+// Indeterminate cases return ErrSelfReviewContextRequired; unsupported actions
+// return ErrNotSupported. A failure to capture/evaluate is unavailable, not DENY.
+type AuthorizationContextProofProvider interface {
+	AuthorizeWithoutProposal(context.Context, *Principal, string, ResourceContext) (Decision, error)
 }
 
 type servingCaptureKey struct{}

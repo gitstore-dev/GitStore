@@ -22,11 +22,30 @@ func EnrichPrincipal(ctx context.Context, directory UserDirProvider, principal *
 	return enrichPrincipal(ctx, directory, principal, false)
 }
 
-// EnrichReviewPrincipal requires a complete trusted target profile and groups.
-// Authentication may tolerate missing directory support; a review must not
-// silently substitute an empty membership set for a failed lookup.
+// EnrichReviewPrincipal requires a complete directory profile for an
+// arbitrary-subject review principal constructed by the review resolver.
 func EnrichReviewPrincipal(ctx context.Context, directory UserDirProvider, principal *Principal) (*Principal, error) {
 	return enrichPrincipal(ctx, directory, principal, true)
+}
+
+// EnrichSelfReviewPrincipal requires AuthN provenance and a complete directory
+// profile. Directory groups can have any name, so re-enriching the merged
+// principal would otherwise retain stale directory groups as AuthN groups.
+// Authentication may tolerate missing directory support; a review must not
+// silently substitute an empty membership set for a failed lookup.
+func EnrichSelfReviewPrincipal(ctx context.Context, directory UserDirProvider, principal *Principal) (*Principal, error) {
+	if principal == nil || principal.reviewIdentity == nil {
+		return nil, ErrDirectoryUnavailable
+	}
+	identity := principal.reviewIdentity
+	if identity.subject != principal.Subject || identity.issuer != principal.Issuer ||
+		identity.method != principal.AuthMethod || identity.tokenID != principal.TokenID ||
+		identity.serviceAccountUID != principal.ServiceAccountUID {
+		return nil, ErrDirectoryUnavailable
+	}
+	base := *principal
+	base.Groups = append([]string(nil), identity.groups...)
+	return enrichPrincipal(ctx, directory, &base, true)
 }
 
 func enrichPrincipal(ctx context.Context, directory UserDirProvider, principal *Principal, requireProfile bool) (*Principal, error) {

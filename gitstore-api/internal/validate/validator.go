@@ -524,6 +524,8 @@ func toFriendlyError(err error) error {
 }
 
 // validateLabels enforces Kubernetes label key/value length conventions.
+func ValidateLabels(labels map[string]string) error { return validateLabels(labels) }
+
 func validateLabels(labels map[string]string) error {
 	for k, v := range labels {
 		// Key may have a prefix/name form: "prefix/name"

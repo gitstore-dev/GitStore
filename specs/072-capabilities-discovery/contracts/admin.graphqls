@@ -1,57 +1,5 @@
-"""The authenticated caller. Identity comes from the trusted request context."""
-type CurrentUser {
-  apiVersion: String!
-  kind: String!
-  metadata: ObjectMeta
-  subject: String!
-  selfAccessReviews(reviews: [SelfSubjectAccessReviewInput!]!): [SelfSubjectAccessReview]!
-}
-
-input SelfSubjectAccessReviewInput {
-  apiVersion: String! = "authorization.gitstore.dev/v1beta1"
-  kind: String! = "SelfSubjectAccessReview"
-  metadata: ObjectMetaInput
-  spec: SelfSubjectAccessReviewSpecInput!
-}
-
-input SelfSubjectAccessReviewSpecInput {
-  action: String!
-  target: SelfAccessReviewTargetInput
-}
-
-"""The canonical action determines kind; all resolved batch scopes must match."""
-input SelfAccessReviewTargetInput @oneOf {
-  id: ID
-  namespacePath: ResourceNamespacePath
-  inNamespace: NamespaceBy
-}
-
-"""A kind-independent namespaced path with the existing selector semantics."""
-input ResourceNamespacePath {
-  namespace: String!
-  name: String!
-}
-
-type SelfSubjectAccessReview {
-  apiVersion: String!
-  kind: String!
-  metadata: ObjectMeta
-  spec: SelfSubjectAccessReviewSpec!
-  status: SelfSubjectAccessReviewStatus!
-}
-
-type SelfSubjectAccessReviewSpec {
-  principal: SubjectAccessReviewPrincipal!
-  action: String!
-  targetRef: CatalogObjectReference
-}
-
-type SelfSubjectAccessReviewStatus {
-  observedGeneration: Int
-  lastAppliedRevision: String
-  conditions: [Condition!]!
-  resolved: SubjectAccessReviewStatus!
-}
+# The implemented me and self-review SDL is authoritative in
+# shared/schemas/admin/auth.graphqls.
 
 type DeploymentDiagnostics {
   apiVersion: String!
@@ -118,7 +66,6 @@ enum DeploymentConfigurationState {
 }
 
 extend type Query {
-  me: CurrentUser
   deploymentDiagnostics: DeploymentDiagnostics
   deploymentConfiguration: DeploymentConfiguration
 }

@@ -67,7 +67,7 @@ func TestAdminPrincipalQuotaReturnsHTTP429(t *testing.T) {
 		require.Equal(t, status, w.Code, w.Body.String())
 		if status == 429 {
 			require.Contains(t, w.Body.String(), "THROTTLED")
-			require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+			require.Equal(t, "private,no-store", w.Header().Get("Cache-Control"))
 		}
 	}
 }

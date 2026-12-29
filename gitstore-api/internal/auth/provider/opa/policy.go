@@ -31,6 +31,7 @@ var ErrUnavailable = auth.ErrAuthorizationUnavailable
 type Engine struct {
 	query    rego.PreparedEvalQuery
 	coverage rego.PreparedEvalQuery
+	proof    rego.PreparedEvalQuery
 	digest   string
 }
 
@@ -53,8 +54,17 @@ func NewEngine(ctx context.Context) (*Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: prepare embedded coverage: %v", ErrUnavailable, err)
 	}
+	proof, err := rego.New(
+		rego.Query("decision = data.gitstore.rbac.context_proof"),
+		rego.Module("gitstore-rbac.rego", policySource),
+		rego.Capabilities(policyCapabilities()),
+		rego.StrictBuiltinErrors(true),
+	).PrepareForEval(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: prepare embedded context proof: %v", ErrUnavailable, err)
+	}
 	sum := sha256.Sum256([]byte(policySource))
-	return &Engine{query: query, coverage: coverage, digest: hex.EncodeToString(sum[:])}, nil
+	return &Engine{query: query, coverage: coverage, proof: proof, digest: hex.EncodeToString(sum[:])}, nil
 }
 
 func policyCapabilities() *ast.Capabilities {
@@ -74,6 +84,10 @@ func policyCapabilities() *ast.Capabilities {
 }
 
 func (e *Engine) Evaluate(ctx context.Context, cluster, namespace *Translation, principal *auth.Principal, action string, resource auth.ResourceContext) (auth.Decision, error) {
+	return e.evaluate(ctx, cluster, namespace, principal, action, resource, false)
+}
+
+func (e *Engine) evaluate(ctx context.Context, cluster, namespace *Translation, principal *auth.Principal, action string, resource auth.ResourceContext, proof bool) (auth.Decision, error) {
 	unavailable := func() (auth.Decision, error) {
 		return auth.Deny("opa", ErrUnavailable.Error()), ErrUnavailable
 	}
@@ -132,12 +146,37 @@ func (e *Engine) Evaluate(ctx context.Context, cluster, namespace *Translation, 
 		username = principal.Subject
 	}
 	groups := append([]string{}, principal.Groups...)
+	known := map[string]any{"owner": false, "attrs": []string{}}
+	if proof {
+		switch action {
+		case "product.create":
+			if namespaceName == "" {
+				return unavailable()
+			}
+			known = map[string]any{"owner": true, "attrs": []string{"namespace"}}
+		case "namespace.create":
+			if namespaceName != "" || namespace != nil {
+				return unavailable()
+			}
+			resource.OwnerSub = ""
+		default:
+			return auth.Deny("opa", auth.ErrNotSupported.Error()), auth.ErrNotSupported
+		}
+		// Selector-only requests never supply a proposed name/tier/visibility.
+		// Keep only the namespace context used by ordinary authorization.
+		resource.Name = ""
+		attrs = map[string]string{}
+		if value, ok := resource.Attrs["namespace"].(string); ok && len(value) <= 256 {
+			attrs["namespace"] = value
+		}
+	}
 	request, err := ast.InterfaceToValue(map[string]any{
 		"subjects": keys, "subject": principal.Subject, "groups": groups,
 		"masters": slices.Contains(groups, "system:masters"), "username": username,
 		"action": action, "scope": definition.Scope, "verb": definition.Verb,
 		"name": resource.Name, "owner": resource.OwnerSub, "target": target,
 		"namespace": namespaceName, "attrs": attrs,
+		"known": known,
 	})
 	if err != nil {
 		return unavailable()
@@ -152,13 +191,30 @@ func (e *Engine) Evaluate(ctx context.Context, cluster, namespace *Translation, 
 		[2]*ast.Term{ast.StringTerm("request"), ast.NewTerm(request)},
 		[2]*ast.Term{ast.StringTerm("tiers"), ast.NewTerm(tiers)},
 	)
-	results, err := e.query.Eval(ctx, rego.EvalParsedInput(input))
+	query := e.query
+	if proof {
+		query = e.proof
+	}
+	results, err := query.Eval(ctx, rego.EvalParsedInput(input))
 	if err != nil || len(results) != 1 {
 		return unavailable()
 	}
 	result, ok := results[0].Bindings["decision"].(map[string]any)
-	if !ok || len(result) != 5 {
+	expectedFields := 5
+	if proof {
+		expectedFields = 6
+	}
+	if !ok || len(result) != expectedFields {
 		return unavailable()
+	}
+	if proof {
+		definite, valid := result["definite"].(bool)
+		if !valid {
+			return unavailable()
+		}
+		if !definite {
+			return auth.Deny("opa", auth.ErrSelfReviewContextRequired.Error()), auth.ErrSelfReviewContextRequired
+		}
 	}
 	allowed, okAllow := result["allow"].(bool)
 	masters, okMasters := result["masters"].(bool)

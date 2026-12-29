@@ -42,13 +42,14 @@ type DiagnosticRegion = diagnostic.Region
 type Code string
 
 const (
-	CodeAdmissionRejected  Code = "ADMISSION_REJECTED"
-	CodeAlreadyExists      Code = "ALREADY_EXISTS"
-	CodeNotFound           Code = "NOT_FOUND"
-	CodeConflict           Code = "CONFLICT"
-	CodeFailedPrecondition Code = "FAILED_PRECONDITION"
-	CodeBadUserInput       Code = "BAD_USER_INPUT"
-	CodeForbidden          Code = "FORBIDDEN"
+	CodeAdmissionRejected     Code = "ADMISSION_REJECTED"
+	CodeAlreadyExists         Code = "ALREADY_EXISTS"
+	CodeNotFound              Code = "NOT_FOUND"
+	CodeConflict              Code = "CONFLICT"
+	CodeFailedPrecondition    Code = "FAILED_PRECONDITION"
+	CodeBadUserInput          Code = "BAD_USER_INPUT"
+	CodeForbidden             Code = "FORBIDDEN"
+	CodeUnsupportedCapability Code = "UNSUPPORTED_CAPABILITY"
 )
 
 // ReasonValidationFailed is the fallback reason for validation errors whose

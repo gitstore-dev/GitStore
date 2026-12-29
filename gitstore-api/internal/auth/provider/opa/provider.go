@@ -97,18 +97,20 @@ func (t *PreparedTier) Close() {
 // Provider owns immutable publications and their pinned-reader reservations.
 // Source continuity is established by the manager before InstallTier.
 type Provider struct {
-	mu              sync.Mutex
-	engine          *Engine
-	builtins        *rbac.BuiltinSet
-	budget          *rbac.MemoryBudget
-	validations     *rbac.ManifestValidationCache
-	tiers           map[string]*publishedTier
-	namespaces      map[string]string
-	evaluating      chan struct{}
-	closed          bool
-	namespaceLoader func(string)
-	checkProgress   func(time.Time) error
-	originMaxAge    time.Duration
+	mu                sync.Mutex
+	engine            *Engine
+	builtins          *rbac.BuiltinSet
+	budget            *rbac.MemoryBudget
+	validations       *rbac.ManifestValidationCache
+	tiers             map[string]*publishedTier
+	namespaces        map[string]string
+	evaluating        chan struct{}
+	closed            bool
+	namespaceLoader   func(string)
+	checkProgress     func(time.Time) error
+	originMaxAge      time.Duration
+	selfReviewCapture *rbac.ValidationCapture
+	selfReviewReady   func(context.Context) error
 }
 
 func NewProvider(ctx context.Context) (*Provider, error) {
@@ -134,6 +136,66 @@ func NewProviderWithMemoryLimit(ctx context.Context, bytes int64) (*Provider, er
 }
 
 func (*Provider) Name() string { return "opa" }
+
+func (p *Provider) ConfigureSelfAccessReview(capture rbac.ValidationCapture, ready func(context.Context) error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.selfReviewCapture, p.selfReviewReady = &capture, ready
+}
+
+func (p *Provider) SelfAccessReviewCapabilities() []auth.SelfAccessReviewCapability {
+	p.mu.Lock()
+	configured := p.selfReviewCapture != nil && !p.closed
+	p.mu.Unlock()
+	if !configured {
+		return nil
+	}
+	return []auth.SelfAccessReviewCapability{
+		{Action: "clusterRole.read", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorID}},
+		{Action: "role.read", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorID, auth.SelfReviewSelectorNamespacePath}},
+		{Action: "product.read", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorID, auth.SelfReviewSelectorNamespacePath}},
+		{Action: "product.list", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorInNamespace}},
+		{Action: "namespace.create", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorOmitted}},
+		{Action: "product.create", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorInNamespace}},
+	}
+}
+
+func (p *Provider) BeginSelfAccessReview(ctx context.Context, principal *auth.Principal, scope auth.SelfReviewScope, checks []auth.SelfReviewCheck) (auth.SelfReviewEvaluation, error) {
+	p.mu.Lock()
+	capture, ready := p.selfReviewCapture, p.selfReviewReady
+	p.mu.Unlock()
+	if capture == nil || capture.Registry == nil {
+		return nil, auth.ErrNotSupported
+	}
+	selected := capture.Registry.AuthZ()
+	if selected == p {
+		if !auth.SelfReviewCalledThrough(ctx, nil) {
+			return nil, auth.ErrNotSupported
+		}
+	} else {
+		wrapper, ok := selected.(*auth.DecisionLogger)
+		if !ok || !wrapper.Wraps(p) || !auth.SelfReviewCalledThrough(ctx, wrapper) {
+			return nil, auth.ErrNotSupported
+		}
+	}
+	for _, check := range checks {
+		capability, ok := auth.LookupSelfAccessReviewCapability(p, check.Action, check.Selector)
+		if !ok || capability.ContextRequired {
+			return nil, auth.ErrNotSupported
+		}
+	}
+	pinnedCapture := *capture
+	pinnedCapture.Registry = auth.NewProviderRegistry(nil, selected, nil)
+	evaluation, err := rbac.BeginSelfReview(ctx, pinnedCapture, ready, principal, scope, checks)
+	if err != nil {
+		return nil, err
+	}
+	if capture.Registry.AuthZ() != selected {
+		evaluation.Close()
+		return nil, auth.ErrAuthorizationUnavailable
+	}
+	return evaluation, nil
+}
 
 func (p *Provider) MemoryUsage() rbac.MemoryBudgetUsage { return p.budget.Usage() }
 

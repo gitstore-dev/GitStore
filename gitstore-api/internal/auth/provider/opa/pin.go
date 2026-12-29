@@ -99,12 +99,20 @@ func authorizationSnapshot(policy, builtin string, tiers ...auth.AuthorizationTi
 func (*pinnedEvaluation) Name() string { return "opa" }
 
 func (p *pinnedEvaluation) Authorize(ctx context.Context, principal *auth.Principal, action string, resource auth.ResourceContext) (auth.Decision, error) {
+	return p.authorize(ctx, principal, action, resource, false)
+}
+
+func (p *pinnedEvaluation) AuthorizeWithoutProposal(ctx context.Context, principal *auth.Principal, action string, resource auth.ResourceContext) (auth.Decision, error) {
+	return p.authorize(ctx, principal, action, resource, true)
+}
+
+func (p *pinnedEvaluation) authorize(ctx context.Context, principal *auth.Principal, action string, resource auth.ResourceContext, proof bool) (auth.Decision, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if p.cluster == nil {
 		return auth.Deny("opa", "evaluation closed"), ErrUnavailable
 	}
-	decision, err := p.engine.Evaluate(ctx, p.cluster, p.namespace, principal, action, resource)
+	decision, err := p.engine.evaluate(ctx, p.cluster, p.namespace, principal, action, resource, proof)
 	decision.PolicyDigest = p.snapshot.Digest
 	snapshot := p.snapshot
 	snapshot.Tiers = append([]auth.AuthorizationTierIdentity(nil), snapshot.Tiers...)
