@@ -310,6 +310,7 @@ type webSocketLifetimeCancelContextKey struct{}
 
 func webSocketInitFunc(registry *auth.ProviderRegistry, connectionRegistry *wsregistry.Registry, store datastore.Datastore) transport.WebsocketInitFunc {
 	return func(ctx context.Context, initPayload transport.InitPayload) (context.Context, *transport.InitPayload, error) {
+		generation := connectionRegistry.Generation()
 		if registry == nil || registry.AuthN() == nil {
 			return nil, nil, errors.New("unauthorized")
 		}
@@ -335,7 +336,6 @@ func webSocketInitFunc(registry *auth.ProviderRegistry, connectionRegistry *wsre
 			return nil, nil, errors.New("unauthorized")
 		}
 
-		generation := connectionRegistry.Generation()
 		principal, err = auth.EnrichPrincipal(authCtx, registry.UserDir(), principal)
 		if err != nil {
 			return nil, nil, errors.New("directory admission failed")

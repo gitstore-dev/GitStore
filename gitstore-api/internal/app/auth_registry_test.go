@@ -109,8 +109,15 @@ func TestProviderRegistryReloadPreservesUsableBindingInvariant(t *testing.T) {
 		t.Cleanup(shutdown.Shutdown)
 	}
 	// One bound administrator must not hide another active user with no grant.
+	writeFullyDeniedPolicy("alice")
+	err = reloader.Reload()
+	require.ErrorIs(t, err, errAuthzReload)
+	require.ErrorIs(t, err, errAuthzUnchangedAuthN)
+	writePolicy("alice")
 	require.NoError(t, os.WriteFile(usersPath, []byte("version: v1\nusers:\n  - username: alice\n    password_hash: "+string(hash)+"\n  - username: bob\n    password_hash: "+string(hash)+"\n"), 0600))
-	require.Error(t, reloader.Reload(), "all active local users need an effective grant")
+	err = reloader.Reload()
+	require.ErrorIs(t, err, errAuthzReload, "all active local users need an effective grant")
+	require.NotErrorIs(t, err, errAuthzUnchangedAuthN)
 	assertLoginDecision(t, registry, "alice", auth.OutcomeAllow)
 	assertLoginDecision(t, registry, "bob", auth.OutcomeDeny)
 
@@ -132,9 +139,9 @@ func TestProviderRegistryReloadPreservesUsableBindingInvariant(t *testing.T) {
 	assertLoginDecision(t, registry, "alice", auth.OutcomeDeny)
 	assertLoginDecision(t, registry, "bob", auth.OutcomeAllow)
 	require.Equal(t, acceptedBefore+1, reloadCount("accepted"))
-	require.Equal(t, rejectedBefore+4, reloadCount("rejected"))
+	require.Equal(t, rejectedBefore+5, reloadCount("rejected"))
 	rejected := logs.FilterMessage("auth provider registry reload rejected").All()
-	require.Len(t, rejected, 4)
+	require.Len(t, rejected, 5)
 	for _, entry := range rejected {
 		fields := entry.ContextMap()
 		require.Equal(t, initial.PolicyDigest, fields["policy_digest"])
@@ -169,7 +176,7 @@ func TestProviderRegistryReloadPreservesUsableBindingInvariant(t *testing.T) {
 	}
 	reloader.Shutdown()
 	require.Error(t, reloader.Reload(), "a closed registry must not publish a candidate")
-	require.Equal(t, rejectedBefore+5, reloadCount("rejected"))
+	require.Equal(t, rejectedBefore+6, reloadCount("rejected"))
 	require.Equal(t, current, registry.Diagnostics())
 	lastRejected := logs.FilterMessage("auth provider registry reload rejected").All()
 	require.Equal(t, current.Policy.Digest, lastRejected[len(lastRejected)-1].ContextMap()["policy_digest"])

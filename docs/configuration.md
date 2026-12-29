@@ -121,6 +121,69 @@ Advertised client URIs are independent of listener addresses:
 
 `disclose` controls whether the corresponding URI is exposed.
 
+### Public discovery
+
+Configure advertised endpoint URIs separately from listener addresses:
+
+```toml
+[api.advertised.admin]
+uri = "https://shop.example.com/platform/admin/graphql"
+disclose = true
+
+[api.advertised.git_http]
+uri = "https://shop.example.com/platform/git"
+disclose = true
+
+[api.discovery]
+enabled = true
+profile_id = "production"
+allowed_origins = ["https://shop.example.com"]
+max_age = "60s"
+
+[[api.discovery.providers]]
+id = "local"
+display_name = "Local account"
+kind = "SIMPLE"
+login = { method = "PASSWORD", endpoint_id = "admin", operation = "login" }
+
+[[api.discovery.endpoints]]
+id = "admin"
+role = "admin"
+protocol = "graphql-over-http"
+authentication = { anonymous_access = "OPERATION_DEPENDENT", credentials = [{ provider_id = "local", scheme = "BEARER", deliveries = ["AUTHORIZATION_HEADER"] }] }
+
+[[api.discovery.endpoints]]
+id = "admin-subscriptions"
+role = "admin"
+protocol = "graphql-transport-ws"
+authentication = { anonymous_access = "OPERATION_DEPENDENT", credentials = [{ provider_id = "local", scheme = "BEARER", deliveries = ["CONNECTION_INIT_AUTHORIZATION"] }] }
+
+[[api.discovery.endpoints]]
+id = "git"
+role = "git"
+protocol = "git-smart-http"
+authentication = { anonymous_access = "OPERATION_DEPENDENT", credentials = [{ provider_id = "local", scheme = "BASIC", deliveries = ["AUTHORIZATION_HEADER"] }] }
+```
+
+| Key under `api.discovery` | Default | Description |
+|---|---:|---|
+| `enabled` | `false` | Enable the Admin discovery route |
+| `profile_id` | empty | Public profile identifier |
+| `required_features` | `[]` | Required locally supported feature identifiers |
+| `allowed_origins` | `[]` | Browser origin allowlist; discovery does not allow credentials |
+| `allow_local_http` | `false` | Permit HTTP/WS loopback URLs for local development |
+| `max_age` | `"60s"` | Whole-second duration from `1s` to `60s` |
+| `rate_per_second` | `200` | Aggregate requests per second per process |
+| `burst` | `400` | Aggregate request burst per process |
+| `max_concurrent` | `128` | Concurrent discovery requests per process |
+| `endpoints` | `[]` | IDs, roles, protocols and authentication bindings; URIs derive from the matching `api.advertised.*.uri` |
+| `providers` | `[]` | Public provider descriptors; supported kind is `SIMPLE` |
+
+Endpoint entries have no URI fields. Use the normal nested
+`GITSTORE_API__DISCOVERY__...` environment names. See
+[API runtime roles](api-runtime-roles.md#public-discovery) for disclosure,
+reload and withdrawal behavior.
+
 ### Datastore
 
 | Key | Environment variable | Type | Default | Description |
