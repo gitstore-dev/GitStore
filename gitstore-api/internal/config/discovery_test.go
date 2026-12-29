@@ -79,7 +79,7 @@ deliveries = ["authorization_header"]
 }
 
 func TestSimpleDiscoveryDocumentationTOMLIsValid(t *testing.T) {
-	documentation, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "oidc-discovery.md"))
+	documentation, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "authentication-configuration.md"))
 	require.NoError(t, err)
 	content := string(documentation)
 	exampleStart := strings.Index(content, "## Local development with the simple provider")
@@ -176,8 +176,51 @@ accepted_audiences = ["https://api.example.test/gitstore"]
 	require.ErrorContains(t, err, "OIDC resource target does not match the verifier audience")
 }
 
+func TestDiscoveryRejectsLegacySingularCallbackKey(t *testing.T) {
+	const input = `
+[api.discovery]
+enabled = false
+[[api.discovery.providers]]
+id = "company"
+kind = "oidc"
+[[api.discovery.providers.profiles]]
+id = "server"
+application_kind = "confidential"
+bootstrap_method = "pre_registered"
+client_id = "gitstore-server"
+scopes = ["openid"]
+token_endpoint_auth_method = "client_secret_basic"
+flows = ["authorization_code_pkce"]
+[api.discovery.providers.profiles.callback]
+kind = "https"
+uri = "https://service.example.test/oauth/callback"
+`
+	v := viper.New()
+	v.SetConfigType("toml")
+	require.NoError(t, v.ReadConfig(strings.NewReader(input)))
+	var cfg Config
+	require.NoError(t, v.Unmarshal(&cfg))
+
+	_, err := cfg.Api.Discovery.Publication(AdvertisedEndpoints{}, nil, discovery.Registry{})
+	require.ErrorContains(t, err, "profiles[].callback is unsupported; configure callbacks[]")
+}
+
+func TestDiscoveryMixedCaseEnumsExplainAllowedValues(t *testing.T) {
+	cfg := DiscoveryConfig{
+		Enabled: true,
+		Providers: []DiscoveryProvider{{
+			ID: "company", Kind: "oidc", ApprovedHosts: []string{"id.example.test"},
+			Profiles: []DiscoveryClientProfile{{ApplicationKind: "Confidential"}},
+		}},
+	}
+	_, err := cfg.Publication(AdvertisedEndpoints{}, []string{"oidc"}, discovery.Registry{}, OIDCConfig{
+		IssuerURI: "https://id.example.test/", Audience: "https://api.example.test/gitstore",
+	})
+	require.ErrorContains(t, err, `api.discovery.providers[0].profiles[0].application_kind must be one of [native, browser, confidential] in lowercase (got "Confidential")`)
+}
+
 func TestOIDCDiscoveryDocumentationTOMLIsValid(t *testing.T) {
-	documentation, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "oidc-discovery.md"))
+	documentation, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "authentication-configuration.md"))
 	require.NoError(t, err)
 	content := string(documentation)
 	exampleStart := strings.Index(content, "An OIDC discovery provider is published")

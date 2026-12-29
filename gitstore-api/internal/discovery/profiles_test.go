@@ -165,9 +165,11 @@ func TestConfidentialOIDCProfileSupportsServerSideAuthorizationCode(t *testing.T
 		t.Fatal(err)
 	}
 	published := document.Authentication.Providers[0].ClientProfiles[0]
-	if published.ApplicationKind != "CONFIDENTIAL" || len(published.Callbacks) != 0 ||
+	if published.ApplicationKind != "CONFIDENTIAL" || len(published.Callbacks) != 2 ||
+		published.Callbacks[0].URI != "https://service.example.test/oauth/callback" ||
+		published.Callbacks[1].URI != "https://service.example.test/other" ||
 		len(published.Flows) != 1 || published.Flows[0].Availability != "AVAILABLE" {
-		t.Fatalf("confidential profile was not described safely for a server-side consumer: %#v", published)
+		t.Fatalf("confidential profile did not publish its validated registered callbacks: %#v", published)
 	}
 
 	config.Providers[0].ClientProfiles[0].ConfiguredFlows = []string{"DEVICE_AUTHORIZATION"}

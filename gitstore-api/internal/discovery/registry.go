@@ -685,9 +685,6 @@ func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh 
 		}
 		profile.Flows = append(profile.Flows, descriptor)
 	}
-	if profile.ApplicationKind == "CONFIDENTIAL" {
-		profile.Callbacks = nil
-	}
 	return profile, nil
 }
 

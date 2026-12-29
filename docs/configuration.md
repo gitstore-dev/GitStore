@@ -124,8 +124,8 @@ Advertised client URIs are independent of listener addresses:
 ### Public discovery
 
 The public discovery route is disabled by default. Configuration is tabular;
-see the [local and production discovery guide](oidc-discovery.md) for complete
-TOML examples of the `simple` and `oidc` providers.
+see [Local and production API authentication profiles](authentication-configuration.md)
+for provider inventory and complete local/production examples.
 
 | Key | Type | Default | Description |
 |---|---|---:|---|
@@ -181,7 +181,7 @@ GitStore discovery contract retains its uppercase GitStore enum spellings for
 these non-protocol values. Standard OIDC metadata names and values, including
 `issuer`, `jwks_uri` and `token_endpoint_auth_method`, retain their protocol
 spellings. Provider metadata is public and contains no client secret or token;
-confidential-client callbacks are omitted from publication.
+validated callbacks are published for every supported client kind.
 
 For disclosure, reload and withdrawal behavior, see
 [API runtime roles](api-runtime-roles.md#public-discovery).
