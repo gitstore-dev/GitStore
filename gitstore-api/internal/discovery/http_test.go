@@ -18,8 +18,8 @@ import (
 func testConfig() Config {
 	return Config{
 		Enabled: true, ProfileID: "test", Disclosure: Disclosure{Admin: "https://example.test/admin/graphql"},
-		Endpoints:      []Endpoint{{ID: "admin", Role: RoleAdmin, Protocol: "graphql-over-http", URI: "https://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT", Credentials: []Credential{{ProviderID: "users", Scheme: "BASIC", Deliveries: []string{"AUTHORIZATION_HEADER"}}}}}},
-		Providers:      []Provider{{ID: "users", Kind: "SIMPLE", DisplayName: "Users", Login: &PasswordLogin{Method: "PASSWORD", EndpointID: "admin", Operation: "login"}}},
+		Endpoints:      []Endpoint{{ID: "admin", Role: RoleAdmin, Protocol: "graphql-over-http", URI: "https://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent", Credentials: []Credential{{ProviderID: "users", Scheme: "basic", Deliveries: []string{"authorization_header"}}}}}},
+		Providers:      []Provider{{ID: "users", Kind: "simple", DisplayName: "Users", Login: &PasswordLogin{Method: "password", EndpointID: "admin", Operation: "login"}}},
 		AllowedOrigins: []string{"https://client.test"},
 	}
 }
@@ -285,7 +285,7 @@ func TestMetadataExpiryUsesOneSelectionInstantForResponse(t *testing.T) {
 			if w.Code != http.StatusOK || w.Header().Get("ETag") == old.etag {
 				t.Fatalf("expired snapshot was reused after the boundary: status=%d etag=%q", w.Code, w.Header().Get("ETag"))
 			}
-			if tc.method == http.MethodGet && !strings.Contains(w.Body.String(), `"metadataState":"UNAVAILABLE"`) {
+			if tc.method == http.MethodGet && !strings.Contains(w.Body.String(), `"metadataState":"unavailable"`) {
 				t.Fatalf("expired metadata remained available: %s", w.Body.String())
 			}
 		})
@@ -350,7 +350,7 @@ func TestGitDisclosureCannotAliasUndisclosedAdminEndpoint(t *testing.T) {
 		URITemplate: adminURL + "/{namespace}/{repository}",
 		Variables:   []string{"namespace", "repository"},
 		Authentication: EndpointAuthentication{
-			AnonymousAccess: "OPERATION_DEPENDENT",
+			AnonymousAccess: "operation_dependent",
 		},
 	})
 	if _, err := New(c); err == nil {
@@ -361,7 +361,7 @@ func TestGitDisclosureCannotAliasUndisclosedAdminEndpoint(t *testing.T) {
 func TestCredentialIdentitySetHasCanonicalOrder(t *testing.T) {
 	c := testConfig()
 	first := c.Endpoints[0].Authentication.Credentials[0]
-	second := Credential{ProviderID: "users", Scheme: "BEARER", Deliveries: []string{"AUTHORIZATION_HEADER"}}
+	second := Credential{ProviderID: "users", Scheme: "bearer", Deliveries: []string{"authorization_header"}}
 	c.Endpoints[0].Authentication.Credentials = []Credential{first, second}
 	h, err := New(c)
 	if err != nil {
@@ -455,8 +455,8 @@ func TestProtocolAliasesAndGitTemplate(t *testing.T) {
 	c := testConfig()
 	c.Disclosure.Git = "https://example.test/platform/git"
 	c.Endpoints = append(c.Endpoints,
-		Endpoint{ID: "ws", Role: RoleAdmin, Protocol: "graphql-transport-ws", URI: "wss://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT", Credentials: []Credential{{ProviderID: "users", Scheme: "BEARER", Deliveries: []string{"CONNECTION_INIT_AUTHORIZATION"}}}}},
-		Endpoint{ID: "git", Role: RoleGit, Protocol: "git-smart-http", URITemplate: "https://example.test/platform/git/{namespace}/{repository}", Variables: []string{"namespace", "repository"}, Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"}},
+		Endpoint{ID: "ws", Role: RoleAdmin, Protocol: "graphql-transport-ws", URI: "wss://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent", Credentials: []Credential{{ProviderID: "users", Scheme: "bearer", Deliveries: []string{"connection_init_authorization"}}}}},
+		Endpoint{ID: "git", Role: RoleGit, Protocol: "git-smart-http", URITemplate: "https://example.test/platform/git/{namespace}/{repository}", Variables: []string{"namespace", "repository"}, Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent"}},
 	)
 	h, err := New(c)
 	if err != nil {

@@ -77,7 +77,7 @@ func buildSnapshotAt(c Config, selectedAt time.Time) (*snapshot, error) {
 		return nil, fmt.Errorf("discovery max age must be in [0,60]")
 	}
 	for _, provider := range d.Authentication.Providers {
-		if provider.MetadataState == "AVAILABLE" && !provider.MetadataFreshUntil.IsZero() &&
+		if provider.MetadataState == "available" && !provider.MetadataFreshUntil.IsZero() &&
 			(s.metadataExpiry.IsZero() || provider.MetadataFreshUntil.Before(s.metadataExpiry)) {
 			s.metadataExpiry = provider.MetadataFreshUntil
 		}

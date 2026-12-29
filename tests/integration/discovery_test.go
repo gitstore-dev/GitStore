@@ -101,8 +101,8 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 	for _, endpoint := range document.Endpoints {
 		for _, credential := range endpoint.Authentication.Credentials {
 			switch {
-			case endpoint.URI == adminURI && endpoint.Protocol == "graphql-over-http" && credential.Scheme == "BEARER":
-				if containsDiscoveryDelivery(credential.Deliveries, "AUTHORIZATION_HEADER") {
+			case endpoint.URI == adminURI && endpoint.Protocol == "graphql-over-http" && credential.Scheme == "bearer":
+				if containsDiscoveryDelivery(credential.Deliveries, "authorization_header") {
 					adminHTTP = true
 					adminHTTPEndpoint = endpoint.ID
 					adminHTTPProviders = append(adminHTTPProviders, credential.ProviderID)
@@ -115,12 +115,12 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 				} else {
 					u.Scheme = "ws"
 				}
-				if endpoint.URI == u.String() && endpoint.Protocol == "graphql-transport-ws" && credential.Scheme == "BEARER" && containsDiscoveryDelivery(credential.Deliveries, "CONNECTION_INIT_AUTHORIZATION") {
+				if endpoint.URI == u.String() && endpoint.Protocol == "graphql-transport-ws" && credential.Scheme == "bearer" && containsDiscoveryDelivery(credential.Deliveries, "connection_init_authorization") {
 					adminWS = true
 					adminWSProviders = append(adminWSProviders, credential.ProviderID)
 				}
-			case endpoint.URITemplate == gitURITemplate && endpoint.Protocol == "git-smart-http" && credential.Scheme == "BASIC":
-				if containsDiscoveryDelivery(credential.Deliveries, "AUTHORIZATION_HEADER") {
+			case endpoint.URITemplate == gitURITemplate && endpoint.Protocol == "git-smart-http" && credential.Scheme == "basic":
+				if containsDiscoveryDelivery(credential.Deliveries, "authorization_header") {
 					gitEndpoint = true
 					gitProviders = append(gitProviders, credential.ProviderID)
 				}
@@ -128,10 +128,10 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 		}
 	}
 	for _, provider := range document.Authentication.Providers {
-		if provider.Kind != "SIMPLE" || provider.Login == nil {
+		if provider.Kind != "simple" || provider.Login == nil {
 			continue
 		}
-		require.Equal(t, "PASSWORD", provider.Login.Method)
+		require.Equal(t, "password", provider.Login.Method)
 		require.NotEmpty(t, adminHTTPEndpoint)
 		require.Equal(t, adminHTTPEndpoint, provider.Login.EndpointID)
 		require.Equal(t, "login", provider.Login.Operation)
@@ -140,7 +140,7 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 	require.True(t, adminHTTP, "approved Admin HTTP Bearer binding missing")
 	require.True(t, adminWS, "approved Admin WebSocket Bearer binding missing")
 	require.True(t, gitEndpoint, "approved Git Basic binding missing")
-	require.Len(t, passwordProviders, 1, "public SIMPLE password login binding missing or ambiguous")
+	require.Len(t, passwordProviders, 1, "public simple password login binding missing or ambiguous")
 	require.Contains(t, adminHTTPProviders, passwordProviders[0],
 		"password provider is not bound to the published Admin HTTP endpoint")
 	require.Contains(t, adminWSProviders, passwordProviders[0],

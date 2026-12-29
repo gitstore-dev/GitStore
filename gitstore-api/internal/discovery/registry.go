@@ -305,16 +305,16 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 	providers := map[string]Provider{}
 	for _, p := range c.Providers {
 		if !identifier.MatchString(p.ID) || providers[p.ID].ID != "" ||
-			(p.Kind != "SIMPLE" && p.Kind != "OIDC") ||
+			(p.Kind != "simple" && p.Kind != "oidc") ||
 			!utf8.ValidString(p.DisplayName) || strings.TrimSpace(p.DisplayName) == "" || len(p.DisplayName) > 256 {
 			return d, fmt.Errorf("invalid or unsupported provider")
 		}
 		switch p.Kind {
-		case "SIMPLE":
+		case "simple":
 			if p.MetadataSource != nil || len(p.ClientProfiles) != 0 || p.Metadata != nil {
 				return d, fmt.Errorf("simple provider cannot configure OIDC metadata or profiles")
 			}
-		case "OIDC":
+		case "oidc":
 			if p.MetadataSource == nil || p.MetadataSource.ID != p.ID || len(p.ClientProfiles) == 0 || len(p.ClientProfiles) > 32 {
 				return d, fmt.Errorf("OIDC provider requires an approved metadata source and client profiles")
 			}
@@ -384,7 +384,7 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 		} else {
 			publishedURIs[identity] = true
 		}
-		if e.Authentication.AnonymousAccess != "OPERATION_DEPENDENT" {
+		if e.Authentication.AnonymousAccess != "operation_dependent" {
 			return d, fmt.Errorf("invalid anonymous access")
 		}
 		if len(e.Authentication.Credentials) > 32 {
@@ -395,23 +395,23 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 		}
 		for i, b := range e.Authentication.Credentials {
 			provider, ok := providers[b.ProviderID]
-			if !ok || (b.Scheme != "BASIC" && b.Scheme != "BEARER") || len(b.Deliveries) != 1 {
+			if !ok || (b.Scheme != "basic" && b.Scheme != "bearer") || len(b.Deliveries) != 1 {
 				return d, fmt.Errorf("unsupported credential binding")
 			}
-			delivery := "AUTHORIZATION_HEADER"
+			delivery := "authorization_header"
 			if e.Protocol == "graphql-transport-ws" {
-				delivery = "CONNECTION_INIT_AUTHORIZATION"
+				delivery = "connection_init_authorization"
 			}
 			if b.Deliveries[0] != delivery {
 				return d, fmt.Errorf("unsupported credential delivery")
 			}
-			if provider.Kind == "SIMPLE" {
+			if provider.Kind == "simple" {
 				if len(b.ClientProfileIDs) != 0 || len(b.AcceptedAudiences) != 0 ||
-					(b.Scheme == "BASIC" && b.Deliveries[0] != "AUTHORIZATION_HEADER") {
+					(b.Scheme == "basic" && b.Deliveries[0] != "authorization_header") {
 					return d, fmt.Errorf("unsupported simple-provider credential binding")
 				}
 			} else {
-				if b.Scheme != "BEARER" || len(b.ClientProfileIDs) == 0 ||
+				if b.Scheme != "bearer" || len(b.ClientProfileIDs) == 0 ||
 					len(b.AcceptedAudiences) != 1 || b.AcceptedAudiences[0] != provider.MetadataSource.ExpectedAudience {
 					return d, fmt.Errorf("OIDC credential binding has an incompatible scheme or audience")
 				}
@@ -468,7 +468,7 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 		if p.Login != nil {
 			login := *p.Login
 			e, ok := endpoints[login.EndpointID]
-			if !ok || e.Role != RoleAdmin || e.Protocol != "graphql-over-http" || login.Method != "PASSWORD" || login.Operation != "login" {
+			if !ok || e.Role != RoleAdmin || e.Protocol != "graphql-over-http" || login.Method != "password" || login.Operation != "login" {
 				return d, fmt.Errorf("invalid password login reference")
 			}
 			if !published[login.EndpointID] {
@@ -536,12 +536,12 @@ func prepareOIDCProviderAt(provider Provider, selectedAt time.Time) (Provider, e
 	provider.DiscoveryURI = provider.MetadataSource.DiscoveryURI
 	fresh := provider.Metadata != nil && provider.MetadataFreshUntil.After(selectedAt) &&
 		provider.Metadata.Issuer == provider.MetadataSource.IssuerURI
-	provider.MetadataState = "UNAVAILABLE"
+	provider.MetadataState = "unavailable"
 	if provider.Metadata != nil {
 		provider.Metadata = cloneObservation(MetadataObservation{Metadata: provider.Metadata}).Metadata
 	}
 	if fresh {
-		provider.MetadataState = "AVAILABLE"
+		provider.MetadataState = "available"
 	}
 	profiles := make([]ClientProfile, 0, len(provider.ClientProfiles))
 	seen := map[string]bool{}
@@ -562,8 +562,8 @@ func prepareOIDCProviderAt(provider Provider, selectedAt time.Time) (Provider, e
 
 func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh bool, expectedAudience string) (ClientProfile, error) {
 	if !identifier.MatchString(profile.ID) ||
-		(profile.ApplicationKind != "NATIVE" && profile.ApplicationKind != "BROWSER" && profile.ApplicationKind != "CONFIDENTIAL") ||
-		profile.Bootstrap.Method != "PRE_REGISTERED" || !validClientString(profile.Bootstrap.ClientID, 256) ||
+		(profile.ApplicationKind != "native" && profile.ApplicationKind != "browser" && profile.ApplicationKind != "confidential") ||
+		profile.Bootstrap.Method != "pre_registered" || !validClientString(profile.Bootstrap.ClientID, 256) ||
 		len(profile.Scopes) == 0 || len(profile.Scopes) > 32 ||
 		(profile.TokenEndpointAuthMethod != "none" && profile.TokenEndpointAuthMethod != "client_secret_basic" && profile.TokenEndpointAuthMethod != "private_key_jwt") ||
 		len(profile.ConfiguredFlows) == 0 || len(profile.ConfiguredFlows) > 2 || len(profile.Callbacks) > 16 {
@@ -576,23 +576,23 @@ func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh 
 		}
 		seenScopes[scope] = true
 	}
-	if profile.ApplicationKind != "CONFIDENTIAL" && profile.TokenEndpointAuthMethod != "none" {
+	if profile.ApplicationKind != "confidential" && profile.TokenEndpointAuthMethod != "none" {
 		return ClientProfile{}, fmt.Errorf("public OIDC client must not require client authentication")
 	}
-	if profile.ApplicationKind == "CONFIDENTIAL" && profile.TokenEndpointAuthMethod == "none" {
+	if profile.ApplicationKind == "confidential" && profile.TokenEndpointAuthMethod == "none" {
 		return ClientProfile{}, fmt.Errorf("confidential OIDC client requires client authentication")
 	}
 	flowSet := map[string]bool{}
 	for _, flow := range profile.ConfiguredFlows {
-		if flow != "AUTHORIZATION_CODE_PKCE" && flow != "DEVICE_AUTHORIZATION" || flowSet[flow] {
+		if flow != "authorization_code_pkce" && flow != "device_authorization" || flowSet[flow] {
 			return ClientProfile{}, fmt.Errorf("invalid or duplicate OIDC client flow")
 		}
 		flowSet[flow] = true
 	}
-	if flowSet["AUTHORIZATION_CODE_PKCE"] && len(profile.Callbacks) == 0 {
+	if flowSet["authorization_code_pkce"] && len(profile.Callbacks) == 0 {
 		return ClientProfile{}, fmt.Errorf("authorization-code profile requires at least one supported callback")
 	}
-	if len(profile.Callbacks) > 0 && !flowSet["AUTHORIZATION_CODE_PKCE"] {
+	if len(profile.Callbacks) > 0 && !flowSet["authorization_code_pkce"] {
 		return ClientProfile{}, fmt.Errorf("callbacks require the authorization-code flow")
 	}
 	seenCallbacks := map[CallbackConstraints]bool{}
@@ -605,8 +605,8 @@ func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh 
 		}
 		seenCallbacks[callback] = true
 	}
-	if flowSet["DEVICE_AUTHORIZATION"] &&
-		(profile.ApplicationKind != "NATIVE" || profile.TokenEndpointAuthMethod != "none") {
+	if flowSet["device_authorization"] &&
+		(profile.ApplicationKind != "native" || profile.TokenEndpointAuthMethod != "none") {
 		return ClientProfile{}, fmt.Errorf("device authorization requires a public native client")
 	}
 	if profile.ResourceTarget != nil {
@@ -622,9 +622,9 @@ func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh 
 		}
 		grants := map[string]bool{}
 		for _, grant := range target.Grants {
-			flow := "AUTHORIZATION_CODE_PKCE"
+			flow := "authorization_code_pkce"
 			if grant == "urn:ietf:params:oauth:grant-type:device_code" {
-				flow = "DEVICE_AUTHORIZATION"
+				flow = "device_authorization"
 			} else if grant != "authorization_code" {
 				return ClientProfile{}, fmt.Errorf("unsupported resource-target grant")
 			}
@@ -662,29 +662,29 @@ func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh 
 		}
 	}
 	for _, flow := range profile.ConfiguredFlows {
-		descriptor := FlowDescriptor{Name: flow, Availability: "UNAVAILABLE", Reason: "METADATA_UNAVAILABLE"}
+		descriptor := FlowDescriptor{Name: flow, Availability: "unavailable", Reason: "metadata_unavailable"}
 		if fresh && metadata != nil {
-			descriptor.Reason = "PROVIDER_SUPPORT_UNKNOWN"
+			descriptor.Reason = "provider_support_unknown"
 			if scopesCompatible && contains(supportedAuthMethods, profile.TokenEndpointAuthMethod) {
 				switch flow {
-				case "AUTHORIZATION_CODE_PKCE":
+				case "authorization_code_pkce":
 					if contains(supportedGrants, "authorization_code") &&
 						contains(metadata.ResponseTypesSupported, "code") &&
 						contains(metadata.CodeChallengeMethodsSupported, "S256") &&
 						metadata.AuthorizationEndpoint != "" && metadata.TokenEndpoint != "" {
-						descriptor.Availability = "AVAILABLE"
+						descriptor.Availability = "available"
 						descriptor.Reason = ""
 					}
-				case "DEVICE_AUTHORIZATION":
+				case "device_authorization":
 					if contains(metadata.GrantTypesSupported, "urn:ietf:params:oauth:grant-type:device_code") &&
 						metadata.DeviceAuthorizationEndpoint != "" && metadata.TokenEndpoint != "" {
-						descriptor.Availability = "AVAILABLE"
+						descriptor.Availability = "available"
 						descriptor.Reason = ""
 					}
 				}
 			}
 		} else if metadata != nil {
-			descriptor.Reason = "METADATA_EXPIRED"
+			descriptor.Reason = "metadata_expired"
 		}
 		profile.Flows = append(profile.Flows, descriptor)
 	}
@@ -693,14 +693,14 @@ func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh 
 
 func validCallback(callback CallbackConstraints, applicationKind string) bool {
 	switch callback.Kind {
-	case "LOOPBACK":
-		if applicationKind != "NATIVE" || callback.URI != "" || callback.Path == "" || !strings.HasPrefix(callback.Path, "/") ||
+	case "loopback":
+		if applicationKind != "native" || callback.URI != "" || callback.Path == "" || !strings.HasPrefix(callback.Path, "/") ||
 			strings.ContainsAny(callback.Path, "?#") || (callback.Host != "127.0.0.1" && callback.Host != "localhost" && callback.Host != "::1") {
 			return false
 		}
 		return callback.DynamicPort
-	case "HTTPS":
-		if (applicationKind != "BROWSER" && applicationKind != "CONFIDENTIAL") ||
+	case "https":
+		if (applicationKind != "browser" && applicationKind != "confidential") ||
 			callback.URI == "" || callback.Host != "" || callback.Path != "" || callback.DynamicPort {
 			return false
 		}
@@ -744,7 +744,7 @@ func clientProfileSupportsAudience(profiles []ClientProfile, id, audience string
 			}
 			for _, flow := range profile.ConfiguredFlows {
 				grant := "authorization_code"
-				if flow == "DEVICE_AUTHORIZATION" {
+				if flow == "device_authorization" {
 					grant = "urn:ietf:params:oauth:grant-type:device_code"
 				}
 				if !slices.Contains(profile.ResourceTarget.Grants, grant) {

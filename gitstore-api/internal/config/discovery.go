@@ -160,7 +160,7 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 		if err := validateDiscoveryEnum(fmt.Sprintf("api.discovery.providers[%d].kind", providerIndex), kind, "simple", "oidc"); err != nil {
 			return d, err
 		}
-		entry := discovery.Provider{ID: p.ID, DisplayName: p.DisplayName, Kind: contractEnum(kind)}
+		entry := discovery.Provider{ID: p.ID, DisplayName: p.DisplayName, Kind: kind}
 		switch kind {
 		case "simple":
 			if !slices.Contains(authChain, "simple") || len(p.ApprovedHosts) != 0 || len(p.Profiles) != 0 {
@@ -206,14 +206,14 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 					return d, fmt.Errorf("api.discovery OIDC client profile supports at most 16 callbacks")
 				}
 				clientProfile := discovery.ClientProfile{
-					ID: profile.ID, ApplicationKind: contractEnum(profile.ApplicationKind),
-					Bootstrap: discovery.ClientBootstrap{Method: contractEnum(profile.BootstrapMethod), ClientID: profile.ClientID},
+					ID: profile.ID, ApplicationKind: profile.ApplicationKind,
+					Bootstrap: discovery.ClientBootstrap{Method: profile.BootstrapMethod, ClientID: profile.ClientID},
 					Scopes:    slices.Clone(profile.Scopes), TokenEndpointAuthMethod: profile.TokenEndpointAuthMethod,
-					Flows: []discovery.FlowDescriptor{}, ConfiguredFlows: contractEnums(profile.Flows),
+					Flows: []discovery.FlowDescriptor{}, ConfiguredFlows: slices.Clone(profile.Flows),
 				}
 				for _, callback := range profile.Callbacks {
 					clientProfile.Callbacks = append(clientProfile.Callbacks, discovery.CallbackConstraints{
-						Kind: contractEnum(callback.Kind), URI: callback.URI, Host: callback.Host,
+						Kind: callback.Kind, URI: callback.URI, Host: callback.Host,
 						Path: callback.Path, DynamicPort: callback.DynamicPort,
 					})
 				}
@@ -251,7 +251,7 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 				return d, fmt.Errorf("api.discovery password login requires an anonymously reachable Admin GraphQL endpoint")
 			}
 			if advertised.Admin.URI != "" {
-				entry.Login = &discovery.PasswordLogin{Method: contractEnum(p.Login.Method), EndpointID: p.Login.EndpointID, Operation: p.Login.Operation}
+				entry.Login = &discovery.PasswordLogin{Method: p.Login.Method, EndpointID: p.Login.EndpointID, Operation: p.Login.Operation}
 			}
 		}
 		d.Providers = append(d.Providers, entry)
@@ -266,13 +266,13 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 		}
 		entry := discovery.Endpoint{ID: e.ID, Role: e.Role, Protocol: e.Protocol, URI: uri,
 			URITemplate:    uriTemplate,
-			Authentication: discovery.EndpointAuthentication{AnonymousAccess: contractEnum(e.Authentication.AnonymousAccess)}}
+			Authentication: discovery.EndpointAuthentication{AnonymousAccess: e.Authentication.AnonymousAccess}}
 		if uriTemplate != "" {
 			entry.Variables = []string{"namespace", "repository"}
 		}
 		for _, b := range e.Authentication.Credentials {
 			entry.Authentication.Credentials = append(entry.Authentication.Credentials, discovery.Credential{
-				ProviderID: b.ProviderID, Scheme: contractEnum(b.Scheme), Deliveries: contractEnums(b.Deliveries),
+				ProviderID: b.ProviderID, Scheme: b.Scheme, Deliveries: slices.Clone(b.Deliveries),
 				ClientProfileIDs: slices.Clone(b.ClientProfileIDs), AcceptedAudiences: slices.Clone(b.AcceptedAudiences),
 			})
 		}
@@ -292,21 +292,6 @@ func validateDiscoveryEnum(field, value string, allowed ...string) error {
 		return nil
 	}
 	return fmt.Errorf("%s must be one of [%s] in lowercase (got %q)", field, strings.Join(allowed, ", "), value)
-}
-
-func contractEnum(value string) string {
-	if value == "" || value != strings.ToLower(value) {
-		return ""
-	}
-	return strings.ToUpper(value)
-}
-
-func contractEnums(values []string) []string {
-	result := make([]string, len(values))
-	for i, value := range values {
-		result[i] = contractEnum(value)
-	}
-	return result
 }
 
 func oidcDiscoveryURI(issuerURI string) string {

@@ -1206,7 +1206,7 @@ func TestDiscoveryMixedProviderFailureKeepsVerifiedStaticAuthentication(t *testi
 	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Contains(t, w.Body.String(), "reconciled")
-	require.Contains(t, w.Body.String(), `"scheme":"BASIC"`)
+	require.Contains(t, w.Body.String(), `"scheme":"basic"`)
 	require.NotContains(t, w.Body.String(), cfg.Api.Auth.StaticUsers.JWT.Secret)
 	require.NotContains(t, w.Body.String(), "passwordHash")
 	require.NotContains(t, w.Body.String(), "$2a$")
@@ -1217,7 +1217,7 @@ func TestDiscoveryMixedProviderFailureKeepsVerifiedStaticAuthentication(t *testi
 	require.ErrorIs(t, runtime.Update(expanded), errDiscoveryAuthReload)
 	require.NoError(t, runtime.Update(updated))
 	unsupported := cloneDiscoverySettings(updated)
-	unsupported.Providers[0].Kind = "OIDC"
+	unsupported.Providers[0].Kind = "oidc"
 	require.Error(t, runtime.Update(unsupported))
 	require.NoError(t, runtime.Update(updated))
 	changed := strings.Replace(string(users), "$2a$", "$2b$", 1)
@@ -1954,5 +1954,5 @@ func TestDiscoveryMetadataSourceReloadWithdrawsPreviousObservationBeforePublicat
 	response := request()
 	require.Equal(t, http.StatusOK, response.Code)
 	require.NotContains(t, response.Body.String(), "/old-authorize")
-	require.Contains(t, response.Body.String(), `"metadataState":"UNAVAILABLE"`)
+	require.Contains(t, response.Body.String(), `"metadataState":"unavailable"`)
 }

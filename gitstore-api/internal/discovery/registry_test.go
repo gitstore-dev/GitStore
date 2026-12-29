@@ -52,7 +52,7 @@ func TestUndisclosedDiscoveryEntryCannotAliasPublishedRole(t *testing.T) {
 		ID: "hidden-git", Role: RoleGit, Protocol: "git-smart-http",
 		URITemplate:    "https://EXAMPLE.test:443/admin/%67raphql/{namespace}/{repository}",
 		Variables:      []string{"namespace", "repository"},
-		Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"},
+		Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent"},
 	})
 	if _, err := New(c); err == nil {
 		t.Fatal("published admin aliases an undisclosed git entry")
