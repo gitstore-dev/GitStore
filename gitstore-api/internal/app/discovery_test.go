@@ -138,6 +138,42 @@ func TestRegistryReloadInvalidatesOnlyChangedAuthority(t *testing.T) {
 	require.ErrorIs(t, current.Err(), context.Canceled, "same-path user-directory changes invalidate principals")
 }
 
+func TestRegistryReloadInvalidatesChangedStaticAuthNWithKratosUserDir(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.AuthN.Chain = []string{"simple", "anonymous"}
+	cfg.Api.Auth.StaticUsers.JWT.Secret = "test-authority-secret"
+	cfg.Api.Auth.UserDir.Provider = "kratos"
+	directory := httptest.NewServer(http.NotFoundHandler())
+	defer directory.Close()
+	cfg.Api.Auth.Kratos = config.KratosUserDirConfig{
+		AdminURI: directory.URL, Timeout: time.Second, MaxConcurrent: 2, MaxResponseBytes: 1 << 20,
+		CacheEntries: 16, CacheTTL: time.Minute,
+		Mappings: []config.SubjectMapping{{Provider: "oidc", Issuer: "https://issuer.example", Mode: "uid"}},
+	}
+	users, err := os.ReadFile(cfg.Api.Auth.StaticUsers.UsersFile)
+	require.NoError(t, err)
+	cfg.Api.Auth.StaticUsers.UsersFile = filepath.Join(t.TempDir(), "users.yaml")
+	require.NoError(t, os.WriteFile(cfg.Api.Auth.StaticUsers.UsersFile, users, 0600))
+	store, err := memdb.New()
+	require.NoError(t, err)
+	_, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	for _, shutdown := range shutdowns {
+		t.Cleanup(shutdown.Shutdown)
+	}
+	connections := wsregistry.New()
+	reloader.setInvalidationHandler(connections.Invalidate)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	connections.RegisterGeneration(ctx, "principal:alice", cancel, connections.Generation())
+
+	changedUsers := strings.ReplaceAll(string(users), "Local administrator", "Changed administrator")
+	require.NotEqual(t, string(users), changedUsers)
+	require.NoError(t, os.WriteFile(cfg.Api.Auth.StaticUsers.UsersFile, []byte(changedUsers), 0600))
+	require.NoError(t, reloader.Reload())
+	require.ErrorIs(t, ctx.Err(), context.Canceled, "AuthN credential changes invalidate principals without a static UserDir")
+}
+
 func TestServiceAccountSigningKeyFileReloadRequiresRestart(t *testing.T) {
 	roleTestConfig(t)
 	// Explicit file sources, rather than startup environment injection, carry
@@ -967,7 +1003,7 @@ func TestInvalidAuthLoadDiscardsPendingCandidate(t *testing.T) {
 	reloader.ApplyReloadConfig(&next)
 	reloader.InvalidatePendingReload()
 	require.ErrorContains(t, reloader.Reload(), "configuration reload failed")
-	require.Nil(t, registry.AuthN().Provider("static-users"))
+	require.Nil(t, registry.AuthN().Provider("simple"))
 }
 
 func TestOIDCConstructionHasDeadline(t *testing.T) {
@@ -1077,7 +1113,7 @@ func TestDiscoveryMixedProviderFailureKeepsVerifiedStaticAuthentication(t *testi
 	require.NoError(t, err)
 	require.Equal(t, auth.OutcomeAllow, decision.Outcome)
 	require.Equal(t, "admin", principal.Subject)
-	active := registry.AuthN().Provider("static-users")
+	active := registry.AuthN().Provider("simple")
 	fail.Store(true)
 	epoch := runtime.beginAuthReload()
 	updated := passwordDiscoverySettings()
@@ -1085,7 +1121,7 @@ func TestDiscoveryMixedProviderFailureKeepsVerifiedStaticAuthentication(t *testi
 	require.ErrorIs(t, runtime.Update(updated), errDiscoveryAuthReload)
 	err = reloader.Reload()
 	require.ErrorIs(t, err, errUnchangedAuthN)
-	require.Same(t, active, registry.AuthN().Provider("static-users"))
+	require.Same(t, active, registry.AuthN().Provider("simple"))
 	runtime.authReloadResult(epoch, err)
 	require.NoError(t, runtime.Ready())
 	principal, decision, err = registry.AuthN().Authenticate(t.Context(), auth.AuthRequest{Header: authRequest.Header})

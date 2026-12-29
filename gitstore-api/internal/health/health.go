@@ -8,6 +8,7 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/observability"
@@ -28,6 +29,7 @@ const (
 	StatusHealthy   Status = "healthy"
 	StatusDegraded  Status = "degraded"
 	StatusUnhealthy Status = "unhealthy"
+	StatusUnknown   Status = "unknown"
 )
 
 // HealthResponse represents the health check response
@@ -53,8 +55,10 @@ type Handler struct {
 	clock               apiruntime.Clock
 	resourceWatchReady  func(context.Context) error
 	authorizationReady  func(context.Context) error
+	gitTransportReady   func(context.Context) error
 	metricsHandler      http.Handler
 	metricsRegistration metric.Registration
+	diagnosticsRunning  atomic.Bool
 }
 
 // HandlerDeps contains dependencies for Handler.
@@ -65,6 +69,7 @@ type HandlerDeps struct {
 	Clock              apiruntime.Clock
 	ResourceWatchReady func(context.Context) error
 	AuthorizationReady func(context.Context) error
+	GitTransportReady  func(context.Context) error
 	InstanceID         string
 	RegisterCleanup    func(func())
 }
@@ -100,6 +105,7 @@ func NewHandler(deps HandlerDeps) *Handler {
 		clock:               clock,
 		resourceWatchReady:  deps.ResourceWatchReady,
 		authorizationReady:  deps.AuthorizationReady,
+		gitTransportReady:   deps.GitTransportReady,
 		metricsHandler:      metricsHandler,
 		metricsRegistration: registration,
 	}
@@ -157,6 +163,51 @@ func (h *Handler) Ready(c *gin.Context) {
 	c.JSON(httpStatus, response)
 }
 
+// Diagnostics returns the same bounded component checks as /ready without
+// making an HTTP request to this process.
+func (h *Handler) Diagnostics(ctx context.Context) map[string]Check {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	unavailable := func() map[string]Check {
+		checks := map[string]Check{
+			"datastore":     {Status: StatusUnknown, Message: "Health observation unavailable"},
+			"git_transport": {Status: StatusUnknown, Message: "Health observation unavailable"},
+			"uptime":        {Status: StatusUnknown, Message: "Health observation unavailable"},
+		}
+		if h.resourceWatchReady != nil {
+			checks["resource_watch"] = Check{Status: StatusUnknown, Message: "Health observation unavailable"}
+		}
+		if h.authorizationReady != nil {
+			checks["authorization"] = Check{Status: StatusUnknown, Message: "Health observation unavailable"}
+		}
+		return checks
+	}
+	if ctx.Err() != nil || !h.diagnosticsRunning.CompareAndSwap(false, true) {
+		return unavailable()
+	}
+	result := make(chan map[string]Check, 1)
+	go func() {
+		// Retain the slot until every probe exits, even if it ignores cancellation.
+		checks := func() map[string]Check {
+			defer h.diagnosticsRunning.Store(false)
+			return h.performChecks(ctx)
+		}()
+		result <- checks
+	}()
+	select {
+	case checks := <-result:
+		if ctx.Err() != nil {
+			return unavailable()
+		}
+		if h.gitTransportReady == nil {
+			checks["git_transport"] = Check{Status: StatusUnknown, Message: "Health observation unavailable"}
+		}
+		return checks
+	case <-ctx.Done():
+		return unavailable()
+	}
+}
+
 func (h *Handler) performChecks(ctx context.Context) map[string]Check {
 	checks := make(map[string]Check)
 	var mu sync.Mutex
@@ -182,6 +233,19 @@ func (h *Handler) performChecks(ctx context.Context) map[string]Check {
 			}
 			mu.Lock()
 			checks["resource_watch"] = check
+			mu.Unlock()
+		}()
+	}
+	if h.gitTransportReady != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			check := Check{Status: StatusHealthy, Message: "Git transport operational"}
+			if err := h.gitTransportReady(ctx); err != nil {
+				check = Check{Status: StatusUnhealthy, Message: "Git transport unavailable"}
+			}
+			mu.Lock()
+			checks["git_transport"] = check
 			mu.Unlock()
 		}()
 	}

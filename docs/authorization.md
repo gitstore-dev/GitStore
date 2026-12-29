@@ -135,6 +135,39 @@ Human-directory capabilities are cluster-scoped: `user.create`, `user.read`,
 receive them. Registering these capabilities does not enable an endpoint by
 itself or grant access without a binding.
 
+### Deployment diagnostics access
+
+Reading `deploymentDiagnostics` requires the cluster-scoped
+`deployment.diagnostics.read` action, evaluated by the selected authorization
+provider. To grant it in an `rbac-local` policy, add a ClusterRole and a
+ClusterRoleBinding for the intended operator:
+
+```yaml
+clusterRoles:
+  diagnostics-reader:
+    rules:
+      - resources: [deployment/diagnostics]
+        verbs: [read]
+clusterRoleBindings:
+  - roleRef: {kind: ClusterRole, name: diagnostics-reader}
+    subjects: [{kind: Group, name: operators}]
+```
+
+Merge these entries into the existing policy rather than repeating its
+top-level keys. A namespaced binding cannot grant this cluster-scoped action.
+The existing cluster-admin wildcard rule (`resources: ["*"]`, `verbs: ["*"]`)
+also covers the action when bound at cluster scope; adding the action expands
+what that wildcard can authorize. No new grant is implied for ordinary users
+or by `iam.manage`. Diagnostics access does not grant configuration access,
+and does not require the authorization provider to support self-review.
+See [deployment diagnostics](api-reference.md#deploymentdiagnostics) for the
+returned information and its limits.
+
+Admin GraphQL HTTP responses use `Cache-Control: private,no-store`, including
+mixed operations, denied access and invalid requests. This conservative policy
+also covers unauthenticated Admin requests; it does not change public endpoint
+or playground caching policies.
+
 Subjects use `kind: User`, `Group` or `ServiceAccount`. User names must match the
 authenticated subject, and group names must match effective trusted principal
 groups. Service accounts use their bare cluster-wide name,

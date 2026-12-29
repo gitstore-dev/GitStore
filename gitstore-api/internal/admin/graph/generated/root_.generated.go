@@ -544,6 +544,40 @@ type ComplexityRoot struct {
 		Actor func(childComplexity int) int
 	}
 
+	DeploymentComponentHealth struct {
+		Conditions func(childComplexity int) int
+		ID         func(childComplexity int) int
+	}
+
+	DeploymentDiagnostics struct {
+		APIVersion func(childComplexity int) int
+		Kind       func(childComplexity int) int
+		Metadata   func(childComplexity int) int
+		Status     func(childComplexity int) int
+	}
+
+	DeploymentDiagnosticsResolved struct {
+		AdminSchemaDigest   func(childComplexity int) int
+		BuildRevision       func(childComplexity int) int
+		Components          func(childComplexity int) int
+		Providers           func(childComplexity int) int
+		PublicationRevision func(childComplexity int) int
+		SoftwareVersion     func(childComplexity int) int
+	}
+
+	DeploymentDiagnosticsStatus struct {
+		Conditions          func(childComplexity int) int
+		LastAppliedRevision func(childComplexity int) int
+		ObservedGeneration  func(childComplexity int) int
+		Resolved            func(childComplexity int) int
+	}
+
+	DeploymentProviderSummary struct {
+		Authn   func(childComplexity int) int
+		Authz   func(childComplexity int) int
+		Userdir func(childComplexity int) int
+	}
+
 	EligibilityDefinition struct {
 		Constraints func(childComplexity int) int
 		Operator    func(childComplexity int) int
@@ -980,6 +1014,7 @@ type ComplexityRoot struct {
 		ClusterRoles                  func(childComplexity int, first *int32, after *string, selector *model.LabelSelectorInput) int
 		Collection                    func(childComplexity int, by model.CollectionBy) int
 		Collections                   func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string) int
+		DeploymentDiagnostics         func(childComplexity int) int
 		File                          func(childComplexity int, by model.FileBy) int
 		Files                         func(childComplexity int, namespace string, first *int32, after *string, last *int32, before *string) int
 		Me                            func(childComplexity int) int
@@ -3415,6 +3450,139 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.DeleteUserPayload.Actor(childComplexity), true
 
+	case "DeploymentComponentHealth.conditions":
+		if e.ComplexityRoot.DeploymentComponentHealth.Conditions == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentComponentHealth.Conditions(childComplexity), true
+
+	case "DeploymentComponentHealth.id":
+		if e.ComplexityRoot.DeploymentComponentHealth.ID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentComponentHealth.ID(childComplexity), true
+
+	case "DeploymentDiagnostics.apiVersion":
+		if e.ComplexityRoot.DeploymentDiagnostics.APIVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentDiagnostics.APIVersion(childComplexity), true
+
+	case "DeploymentDiagnostics.kind":
+		if e.ComplexityRoot.DeploymentDiagnostics.Kind == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentDiagnostics.Kind(childComplexity), true
+
+	case "DeploymentDiagnostics.metadata":
+		if e.ComplexityRoot.DeploymentDiagnostics.Metadata == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentDiagnostics.Metadata(childComplexity), true
+
+	case "DeploymentDiagnostics.status":
+		if e.ComplexityRoot.DeploymentDiagnostics.Status == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentDiagnostics.Status(childComplexity), true
+
+	case "DeploymentDiagnosticsResolved.adminSchemaDigest":
+		if e.ComplexityRoot.DeploymentDiagnosticsResolved.AdminSchemaDigest == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentDiagnosticsResolved.AdminSchemaDigest(childComplexity), true
+
+	case "DeploymentDiagnosticsResolved.buildRevision":
+		if e.ComplexityRoot.DeploymentDiagnosticsResolved.BuildRevision == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentDiagnosticsResolved.BuildRevision(childComplexity), true
+
+	case "DeploymentDiagnosticsResolved.components":
+		if e.ComplexityRoot.DeploymentDiagnosticsResolved.Components == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentDiagnosticsResolved.Components(childComplexity), true
+
+	case "DeploymentDiagnosticsResolved.providers":
+		if e.ComplexityRoot.DeploymentDiagnosticsResolved.Providers == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentDiagnosticsResolved.Providers(childComplexity), true
+
+	case "DeploymentDiagnosticsResolved.publicationRevision":
+		if e.ComplexityRoot.DeploymentDiagnosticsResolved.PublicationRevision == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentDiagnosticsResolved.PublicationRevision(childComplexity), true
+
+	case "DeploymentDiagnosticsResolved.softwareVersion":
+		if e.ComplexityRoot.DeploymentDiagnosticsResolved.SoftwareVersion == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentDiagnosticsResolved.SoftwareVersion(childComplexity), true
+
+	case "DeploymentDiagnosticsStatus.conditions":
+		if e.ComplexityRoot.DeploymentDiagnosticsStatus.Conditions == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentDiagnosticsStatus.Conditions(childComplexity), true
+
+	case "DeploymentDiagnosticsStatus.lastAppliedRevision":
+		if e.ComplexityRoot.DeploymentDiagnosticsStatus.LastAppliedRevision == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentDiagnosticsStatus.LastAppliedRevision(childComplexity), true
+
+	case "DeploymentDiagnosticsStatus.observedGeneration":
+		if e.ComplexityRoot.DeploymentDiagnosticsStatus.ObservedGeneration == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentDiagnosticsStatus.ObservedGeneration(childComplexity), true
+
+	case "DeploymentDiagnosticsStatus.resolved":
+		if e.ComplexityRoot.DeploymentDiagnosticsStatus.Resolved == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentDiagnosticsStatus.Resolved(childComplexity), true
+
+	case "DeploymentProviderSummary.authn":
+		if e.ComplexityRoot.DeploymentProviderSummary.Authn == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentProviderSummary.Authn(childComplexity), true
+
+	case "DeploymentProviderSummary.authz":
+		if e.ComplexityRoot.DeploymentProviderSummary.Authz == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentProviderSummary.Authz(childComplexity), true
+
+	case "DeploymentProviderSummary.userdir":
+		if e.ComplexityRoot.DeploymentProviderSummary.Userdir == nil {
+			break
+		}
+
+		return e.ComplexityRoot.DeploymentProviderSummary.Userdir(childComplexity), true
+
 	case "EligibilityDefinition.constraints":
 		if e.ComplexityRoot.EligibilityDefinition.Constraints == nil {
 			break
@@ -5703,6 +5871,13 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Query.Collections(childComplexity, args["namespace"].(string), args["first"].(*int32), args["after"].(*string), args["last"].(*int32), args["before"].(*string)), true
+
+	case "Query.deploymentDiagnostics":
+		if e.ComplexityRoot.Query.DeploymentDiagnostics == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Query.DeploymentDiagnostics(childComplexity), true
 
 	case "Query.file":
 		if e.ComplexityRoot.Query.File == nil {
@@ -9910,6 +10085,45 @@ type CollectionProductsConnection {
   evaluation (a pinned older evaluation has no published count).
   """
   totalCount: Int
+}
+`, BuiltIn: false},
+	{Name: "../../../../../shared/schemas/admin/deployment_diagnostics.graphqls", Input: `"""Read a bounded, redacted view of deployment health and provider identifiers."""
+type DeploymentDiagnostics {
+  apiVersion: String!
+  kind: String!
+  metadata: ObjectMeta
+  status: DeploymentDiagnosticsStatus!
+}
+
+type DeploymentDiagnosticsStatus {
+  observedGeneration: Int
+  lastAppliedRevision: String
+  conditions: [Condition!]!
+  resolved: DeploymentDiagnosticsResolved!
+}
+
+type DeploymentDiagnosticsResolved {
+  softwareVersion: String!
+  buildRevision: String!
+  adminSchemaDigest: String!
+  publicationRevision: String
+  components: [DeploymentComponentHealth!]!
+  providers: DeploymentProviderSummary!
+}
+
+type DeploymentComponentHealth {
+  id: String!
+  conditions: [Condition!]!
+}
+
+type DeploymentProviderSummary {
+  authn: [String!]!
+  authz: String!
+  userdir: String!
+}
+
+extend type Query {
+  deploymentDiagnostics: DeploymentDiagnostics
 }
 `, BuiltIn: false},
 	{Name: "../../../../../shared/schemas/admin/file.graphqls", Input: `# File Resource — typed watch contract
@@ -14314,6 +14528,74 @@ func (ec *executionContext) childFields_DeleteUserPayload(ctx context.Context, f
 		return ec.fieldContext_DeleteUserPayload_actor(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type DeleteUserPayload", field.Name)
+}
+
+func (ec *executionContext) childFields_DeploymentComponentHealth(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "id":
+		return ec.fieldContext_DeploymentComponentHealth_id(ctx, field)
+	case "conditions":
+		return ec.fieldContext_DeploymentComponentHealth_conditions(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type DeploymentComponentHealth", field.Name)
+}
+
+func (ec *executionContext) childFields_DeploymentDiagnostics(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "apiVersion":
+		return ec.fieldContext_DeploymentDiagnostics_apiVersion(ctx, field)
+	case "kind":
+		return ec.fieldContext_DeploymentDiagnostics_kind(ctx, field)
+	case "metadata":
+		return ec.fieldContext_DeploymentDiagnostics_metadata(ctx, field)
+	case "status":
+		return ec.fieldContext_DeploymentDiagnostics_status(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type DeploymentDiagnostics", field.Name)
+}
+
+func (ec *executionContext) childFields_DeploymentDiagnosticsResolved(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "softwareVersion":
+		return ec.fieldContext_DeploymentDiagnosticsResolved_softwareVersion(ctx, field)
+	case "buildRevision":
+		return ec.fieldContext_DeploymentDiagnosticsResolved_buildRevision(ctx, field)
+	case "adminSchemaDigest":
+		return ec.fieldContext_DeploymentDiagnosticsResolved_adminSchemaDigest(ctx, field)
+	case "publicationRevision":
+		return ec.fieldContext_DeploymentDiagnosticsResolved_publicationRevision(ctx, field)
+	case "components":
+		return ec.fieldContext_DeploymentDiagnosticsResolved_components(ctx, field)
+	case "providers":
+		return ec.fieldContext_DeploymentDiagnosticsResolved_providers(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type DeploymentDiagnosticsResolved", field.Name)
+}
+
+func (ec *executionContext) childFields_DeploymentDiagnosticsStatus(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "observedGeneration":
+		return ec.fieldContext_DeploymentDiagnosticsStatus_observedGeneration(ctx, field)
+	case "lastAppliedRevision":
+		return ec.fieldContext_DeploymentDiagnosticsStatus_lastAppliedRevision(ctx, field)
+	case "conditions":
+		return ec.fieldContext_DeploymentDiagnosticsStatus_conditions(ctx, field)
+	case "resolved":
+		return ec.fieldContext_DeploymentDiagnosticsStatus_resolved(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type DeploymentDiagnosticsStatus", field.Name)
+}
+
+func (ec *executionContext) childFields_DeploymentProviderSummary(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "authn":
+		return ec.fieldContext_DeploymentProviderSummary_authn(ctx, field)
+	case "authz":
+		return ec.fieldContext_DeploymentProviderSummary_authz(ctx, field)
+	case "userdir":
+		return ec.fieldContext_DeploymentProviderSummary_userdir(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type DeploymentProviderSummary", field.Name)
 }
 
 func (ec *executionContext) childFields_EligibilityDefinition(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {

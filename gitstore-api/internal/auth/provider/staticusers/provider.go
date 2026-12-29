@@ -98,7 +98,7 @@ func NewWithRevocationStore(cfg config.AuthConfig, logger *zap.Logger, revocatio
 	}
 	return &StaticUsersProvider{users: users, path: path, jwtSecret: []byte(cfg.StaticUsers.JWT.Secret), jwtIssuer: issuer, jwtDuration: duration, refreshGrace: grace, revocations: revocations, logger: logger}, nil
 }
-func (p *StaticUsersProvider) Name() string { return "static-users" }
+func (p *StaticUsersProvider) Name() string { return "simple" }
 func (p *StaticUsersProvider) Shutdown()    {}
 
 // SameAuthentication reports whether two providers have the same loaded
@@ -132,7 +132,7 @@ func (p *StaticUsersProvider) Reload() error {
 	p.users = users
 	p.mu.Unlock()
 	if p.logger != nil {
-		p.logger.Info("static-users user list reloaded", zap.String("path", p.path))
+		p.logger.Info("simple user list reloaded", zap.String("path", p.path))
 	}
 	return nil
 }

@@ -20,7 +20,7 @@ bind_host = ""
 in_flight = 32
 deadline = "30s"
 
-# Stable deployment client URLs, independent from binds and internal RPC targets.
+# Stable deployment client URIs, independent from binds and internal RPC targets.
 # Use the same values across replicas; Admin is private unless explicitly disclosed.
 [api.advertised.admin]
 uri = ""

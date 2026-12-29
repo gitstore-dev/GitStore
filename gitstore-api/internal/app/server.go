@@ -566,6 +566,9 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 			TranslationActivation:        translationActivation,
 			RBACValidator:                validator,
 			ResourceJournal:              resourceJournal,
+			ResourceWatchReady:           roleReady.journal,
+			AuthorizationReady:           roleReady.authorization,
+			GitTransportReady:            gitClient.TransportReady,
 			NamespaceWatch:               cfg.Api.Watch.Journal,
 			NamespaceMetrics:             namespaceWatchMetrics(namespaceWatch),
 			ServiceAccountAudience:       cfg.Api.Auth.ServiceAccount.Audience,
@@ -954,8 +957,8 @@ func (r *providerRegistryRuntime) Reload() (err error) {
 	}
 	changed := !r.sameAuthenticationConfig(candidate.Api.Auth) ||
 		!reflect.DeepEqual(r.registry.Diagnostics(), newRegistry.Diagnostics())
-	if active, ok := r.registry.AuthN().Provider("static-users").(*staticusers.StaticUsersProvider); ok {
-		next, _ := newRegistry.AuthN().Provider("static-users").(*staticusers.StaticUsersProvider)
+	if active, ok := r.registry.AuthN().Provider("simple").(*staticusers.StaticUsersProvider); ok {
+		next, _ := newRegistry.AuthN().Provider("simple").(*staticusers.StaticUsersProvider)
 		changed = changed || !active.SameAuthentication(next)
 	}
 	if active, ok := r.registry.UserDir().(*staticusers.StaticUsersProvider); ok {
@@ -1028,7 +1031,7 @@ func (r *providerRegistryRuntime) unchangedAuthenticationFailure(err, unchanged 
 	if simpleCount != 1 {
 		return err
 	}
-	active, ok := r.registry.AuthN().Provider("static-users").(*staticusers.StaticUsersProvider)
+	active, ok := r.registry.AuthN().Provider("simple").(*staticusers.StaticUsersProvider)
 	if !ok {
 		return err
 	}

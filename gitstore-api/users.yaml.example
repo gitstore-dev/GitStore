@@ -1,4 +1,4 @@
-# users.yaml.example — static-users provider user list
+# users.yaml.example — simple provider user list
 #
 # Copy this file to `users.yaml` (or any path referenced by
 # GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE) and replace the placeholder

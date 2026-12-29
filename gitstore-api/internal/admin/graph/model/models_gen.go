@@ -1144,6 +1144,41 @@ type DeleteUserPayload struct {
 	Actor Actor `json:"actor,omitempty"`
 }
 
+type DeploymentComponentHealth struct {
+	ID         string       `json:"id"`
+	Conditions []*Condition `json:"conditions"`
+}
+
+// Read a bounded, redacted view of deployment health and provider identifiers.
+type DeploymentDiagnostics struct {
+	APIVersion string                       `json:"apiVersion"`
+	Kind       string                       `json:"kind"`
+	Metadata   *ObjectMeta                  `json:"metadata,omitempty"`
+	Status     *DeploymentDiagnosticsStatus `json:"status"`
+}
+
+type DeploymentDiagnosticsResolved struct {
+	SoftwareVersion     string                       `json:"softwareVersion"`
+	BuildRevision       string                       `json:"buildRevision"`
+	AdminSchemaDigest   string                       `json:"adminSchemaDigest"`
+	PublicationRevision *string                      `json:"publicationRevision,omitempty"`
+	Components          []*DeploymentComponentHealth `json:"components"`
+	Providers           *DeploymentProviderSummary   `json:"providers"`
+}
+
+type DeploymentDiagnosticsStatus struct {
+	ObservedGeneration  *int32                         `json:"observedGeneration,omitempty"`
+	LastAppliedRevision *string                        `json:"lastAppliedRevision,omitempty"`
+	Conditions          []*Condition                   `json:"conditions"`
+	Resolved            *DeploymentDiagnosticsResolved `json:"resolved"`
+}
+
+type DeploymentProviderSummary struct {
+	Authn   []string `json:"authn"`
+	Authz   string   `json:"authz"`
+	Userdir string   `json:"userdir"`
+}
+
 // Gate that controls when a price template is eligible.
 // Multiple constraints are combined with the specified operator.
 type EligibilityDefinition struct {

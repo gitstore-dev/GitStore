@@ -35,7 +35,7 @@ func TestAuthenticator_RecordsAPIAuthNMetric_Allow(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 
 	assert.Equal(t, float64(1), observabilitytest.Value(t, promReg, "gitstore_api_authn_requests_total", map[string]string{
-		"provider": "static-users", "outcome": "allow",
+		"provider": "simple", "outcome": "allow",
 	}))
 }
 

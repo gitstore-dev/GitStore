@@ -320,6 +320,59 @@ query {
 
 ## Query Operations
 
+### deploymentDiagnostics
+
+```graphql
+query {
+  deploymentDiagnostics {
+    apiVersion
+    kind
+    status {
+      conditions { type status lastTransitionTime reason message }
+      resolved {
+        softwareVersion
+        buildRevision
+        adminSchemaDigest
+        publicationRevision
+        components { id conditions { type status lastTransitionTime reason message } }
+        providers { authn authz userdir }
+      }
+    }
+  }
+}
+```
+
+This Admin query requires an authenticated, unexpired principal and the cluster-scoped
+`deployment.diagnostics.read` action, even with an allow-all provider.
+Authorization occurs before diagnostic probes, with principal expiry checked
+again after authorization completes. A denied field is null with `FORBIDDEN`
+and does not disclose diagnostic details. Untrusted authorization-provider
+errors return `AUTHORIZATION_UNAVAILABLE` with `retryable: true`, without
+provider messages or extensions; typed admission errors retain their standard
+error envelope. See
+[deployment diagnostics access](authorization.md#deployment-diagnostics-access)
+for an explicit grant and wildcard behavior.
+
+The bounded, redacted result reports current component health conditions,
+software and build identity, a digest of the Admin schema and provider-plane
+identifiers. The `git_transport` condition reports connectivity to the Git
+service, not the readiness of the Git service's own dependencies; an unavailable
+observation is `UNKNOWN`. The provider identifiers do not expose policy, group
+membership, credentials or provider configuration and do not imply that a
+provider supports any particular feature. `apiVersion` identifies the resource
+contract, not the deployed software version.
+
+Condition `lastTransitionTime` records when this API instance first observed
+the current status, or observed it change. It is not a persisted or
+deployment-wide transition history: replicas may disagree, restarts reset it,
+and transitions between observations can be missed. If a component disappears
+and later reappears, its first new observation starts a new interval.
+
+`publicationRevision` is null when no publication observation is available.
+Discovery and metadata-refresh observations may be absent or unknown; their
+absence is not evidence that a feature is disabled or healthy. Diagnostics
+permission does not grant access to configuration.
+
 ### admissionReport
 
 ```graphql

@@ -55,7 +55,7 @@ func TestGraphQLAuthenticatorValidBearerInjectsPrincipal(t *testing.T) {
 	require.Nil(t, resp.Errors)
 	require.NotNil(t, principal)
 	assert.Equal(t, "admin", principal.Subject)
-	assert.Equal(t, "static-users", principal.AuthMethod)
+	assert.Equal(t, "simple", principal.AuthMethod)
 }
 
 func TestRepositoryNodeAbsenceDoesNotReachResolverOrHideOtherFailures(t *testing.T) {
