@@ -134,8 +134,12 @@ func TestOIDCProfilesAndBindingsFailClosed(t *testing.T) {
 		{"loopback callback with HTTPS URI", func(c *Config) {
 			c.Providers[0].ClientProfiles[0].Callbacks[0].URI = "https://app.example.test/callback"
 		}},
-		{"duplicate callback", func(c *Config) { c.Providers[0].ClientProfiles[0].Callbacks = append(c.Providers[0].ClientProfiles[0].Callbacks, c.Providers[0].ClientProfiles[0].Callbacks[0]) }},
-		{"too many callbacks", func(c *Config) { c.Providers[0].ClientProfiles[0].Callbacks = append(c.Providers[0].ClientProfiles[0].Callbacks, make([]CallbackConstraints, 15)...) }},
+		{"duplicate callback", func(c *Config) {
+			c.Providers[0].ClientProfiles[0].Callbacks = append(c.Providers[0].ClientProfiles[0].Callbacks, c.Providers[0].ClientProfiles[0].Callbacks[0])
+		}},
+		{"too many callbacks", func(c *Config) {
+			c.Providers[0].ClientProfiles[0].Callbacks = append(c.Providers[0].ClientProfiles[0].Callbacks, make([]CallbackConstraints, 15)...)
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			config := testOIDCDiscoveryConfig()
