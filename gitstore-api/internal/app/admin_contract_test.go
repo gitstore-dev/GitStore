@@ -240,7 +240,7 @@ func TestDeploymentDiagnosticsMetadataRefreshGraphQL(t *testing.T) {
 	runtime, err := newDiscoveryRuntime(config.DiscoveryConfig{}, config.AdvertisedEndpoints{}, nil, registeredDiscoveryCapabilities())
 	require.NoError(t, err)
 	require.NoError(t, runtime.metadata.Configure([]discovery.MetadataSource{{
-		ID: "internal-provider", URL: "https://private.example/secret", ExpectedIssuer: "https://private.example",
+		ID: "internal-provider", DiscoveryURI: "https://private.example/secret", IssuerURI: "https://private.example",
 	}}))
 	env := newWebSocketTestEnvironment(t, time.Now().Add(time.Minute))
 	registry := auth.NewProviderRegistry(
