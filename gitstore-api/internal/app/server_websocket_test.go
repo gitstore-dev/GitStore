@@ -202,6 +202,8 @@ func TestGraphQLHTTPAndWebSocketAuthenticateOIDCTokens(t *testing.T) {
 	}
 	requireInitRejected := func(t *testing.T, err error) {
 		t.Helper()
+		// gqlgen v0.17.90 wsConnection.init closes InitFunc failures this way;
+		// graphql-transport-ws suppresses the preceding connection_error message.
 		var closeErr *websocket.CloseError
 		require.ErrorAs(t, err, &closeErr)
 		require.Equal(t, websocket.CloseNormalClosure, closeErr.Code)

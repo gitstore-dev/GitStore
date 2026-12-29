@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
 )
 
@@ -387,25 +390,68 @@ func capabilitiesProcessInstanceID(t *testing.T, client *http.Client, api string
 	require.NoError(t, err)
 	defer response.Body.Close()
 	require.Equal(t, http.StatusOK, response.StatusCode)
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
 	require.NoError(t, err)
-	const metricPrefix = `gitstore_api_process_instance_info{instance_id="`
-	for _, line := range strings.Split(string(body), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, metricPrefix) {
-			continue
-		}
-		const metricSuffix = `"} 1`
-		if !strings.HasSuffix(line, metricSuffix) {
-			continue
-		}
-		instanceID := strings.TrimSuffix(strings.TrimPrefix(line, metricPrefix), metricSuffix)
-		if instanceID != "" {
-			return instanceID
+	instanceID, err := capabilitiesParseProcessInstanceID(body)
+	require.NoError(t, err)
+	return instanceID
+}
+
+func capabilitiesParseProcessInstanceID(body []byte) (string, error) {
+	if len(body) == 0 || len(body) > 1<<20 {
+		return "", fmt.Errorf("API metrics body is empty or exceeds its size limit")
+	}
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	families, err := parser.TextToMetricFamilies(bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("invalid API metrics: %w", err)
+	}
+	family := families["gitstore_api_process_instance_info"]
+	if family == nil || len(family.Metric) != 1 {
+		return "", fmt.Errorf("API metrics omitted or ambiguously reported the process instance identity")
+	}
+	metric := family.Metric[0]
+	if metric.Gauge == nil || metric.Gauge.GetValue() != 1 {
+		return "", fmt.Errorf("API process instance metric must be a gauge with value 1")
+	}
+	var instanceID string
+	for _, label := range metric.Label {
+		if label.GetName() == "instance_id" {
+			if instanceID != "" || label.GetValue() == "" {
+				return "", fmt.Errorf("API process instance identity is empty or ambiguous")
+			}
+			instanceID = label.GetValue()
 		}
 	}
-	require.FailNow(t, "API metrics omitted the process instance identity")
-	return ""
+	if instanceID == "" {
+		return "", fmt.Errorf("API metrics omitted the process instance identity label")
+	}
+	return instanceID, nil
+}
+
+func TestCapabilitiesDiscoveryProcessInstanceMetricLabels(t *testing.T) {
+	const prefix = "# TYPE gitstore_api_process_instance_info gauge\n"
+	for _, labels := range []string{
+		`instance_id="api-a"`,
+		`instance_id="api-a",service_name="gitstore-api"`,
+		`service_name="gitstore-api",instance_id="api-a",extra="escaped\\value"`,
+	} {
+		t.Run(labels, func(t *testing.T) {
+			id, err := capabilitiesParseProcessInstanceID([]byte(prefix + "gitstore_api_process_instance_info{" + labels + "} 1\n"))
+			require.NoError(t, err)
+			require.Equal(t, "api-a", id)
+		})
+	}
+	for _, body := range []string{
+		prefix + "gitstore_api_process_instance_info{service_name=\"gitstore-api\"} 1\n",
+		prefix + "gitstore_api_process_instance_info{instance_id=\"\"} 1\n",
+		prefix + "gitstore_api_process_instance_info{instance_id=\"api-a\"} 0\n",
+		prefix + "gitstore_api_process_instance_info{instance_id=\"api-a\"} 1\n" +
+			"gitstore_api_process_instance_info{instance_id=\"api-b\"} 1\n",
+	} {
+		_, err := capabilitiesParseProcessInstanceID([]byte(body))
+		require.Error(t, err)
+	}
 }
 
 func capabilitiesFetchDiscovery(ctx context.Context, client *http.Client, target string, headers http.Header) (capabilitiesDiscoveryDocument, []byte, http.Header, error) {
