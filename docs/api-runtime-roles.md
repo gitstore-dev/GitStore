@@ -123,8 +123,8 @@ described in the [configuration reference](configuration.md#public-discovery).
 The existing `api.advertised.*.disclose` flags remain authoritative. If Admin
 disclosure is false, its HTTP and WebSocket addresses and dependent password
 login reference are omitted. Storefront is not published while it is a
-placeholder. Git templates contain `{namespace}` and `{repository}`; encode
-each value as one path segment and reject values containing `/`.
+placeholder. Git templates contain `{namespace}` and `{repository}`; percent-encode
+each UTF-8 value as exactly one path segment and reject values containing `/`.
 Published endpoint URIs derive from the matching `api.advertised.*.uri`.
 
 Discovery is anonymous: credentials do not change its document. It has its
