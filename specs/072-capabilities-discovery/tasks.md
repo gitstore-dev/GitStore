@@ -84,7 +84,7 @@ readiness gate passes; installed-tool equivalents must not reinstall staticcheck
 
 ### Tests first
 
-- [ ] T024 [P] [US3] Add schema/convention tests for direct ordered review list, versioned envelopes, shared metadata/reference/status types, selector modes, defaults and negative drift mutations in `gitstore-api/internal/admin/graph/resolver/self_access_schema_test.go`.
+- [X] T024 [P] [US3] Add schema/convention tests for direct ordered review list, versioned envelopes, shared metadata/reference/status types, selector modes, defaults and negative drift mutations in `gitstore-api/internal/admin/graph/resolver/self_access_schema_test.go`.
 - [ ] T025 [P] [US3] Add identity tests for authenticated, anonymous, malformed and expired principals, trusted UserDir groups and rejection of subject/group overrides in `gitstore-api/internal/admin/graph/resolver/self_identity_test.go`.
 - [ ] T026 [P] [US3] Add batch tests for 1–32 ordered checks, indexed errors, ten-second shared deadline, one authoritative scope/capture, ID/path parity, mixed/unknown scopes and namespace incarnation races in `gitstore-api/internal/admin/graph/resolver/self_access_review_test.go`.
 - [ ] T027 [P] [US3] Add provider and operation parity tests for unsupported/unavailable policy, context-required creates, no leaked targets, actual authorization recheck and existing arbitrary-review/hypothetical regression in `tests/integration/self_access_review_test.go`.
@@ -92,7 +92,7 @@ readiness gate passes; installed-tool equivalents must not reinstall staticcheck
 
 ### Implementation
 
-- [ ] T029 [US3] Promote only implemented `me` and self-review SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/auth.graphqls`, replacing promoted planning fragments with pointers and regenerating GraphQL sources.
+- [X] T029 [US3] Promote only implemented `me` and self-review SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/auth.graphqls`, replacing promoted planning fragments with pointers and regenerating GraphQL sources.
 - [ ] T030 [US3] Add an optional provider-owned self-review capability describing supported action/selector combinations and explicit unsupported/unavailable results without fallback in `gitstore-api/internal/auth/types.go` and `gitstore-api/internal/auth/provider/`.
 - [ ] T031 [US3] Implement authenticated `me` and selector-only ordered self-review using trusted principal and UserDir, existing action catalog and owning evaluation/context builders in `gitstore-api/internal/admin/graph/resolver/access_review.go` and `gitstore-api/internal/admin/graph/resolver/auth.resolvers.go`.
 - [ ] T032 [US3] Resolve all checks to cluster or one authoritative Namespace incarnation before a single capture, recheck incarnation, reuse `CatalogObjectReference`, and return context-required rather than invent missing mutation facts in `gitstore-api/internal/admin/graph/resolver/access_review.go`.
@@ -109,8 +109,8 @@ readiness gate passes; installed-tool equivalents must not reinstall staticcheck
 
 ### PR D — protected diagnostics (independent of A–C)
 
-- [ ] T037 [P] [US4] Add diagnostics contract tests for explicit/wildcard grants, deny-before-probe, redaction, digest, deadlines, bounded results and absent publication/provider observations in `gitstore-api/internal/admin/graph/resolver/deployment_diagnostics_test.go`.
-- [ ] T038 [P] [US4] Add schema classification, invalid-envelope/no-effects, negative drift and preserved error/admission extension tests for diagnostics in `gitstore-api/internal/admin/graph/resolver/deployment_diagnostics_contract_test.go`.
+- [X] T037 [P] [US4] Add diagnostics contract tests for explicit/wildcard grants, deny-before-probe, redaction, digest, deadlines, bounded results and absent publication/provider observations in `gitstore-api/internal/admin/graph/resolver/deployment_diagnostics_test.go`.
+- [X] T038 [P] [US4] Add schema classification, invalid-envelope/no-effects, negative drift and preserved error/admission extension tests for diagnostics in `gitstore-api/internal/admin/graph/resolver/deployment_diagnostics_contract_test.go`.
 - [ ] T039 [US4] Add only `deployment.diagnostics.read` and static action validation in `shared/schemas/authorization-actions.json`, then run `make generate TARGET=authz` and include generated outputs.
 - [ ] T040 [US4] Promote only diagnostics SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/`, replace the planning fragment with a pointer and regenerate GraphQL sources.
 - [ ] T041 [US4] Implement authorized bounded health, build/schema identity and existing provider-registry diagnostics, authorizing before probes and reporting absent B/C observations as unknown rather than inventing them in `gitstore-api/internal/admin/graph/resolver/deployment_diagnostics.go`.
@@ -149,14 +149,48 @@ passed the full default suite. T050 retains its completed provider-bound floor
 and actual publication/metadata observation wiring; deployed qualification is
 still outstanding.
 
+The clause-by-clause audit against source `0e947fb9` and its already observed
+passing tests additionally verifies:
+
+- **T024:** `self_access_schema_test.go` verifies direct list/envelope types,
+  shared metadata/reference/status types, selector `oneOf`, defaults and
+  negative AST mutations. `TestSelfAccessReviewsUseTrustedDirectoryGroupsAndOneCaptureInInputOrder`
+  also verifies actual output order. All these tests passed in the final-tree
+  normal resolver package run.
+- **T029:** `shared/schemas/admin/auth.graphqls:3–57` owns the implemented
+  self-review types, and its `extend type Query` at lines 158–159 owns `me`.
+  `shared/schemas/admin/schema.graphqls` supplies the base Query. Planning
+  `contracts/admin.graphqls:1–2` points to the authoritative auth SDL.
+  Generated auth resolvers, `CurrentUser`/review models and root fields exist;
+  commit `66018f01` changed SDL, pointer and generated sources together.
+  The successful final-tree `_check-generated` recipe reran `go generate ./...`
+  and compared Admin/Storefront snapshots without drift. Schema and real
+  resolver tests passed; this is not inferred from generated files alone.
+- **T037:** passing `TestDeploymentDiagnostics*` cases cover explicit/wildcard
+  grants, denial before health/provider observations, sensitive-message and
+  identifier redaction, bounded components/providers, overall/per-probe
+  deadlines and standalone unknown/null observations. Standalone digest
+  stability and `TestDeploymentDiagnosticsReportsActualAdminSchemaDigest`
+  cover the digest obligation.
+- **T038:** passing diagnostics contract cases classify the singleton/shared
+  status types, reject invalid input arguments and projection drift without
+  authorization/probe effects, and preserve typed errors and actual GraphQL
+  admission extension paths.
+
+**T025 remains open:** missing/anonymous/malformed/expired/trusted principal
+cases and trusted UserDir group handling are present and passed, but this audit
+did not establish explicit rejection tests for both caller-supplied subject and
+group overrides. A schema excluding those fields alone is not the complete
+test obligation. T013/T023/T036/T043/T046/T053 remain open.
+
 Remaining obligations:
 
 - **T046:** run the latest probe and its gate/metric/control-origin regressions,
   including race checks, against an exclusively owned, ready two-API deployment
   with actual distinct process identities, selected-provider grants and matching
-  OIDC metadata. The finalized lower commit `f8cbe587` is integrated, with
+  OIDC metadata. The finalized lower commit `fc79caad` is integrated, with
   `discoveryUri`, registered-client `callbacks`, verifier-derived issuer and
-  lowercase configuration enums. Focused probe regressions pass under race
+  lowercase configuration and public discovery enums. Focused probe regressions pass under race
   detection. An actual isolated local attempt used a task-owned Scylla instance
   and singleton current-source native Git service, two native API processes
   with distinct metric identities, and a loopback OIDC fixture. The first
@@ -176,29 +210,76 @@ Remaining obligations:
   refresh/retry policy and Scylla timeouts are unchanged.
 - **T053:** execute the focused integrated authorization/discovery/schema and
   race checks and full default `make pr-ready` on the final integrated branch.
-  Focused races and the full default test/build/license/credential recipes now
-  pass. Full readiness remains open because native lint was permission-denied
-  and the normal Go formatting recipe reports unrelated existing drift.
+  Focused races and installed-tool Go checks pass. The complete
+  test/build/license/credential recipes passed only with the startup mock's
+  `GIT_GRPC_PORT=0` override described below; the default-port run failed.
+  Full readiness remains open, including unrelated existing Go formatting drift.
+  Rust fmt/clippy passed according to the separately supplied review evidence;
+  they were not repeated during main reconciliation.
 - **T023:** focused metadata/profile/transport and race checks pass after the
   final lower merge; finish the full default readiness gate. T017 is verified.
 
 Go access was subsequently restored and the final integrated focused checks
 passed. T046 remains blocked by runtime/credential permission gates; an
 interactive confirmation is required for the denied credential access.
-Native lint execution was also denied, and Go formatting reports pre-existing
+Earlier native lint execution was denied; subsequent Rust fmt/clippy success
+was supplied by the separate reviewer, not rerun here. Go formatting reports pre-existing
 drift in `converters_test.go` and `namespace_capacity_test.go`; installed
 staticcheck and vet pass across all eight normal Go modules. Do not report
 unexecuted stages as passes. Real mixed-version rollout and retained load remain
 the separately scoped T056–T058 production qualification.
 
-Final integrated evidence on 2026-12-29:
-`TMPDIR="$PWD/.gitstore/t046/scratch" CARGO_NET_OFFLINE=true make test build _check-licenses _check-credentials`
-passed, including normal-path schema
-classification, shared type/status/context, registry and negative-drift tests;
-T051 is verified. Owned T046 integration/lifecycle probes skip unless their
-explicit opt-in environment is selected; they did not execute in that command.
-Actual deployed expiry/recovery remains unverified, and Rust fmt/clippy were
-denied. Final review of `docs/configuration.md`,
+### Main-reconciled validation evidence (2026-12-29)
+
+The source tested was `0e947fb9e7f17529f20c60b61eb1caa6266e952e`, which merges
+main's squash commit while retaining the already validated integrated tree.
+Earlier validation of older integrated revisions is not evidence that this
+revision passed with unmodified defaults.
+
+The default-port attempt, 23:28:41–23:31:57 CET, used exactly:
+
+```sh
+CAPABILITIES_DISCOVERY_TEST_RUN=0 TMPDIR="$PWD/.gitstore/t046/test-scratch" make test build _check-licenses _check-credentials
+```
+
+It failed in `scripts/test-make-workflow-dispatch.sh`, with
+`127.0.0.1:50051`, `unexpected Go invocation in mocked enrollment/startup` and
+`api 1 exited before API readiness`. The remaining recipes did not execute.
+Evidence: `.gitstore/t046/main-0dfe-default-readiness.log`.
+
+The isolated-port attempt, 23:34:27–23:45:41 CET, used exactly:
+
+```sh
+CAPABILITIES_DISCOVERY_TEST_RUN=0 GIT_GRPC_PORT=0 TMPDIR="$PWD/.gitstore/t046/test-scratch" make test build _check-licenses _check-credentials
+```
+
+All selected test/build/license/credential recipes passed.
+Evidence: `.gitstore/t046/main-0dfe-isolated-default-readiness.log`.
+These logs contain timestamps and command output, not the invoking command or
+environment prefix; the exact invocations above come from the executed tool
+requests. Neither invocation explicitly set `CARGO_NET_OFFLINE`.
+
+The TCP loop is reached indirectly: `Makefile`'s default `test` recipe invokes
+`scripts/test-make-workflow-dispatch.sh`, which runs a child `make dev` for an
+early-Git-failure fixture. That fixture puts mocked `go`, `cargo` and `curl`
+first on `PATH`; `cargo` exits 7 and `curl` exits 1. The child API branch runs
+the existing `/dev/tcp/127.0.0.1/$GIT_GRPC_PORT` readiness loop before launching
+the mocked API. Port 0 prevents that probe from accepting an unrelated listener
+on the default port; the failure branch instead observes the mocked Git exit
+status. This still exercises early-startup failure handling, but does not
+exercise successful TCP readiness or a real native deployment. Other selected
+test/build/check recipes remained enabled; no tests, timeouts or production
+source were changed. This is a complete recipe run with a test environment
+override, **not an unmodified-default pass**.
+
+A further default-port run was not attempted: its preflight is not isolated
+from shared listeners, and safe execution cannot be established without probing
+or changing shared resources. Leave that limitation explicit.
+
+Normal-path schema classification, shared type/status/context, registry and
+negative-drift tests passed; T051 is verified. Owned T046 integration/lifecycle
+probes were explicitly unselected and did not execute. Actual deployed
+expiry/recovery remains unverified. Final review of `docs/configuration.md`,
 `docs/authorization.md` and `docs/api-reference.md` confirms the configuration
 permission and redacted fields, client/operator links, provider-derived
 self-review floor, derived Discovery URI, client-owned callbacks and lowercase

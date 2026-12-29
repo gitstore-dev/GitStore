@@ -57,13 +57,32 @@
   T047–T049 have unchanged implementation/contract coverage with existing
   passing verification evidence. T050 remains implemented. T017 is now verified
   by final integrated OIDC/Git/GraphQL/both-WebSocket-protocol race checks after
-  merging lower commit `f8cbe587`. On 2026-12-29,
-  `TMPDIR="$PWD/.gitstore/t046/scratch" CARGO_NET_OFFLINE=true make test build _check-licenses _check-credentials`
-  passed; normal-path schema/registry/drift checks verify T051, and
+  integrating lower commit `fc79caad` and main's squash commit. At source
+  `0e947fb9e7f17529f20c60b61eb1caa6266e952e`, on 2026-12-29,
+  `CAPABILITIES_DISCOVERY_TEST_RUN=0 TMPDIR="$PWD/.gitstore/t046/test-scratch" make test build _check-licenses _check-credentials`
+  failed in the startup mock using default port 50051. The complete recipes
+  passed at 23:34:27–23:45:41 CET only with
+  `CAPABILITIES_DISCOVERY_TEST_RUN=0 GIT_GRPC_PORT=0 TMPDIR="$PWD/.gitstore/t046/test-scratch" make test build _check-licenses _check-credentials`.
+  This preserves the mock's early-Git-failure path without accepting a shared
+  default-port listener; it does not exercise successful TCP readiness or a
+  real deployment and is not an unmodified-default pass. No further default-port
+  run was attempted because safe isolation from shared resources was unverified.
+  Logs record timestamps/output, not the environment prefix; exact commands
+  are taken from the executed tool requests.
+  Normal-path schema/registry/drift checks verify T051, and
   final configuration/authorization/API-reference review verifies T052.
   The owned T046 integration/lifecycle probes are opt-in and skip unless
   explicitly selected; they were not executed by that command. Actual deployed
-  metadata expiry/recovery is unverified, and Rust fmt/clippy were denied.
-  T023/T046/T053 remain open for deployed integration and full lint readiness.
+  metadata expiry/recovery is unverified. Rust fmt/clippy subsequently passed
+  according to separately supplied review evidence, not a rerun here.
+  T024/T029/T037/T038 are independently verified against the integrated source
+  and already observed passing schema/order, generation-freshness, authorization,
+  redaction, digest/deadline/bounds, absence/no-effect and admission tests.
+  T029's authoritative `me` is in `shared/schemas/admin/auth.graphqls:158–159`,
+  with the planning pointer and generated fields present.
+  T025 remains open because explicit subject/group override rejection coverage
+  was not fully established; positive trusted-identity/group cases are insufficient.
+  T013/T023/T036/T043/T046/T053 remain open for their exact readiness or deployed
+  obligations. No unmodified-default readiness pass is claimed.
   See [the task reconciliation](../tasks.md#integrated-evidence-reconciliation-2026-12-29)
   for exact remaining obligations; no unrun test is represented as passing.
