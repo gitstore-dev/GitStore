@@ -726,6 +726,7 @@ func TestDeploymentDiagnosticsRedactedStandaloneResult(t *testing.T) {
 			} `json:"resolved"`
 		} `json:"status"`
 	}
+
 	require.NoError(t, json.Unmarshal(result.Data["deploymentDiagnostics"], &diagnostic))
 	require.Equal(t, "discovery.gitstore.dev/v1beta1", diagnostic.APIVersion)
 	require.Equal(t, "DeploymentDiagnostics", diagnostic.Kind)
@@ -742,4 +743,36 @@ func TestDeploymentDiagnosticsRedactedStandaloneResult(t *testing.T) {
 	require.Empty(t, next.Errors, nextBody)
 	require.Contains(t, nextBody, resolved.AdminSchemaDigest)
 	require.NotContains(t, strings.ToLower(body), "secret-denial-detail")
+}
+
+func TestDeploymentDiagnosticsPublicationRevisionRequiresAuthorization(t *testing.T) {
+	revision := "sha256:" + strings.Repeat("a", 64)
+	var observations atomic.Int32
+	configure := func(deps *ResolverDeps) {
+		deps.PublicationRevision = func() (string, bool) {
+			observations.Add(1)
+			return revision, true
+		}
+	}
+	denied := &deploymentDiagnosticsProvider{}
+	result, body := deploymentDiagnosticsRequest(t, deploymentDiagnosticsFixture(t, denied, configure), deploymentDiagnosticsQuery)
+	require.NotEmpty(t, result.Errors, body)
+	require.Zero(t, observations.Load())
+	require.NotContains(t, body, revision)
+
+	granted := &deploymentDiagnosticsProvider{granted: map[string]bool{"deployment.diagnostics.read": true}}
+	result, body = deploymentDiagnosticsRequest(t, deploymentDiagnosticsFixture(t, granted, configure), deploymentDiagnosticsQuery)
+	require.Empty(t, result.Errors, body)
+	var output model.DeploymentDiagnostics
+	require.NoError(t, json.Unmarshal(result.Data["deploymentDiagnostics"], &output))
+	require.NotNil(t, output.Status.Resolved.PublicationRevision)
+	require.Equal(t, revision, *output.Status.Resolved.PublicationRevision)
+	require.EqualValues(t, 1, observations.Load())
+
+	revision = "private-upstream-value"
+	result, body = deploymentDiagnosticsRequest(t, deploymentDiagnosticsFixture(t, granted, configure), deploymentDiagnosticsQuery)
+	require.Empty(t, result.Errors, body)
+	require.NoError(t, json.Unmarshal(result.Data["deploymentDiagnostics"], &output))
+	require.Nil(t, output.Status.Resolved.PublicationRevision)
+	require.NotContains(t, body, revision)
 }

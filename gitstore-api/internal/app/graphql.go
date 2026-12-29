@@ -67,6 +67,7 @@ type GraphQLHandlerDeps struct {
 	AuthorizationReady           func(context.Context) error
 	GitTransportReady            func(context.Context) error
 	ConfigurationObservation     func() resolver.ConfigurationObservation
+	PublicationRevision          func() (string, bool)
 	NamespaceWatch               config.WatchJournalConfig
 	NamespaceMetrics             *watchjournal.Metrics
 	// PushLimits is the shared static platform push-size ceiling; see
@@ -210,6 +211,7 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 		AdminSchemaDigest:            adminSchemaDigest(adminSchema),
 		DiagnosticsHealth:            diagnosticsHealth.Diagnostics,
 		ConfigurationObservation:     deps.ConfigurationObservation,
+		PublicationRevision:          deps.PublicationRevision,
 		ConnectionRegistry:           connectionRegistry,
 	})
 	if err != nil {

@@ -34,6 +34,38 @@ func request(h *Handler, method string, headers map[string]string) *httptest.Res
 	return w
 }
 
+func TestPublicationRevisionTracksCurrentSnapshot(t *testing.T) {
+	config := testOIDCDiscoveryConfig()
+	config.Providers[0].MetadataFreshUntil = time.Now().Add(time.Minute)
+	handler, err := New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := request(handler, http.MethodGet, nil)
+	revision, ok := handler.PublicationRevision()
+	if !ok || `"`+revision+`"` != response.Header().Get("ETag") {
+		t.Fatalf("revision %q, available %t, ETag %q", revision, ok, response.Header().Get("ETag"))
+	}
+	if _, ok := handler.publicationRevisionAt(config.Providers[0].MetadataFreshUntil); ok {
+		t.Fatal("expired metadata reported a stale publication revision")
+	}
+	config.Enabled = false
+	if err := handler.Update(config); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := handler.PublicationRevision(); ok {
+		t.Fatal("withdrawn publication retained a revision")
+	}
+	config.Enabled = true
+	config.ProfileID = ""
+	if err := handler.Update(config); err == nil {
+		t.Fatal("invalid configuration was accepted")
+	}
+	if _, ok := handler.PublicationRevision(); ok {
+		t.Fatal("invalid publication retained a revision")
+	}
+}
+
 func TestHTTPAndSnapshot(t *testing.T) {
 	c := testConfig()
 	h, err := New(c)

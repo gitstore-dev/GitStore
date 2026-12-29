@@ -8,6 +8,7 @@ import (
 	"errors"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
@@ -25,6 +26,7 @@ var (
 	diagnosticsAuthorizationSlots = make(chan struct{}, 4)
 	diagnosticsProviderSlots      = make(chan struct{}, 1)
 	diagnosticsHealthSlots        = make(chan struct{}, 1)
+	diagnosticsPublicationSlots   = make(chan struct{}, 1)
 )
 
 func boundedDiagnosticsCall[T any](ctx context.Context, slots chan struct{}, callback func() T) (T, bool) {
@@ -180,6 +182,21 @@ func (r *Resolver) DeploymentDiagnostics(ctx context.Context) (*model.Deployment
 	if !safeHexIdentity(schemaDigest, 64) {
 		schemaDigest = "unknown"
 	}
+	var publicationRevision *string
+	if r.publicationRevision != nil {
+		type observation struct {
+			revision string
+			valid    bool
+		}
+		value, ok := boundedDiagnosticsCall(ctx, diagnosticsPublicationSlots, func() observation {
+			revision, valid := r.publicationRevision()
+			return observation{revision, valid}
+		})
+		if ok && value.valid && strings.HasPrefix(value.revision, "sha256:") &&
+			safeHexIdentity(strings.TrimPrefix(value.revision, "sha256:"), 64) {
+			publicationRevision = &value.revision
+		}
+	}
 	return &model.DeploymentDiagnostics{
 		APIVersion: deploymentDiagnosticsAPIVersion,
 		Kind:       "DeploymentDiagnostics",
@@ -189,7 +206,7 @@ func (r *Resolver) DeploymentDiagnostics(ctx context.Context) (*model.Deployment
 				SoftwareVersion:     version,
 				BuildRevision:       deploymentBuildRevision(),
 				AdminSchemaDigest:   schemaDigest,
-				PublicationRevision: nil,
+				PublicationRevision: publicationRevision,
 				Components:          components,
 				Providers: &model.DeploymentProviderSummary{
 					Authn:   authn,

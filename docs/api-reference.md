@@ -402,10 +402,12 @@ deployment-wide transition history: replicas may disagree, restarts reset it,
 and transitions between observations can be missed. If a component disappears
 and later reappears, its first new observation starts a new interval.
 
-`publicationRevision` is always null: publication revision, discovery health
-and metadata-refresh health are not currently observed by this query. Their
-absence is not evidence that a feature is disabled or healthy. Diagnostics
-permission does not grant access to configuration.
+`publicationRevision` identifies this instance's current usable discovery
+document. It is null when discovery is disabled, invalid or its metadata has
+expired and the snapshot has not yet been refreshed. Discovery and
+metadata-refresh health are not observed by this query; their absence does not
+establish that a feature is disabled or healthy. Diagnostics permission does
+not grant access to configuration.
 
 ### admissionReport
 

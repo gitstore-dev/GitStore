@@ -50,6 +50,7 @@ type Resolver struct {
 	softwareVersion              string
 	adminSchemaDigest            string
 	diagnosticsHealth            func(context.Context) map[string]health.Check
+	publicationRevision          func() (string, bool)
 	diagnosticsMu                sync.Mutex
 	diagnosticsReady             diagnosticObservation
 	diagnosticsComponents        map[string]diagnosticObservation
@@ -89,6 +90,7 @@ type ResolverDeps struct {
 	SoftwareVersion              string
 	AdminSchemaDigest            string
 	DiagnosticsHealth            func(context.Context) map[string]health.Check
+	PublicationRevision          func() (string, bool)
 	ConfigurationObservation     func() ConfigurationObservation
 	ConnectionRegistry           *wsregistry.Registry
 	RBACValidator                *admission.RBACValidator
@@ -170,6 +172,7 @@ func NewResolver(deps ResolverDeps) (*Resolver, error) {
 		softwareVersion:              deps.SoftwareVersion,
 		adminSchemaDigest:            deps.AdminSchemaDigest,
 		diagnosticsHealth:            deps.DiagnosticsHealth,
+		publicationRevision:          deps.PublicationRevision,
 		configurationObservation:     deps.ConfigurationObservation,
 		connectionRegistry:           deps.ConnectionRegistry,
 		rbacBuiltinsResources:        builtinResources,

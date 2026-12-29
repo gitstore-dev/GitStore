@@ -197,6 +197,43 @@ func TestDeploymentDiagnosticsReportsActualAdminSchemaDigest(t *testing.T) {
 	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"adminSchemaDigest":"`+expected+`"}}}}}`, string(body))
 }
 
+func TestDeploymentDiagnosticsReportsCurrentDiscoveryRevision(t *testing.T) {
+	discoveryRuntime, err := newDiscoveryRuntime(
+		config.DiscoveryConfig{Enabled: true, ProfileID: "test"},
+		config.AdvertisedEndpoints{}, nil, registeredDiscoveryCapabilities(),
+	)
+	require.NoError(t, err)
+	public := httptest.NewRecorder()
+	discoveryRuntime.ServeHTTP(public, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusOK, public.Code)
+	revision := strings.Trim(public.Header().Get("ETag"), `"`)
+	require.NotEmpty(t, revision)
+
+	env := newWebSocketTestEnvironment(t, time.Now().Add(time.Minute))
+	registry := auth.NewProviderRegistry(
+		auth.NewChainedAuthN(&webSocketAuthProvider{store: env.store, expiresAt: time.Now().Add(time.Minute)}),
+		allowall.New(zap.NewNop()), nil,
+	)
+	handler, err := NewGraphQLHandler(GraphQLHandlerDeps{
+		Store: env.store, Registry: registry, Logger: zap.NewNop(), IDs: apiruntime.NewSequenceIDGenerator(),
+		PublicationRevision: discoveryRuntime.handler.PublicationRevision,
+	})
+	require.NoError(t, err)
+	read := func() string {
+		request := httptest.NewRequest(http.MethodPost, "/admin/graphql", strings.NewReader(
+			`{"query":"{ deploymentDiagnostics { status { resolved { publicationRevision } } } }"}`))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer valid")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		return response.Body.String()
+	}
+	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"publicationRevision":"`+revision+`"}}}}}`, read())
+	require.NoError(t, discoveryRuntime.Withdraw())
+	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"publicationRevision":null}}}}}`, read())
+}
+
 func TestDeploymentDiagnosticsReportsGitTransportFailure(t *testing.T) {
 	env := newWebSocketTestEnvironment(t, time.Now().Add(time.Minute))
 	registry := auth.NewProviderRegistry(
