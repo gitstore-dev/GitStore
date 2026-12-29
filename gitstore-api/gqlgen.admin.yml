@@ -279,3 +279,7 @@ models:
     fields:
       groups:
         resolver: true
+  CurrentUser:
+    fields:
+      selfAccessReviews:
+        resolver: true

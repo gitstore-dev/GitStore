@@ -10,6 +10,17 @@ decision := {"allow": true, "masters": true, "binding": "", "role": "", "rule": 
 } else := {"allow": false, "masters": false, "binding": "", "role": "", "rule": -1}
 
 matches contains [binding.uid, role.uid, rule.index] if {
+	some [binding, role, rule] in candidates
+	instance_matches(rule)
+	every condition in rule.when {
+		condition_matches(condition)
+	}
+	transfer_matches(binding, rule)
+}
+
+# The same subject, scope, role identity and action join feeds enforcement and
+# selector-only proof. Unknown proposal facts can only narrow these candidates.
+candidates contains [binding, role, rule] if {
 	some tier in input.tiers
 	some subject in input.request.subjects
 	some binding_id
@@ -23,11 +34,50 @@ matches contains [binding.uid, role.uid, rule.index] if {
 	role_scope(binding, role)
 	some rule_index in role.actions[input.request.action]
 	rule := role.rules[rule_index]
-	instance_matches(rule)
+}
+
+context_proof := {"definite": true, "allow": true, "masters": true, "binding": "", "role": "", "rule": -1} if {
+	input.request.masters
+} else := {"definite": true, "allow": true, "masters": false, "binding": match[0], "role": match[1], "rule": match[2]} if {
+	match := sort(universal_matches)[0]
+} else := {"definite": true, "allow": false, "masters": false, "binding": "", "role": "", "rule": -1} if {
+	count(possible_matches) == 0
+} else := {"definite": false, "allow": false, "masters": false, "binding": "", "role": "", "rule": -1}
+
+universal_matches contains [binding.uid, role.uid, rule.index] if {
+	some [binding, role, rule] in candidates
+	count(rule.names) == 0
 	every condition in rule.when {
+		condition_known(condition)
 		condition_matches(condition)
 	}
 	transfer_matches(binding, rule)
+}
+
+possible_matches contains [binding.uid, role.uid, rule.index] if {
+	some [binding, role, rule] in candidates
+	every condition in rule.when {
+		condition_possible(condition)
+	}
+}
+
+condition_possible(condition) if {
+	not condition_known(condition)
+}
+
+condition_possible(condition) if {
+	condition_known(condition)
+	condition_matches(condition)
+}
+
+condition_known(condition) if {
+	condition.token == "owner"
+	input.request.known.owner
+}
+
+condition_known(condition) if {
+	condition.token == ""
+	condition.attr in input.request.known.attrs
 }
 
 binding_scope(binding) if {

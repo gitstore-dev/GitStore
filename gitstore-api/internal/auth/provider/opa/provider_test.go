@@ -18,9 +18,15 @@ import (
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
+	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/rbaclocal"
+	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
 	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestTranslationControllerBuiltinPermissions(t *testing.T) {
@@ -57,6 +63,137 @@ func TestTranslationControllerBuiltinPermissions(t *testing.T) {
 
 		})
 	}
+}
+
+func TestSelfAccessReviewCapabilitiesAreProviderOwnedAndSelectorSpecific(t *testing.T) {
+	provider, err := NewProvider(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(provider.Close)
+
+	require.False(t, auth.SupportsSelfAccessReview(provider, "product.read", auth.SelfReviewSelectorID))
+	provider.ConfigureSelfAccessReview(rbac.ValidationCapture{Registry: auth.NewProviderRegistry(nil, provider, nil)}, nil)
+	require.True(t, auth.SupportsSelfAccessReview(provider, "product.read", auth.SelfReviewSelectorID))
+	require.True(t, auth.SupportsSelfAccessReview(provider, "product.read", auth.SelfReviewSelectorNamespacePath))
+	require.False(t, auth.SupportsSelfAccessReview(provider, "product.read", auth.SelfReviewSelectorInNamespace))
+	capability, ok := auth.LookupSelfAccessReviewCapability(provider, "product.list", auth.SelfReviewSelectorInNamespace)
+	require.True(t, ok)
+	require.False(t, capability.ContextRequired)
+	require.False(t, auth.SupportsSelfAccessReview(provider, "product.list", auth.SelfReviewSelectorID))
+	require.False(t, auth.SupportsSelfAccessReview(provider, "product.list", auth.SelfReviewSelectorNamespacePath))
+	require.False(t, auth.SupportsSelfAccessReview(provider, "categoryTaxonomy.list", auth.SelfReviewSelectorInNamespace))
+	for _, tc := range []struct {
+		action   string
+		selector auth.SelfReviewSelector
+	}{
+		{"product.create", auth.SelfReviewSelectorInNamespace},
+		{"namespace.create", auth.SelfReviewSelectorOmitted},
+	} {
+		capability, ok := auth.LookupSelfAccessReviewCapability(provider, tc.action, tc.selector)
+		require.True(t, ok)
+		require.False(t, capability.ContextRequired)
+	}
+	require.False(t, auth.SupportsSelfAccessReview(provider, "product.create", auth.SelfReviewSelectorID))
+	require.False(t, auth.SupportsSelfAccessReview(provider, "namespace.create", auth.SelfReviewSelectorInNamespace))
+	require.False(t, auth.SupportsSelfAccessReview(provider, "product.update", auth.SelfReviewSelectorID))
+	require.False(t, auth.SupportsSelfAccessReview(provider, "namespace.read", auth.SelfReviewSelectorOmitted))
+	require.False(t, auth.SupportsSelfAccessReview(provider, "not.registered", auth.SelfReviewSelectorID))
+	local := &rbaclocal.RBACLocalProvider{}
+	require.False(t, auth.SupportsSelfAccessReview(local, "product.read", auth.SelfReviewSelectorID))
+	require.ErrorIs(t, auth.RequireSelfAccessReviewCapability(local, "product.read", auth.SelfReviewSelectorID), auth.ErrNotSupported)
+
+	capabilities := provider.SelfAccessReviewCapabilities()
+	require.NotEmpty(t, capabilities)
+	capabilities[0].Action = "forged.action"
+	capabilities[0].Selectors[0] = auth.SelfReviewSelectorOmitted
+	require.True(t, auth.SupportsSelfAccessReview(provider, "product.read", auth.SelfReviewSelectorID),
+		"callers cannot mutate the provider's capability description")
+}
+
+func TestSelfReviewWithProductionDecisionLoggerAndProviderIdentity(t *testing.T) {
+	provider, err := NewProvider(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(provider.Close)
+	ds, err := memdb.New()
+	require.NoError(t, err)
+	store := ds.(datastore.RBACCapable).RBACStore()
+	projection := rbac.ProjectionIdentity{RepositoryID: testUID("repository"), GitRef: "refs/heads/main",
+		GitRevision: "main@sha1:" + strings.Repeat("a", 40), TreeDigest: strings.Repeat("b", 64), Actor: "fixture"}
+	_, err = store.ApplyRBAC(t.Context(), rbac.TierWrite{
+		TierID: rbac.ClusterTierID, Projection: &projection,
+		Changes: []rbac.Change{{Resource: &rbac.Resource{
+			APIVersion: rbac.APIVersion, Kind: rbac.ClusterRole,
+			Metadata: rbac.Metadata{Name: "reader", UID: testUID("reader")},
+			Spec:     json.RawMessage(`{"rules":[{"resources":["product"],"verbs":["read"]}]}`),
+		}}},
+	})
+	require.NoError(t, err)
+	builtins, err := rbac.ReleaseBuiltins()
+	require.NoError(t, err)
+	origin := rbac.SnapshotOrigin{NamespaceUID: testUID("root"), Namespace: "root", NamespaceVersion: "1",
+		Active: true, Root: true, RepositoryID: projection.RepositoryID, GitRef: projection.GitRef,
+		GitRevision: projection.GitRevision, TreeDigest: projection.TreeDigest}
+	reader := rbac.SnapshotReader{Store: store, CatalogDigest: auth.AuthorizationCatalogDigest(), BuiltinDigest: builtins.Digest(),
+		ReadOrigin: func(context.Context, string) (rbac.SnapshotOrigin, error) { return origin, nil }}
+	snapshot, err := reader.Read(t.Context(), rbac.ClusterTierID)
+	require.NoError(t, err)
+	require.NoError(t, provider.PublishTier(t.Context(), auth.AuthorizationTier{
+		NamespaceVersion: snapshot.Origin.NamespaceVersion, Active: snapshot.Origin.Active,
+		State: snapshot.State, CatalogDigest: snapshot.CatalogDigest, BuiltinDigest: snapshot.BuiltinDigest,
+		ContentDigest: snapshot.ContentDigest, Resources: snapshot.Resources,
+	}))
+	core, logs := observer.New(zapcore.InfoLevel)
+	selected := auth.NewDecisionLogger(provider, zap.New(core))
+	registry := auth.NewProviderRegistry(nil, selected, nil)
+	capture := rbac.ValidationCapture{Reader: reader, Registry: registry}
+	provider.ConfigureSelfAccessReview(capture, nil)
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	checks := []auth.SelfReviewCheck{{Action: "clusterRole.read", Selector: auth.SelfReviewSelectorID,
+		Resource: auth.ResourceContext{Kind: "clusterRole", Name: "reader"}}}
+
+	require.True(t, auth.SupportsSelfAccessReview(registry.AuthZ(), checks[0].Action, checks[0].Selector))
+	reviewProvider := registry.AuthZ().(auth.SelfAccessReviewProvider)
+	evaluation, err := reviewProvider.BeginSelfAccessReview(t.Context(), principal, auth.SelfReviewScope{}, checks)
+	require.NoError(t, err)
+	evidence, err := evaluation.Authorize(t.Context(), 0)
+	require.NoError(t, err)
+	require.Equal(t, auth.OutcomeDeny, evidence.Decision.Outcome)
+	require.Len(t, evidence.Revisions, 1)
+	evaluation.Close()
+	require.Len(t, logs.All(), 1)
+	require.Equal(t, "clusterRole.read", logs.All()[0].ContextMap()["action"])
+	require.Equal(t, "alice", logs.All()[0].ContextMap()["subject"])
+
+	evaluation, err = provider.BeginSelfAccessReview(t.Context(), principal, auth.SelfReviewScope{}, checks)
+	require.Nil(t, evaluation)
+	require.ErrorIs(t, err, auth.ErrNotSupported)
+	registry.Swap(nil, auth.NewDecisionLogger(provider, zap.NewNop()), nil)
+	evaluation, err = selected.BeginSelfAccessReview(t.Context(), principal, auth.SelfReviewScope{}, checks)
+	require.Nil(t, evaluation)
+	require.ErrorIs(t, err, auth.ErrNotSupported)
+	registry.Swap(nil, provider, nil)
+	evaluation, err = selected.BeginSelfAccessReview(t.Context(), principal, auth.SelfReviewScope{}, checks)
+	require.Nil(t, evaluation)
+	require.ErrorIs(t, err, auth.ErrNotSupported)
+	evaluation, err = provider.BeginSelfAccessReview(t.Context(), principal, auth.SelfReviewScope{}, checks)
+	require.NoError(t, err)
+	evaluation.Close()
+
+	other, err := NewProvider(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(other.Close)
+	registry.Swap(nil, auth.NewDecisionLogger(other, zap.NewNop()), nil)
+	evaluation, err = provider.BeginSelfAccessReview(t.Context(), principal, auth.SelfReviewScope{}, checks)
+	require.Nil(t, evaluation)
+	require.ErrorIs(t, err, auth.ErrNotSupported)
+
+	registry.Swap(nil, selected, nil)
+	provider.ConfigureSelfAccessReview(capture, func(context.Context) error {
+		registry.Swap(nil, auth.NewDecisionLogger(provider, zap.NewNop()), nil)
+		return nil
+	})
+	evaluation, err = selected.BeginSelfAccessReview(t.Context(), principal, auth.SelfReviewScope{}, checks)
+	require.Nil(t, evaluation)
+	require.ErrorIs(t, err, auth.ErrAuthorizationUnavailable)
 }
 
 func TestReleasePublicReaderAndExplicitContentEditor(t *testing.T) {
