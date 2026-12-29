@@ -74,9 +74,9 @@ type DiscoveryClientProfile struct {
 	TokenEndpointAuthMethod string                         `mapstructure:"token_endpoint_auth_method"`
 	Callbacks               []DiscoveryCallbackConstraints `mapstructure:"callbacks"`
 	// LegacyCallback detects the former singular key so it can be rejected.
-	LegacyCallback          *DiscoveryCallbackConstraints  `mapstructure:"callback"`
-	ResourceTarget          *DiscoveryResourceTarget       `mapstructure:"resource_target"`
-	Flows                   []string                       `mapstructure:"flows"`
+	LegacyCallback *DiscoveryCallbackConstraints `mapstructure:"callback"`
+	ResourceTarget *DiscoveryResourceTarget      `mapstructure:"resource_target"`
+	Flows          []string                      `mapstructure:"flows"`
 }
 
 type DiscoveryCallbackConstraints struct {
