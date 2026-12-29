@@ -123,128 +123,68 @@ Advertised client URIs are independent of listener addresses:
 
 ### Public discovery
 
-Configure advertised endpoint URIs separately from listener addresses:
+The public discovery route is disabled by default. Configuration is tabular;
+see the [local and production discovery guide](oidc-discovery.md) for complete
+TOML examples of the `simple` and `oidc` providers.
 
-```toml
-[api.advertised.admin]
-uri = "https://shop.example.com/platform/admin/graphql"
-disclose = true
+| Key | Type | Default | Description |
+|---|---|---:|---|
+| `api.discovery.enabled` | boolean | `false` | Enable `/.well-known/gitstore` |
+| `api.discovery.profile_id` | string | empty | Public profile identifier |
+| `api.discovery.required_features` | string list | `[]` | Required locally supported feature identifiers |
+| `api.discovery.allowed_origins` | URI list | `[]` | Browser origin allowlist; discovery does not allow credentials |
+| `api.discovery.allow_local_http` | boolean | `false` | Permit HTTP/WS loopback URIs for local development |
+| `api.discovery.max_age` | duration | `60s` | Whole-second duration from `1s` to `60s` |
+| `api.discovery.rate_per_second` | number | `200` | Aggregate requests per second per process |
+| `api.discovery.burst` | integer | `400` | Aggregate request burst per process |
+| `api.discovery.max_concurrent` | integer | `128` | Concurrent discovery requests per process |
+| `api.discovery.endpoints` | table list | `[]` | Endpoint roles, protocols and authentication bindings; public URIs derive from matching `api.advertised.*.uri` values |
+| `api.discovery.providers` | table list | `[]` | Public provider descriptors: `simple` or `oidc` |
+| `api.discovery.extensions` | table list | `[]` | Locally registered extension selections |
+| `api.discovery.search` | table list | `[]` | Locally registered search selections |
 
-[api.advertised.git_http]
-uri = "https://shop.example.com/platform/git"
-disclose = true
+OIDC providers require `approved_hosts`, client profiles and the configured
+`api.authentication.oidc.issuer_uri`/audience. GitStore derives the OIDC
+Discovery URI from that issuer; no separate metadata URI or expected-issuer
+setting is needed. `approved_hosts` is an exact hostname allowlist for the
+Discovery URI and every advertised OIDC endpoint, including JWKS. It is a
+security boundary: GitStore rejects unlisted hosts, unsafe resolved addresses,
+redirects and proxy inheritance. Add each legitimate endpoint host explicitly;
+`allow_local_http` permits only loopback HTTP for development.
 
-[api.discovery]
-enabled = true
-profile_id = "production"
-allowed_origins = ["https://shop.example.com"]
-max_age = "60s"
+| Nested key | Type | Description |
+|---|---|---|
+| `providers[].id` / `providers[].display_name` | string | Stable public provider ID and display name |
+| `providers[].kind` | string | `simple` or `oidc` |
+| `providers[].login` | table | Optional existing login mutation descriptor; supported for `simple` only |
+| `providers[].approved_hosts` | string list | Exact OIDC destination hosts; required for `oidc` |
+| `providers[].profiles[]` | table list | One externally registered OIDC client per profile; `id` is the discovery binding ID and `client_id` is that provider's registered client ID |
+| `profiles[].application_kind` | string | `native`, `browser` or `confidential` |
+| `profiles[].bootstrap_method` | string | `pre_registered`; GitStore describes, but does not register or provision, the client |
+| `profiles[].client_id` / `profiles[].scopes` | string / string list | Provider-registered client ID and requested scopes |
+| `profiles[].token_endpoint_auth_method` | string | Per-registered-client OIDC method, using protocol values such as `none`, `client_secret_basic` or `private_key_jwt` |
+| `profiles[].callbacks[]` | table list | Up to 16 callback URI restrictions for that client; `loopback` uses host/path/dynamic port, `https` uses `uri` |
+| `profiles[].resource_target.parameter` | string | OAuth resource-indicator parameter; currently `resource` |
+| `profiles[].resource_target.value` | URI | Resource identifier; must match the configured OIDC verifier audience |
+| `profiles[].resource_target.grants` | string list | Grants allowed to request that resource, such as `authorization_code` or the device-code grant URI |
+| `profiles[].flows` | string list | Configured client flows such as `authorization_code_pkce` and `device_authorization` |
+| `endpoints[].authentication.credentials[].provider_id` | string | Provider ID referenced by this endpoint binding |
+| `endpoints[].id` / `endpoints[].role` / `endpoints[].protocol` | string | Unique endpoint ID, role (`admin` or `git`) and supported protocol |
+| `endpoints[].authentication.anonymous_access` | string | `none` or `operation_dependent` |
+| `endpoints[].authentication.credentials[].scheme` | string | `basic` or `bearer` |
+| `endpoints[].authentication.credentials[].deliveries` | string list | `authorization_header` or `connection_init_authorization`, according to protocol |
+| `endpoints[].authentication.credentials[].client_profile_ids` | string list | OIDC client profiles allowed to use the endpoint credential binding |
+| `endpoints[].authentication.credentials[].accepted_audiences` | string list | Public audience identifiers the endpoint accepts; the API still validates each token against its configured verifier |
 
-[[api.discovery.providers]]
-id = "local"
-display_name = "Local account"
-kind = "SIMPLE"
-login = { method = "PASSWORD", endpoint_id = "admin", operation = "login" }
+Configuration enum values use lowercase `snake_case`. The existing public
+GitStore discovery contract retains its uppercase GitStore enum spellings for
+these non-protocol values. Standard OIDC metadata names and values, including
+`issuer`, `jwks_uri` and `token_endpoint_auth_method`, retain their protocol
+spellings. Provider metadata is public and contains no client secret or token;
+confidential-client callbacks are omitted from publication.
 
-[[api.discovery.endpoints]]
-id = "admin"
-role = "admin"
-protocol = "graphql-over-http"
-authentication = { anonymous_access = "OPERATION_DEPENDENT", credentials = [{ provider_id = "local", scheme = "BEARER", deliveries = ["AUTHORIZATION_HEADER"] }] }
-
-[[api.discovery.endpoints]]
-id = "admin-subscriptions"
-role = "admin"
-protocol = "graphql-transport-ws"
-authentication = { anonymous_access = "OPERATION_DEPENDENT", credentials = [{ provider_id = "local", scheme = "BEARER", deliveries = ["CONNECTION_INIT_AUTHORIZATION"] }] }
-
-[[api.discovery.endpoints]]
-id = "git"
-role = "git"
-protocol = "git-smart-http"
-authentication = { anonymous_access = "OPERATION_DEPENDENT", credentials = [{ provider_id = "local", scheme = "BASIC", deliveries = ["AUTHORIZATION_HEADER"] }] }
-```
-
-| Key under `api.discovery` | Default | Description |
-|---|---:|---|
-| `enabled` | `false` | Enable the Admin discovery route |
-| `profile_id` | empty | Public profile identifier |
-| `required_features` | `[]` | Required locally supported feature identifiers |
-| `allowed_origins` | `[]` | Browser origin allowlist; discovery does not allow credentials |
-| `allow_local_http` | `false` | Permit HTTP/WS loopback URLs for local development |
-| `max_age` | `"60s"` | Whole-second duration from `1s` to `60s` |
-| `rate_per_second` | `200` | Aggregate requests per second per process |
-| `burst` | `400` | Aggregate request burst per process |
-| `max_concurrent` | `128` | Concurrent discovery requests per process |
-| `endpoints` | `[]` | IDs, roles, protocols and authentication bindings; URIs derive from the matching `api.advertised.*.uri` |
-| `providers` | `[]` | Public provider descriptors; supported kinds are `SIMPLE` and `OIDC` |
-
-An OIDC discovery provider is published only when the `oidc` authentication
-provider is configured with an issuer and audience, and the public metadata
-source uses that same expected issuer. Metadata retrieval requires an explicit
-approved-host list; only validated metadata from that source can make a
-configured client profile available:
-
-```toml
-[api.discovery]
-enabled = true
-profile_id = "production"
-
-[[api.discovery.providers]]
-id = "workforce"
-display_name = "Workforce identity"
-kind = "OIDC"
-metadata_url = "https://id.example.com/.well-known/openid-configuration"
-expected_issuer = "https://id.example.com"
-approved_hosts = ["id.example.com"]
-[[api.discovery.providers.profiles]]
-id = "admin-native"
-application_kind = "NATIVE"
-bootstrap_method = "PRE_REGISTERED"
-client_id = "gitstore-admin"
-scopes = ["openid", "profile"]
-token_endpoint_auth_method = "none"
-flows = ["AUTHORIZATION_CODE_PKCE"]
-
-[api.discovery.providers.profiles.callback]
-kind = "LOOPBACK"
-host = "127.0.0.1"
-path = "/callback"
-dynamic_port = true
-
-[api.discovery.providers.profiles.resource_target]
-parameter = "resource"
-value = "https://api.example.com/gitstore"
-grants = ["authorization_code"]
-
-[[api.discovery.endpoints]]
-id = "admin"
-role = "admin"
-protocol = "graphql-over-http"
-[api.discovery.endpoints.authentication]
-anonymous_access = "OPERATION_DEPENDENT"
-[[api.discovery.endpoints.authentication.credentials]]
-provider_id = "workforce"
-scheme = "BEARER"
-deliveries = ["AUTHORIZATION_HEADER"]
-client_profile_ids = ["admin-native"]
-accepted_audiences = ["https://api.example.com/gitstore"]
-```
-
-Bind OIDC credentials to each endpoint with `scheme = "BEARER"`, explicit
-delivery (`AUTHORIZATION_HEADER` or `CONNECTION_INIT_AUTHORIZATION`), the
-applicable `client_profile_ids`, and `accepted_audiences` matching the verifier.
-OIDC metadata is fetched with bounded workers, deadlines and response sizes,
-without redirects or proxy inheritance. Destinations must use HTTPS and an
-approved host; HTTP is allowed only for explicitly enabled loopback development.
-Provider secrets and tokens are never part of public discovery. Client
-credentials and callbacks are intentionally not published for confidential
-profiles.
-
-Endpoint entries have no URI fields. Use the normal nested
-`GITSTORE_API__DISCOVERY__...` environment names. See
-[API runtime roles](api-runtime-roles.md#public-discovery) for disclosure,
-reload and withdrawal behavior.
+For disclosure, reload and withdrawal behavior, see
+[API runtime roles](api-runtime-roles.md#public-discovery).
 
 ### Datastore
 
