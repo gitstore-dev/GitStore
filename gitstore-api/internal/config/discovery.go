@@ -186,7 +186,7 @@ func endpointURI(endpoint DiscoveryEndpoint, advertised AdvertisedEndpoints) (st
 		}
 		return "", base + "/{namespace}/{repository}", nil
 	case discovery.RoleStorefront:
-		return "", "", fmt.Errorf("Storefront discovery publication is unsupported")
+		return "", "", fmt.Errorf("storefront discovery publication is unsupported")
 	default:
 		return "", "", fmt.Errorf("unknown discovery endpoint role")
 	}
