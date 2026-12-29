@@ -235,7 +235,7 @@ func newStorefrontServer(cfg *config.Config, log *zap.Logger) (*Server, error) {
 	}
 	discoveryRuntime, discoveryErr := newDiscoveryRuntime(
 		cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain,
-		registeredDiscoveryCapabilities())
+		registeredDiscoveryCapabilities(), cfg.Api.Auth.OIDC)
 	if discoveryErr != nil {
 		log.Warn("Discovery publication invalid")
 	}

@@ -49,17 +49,48 @@ type DiscoveryEndpointAuthentication struct {
 }
 
 type DiscoveryCredential struct {
-	ProviderID       string   `mapstructure:"provider_id"`
-	Scheme           string   `mapstructure:"scheme"`
-	Deliveries       []string `mapstructure:"deliveries"`
-	ClientProfileIDs []string `mapstructure:"client_profile_ids"`
+	ProviderID        string   `mapstructure:"provider_id"`
+	Scheme            string   `mapstructure:"scheme"`
+	Deliveries        []string `mapstructure:"deliveries"`
+	ClientProfileIDs  []string `mapstructure:"client_profile_ids"`
+	AcceptedAudiences []string `mapstructure:"accepted_audiences"`
 }
 
 type DiscoveryProvider struct {
-	ID          string                  `mapstructure:"id"`
-	DisplayName string                  `mapstructure:"display_name"`
-	Kind        string                  `mapstructure:"kind"`
-	Login       *DiscoveryPasswordLogin `mapstructure:"login"`
+	ID             string                   `mapstructure:"id"`
+	DisplayName    string                   `mapstructure:"display_name"`
+	Kind           string                   `mapstructure:"kind"`
+	Login          *DiscoveryPasswordLogin  `mapstructure:"login"`
+	MetadataURL    string                   `mapstructure:"metadata_url"`
+	ExpectedIssuer string                   `mapstructure:"expected_issuer"`
+	ApprovedHosts  []string                 `mapstructure:"approved_hosts"`
+	Profiles       []DiscoveryClientProfile `mapstructure:"profiles"`
+}
+
+type DiscoveryClientProfile struct {
+	ID                      string                        `mapstructure:"id"`
+	ApplicationKind         string                        `mapstructure:"application_kind"`
+	BootstrapMethod         string                        `mapstructure:"bootstrap_method"`
+	ClientID                string                        `mapstructure:"client_id"`
+	Scopes                  []string                      `mapstructure:"scopes"`
+	TokenEndpointAuthMethod string                        `mapstructure:"token_endpoint_auth_method"`
+	Callback                *DiscoveryCallbackConstraints `mapstructure:"callback"`
+	ResourceTarget          *DiscoveryResourceTarget      `mapstructure:"resource_target"`
+	Flows                   []string                      `mapstructure:"flows"`
+}
+
+type DiscoveryCallbackConstraints struct {
+	Kind        string `mapstructure:"kind"`
+	URI         string `mapstructure:"uri"`
+	Host        string `mapstructure:"host"`
+	Path        string `mapstructure:"path"`
+	DynamicPort bool   `mapstructure:"dynamic_port"`
+}
+
+type DiscoveryResourceTarget struct {
+	Parameter string   `mapstructure:"parameter"`
+	Value     string   `mapstructure:"value"`
+	Grants    []string `mapstructure:"grants"`
 }
 
 type DiscoveryPasswordLogin struct {
@@ -81,8 +112,16 @@ type DiscoverySearch struct {
 
 // Publication converts only explicitly configured public fields. The local
 // capability floor is compiled in rather than supplied by an operator.
-func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain []string, registered discovery.Registry) (discovery.Config, error) {
+func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain []string, registered discovery.Registry, verifier ...OIDCConfig) (discovery.Config, error) {
 	authChain = EffectiveAuthNChain(authChain)
+	var oidc OIDCConfig
+	if len(verifier) > 0 {
+		oidc = verifier[0]
+	}
+	expectedAudience := oidc.Audience
+	if expectedAudience == "" {
+		expectedAudience = oidc.ClientID
+	}
 	d := discovery.Config{
 		Enabled: c.Enabled, ProfileID: c.ProfileID,
 		RequiredFeatures: c.RequiredFeatures, Features: []string{"discovery@1"},
@@ -106,15 +145,57 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 			d.Disclosure.Undisclosed = append(d.Disclosure.Undisclosed, endpoint.URI)
 		}
 	}
-	if len(c.Providers) > 1 {
-		return d, fmt.Errorf("api.discovery supports at most one SIMPLE provider")
+	if len(c.Providers) > 16 {
+		return d, fmt.Errorf("api.discovery supports at most 16 providers")
 	}
 	for _, p := range c.Providers {
-		if p.Kind != "SIMPLE" || !slices.Contains(authChain, "simple") {
-			return d, fmt.Errorf("api.discovery provider is not in the configured authentication chain")
-		}
 		entry := discovery.Provider{ID: p.ID, DisplayName: p.DisplayName, Kind: p.Kind}
+		switch p.Kind {
+		case "SIMPLE":
+			if !slices.Contains(authChain, "simple") || p.MetadataURL != "" || p.ExpectedIssuer != "" ||
+				len(p.ApprovedHosts) != 0 || len(p.Profiles) != 0 {
+				return d, fmt.Errorf("api.discovery SIMPLE provider is not in the configured authentication chain or has OIDC settings")
+			}
+		case "OIDC":
+			if !slices.Contains(authChain, "oidc") || oidc.IssuerURI == "" || expectedAudience == "" ||
+				p.MetadataURL == "" || p.ExpectedIssuer == "" || len(p.ApprovedHosts) == 0 || len(p.Profiles) == 0 {
+				return d, fmt.Errorf("api.discovery OIDC provider requires an enabled verifier and an approved profile")
+			}
+			if strings.TrimSuffix(p.ExpectedIssuer, "/") != strings.TrimSuffix(oidc.IssuerURI, "/") {
+				return d, fmt.Errorf("api.discovery expected issuer must match the configured OIDC verifier")
+			}
+			entry.MetadataSource = &discovery.MetadataSource{
+				ID: p.ID, URL: p.MetadataURL, ExpectedIssuer: p.ExpectedIssuer, ExpectedAudience: expectedAudience,
+				ApprovedHosts: slices.Clone(p.ApprovedHosts), AllowLocalHTTP: c.AllowLocalHTTP,
+			}
+			for _, profile := range p.Profiles {
+				clientProfile := discovery.ClientProfile{
+					ID: profile.ID, ApplicationKind: profile.ApplicationKind,
+					Bootstrap: discovery.ClientBootstrap{Method: profile.BootstrapMethod, ClientID: profile.ClientID},
+					Scopes:    slices.Clone(profile.Scopes), TokenEndpointAuthMethod: profile.TokenEndpointAuthMethod,
+					Flows: []discovery.FlowDescriptor{}, ConfiguredFlows: slices.Clone(profile.Flows),
+				}
+				if profile.Callback != nil {
+					clientProfile.Callback = &discovery.CallbackConstraints{
+						Kind: profile.Callback.Kind, URI: profile.Callback.URI, Host: profile.Callback.Host,
+						Path: profile.Callback.Path, DynamicPort: profile.Callback.DynamicPort,
+					}
+				}
+				if profile.ResourceTarget != nil {
+					clientProfile.ResourceTarget = &discovery.ResourceTarget{
+						Parameter: profile.ResourceTarget.Parameter, Value: profile.ResourceTarget.Value,
+						Grants: slices.Clone(profile.ResourceTarget.Grants),
+					}
+				}
+				entry.ClientProfiles = append(entry.ClientProfiles, clientProfile)
+			}
+		default:
+			return d, fmt.Errorf("api.discovery provider is not supported")
+		}
 		if p.Login != nil {
+			if p.Kind != "SIMPLE" {
+				return d, fmt.Errorf("api.discovery OIDC provider cannot use the password login descriptor")
+			}
 			if p.Login.Method != "PASSWORD" || p.Login.Operation != "login" {
 				return d, fmt.Errorf("api.discovery password login must use PASSWORD and login")
 			}
@@ -155,7 +236,8 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 		}
 		for _, b := range e.Authentication.Credentials {
 			entry.Authentication.Credentials = append(entry.Authentication.Credentials, discovery.Credential{
-				ProviderID: b.ProviderID, Scheme: b.Scheme, Deliveries: b.Deliveries, ClientProfileIDs: b.ClientProfileIDs,
+				ProviderID: b.ProviderID, Scheme: b.Scheme, Deliveries: slices.Clone(b.Deliveries),
+				ClientProfileIDs: slices.Clone(b.ClientProfileIDs), AcceptedAudiences: slices.Clone(b.AcceptedAudiences),
 			})
 		}
 		d.Endpoints = append(d.Endpoints, entry)

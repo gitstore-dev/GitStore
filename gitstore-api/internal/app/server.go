@@ -544,7 +544,7 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 	var httpEndpoints []httpEndpoint
 	discoveryRuntime, discoveryErr := newDiscoveryRuntime(
 		cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain,
-		registeredDiscoveryCapabilities())
+		registeredDiscoveryCapabilities(), cfg.Api.Auth.OIDC)
 	if discoveryErr != nil {
 		log.Warn("Discovery publication invalid")
 	}
@@ -1198,6 +1198,9 @@ func constructProviderRegistryWithOPA(cfg *config.Config, store serviceAccountSt
 func (s *Server) Start() {
 	runCtx, runCancel := context.WithCancel(context.Background())
 	s.runtimeCancel = runCancel
+	if s.discovery != nil && s.cfg.Api.HasRole(config.RoleAdmin) {
+		s.discovery.Start(runCtx)
+	}
 	if s.repairEngine != nil {
 		s.repairDone = make(chan struct{})
 		go func() {
@@ -1413,6 +1416,9 @@ func (s *Server) Shutdown(ctx context.Context) {
 func (s *Server) Close() {
 	if s.runtimeCancel != nil {
 		s.runtimeCancel()
+	}
+	if s.discovery != nil {
+		s.discovery.Close()
 	}
 	categoryMaintenanceTimedOut := false
 	var categoryMaintenanceWait []<-chan struct{}

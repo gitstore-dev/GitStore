@@ -21,6 +21,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
 	apiruntime "github.com/gitstore-dev/gitstore/api/internal/runtime"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
 	"github.com/gitstore-dev/gitstore/api/internal/wsregistry"
 	"github.com/gorilla/websocket"
@@ -124,6 +125,10 @@ type webSocketTestEnvironment struct {
 }
 
 func newWebSocketTestEnvironment(t *testing.T, expiresAt time.Time, configure ...func(*config.EndpointConfig)) *webSocketTestEnvironment {
+	return newWebSocketTestEnvironmentWithAuth(t, expiresAt, &webSocketAuthProvider{}, configure...)
+}
+
+func newWebSocketTestEnvironmentWithAuth(t *testing.T, expiresAt time.Time, authProvider auth.AuthNProvider, configure ...func(*config.EndpointConfig)) *webSocketTestEnvironment {
 	t.Helper()
 	store, err := memdb.New()
 	require.NoError(t, err)
@@ -138,9 +143,12 @@ func newWebSocketTestEnvironment(t *testing.T, expiresAt time.Time, configure ..
 	}))
 
 	connections := wsregistry.New()
-	provider := &webSocketAuthProvider{store: store, expiresAt: expiresAt}
+	if provider, ok := authProvider.(*webSocketAuthProvider); ok {
+		provider.store = store
+		provider.expiresAt = expiresAt
+	}
 	registry := auth.NewProviderRegistry(
-		auth.NewChainedAuthN(provider),
+		auth.NewChainedAuthN(authProvider),
 		allowall.New(zap.NewNop()),
 		nil,
 	)
@@ -168,6 +176,44 @@ func newWebSocketTestEnvironment(t *testing.T, expiresAt time.Time, configure ..
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	return &webSocketTestEnvironment{server: server, store: store, connections: connections}
+}
+
+func TestGraphQLHTTPAndWebSocketAuthenticateOIDCTokens(t *testing.T) {
+	issuer := testutil.NewOIDCIssuer(t)
+	provider := issuer.Provider(t, "gitstore-admin")
+	env := newWebSocketTestEnvironmentWithAuth(t, time.Now().Add(time.Minute), provider)
+
+	post := func(token string) *http.Response {
+		body := strings.NewReader(`{"query":"{ __typename }"}`)
+		req, err := http.NewRequest(http.MethodPost, env.server.URL+"/admin/graphql", body)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		response, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		return response
+	}
+	response := post(issuer.Token(t, "gitstore-admin"))
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	_ = response.Body.Close()
+	response = post(issuer.Token(t, "wrong-audience"))
+	var rejectedPayload map[string]any
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&rejectedPayload))
+	require.NotEmpty(t, rejectedPayload["errors"])
+	_ = response.Body.Close()
+
+	conn := env.dial(t)
+	responseMessage := initWebSocket(t, conn, map[string]any{
+		"Authorization": "Bearer " + issuer.Token(t, "gitstore-admin"),
+	})
+	require.Equal(t, "connection_ack", responseMessage["type"])
+
+	rejected := env.dial(t)
+	responseMessage, err := startWebSocketInit(t, rejected, map[string]any{
+		"Authorization": "Bearer " + issuer.Token(t, "wrong-audience"),
+	})
+	require.Error(t, err)
+	require.NotEqual(t, "connection_ack", responseMessage["type"])
 }
 
 func TestAdminWebSocketOriginAndConnectionCapacity(t *testing.T) {
@@ -221,7 +267,8 @@ func startWebSocketInit(t *testing.T, conn *websocket.Conn, payload any) (map[st
 	}
 	require.NoError(t, conn.WriteJSON(message))
 	var response map[string]any
-	return response, conn.ReadJSON(&response)
+	err := conn.ReadJSON(&response)
+	return response, err
 }
 
 func initWebSocket(t *testing.T, conn *websocket.Conn, payload any) map[string]any {
