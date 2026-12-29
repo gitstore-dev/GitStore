@@ -18,8 +18,8 @@ func testOIDCProvider() Provider {
 	return Provider{
 		ID: "company", Kind: "OIDC", DisplayName: "Company",
 		MetadataSource: &MetadataSource{
-			ID: "company", URL: "https://idp.example.test/.well-known/openid-configuration",
-			ExpectedIssuer: "https://idp.example.test", ExpectedAudience: audience,
+			ID: "company", DiscoveryURI: "https://idp.example.test/.well-known/openid-configuration",
+			IssuerURI: "https://idp.example.test", ExpectedAudience: audience,
 			ApprovedHosts: []string{"idp.example.test"},
 		},
 		Metadata: &OIDCMetadata{
@@ -39,7 +39,10 @@ func testOIDCProvider() Provider {
 			ID: "cli", ApplicationKind: "NATIVE",
 			Bootstrap: ClientBootstrap{Method: "PRE_REGISTERED", ClientID: "gitstore-cli"},
 			Scopes:    []string{"openid", "profile"}, TokenEndpointAuthMethod: "none",
-			Callback:        &CallbackConstraints{Kind: "LOOPBACK", Host: "127.0.0.1", Path: "/callback", DynamicPort: true},
+			Callbacks: []CallbackConstraints{
+				{Kind: "LOOPBACK", Host: "127.0.0.1", Path: "/callback", DynamicPort: true},
+				{Kind: "LOOPBACK", Host: "localhost", Path: "/callback", DynamicPort: true},
+			},
 			ResourceTarget:  &ResourceTarget{Parameter: "resource", Value: audience, Grants: []string{"authorization_code"}},
 			ConfiguredFlows: []string{"AUTHORIZATION_CODE_PKCE"},
 		}},
@@ -83,10 +86,13 @@ func TestOIDCClientFlowsAreRegistrationAndVerifierBound(t *testing.T) {
 	}
 	providers := document["authentication"].(map[string]any)["providers"].([]any)
 	oidc := providers[0].(map[string]any)
-	if oidc["metadataState"] != "AVAILABLE" || oidc["discoveryUrl"] != config.Providers[0].MetadataSource.URL {
+	if oidc["metadataState"] != "AVAILABLE" || oidc["discoveryUri"] != config.Providers[0].MetadataSource.DiscoveryURI {
 		t.Fatalf("OIDC metadata descriptor missing: %#v", oidc)
 	}
 	profile := oidc["clientProfiles"].([]any)[0].(map[string]any)
+	if callbacks := profile["callbacks"].([]any); len(callbacks) != 2 {
+		t.Fatalf("expected both registered client callbacks, got %#v", callbacks)
+	}
 	flows := profile["flows"].([]any)
 	if len(flows) != 1 || flows[0].(map[string]any)["name"] != "AUTHORIZATION_CODE_PKCE" ||
 		flows[0].(map[string]any)["availability"] != "AVAILABLE" {
@@ -124,7 +130,21 @@ func TestOIDCProfilesAndBindingsFailClosed(t *testing.T) {
 		{"wrong resource indicator", func(c *Config) {
 			c.Providers[0].ClientProfiles[0].ResourceTarget.Value = "https://other.example.test/resource"
 		}},
-		{"invalid callback", func(c *Config) { c.Providers[0].ClientProfiles[0].Callback.DynamicPort = false }},
+		{"invalid callback", func(c *Config) { c.Providers[0].ClientProfiles[0].Callbacks[0].DynamicPort = false }},
+		{"loopback callback with HTTPS URI", func(c *Config) {
+			c.Providers[0].ClientProfiles[0].Callbacks[0].URI = "https://app.example.test/callback"
+		}},
+		{"HTTPS callback with loopback fields", func(c *Config) {
+			profile := &c.Providers[0].ClientProfiles[0]
+			profile.ApplicationKind = "BROWSER"
+			profile.ConfiguredFlows = []string{"AUTHORIZATION_CODE_PKCE"}
+			profile.Callbacks = []CallbackConstraints{{
+				Kind: "HTTPS", URI: "https://app.example.test/callback",
+				Host: "127.0.0.1", Path: "/callback", DynamicPort: true,
+			}}
+		}},
+		{"duplicate callback", func(c *Config) { c.Providers[0].ClientProfiles[0].Callbacks = append(c.Providers[0].ClientProfiles[0].Callbacks, c.Providers[0].ClientProfiles[0].Callbacks[0]) }},
+		{"too many callbacks", func(c *Config) { c.Providers[0].ClientProfiles[0].Callbacks = append(c.Providers[0].ClientProfiles[0].Callbacks, make([]CallbackConstraints, 15)...) }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			config := testOIDCDiscoveryConfig()
@@ -214,7 +234,7 @@ func TestConfidentialOIDCProfileSupportsServerSideAuthorizationCode(t *testing.T
 	profile := &config.Providers[0].ClientProfiles[0]
 	profile.ApplicationKind = "CONFIDENTIAL"
 	profile.TokenEndpointAuthMethod = "client_secret_basic"
-	profile.Callback = &CallbackConstraints{Kind: "HTTPS", URI: "https://service.example.test/oauth/callback"}
+	profile.Callbacks = []CallbackConstraints{{Kind: "HTTPS", URI: "https://service.example.test/oauth/callback"}, {Kind: "HTTPS", URI: "https://service.example.test/other"}}
 	config.Providers[0].Metadata.TokenEndpointAuthMethodsSupported = []string{"client_secret_basic"}
 	handler, err := New(config)
 	if err != nil {
@@ -233,13 +253,15 @@ func TestConfidentialOIDCProfileSupportsServerSideAuthorizationCode(t *testing.T
 		t.Fatal(err)
 	}
 	published := document.Authentication.Providers[0].ClientProfiles[0]
-	if published.ApplicationKind != "CONFIDENTIAL" || published.Callback != nil ||
+	if published.ApplicationKind != "CONFIDENTIAL" || len(published.Callbacks) != 2 ||
+		published.Callbacks[0].URI != "https://service.example.test/oauth/callback" ||
+		published.Callbacks[1].URI != "https://service.example.test/other" ||
 		len(published.Flows) != 1 || published.Flows[0].Availability != "AVAILABLE" {
-		t.Fatalf("confidential profile was not described safely for a server-side consumer: %#v", published)
+		t.Fatalf("confidential profile did not publish its validated registered callbacks: %#v", published)
 	}
 
 	config.Providers[0].ClientProfiles[0].ConfiguredFlows = []string{"DEVICE_AUTHORIZATION"}
-	config.Providers[0].ClientProfiles[0].Callback = nil
+	config.Providers[0].ClientProfiles[0].Callbacks = nil
 	if _, err := New(config); err == nil {
 		t.Fatal("confidential profile was allowed to use the public native device flow")
 	}

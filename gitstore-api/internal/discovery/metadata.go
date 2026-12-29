@@ -53,15 +53,15 @@ type MetadataObservation struct {
 }
 
 func (f *MetadataFetcher) Fetch(ctx context.Context, source MetadataSource, previous MetadataObservation) (MetadataObservation, error) {
-	discoveryURL, err := validateMetadataURL(source.URL, source)
+	discoveryURI, err := validateMetadataURI(source.DiscoveryURI, source)
 	if err != nil {
 		return MetadataObservation{}, err
 	}
-	if source.ExpectedIssuer == "" {
-		return MetadataObservation{}, errors.New("OIDC issuer pin is required")
+	if source.IssuerURI == "" {
+		return MetadataObservation{}, errors.New("OIDC issuer URI pin is required")
 	}
-	if _, err := validateMetadataURL(source.ExpectedIssuer, source); err != nil {
-		return MetadataObservation{}, errors.New("invalid pinned OIDC issuer")
+	if _, err := validateMetadataURI(source.IssuerURI, source); err != nil {
+		return MetadataObservation{}, errors.New("invalid pinned OIDC issuer URI")
 	}
 	timeout := f.timeout
 	if timeout <= 0 || timeout > metadataTimeout {
@@ -69,7 +69,7 @@ func (f *MetadataFetcher) Fetch(ctx context.Context, source MetadataSource, prev
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	ips, err := f.resolve(requestCtx, discoveryURL.Hostname(), source.AllowLocalHTTP)
+	ips, err := f.resolve(requestCtx, discoveryURI.Hostname(), source.AllowLocalHTTP)
 	if err != nil {
 		return MetadataObservation{}, err
 	}
@@ -81,7 +81,7 @@ func (f *MetadataFetcher) Fetch(ctx context.Context, source MetadataSource, prev
 		ResponseHeaderTimeout: timeout / 2,
 		DialContext: func(dialCtx context.Context, network, address string) (net.Conn, error) {
 			host, port, splitErr := net.SplitHostPort(address)
-			if splitErr != nil || !sameHost(host, discoveryURL.Hostname()) {
+			if splitErr != nil || !sameHost(host, discoveryURI.Hostname()) {
 				return nil, errors.New("metadata dial destination changed")
 			}
 			dialer := net.Dialer{Timeout: timeout}
@@ -94,7 +94,7 @@ func (f *MetadataFetcher) Fetch(ctx context.Context, source MetadataSource, prev
 				lastErr = dialErr
 			}
 			if lastErr == nil {
-				lastErr = errors.New("metadata host has no approved address")
+				lastErr = errors.New("metadata URI host has no approved address")
 			}
 			return nil, lastErr
 		},
@@ -107,12 +107,12 @@ func (f *MetadataFetcher) Fetch(ctx context.Context, source MetadataSource, prev
 			return http.ErrUseLastResponse
 		},
 	}
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, discoveryURL.String(), nil)
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, discoveryURI.String(), nil)
 	if err != nil {
 		return MetadataObservation{}, errors.New("invalid OIDC discovery request")
 	}
 	request.Header.Set("Accept", "application/json")
-	if previous.Metadata != nil && previous.Metadata.Issuer == source.ExpectedIssuer {
+	if previous.Metadata != nil && previous.Metadata.Issuer == source.IssuerURI {
 		if previous.ETag != "" {
 			request.Header.Set("If-None-Match", previous.ETag)
 		}
@@ -126,7 +126,7 @@ func (f *MetadataFetcher) Fetch(ctx context.Context, source MetadataSource, prev
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotModified {
-		if previous.Metadata == nil || previous.Metadata.Issuer != source.ExpectedIssuer {
+		if previous.Metadata == nil || previous.Metadata.Issuer != source.IssuerURI {
 			return MetadataObservation{}, errors.New("OIDC discovery returned an unbound 304 response")
 		}
 		if err := f.validateMetadataEndpoints(requestCtx, source, previous.Metadata); err != nil {
@@ -160,7 +160,7 @@ func (f *MetadataFetcher) Fetch(ctx context.Context, source MetadataSource, prev
 	if err != nil {
 		return MetadataObservation{}, err
 	}
-	if metadata.Issuer != source.ExpectedIssuer {
+	if metadata.Issuer != source.IssuerURI {
 		return MetadataObservation{}, errors.New("OIDC discovery issuer did not match its pin")
 	}
 	if err := f.validateMetadataEndpoints(requestCtx, source, metadata); err != nil {
@@ -179,7 +179,7 @@ func (f *MetadataFetcher) validateMetadataEndpoints(ctx context.Context, source 
 		if endpoint == "" {
 			continue
 		}
-		parsed, err := validateMetadataURL(endpoint, source)
+		parsed, err := validateMetadataURI(endpoint, source)
 		if err != nil {
 			return errors.New("OIDC discovery contains an unapproved endpoint")
 		}
@@ -240,18 +240,18 @@ func decodeOIDCMetadata(body []byte) (*OIDCMetadata, error) {
 	return metadata, nil
 }
 
-func validateMetadataURL(raw string, source MetadataSource) (*url.URL, error) {
+func validateMetadataURI(raw string, source MetadataSource) (*url.URL, error) {
 	if len(raw) > 8192 || strings.ContainsAny(raw, " \t\r\n\\") {
-		return nil, errors.New("invalid metadata URL")
+		return nil, errors.New("invalid metadata URI")
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.Opaque != "" ||
 		parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
-		return nil, errors.New("invalid metadata URL")
+		return nil, errors.New("invalid metadata URI")
 	}
 	hostname, err := canonicalHostname(parsed.Hostname())
 	if err != nil || !approvedHost(hostname, source.ApprovedHosts) {
-		return nil, errors.New("metadata host is not approved")
+		return nil, errors.New("metadata URI host is not approved")
 	}
 	port := parsed.Port()
 	parsed.Host = parsed.Hostname()
@@ -261,16 +261,16 @@ func validateMetadataURL(raw string, source MetadataSource) (*url.URL, error) {
 	if port != "" {
 		number, err := strconv.Atoi(port)
 		if err != nil || number < 1 || number > 65535 {
-			return nil, errors.New("invalid metadata URL port")
+			return nil, errors.New("invalid metadata URI port")
 		}
 		parsed.Host = net.JoinHostPort(hostname, port)
 	}
 	local := isLocalHost(hostname)
 	if parsed.Scheme != "https" && !(source.AllowLocalHTTP && local && parsed.Scheme == "http") {
-		return nil, errors.New("metadata URL must use HTTPS")
+		return nil, errors.New("metadata URI must use HTTPS")
 	}
 	if strings.HasSuffix(parsed.Host, ":") {
-		return nil, errors.New("invalid metadata URL port")
+		return nil, errors.New("invalid metadata URI port")
 	}
 	return parsed, nil
 }
@@ -278,12 +278,12 @@ func validateMetadataURL(raw string, source MetadataSource) (*url.URL, error) {
 func (f *MetadataFetcher) resolve(ctx context.Context, hostname string, allowLocal bool) ([]net.IP, error) {
 	canonical, err := canonicalHostname(hostname)
 	if err != nil {
-		return nil, errors.New("invalid metadata hostname")
+		return nil, errors.New("invalid metadata URI hostname")
 	}
 	allowLocal = allowLocal && isLocalHost(canonical)
 	if ip := net.ParseIP(hostname); ip != nil {
 		if !approvedAddress(ip, allowLocal) {
-			return nil, errors.New("metadata address is not public")
+			return nil, errors.New("metadata URI address is not public")
 		}
 		return []net.IP{ip}, nil
 	}
@@ -293,14 +293,14 @@ func (f *MetadataFetcher) resolve(ctx context.Context, hostname string, allowLoc
 	}
 	addresses, err := resolver.LookupIPAddr(ctx, hostname)
 	if err != nil || len(addresses) == 0 || len(addresses) > 32 {
-		return nil, errors.New("metadata hostname resolution failed")
+		return nil, errors.New("metadata URI hostname resolution failed")
 	}
 	result := make([]net.IP, 0, len(addresses))
 	seen := map[string]bool{}
 	for _, address := range addresses {
 		ip := address.IP
 		if !approvedAddress(ip, allowLocal) {
-			return nil, errors.New("metadata hostname resolved to a non-public address")
+			return nil, errors.New("metadata URI hostname resolved to a non-public address")
 		}
 		key := ip.String()
 		if !seen[key] {
@@ -679,7 +679,7 @@ func cloneMetadataSource(source MetadataSource) MetadataSource {
 }
 
 func sameMetadataSource(a, b MetadataSource) bool {
-	return a.ID == b.ID && a.URL == b.URL && a.ExpectedIssuer == b.ExpectedIssuer &&
+	return a.ID == b.ID && a.DiscoveryURI == b.DiscoveryURI && a.IssuerURI == b.IssuerURI &&
 		a.ExpectedAudience == b.ExpectedAudience && a.AllowLocalHTTP == b.AllowLocalHTTP &&
 		slices.Equal(a.ApprovedHosts, b.ApprovedHosts)
 }

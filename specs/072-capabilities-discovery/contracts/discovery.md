@@ -3,7 +3,7 @@
 ## Transport and Bootstrap
 
 - `GET /.well-known/gitstore` on the existing Admin listener; external proxies may publish a full prefixed URL. HEAD shares headers; OPTIONS uses explicitly configured discovery CORS. No management schema is mounted on Storefront.
-- If the Admin role/listener is not enabled or is unreachable, this endpoint is unavailable; discovery is not mounted on Storefront or another listener as a fallback. To keep Admin GraphQL private, the operator must keep the direct Admin listener private and configure the public proxy to allow only the discovery path, including applicable methods and any prefix rewrite. Merely putting discovery on that listener does not isolate other paths. Deployment documentation must identify an enabled, externally reachable discovery URL and explain how to verify both routing boundaries.
+- If the Admin role/listener is not enabled or is unreachable, this endpoint is unavailable; discovery is not mounted on Storefront or another listener as a fallback. To keep Admin GraphQL private, the operator must keep the direct Admin listener private and configure the public proxy to allow only the discovery path, including applicable methods and any prefix rewrite. Merely putting discovery on that listener does not isolate other paths. Deployment documentation must identify an enabled, externally reachable discovery URI and explain how to verify both routing boundaries.
 - Anonymous route placed outside authentication and RBAC-readiness wrappers, with independent admission/rate protection. Supplied credentials never change the public representation. No cookies or `Set-Cookie`; cross-origin reads use configured origins without credentials. Authorization failures cannot disable endpoint discovery.
 - Enabled and valid: HTTP 200, `Content-Type: application/json`, strong `ETag`, `Cache-Control: public,max-age=N,must-revalidate`, `Vary: Origin` if CORS differs. N <=60 and <=remaining metadata validity. Support `If-None-Match`/304 only after recomputing current availability; no stale 304 after expiry. HEAD has no body.
 - Disabled: 404/no-store. Invalid publication profile or unmet local publication floor sets a dedicated discovery-valid=false and returns 503/no-store, including after a rejected reload; last coherent bytes may be retained internally but are not served. General API/AuthZ readiness failure alone does not invalidate discovery. Metadata failure degrades dependent flows inside the public 200 document. Overload: 429/no-store with bounded Retry-After; no private diagnostic detail. HTTP errors use HTTP status and minimal `{ "code": "DISCOVERY_UNAVAILABLE" }` or `{ "code": "RATE_LIMITED" }`; they are not a replacement GraphQL error contract.
@@ -20,9 +20,9 @@ The example is a proposed fixture with Admin explicitly configured for public di
   "revision": "sha256:<computed digest>",
   "profileId": "store-production-v1",
   "endpoints": [
-    {"id": "admin", "protocol": "graphql-over-http", "uri": "https://shop.example.com/platform/admin/graphql", "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["AUTHORIZATION_HEADER"], "clientProfileIds": ["cli"]}]}},
-    {"id": "admin-subscriptions", "protocol": "graphql-transport-ws", "uri": "wss://shop.example.com/platform/admin/graphql", "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["CONNECTION_INIT_AUTHORIZATION"], "clientProfileIds": ["cli"]}]}},
-    {"id": "git", "protocol": "git-smart-http", "uriTemplate": "https://shop.example.com/platform/git/{namespace}/{repository}", "variables": ["namespace", "repository"], "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["AUTHORIZATION_HEADER"], "clientProfileIds": ["cli"]}]}}
+    {"id": "admin", "protocol": "graphql-over-http", "uri": "https://shop.example.com/platform/admin/graphql", "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["AUTHORIZATION_HEADER"], "clientProfileIds": ["cli"], "acceptedAudiences": ["https://resources.example.com/gitstore"]}]}},
+    {"id": "admin-subscriptions", "protocol": "graphql-transport-ws", "uri": "wss://shop.example.com/platform/admin/graphql", "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["CONNECTION_INIT_AUTHORIZATION"], "clientProfileIds": ["cli"], "acceptedAudiences": ["https://resources.example.com/gitstore"]}]}},
+    {"id": "git", "protocol": "git-smart-http", "uriTemplate": "https://shop.example.com/platform/git/{namespace}/{repository}", "variables": ["namespace", "repository"], "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["AUTHORIZATION_HEADER"], "clientProfileIds": ["cli"], "acceptedAudiences": ["https://resources.example.com/gitstore"]}]}}
   ],
   "authentication": {
     "providers": [{
@@ -30,7 +30,7 @@ The example is a proposed fixture with Admin explicitly configured for public di
       "displayName": "Company account",
       "kind": "OIDC",
       "metadataState": "AVAILABLE",
-      "discoveryUrl": "https://identity.example.com/.well-known/openid-configuration",
+      "discoveryUri": "https://identity.example.com/.well-known/openid-configuration",
       "metadata": {
         "issuer": "https://identity.example.com",
         "authorization_endpoint": "https://identity.example.com/authorize",
@@ -44,11 +44,11 @@ The example is a proposed fixture with Admin explicitly configured for public di
       "clientProfiles": [{
         "id": "cli",
         "applicationKind": "NATIVE",
-        "bootstrap": {"method": "PRE_REGISTERED", "clientId": "gitstore-cli"},
+        "bootstrap": {"method": "PRE_REGISTERED", "clientId": "gitstore"},
         "scopes": ["openid", "profile"],
         "tokenEndpointAuthMethod": "none",
-        "callback": {"kind": "LOOPBACK", "host": "127.0.0.1", "path": "/callback", "dynamicPort": true},
-        "resourceTarget": {"parameter": "resource", "value": "https://resources.example.com/gitstore", "grants": ["authorization_code"]},
+        "callbacks": [{"kind": "LOOPBACK", "host": "127.0.0.1", "path": "/callback", "dynamicPort": true}, {"kind": "LOOPBACK", "host": "localhost", "path": "/callback", "dynamicPort": true}],
+        "resourceTarget": {"parameter": "resource", "value": "https://resources.example.com/gitstore", "grants": ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code"]},
         "flows": [
           {"name": "AUTHORIZATION_CODE_PKCE", "availability": "AVAILABLE"},
           {"name": "DEVICE_AUTHORIZATION", "availability": "AVAILABLE"}
@@ -130,6 +130,6 @@ ignores the floor safe.
 
 ## Configuration Contract
 
-Add `api.discovery` alongside existing endpoint policies: enabled/profile ID, required feature floor, CORS/public admission limits, endpoint identities and credential bindings, expected public provider metadata and separate interactive profiles. Endpoint URIs derive from the matching `api.advertised.*.uri`, not discovery endpoint fields. Validate all configured references at startup. Existing verifier settings retain their meaning. Configuration examples and exact TOML decoding tests are implementation deliverables; no new env alias bypassing normal Viper mapping.
+Add `api.discovery` alongside existing endpoint policies: enabled/profile ID, required feature floor, CORS/public admission limits, endpoint identities and credential bindings, issuer-derived public provider metadata and separate interactive profiles. Derive the OIDC Discovery URI and issuer pin from `api.authentication.oidc.issuer_uri`; keep `approved_hosts` as an explicit destination allowlist. Configuration-specific enum values use lowercase `snake_case`; standard OIDC protocol field names and values keep their defined spellings. One client profile represents one pre-registered client, with a bounded list of its registered callback restrictions. Endpoint URIs derive from the matching `api.advertised.*.uri`, not discovery endpoint fields. Validate all configured references at startup. Existing verifier settings retain their meaning. Configuration examples and exact TOML decoding tests are implementation deliverables; no new env alias bypassing normal Viper mapping.
 
 An advertised floor entry such as `admin.self-access-review@1` must correspond to implemented code and the selected provider adapter's self-review support description, including the supported action/selector cases; generic AuthZ availability is not evidence. Omit the advertisement until both are present. Unknown mandatory floor entries fail ready. Metadata refresh may reduce availability, never add to the operator profile. See [operations](operations.md) for fleet activation and bounds.
