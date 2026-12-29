@@ -108,7 +108,7 @@ Apply `bind_host` and CORS settings to `api.admin` or `api.storefront`.
 Apply `controller_subject` only to `api.admin`; its default is
 `system:serviceaccount:gitstore-controller-manager`.
 
-Advertised client URLs are independent of listener addresses:
+Advertised client URIs are independent of listener addresses:
 
 | Key | Environment variable | Type | Default |
 |---|---|---|---|
@@ -119,16 +119,11 @@ Advertised client URLs are independent of listener addresses:
 | `api.advertised.git_http.uri` | `GITSTORE_API__ADVERTISED__GIT_HTTP__URI` | string | empty |
 | `api.advertised.git_http.disclose` | `GITSTORE_API__ADVERTISED__GIT_HTTP__DISCLOSE` | boolean | `false` |
 
-`disclose` controls whether the corresponding URL is exposed.
+`disclose` controls whether the corresponding URI is exposed.
 
 ### Public discovery
 
-Discovery is disabled by default and requires an Admin process. Configure
-explicit external addresses, not listener addresses. This example publishes
-Admin and Git with a static-user password provider; change the hostnames and
-paths to match the proxy and configure the `simple` authentication provider
-and `anonymous` in the active chain. The password login requires anonymously
-reachable Admin GraphQL.
+Configure advertised endpoint URIs separately from listener addresses:
 
 ```toml
 [api.advertised.admin]
@@ -143,45 +138,32 @@ disclose = true
 enabled = true
 profile_id = "production"
 allowed_origins = ["https://shop.example.com"]
-max_age = 60
+max_age = "60s"
 
 [[api.discovery.providers]]
 id = "local"
 display_name = "Local account"
-kind = "STATIC_USERS"
+kind = "SIMPLE"
 login = { method = "PASSWORD", endpoint_id = "admin", operation = "login" }
 
 [[api.discovery.endpoints]]
 id = "admin"
 role = "admin"
 protocol = "graphql-over-http"
-url = "https://shop.example.com/platform/admin/graphql"
-authentication = { anonymous_access = "OPERATION_DEPENDENT", credentials = [{ provider_id = "local", scheme = "BASIC", deliveries = ["AUTHORIZATION_HEADER"] }] }
+authentication = { anonymous_access = "OPERATION_DEPENDENT", credentials = [{ provider_id = "local", scheme = "BEARER", deliveries = ["AUTHORIZATION_HEADER"] }] }
 
 [[api.discovery.endpoints]]
 id = "admin-subscriptions"
 role = "admin"
 protocol = "graphql-transport-ws"
-url = "wss://shop.example.com/platform/admin/graphql"
-authentication = { anonymous_access = "OPERATION_DEPENDENT", credentials = [{ provider_id = "local", scheme = "BASIC", deliveries = ["CONNECTION_INIT_AUTHORIZATION"] }] }
+authentication = { anonymous_access = "OPERATION_DEPENDENT", credentials = [{ provider_id = "local", scheme = "BEARER", deliveries = ["CONNECTION_INIT_AUTHORIZATION"] }] }
 
 [[api.discovery.endpoints]]
 id = "git"
 role = "git"
 protocol = "git-smart-http"
-url_template = "https://shop.example.com/platform/git/{namespace}/{repository}"
-variables = ["namespace", "repository"]
 authentication = { anonymous_access = "OPERATION_DEPENDENT", credentials = [{ provider_id = "local", scheme = "BASIC", deliveries = ["AUTHORIZATION_HEADER"] }] }
 ```
-
-The Git template is the clone base; encode each variable as one path segment
-and reject `/`. Credentials are sent only to an endpoint the client trusts;
-publication is not authorization. Admin disclosure must be enabled to publish
-its HTTP/WebSocket URLs and password login. Git disclosure separately controls
-its template. A private Admin listener must also be protected at the network
-and proxy layers; see [runtime roles](api-runtime-roles.md#public-discovery).
-The `simple` provider also supports its issued Bearer sessions; add a
-`BEARER` binding only to a compatible endpoint and delivery.
 
 | Key under `api.discovery` | Default | Description |
 |---|---:|---|
@@ -190,43 +172,17 @@ The `simple` provider also supports its issued Bearer sessions; add a
 | `required_features` | `[]` | Required locally supported feature identifiers |
 | `allowed_origins` | `[]` | Browser origin allowlist; discovery does not allow credentials |
 | `allow_local_http` | `false` | Permit HTTP/WS loopback URLs for local development |
-| `max_age` | `60` | Public cache lifetime in seconds, at most 60 |
+| `max_age` | `"60s"` | Whole-second duration from `1s` to `60s` |
 | `rate_per_second` | `200` | Aggregate requests per second per process |
 | `burst` | `400` | Aggregate request burst per process |
 | `max_concurrent` | `128` | Concurrent discovery requests per process |
+| `endpoints` | `[]` | IDs, roles, protocols and authentication bindings; URIs derive from the matching `api.advertised.*.uri` |
+| `providers` | `[]` | Public provider descriptors; supported kind is `SIMPLE` |
 
-Use the normal nested `GITSTORE_API__DISCOVERY__...` environment naming.
-Discovery returns only the configured, supported bindings; it does not expose
-passwords or issue client registrations. Configure the same profile on every
-API replica. The required feature floor is checked even when discovery is
-disabled and can make selected roles unready if unsupported.
-
-SIGHUP reloads `api.discovery` from the configuration sources selected at
-startup; explicitly selected files are reread in order, and environment
-variables still take precedence. Environment changes require a process
-restart. Changes to `api.advertised` or `api.roles` require a restart and cause
-discovery reload to be rejected; endpoint entries under `api.discovery` can be
-reloaded. SIGHUP also attempts to reload authentication providers independently.
-Changing the service-account signing key, access-token audience or Kratos
-webhook URI requires a restart; the existing authentication providers remain
-active until then. OIDC discovery during provider construction has a five-second
-timeout. An authorization-only reload failure can preserve discovery when
-authentication is confirmed unchanged, but cannot authorize new credential
-bindings or login surfaces until the provider reload succeeds. A failed or
-unconfirmed authentication reload keeps password-backed
-discovery unavailable with 503/no-store until authentication is verified again;
-the previous provider configuration remains active meanwhile. See the
-[runbook](runbooks/api-runtime-roles.md#reload-or-withdraw-discovery) for
-safe updates and withdrawal.
-
-An API-only signing-key configuration file is reread only when it is among
-the selected `--config-file` sources. A changed key rejects authentication
-reload without logging key material; restart to apply it. Environment-injected
-keys remain startup-only. Disabling discovery returns 404/no-store even when
-authentication settings are invalid, provided discovery and its other
-dependencies can be loaded and validated. Malformed configuration that prevents
-startup decoding exits before a listener exists; a decoded invalid publication
-on a constructed Admin listener returns 503/no-store.
+Endpoint entries have no URI fields. Use the normal nested
+`GITSTORE_API__DISCOVERY__...` environment names. See
+[API runtime roles](api-runtime-roles.md#public-discovery) for disclosure,
+reload and withdrawal behavior.
 
 ### Datastore
 
@@ -250,8 +206,7 @@ on a constructed Admin listener returns 503/no-store.
 
 Supported chain entries are:
 
-- `simple`, for static users (reported as `static-users` in runtime
-  authentication-method and provider diagnostics)
+- `simple`, for local users
 - `oidc`, for OIDC JWT verification
 - `serviceaccount`, for both service-account JWT and assertion flows
 - `anonymous`, which must be last

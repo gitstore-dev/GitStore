@@ -50,7 +50,7 @@ func TestUndisclosedDiscoveryEntryCannotAliasPublishedRole(t *testing.T) {
 	c.Disclosure.Git = ""
 	c.Endpoints = append(c.Endpoints, Endpoint{
 		ID: "hidden-git", Role: RoleGit, Protocol: "git-smart-http",
-		URLTemplate:    "https://EXAMPLE.test:443/admin/%67raphql/{namespace}/{repository}",
+		URITemplate:    "https://EXAMPLE.test:443/admin/%67raphql/{namespace}/{repository}",
 		Variables:      []string{"namespace", "repository"},
 		Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"},
 	})
@@ -70,7 +70,7 @@ func TestDisclosureURLIdentityAliases(t *testing.T) {
 		if strings.Contains(alias, "bücher") {
 			wantURL = "https://xn--bcher-kva.example/admin/graphql"
 		}
-		if got, want := disclosureURLIdentity(alias), disclosureURLIdentity(wantURL); got != want {
+		if got, want := disclosureURIIdentity(alias), disclosureURIIdentity(wantURL); got != want {
 			t.Errorf("%q identity = %q, want %q", alias, got, want)
 		}
 	}
@@ -79,7 +79,7 @@ func TestDisclosureURLIdentityAliases(t *testing.T) {
 func TestPublishedIDNAHostnameCannotAliasUndisclosedEndpoint(t *testing.T) {
 	c := testConfig()
 	c.Disclosure.Admin = "https://xn--bcher-kva.example/admin/graphql"
-	c.Endpoints[0].URL = c.Disclosure.Admin
+	c.Endpoints[0].URI = c.Disclosure.Admin
 	c.Disclosure.Undisclosed = []string{"https://bücher.example/admin/graphql"}
 	if _, err := New(c); err == nil {
 		t.Fatal("published internationalized hostname aliases an undisclosed endpoint")

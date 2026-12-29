@@ -22,10 +22,10 @@ import (
 
 // These tests only read an explicitly owned deployment. The published URLs must
 // match the operator-approved URLs before any credential is sent to them.
-// The deployment probe uses DISCOVERY_TEST_RUN, DISCOVERY_TEST_URL,
-// DISCOVERY_TEST_READY_URL (the tested Admin's /ready/admin URL),
-// DISCOVERY_TEST_ADMIN_URL,
-// DISCOVERY_TEST_GIT_URL (the full template),
+// The deployment probe uses DISCOVERY_TEST_RUN, DISCOVERY_TEST_URI,
+// DISCOVERY_TEST_READY_URI (the tested Admin's /ready/admin URI),
+// DISCOVERY_TEST_ADMIN_URI,
+// DISCOVERY_TEST_GIT_URI_TEMPLATE (the full template),
 // DISCOVERY_TEST_USERNAME, DISCOVERY_TEST_PASSWORD_FILE, DISCOVERY_TEST_NAMESPACE,
 // and DISCOVERY_TEST_REPOSITORY. All probes require
 // DISCOVERY_TEST_OWNED_DEPLOYMENT=1.
@@ -34,10 +34,10 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 		t.Skip("owned discovery deployment not selected")
 	}
 	require.Equal(t, "1", os.Getenv("DISCOVERY_TEST_OWNED_DEPLOYMENT"))
-	discoveryURL := discoveryTestURL(t, "DISCOVERY_TEST_URL")
-	readyURL := discoveryTestURL(t, "DISCOVERY_TEST_READY_URL")
-	adminURL := discoveryTestURL(t, "DISCOVERY_TEST_ADMIN_URL")
-	gitURL := discoveryTestURL(t, "DISCOVERY_TEST_GIT_URL")
+	discoveryURI := discoveryTestURL(t, "DISCOVERY_TEST_URI")
+	readyURI := discoveryTestURL(t, "DISCOVERY_TEST_READY_URI")
+	adminURI := discoveryTestURL(t, "DISCOVERY_TEST_ADMIN_URI")
+	gitURITemplate := discoveryTestURL(t, "DISCOVERY_TEST_GIT_URI_TEMPLATE")
 	username := os.Getenv("DISCOVERY_TEST_USERNAME")
 	require.NotEmpty(t, username)
 	password := rbacNativeToken(t, os.Getenv("DISCOVERY_TEST_PASSWORD_FILE"))
@@ -56,9 +56,9 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 		return resp
 	}
 
-	ready := request(http.MethodGet, readyURL, nil, nil)
+	ready := request(http.MethodGet, readyURI, nil, nil)
 	require.Equal(t, http.StatusOK, ready.StatusCode, "Admin must be ready before probing its discovery publication")
-	resp := request(http.MethodGet, discoveryURL, nil, nil)
+	resp := request(http.MethodGet, discoveryURI, nil, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Contains(t, resp.Header.Get("Content-Type"), "application/json")
 	require.Contains(t, resp.Header.Get("Cache-Control"), "must-revalidate")
@@ -72,8 +72,8 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 		Endpoints []struct {
 			ID             string `json:"id"`
 			Protocol       string `json:"protocol"`
-			URL            string `json:"url"`
-			URLTemplate    string `json:"urlTemplate"`
+			URI            string `json:"uri"`
+			URITemplate    string `json:"uriTemplate"`
 			Authentication struct {
 				Credentials []struct {
 					ProviderID string   `json:"providerId"`
@@ -100,29 +100,26 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 	var adminHTTPProviders, adminWSProviders, gitProviders, passwordProviders []string
 	for _, endpoint := range document.Endpoints {
 		for _, credential := range endpoint.Authentication.Credentials {
-			if credential.Scheme != "BASIC" {
-				continue
-			}
 			switch {
-			case endpoint.URL == adminURL && endpoint.Protocol == "graphql-over-http":
+			case endpoint.URI == adminURI && endpoint.Protocol == "graphql-over-http" && credential.Scheme == "BEARER":
 				if containsDiscoveryDelivery(credential.Deliveries, "AUTHORIZATION_HEADER") {
 					adminHTTP = true
 					adminHTTPEndpoint = endpoint.ID
 					adminHTTPProviders = append(adminHTTPProviders, credential.ProviderID)
 				}
 			case endpoint.Protocol == "graphql-transport-ws":
-				u, err := url.Parse(adminURL)
+				u, err := url.Parse(adminURI)
 				require.NoError(t, err)
 				if u.Scheme == "https" {
 					u.Scheme = "wss"
 				} else {
 					u.Scheme = "ws"
 				}
-				if endpoint.URL == u.String() && containsDiscoveryDelivery(credential.Deliveries, "CONNECTION_INIT_AUTHORIZATION") {
+				if endpoint.URI == u.String() && endpoint.Protocol == "graphql-transport-ws" && credential.Scheme == "BEARER" && containsDiscoveryDelivery(credential.Deliveries, "CONNECTION_INIT_AUTHORIZATION") {
 					adminWS = true
 					adminWSProviders = append(adminWSProviders, credential.ProviderID)
 				}
-			case endpoint.URLTemplate == gitURL && endpoint.Protocol == "git-smart-http":
+			case endpoint.URITemplate == gitURITemplate && endpoint.Protocol == "git-smart-http" && credential.Scheme == "BASIC":
 				if containsDiscoveryDelivery(credential.Deliveries, "AUTHORIZATION_HEADER") {
 					gitEndpoint = true
 					gitProviders = append(gitProviders, credential.ProviderID)
@@ -131,7 +128,7 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 		}
 	}
 	for _, provider := range document.Authentication.Providers {
-		if provider.Kind != "STATIC_USERS" || provider.Login == nil {
+		if provider.Kind != "SIMPLE" || provider.Login == nil {
 			continue
 		}
 		require.Equal(t, "PASSWORD", provider.Login.Method)
@@ -140,10 +137,10 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 		require.Equal(t, "login", provider.Login.Operation)
 		passwordProviders = append(passwordProviders, provider.ID)
 	}
-	require.True(t, adminHTTP, "approved Admin HTTP Basic binding missing")
-	require.True(t, adminWS, "approved Admin WebSocket Basic binding missing")
+	require.True(t, adminHTTP, "approved Admin HTTP Bearer binding missing")
+	require.True(t, adminWS, "approved Admin WebSocket Bearer binding missing")
 	require.True(t, gitEndpoint, "approved Git Basic binding missing")
-	require.Len(t, passwordProviders, 1, "public static-users password login binding missing or ambiguous")
+	require.Len(t, passwordProviders, 1, "public SIMPLE password login binding missing or ambiguous")
 	require.Contains(t, adminHTTPProviders, passwordProviders[0],
 		"password provider is not bound to the published Admin HTTP endpoint")
 	require.Contains(t, adminWSProviders, passwordProviders[0],
@@ -151,21 +148,21 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 	require.Contains(t, gitProviders, passwordProviders[0],
 		"password provider is not bound to the published Git endpoint")
 
-	head := request(http.MethodHead, discoveryURL, nil, nil)
+	head := request(http.MethodHead, discoveryURI, nil, nil)
 	require.Equal(t, http.StatusOK, head.StatusCode)
 	require.Equal(t, etag, head.Header.Get("ETag"))
 	headBody, err := io.ReadAll(head.Body)
 	require.NoError(t, err)
 	require.Empty(t, headBody)
-	notModified := request(http.MethodGet, discoveryURL, http.Header{"If-None-Match": {etag}}, nil)
+	notModified := request(http.MethodGet, discoveryURI, http.Header{"If-None-Match": {etag}}, nil)
 	require.Equal(t, http.StatusNotModified, notModified.StatusCode)
-	withCredentials := request(http.MethodGet, discoveryURL, http.Header{"Authorization": {"Basic invalid"}, "X-Forwarded-Host": {"attacker.invalid"}}, nil)
+	withCredentials := request(http.MethodGet, discoveryURI, http.Header{"Authorization": {"Basic invalid"}, "X-Forwarded-Host": {"attacker.invalid"}}, nil)
 	otherBody, err := io.ReadAll(io.LimitReader(withCredentials.Body, 256*1024+1))
 	require.NoError(t, err)
 	require.Equal(t, body, otherBody)
 
 	graphql := func(pass string) *http.Response {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, adminURL, strings.NewReader(`{"query":"{ __typename }"}`))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, adminURI, strings.NewReader(`{"query":"{ __typename }"}`))
 		require.NoError(t, err)
 		req.Header.Set("Content-Type", "application/json")
 		req.SetBasicAuth(username, pass)
@@ -212,7 +209,7 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 			}},
 		})
 		require.NoError(t, err)
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, adminURL, bytes.NewReader(input))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, adminURI, bytes.NewReader(input))
 		require.NoError(t, err)
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := client.Do(req)
@@ -237,6 +234,21 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 	require.Empty(t, successfulLogin.Errors)
 	require.NotNil(t, successfulLogin.Data.Login)
 	require.NotEmpty(t, successfulLogin.Data.Login.Token.AccessToken)
+	bearerReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, adminURI, strings.NewReader(`{"query":"{ __typename }"}`))
+	require.NoError(t, err)
+	bearerReq.Header.Set("Content-Type", "application/json")
+	bearerReq.Header.Set("Authorization", "Bearer "+successfulLogin.Data.Login.Token.AccessToken)
+	bearerResp, err := client.Do(bearerReq)
+	require.NoError(t, err)
+	defer bearerResp.Body.Close()
+	require.Equal(t, http.StatusOK, bearerResp.StatusCode)
+	var bearerResult struct {
+		Data   json.RawMessage   `json:"data"`
+		Errors []json.RawMessage `json:"errors"`
+	}
+	require.NoError(t, json.NewDecoder(bearerResp.Body).Decode(&bearerResult))
+	require.Empty(t, bearerResult.Errors)
+	require.Contains(t, string(bearerResult.Data), `"__typename"`)
 	var bearerAsPassword struct {
 		Data struct {
 			Login *struct{} `json:"login"`
@@ -256,16 +268,16 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 	require.NotEmpty(t, rejectedLogin.Errors)
 	require.Nil(t, rejectedLogin.Data.Login)
 
-	wsURL, err := url.Parse(adminURL)
+	wsURL, err := url.Parse(adminURI)
 	require.NoError(t, err)
 	if wsURL.Scheme == "https" {
 		wsURL.Scheme = "wss"
 	} else {
 		wsURL.Scheme = "ws"
 	}
-	authReq, err := http.NewRequest(http.MethodGet, adminURL, nil)
+	authReq, err := http.NewRequest(http.MethodGet, adminURI, nil)
 	require.NoError(t, err)
-	authReq.SetBasicAuth(username, password)
+	authReq.Header.Set("Authorization", "Bearer "+successfulLogin.Data.Login.Token.AccessToken)
 	dialer := websocket.Dialer{Subprotocols: []string{"graphql-transport-ws"}, HandshakeTimeout: 5 * time.Second}
 	conn, _, err := dialer.DialContext(t.Context(), wsURL.String(), nil)
 	require.NoError(t, err)
@@ -279,7 +291,7 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 	require.NoError(t, err)
 	defer badConn.Close()
 	require.NoError(t, badConn.SetReadDeadline(time.Now().Add(5*time.Second)))
-	authReq.SetBasicAuth(username, password+"-invalid")
+	authReq.Header.Set("Authorization", "Bearer invalid")
 	require.NoError(t, badConn.WriteJSON(map[string]any{"type": "connection_init", "payload": map[string]string{"Authorization": authReq.Header.Get("Authorization")}}))
 	var rejected map[string]any
 	err = badConn.ReadJSON(&rejected)
@@ -289,7 +301,7 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 		var netErr net.Error
 		require.False(t, errors.As(err, &netErr) && netErr.Timeout(), "invalid credentials must not hang")
 	}
-	authReq.SetBasicAuth(username, password)
+	authReq.Header.Set("Authorization", "Bearer "+successfulLogin.Data.Login.Token.AccessToken)
 	upgradeOnly, _, err := dialer.DialContext(t.Context(), wsURL.String(), authReq.Header)
 	require.NoError(t, err)
 	defer upgradeOnly.Close()
@@ -310,7 +322,7 @@ func TestDiscoveryOwnedDeployment(t *testing.T) {
 	require.NotEmpty(t, repository)
 	require.NotContains(t, namespace, "/")
 	require.NotContains(t, repository, "/")
-	gitTarget := strings.ReplaceAll(strings.ReplaceAll(gitURL, "{namespace}", url.PathEscape(namespace)), "{repository}", url.PathEscape(repository))
+	gitTarget := strings.ReplaceAll(strings.ReplaceAll(gitURITemplate, "{namespace}", url.PathEscape(namespace)), "{repository}", url.PathEscape(repository))
 	gitTarget += "/info/refs?service=git-upload-pack"
 	gitRequest := func(pass string) *http.Response {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, gitTarget, nil)
@@ -353,18 +365,18 @@ func containsDiscoveryDelivery(deliveries []string, want string) bool {
 }
 
 // Run from the public network, not from inside the private listener's network.
-// DISCOVERY_TEST_PROXY_RUN selects this probe with DISCOVERY_TEST_URL,
-// DISCOVERY_TEST_PUBLIC_ADMIN_URL, DISCOVERY_TEST_PUBLIC_OTHER_URL and
-// DISCOVERY_TEST_DIRECT_ADMIN_URL (the actual private listener IP).
+// DISCOVERY_TEST_PROXY_RUN selects this probe with DISCOVERY_TEST_URI,
+// DISCOVERY_TEST_PUBLIC_ADMIN_URI, DISCOVERY_TEST_PUBLIC_OTHER_URI and
+// DISCOVERY_TEST_DIRECT_ADMIN_URI (the actual private listener IP).
 func TestDiscoveryOwnedProxyIsolation(t *testing.T) {
 	if os.Getenv("DISCOVERY_TEST_PROXY_RUN") != "1" {
 		t.Skip("owned public proxy isolation test not selected")
 	}
 	require.Equal(t, "1", os.Getenv("DISCOVERY_TEST_OWNED_DEPLOYMENT"))
-	discoveryURL := discoveryTestURL(t, "DISCOVERY_TEST_URL")
-	publicAdmin := discoveryTestURL(t, "DISCOVERY_TEST_PUBLIC_ADMIN_URL")
-	publicOther := discoveryTestURL(t, "DISCOVERY_TEST_PUBLIC_OTHER_URL")
-	direct := discoveryTestURL(t, "DISCOVERY_TEST_DIRECT_ADMIN_URL")
+	discoveryURL := discoveryTestURL(t, "DISCOVERY_TEST_URI")
+	publicAdmin := discoveryTestURL(t, "DISCOVERY_TEST_PUBLIC_ADMIN_URI")
+	publicOther := discoveryTestURL(t, "DISCOVERY_TEST_PUBLIC_OTHER_URI")
+	direct := discoveryTestURL(t, "DISCOVERY_TEST_DIRECT_ADMIN_URI")
 	directURL, err := url.Parse(direct)
 	require.NoError(t, err)
 	require.NotNil(t, net.ParseIP(directURL.Hostname()), "direct listener must use its actual IP address")
@@ -396,18 +408,18 @@ func TestDiscoveryOwnedProxyIsolation(t *testing.T) {
 	var published struct {
 		Endpoints []struct {
 			Protocol    string `json:"protocol"`
-			URL         string `json:"url"`
-			URLTemplate string `json:"urlTemplate"`
+			URI         string `json:"uri"`
+			URITemplate string `json:"uriTemplate"`
 		} `json:"endpoints"`
 	}
 	require.NoError(t, json.Unmarshal(discoveryBody, &published))
 	require.NotContains(t, string(discoveryBody), directURL.Host, "private Admin listener leaked through public proxy discovery")
 	require.Contains(t, published.Endpoints, struct {
 		Protocol    string `json:"protocol"`
-		URL         string `json:"url"`
-		URLTemplate string `json:"urlTemplate"`
-	}{Protocol: "graphql-over-http", URL: publicAdmin},
-		"public proxy publication must retain its approved external Admin URL")
+		URI         string `json:"uri"`
+		URITemplate string `json:"uriTemplate"`
+	}{Protocol: "graphql-over-http", URI: publicAdmin},
+		"public proxy publication must retain its approved external Admin URI")
 	for _, target := range []string{publicAdmin, publicOther} {
 		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodOptions} {
 			status := request(method, target).StatusCode
@@ -435,14 +447,14 @@ func TestDiscoveryOwnedProxyIsolation(t *testing.T) {
 	require.True(t, errors.As(err, &networkError), "expected network failure rather than an application error")
 }
 
-// DISCOVERY_TEST_NO_ADMIN_URL is the discovery path on a verified non-Admin
+// DISCOVERY_TEST_NO_ADMIN_URI is the discovery path on a verified non-Admin
 // HTTP listener; DISCOVERY_TEST_NO_ADMIN_RUN opts into this check.
 func TestDiscoveryOwnedNoAdmin(t *testing.T) {
 	if os.Getenv("DISCOVERY_TEST_NO_ADMIN_RUN") != "1" {
 		t.Skip("owned non-Admin listener not selected")
 	}
 	require.Equal(t, "1", os.Getenv("DISCOVERY_TEST_OWNED_DEPLOYMENT"))
-	target := discoveryTestURL(t, "DISCOVERY_TEST_NO_ADMIN_URL")
+	target := discoveryTestURL(t, "DISCOVERY_TEST_NO_ADMIN_URI")
 	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}

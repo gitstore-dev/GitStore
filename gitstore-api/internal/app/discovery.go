@@ -98,7 +98,7 @@ func (r *discoveryRuntime) updateLocked(settings config.DiscoveryConfig) error {
 	if err == nil {
 		publication, err = settings.Publication(r.advertised, r.authChain, r.registered)
 	}
-	if err == nil && r.authReloadFailed && hasStaticUsersProvider(settings) {
+	if err == nil && r.authReloadFailed && hasSimpleProvider(settings) {
 		err = errDiscoveryAuthReload
 	}
 	if err == nil && r.authReloadFallback && !withinAuthBaseline(settings, r.authBaseline) {
@@ -178,8 +178,7 @@ func withinAuthBaseline(current, baseline config.DiscoveryConfig) bool {
 }
 
 func sameAuthEndpoint(a, b config.DiscoveryEndpoint) bool {
-	return a.ID == b.ID && a.Role == b.Role && a.Protocol == b.Protocol &&
-		a.URL == b.URL && a.URLTemplate == b.URLTemplate && slices.Equal(a.Variables, b.Variables)
+	return a.ID == b.ID && a.Role == b.Role && a.Protocol == b.Protocol
 }
 
 func providerKind(settings config.DiscoveryConfig, id string) string {
@@ -204,7 +203,6 @@ func cloneDiscoverySettings(settings config.DiscoveryConfig) config.DiscoveryCon
 	settings.Endpoints = slices.Clone(settings.Endpoints)
 	for i := range settings.Endpoints {
 		endpoint := &settings.Endpoints[i]
-		endpoint.Variables = slices.Clone(endpoint.Variables)
 		endpoint.Authentication.Credentials = slices.Clone(endpoint.Authentication.Credentials)
 		for j := range endpoint.Authentication.Credentials {
 			credential := &endpoint.Authentication.Credentials[j]
@@ -243,10 +241,10 @@ func (r *discoveryRuntime) invalidateIfCurrent(epoch uint64) bool {
 	return true
 }
 
-func hasStaticUsersProvider(settings config.DiscoveryConfig) bool {
+func hasSimpleProvider(settings config.DiscoveryConfig) bool {
 	if settings.Enabled {
 		for _, provider := range settings.Providers {
-			if provider.Kind == "STATIC_USERS" {
+			if provider.Kind == "SIMPLE" {
 				return true
 			}
 		}
@@ -270,7 +268,7 @@ func (r *discoveryRuntime) beginSignalReload(withAuth bool) (uint64, uint64) {
 		r.authReloadEpoch++
 		authEpoch = r.authReloadEpoch
 		r.authReloadFailed = true
-		if hasStaticUsersProvider(r.settings) && r.err == nil {
+		if hasSimpleProvider(r.settings) && r.err == nil {
 			_ = r.handler.Update(discovery.Config{Enabled: true})
 			r.err = errDiscoveryAuthReload
 		}
@@ -331,8 +329,8 @@ func (s *Server) ReloadDiscovery(settings config.DiscoveryConfig) error {
 	return s.discovery.Update(settings)
 }
 
-// WithdrawDiscovery replaces the local snapshot. Responses that already
-// selected the previous snapshot may still finish after it returns.
+// WithdrawDiscovery waits for active discovery responses before replacing the
+// local snapshot, so no old 200 or 304 is written after it returns.
 func (s *Server) WithdrawDiscovery() error {
 	if s.discovery == nil {
 		return errDiscoveryNotMounted

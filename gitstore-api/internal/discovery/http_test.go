@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,8 +18,8 @@ import (
 func testConfig() Config {
 	return Config{
 		Enabled: true, ProfileID: "test", Disclosure: Disclosure{Admin: "https://example.test/admin/graphql"},
-		Endpoints:      []Endpoint{{ID: "admin", Role: RoleAdmin, Protocol: "graphql-over-http", URL: "https://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT", Credentials: []Credential{{ProviderID: "users", Scheme: "BASIC", Deliveries: []string{"AUTHORIZATION_HEADER"}}}}}},
-		Providers:      []Provider{{ID: "users", Kind: "STATIC_USERS", DisplayName: "Users", Login: &PasswordLogin{Method: "PASSWORD", EndpointID: "admin", Operation: "login"}}},
+		Endpoints:      []Endpoint{{ID: "admin", Role: RoleAdmin, Protocol: "graphql-over-http", URI: "https://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT", Credentials: []Credential{{ProviderID: "users", Scheme: "BASIC", Deliveries: []string{"AUTHORIZATION_HEADER"}}}}}},
+		Providers:      []Provider{{ID: "users", Kind: "SIMPLE", DisplayName: "Users", Login: &PasswordLogin{Method: "PASSWORD", EndpointID: "admin", Operation: "login"}}},
 		AllowedOrigins: []string{"https://client.test"},
 	}
 }
@@ -81,7 +82,7 @@ func TestHTTPAndSnapshot(t *testing.T) {
 		t.Fatal("unexpected CORS permission")
 	}
 	// Input storage is not retained by the published snapshot.
-	c.Endpoints[0].URL = "https://evil.test"
+	c.Endpoints[0].URI = "https://evil.test"
 	c.Endpoints[0].Authentication.Credentials[0].ProviderID = "mutated"
 	if got := request(h, "GET", nil); got.Body.String() != first.Body.String() {
 		t.Fatal("snapshot mutated")
@@ -215,7 +216,7 @@ func TestDisclosureAndBindings(t *testing.T) {
 			c.Features = []string{"admin.self-access-review@1"}
 			c.RequiredFeatures = c.Features
 		},
-		func(c *Config) { c.Endpoints[0].URL = "https://user:pass@example.test/admin/graphql" },
+		func(c *Config) { c.Endpoints[0].URI = "https://user:pass@example.test/admin/graphql" },
 	} {
 		c := testConfig()
 		bad(&c)
@@ -227,12 +228,12 @@ func TestDisclosureAndBindings(t *testing.T) {
 
 func TestGitDisclosureCannotAliasUndisclosedAdminEndpoint(t *testing.T) {
 	c := testConfig()
-	adminURL := c.Endpoints[0].URL
+	adminURL := c.Endpoints[0].URI
 	c.Disclosure.Admin = ""
 	c.Disclosure.Git = adminURL
 	c.Endpoints = append(c.Endpoints, Endpoint{
 		ID: "git", Role: RoleGit, Protocol: "git-smart-http",
-		URLTemplate: adminURL + "/{namespace}/{repository}",
+		URITemplate: adminURL + "/{namespace}/{repository}",
 		Variables:   []string{"namespace", "repository"},
 		Authentication: EndpointAuthentication{
 			AnonymousAccess: "OPERATION_DEPENDENT",
@@ -340,8 +341,8 @@ func TestProtocolAliasesAndGitTemplate(t *testing.T) {
 	c := testConfig()
 	c.Disclosure.Git = "https://example.test/platform/git"
 	c.Endpoints = append(c.Endpoints,
-		Endpoint{ID: "ws", Role: RoleAdmin, Protocol: "graphql-transport-ws", URL: "wss://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT", Credentials: []Credential{{ProviderID: "users", Scheme: "BEARER", Deliveries: []string{"CONNECTION_INIT_AUTHORIZATION"}}}}},
-		Endpoint{ID: "git", Role: RoleGit, Protocol: "git-smart-http", URLTemplate: "https://example.test/platform/git/{namespace}/{repository}", Variables: []string{"namespace", "repository"}, Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"}},
+		Endpoint{ID: "ws", Role: RoleAdmin, Protocol: "graphql-transport-ws", URI: "wss://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT", Credentials: []Credential{{ProviderID: "users", Scheme: "BEARER", Deliveries: []string{"CONNECTION_INIT_AUTHORIZATION"}}}}},
+		Endpoint{ID: "git", Role: RoleGit, Protocol: "git-smart-http", URITemplate: "https://example.test/platform/git/{namespace}/{repository}", Variables: []string{"namespace", "repository"}, Authentication: EndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"}},
 	)
 	h, err := New(c)
 	if err != nil {
@@ -357,8 +358,81 @@ func TestProtocolAliasesAndGitTemplate(t *testing.T) {
 	if body := request(h, "GET", nil).Body.String(); strings.Contains(body, "/admin/graphql") || strings.Contains(body, `"login"`) || !strings.Contains(body, `"git"`) {
 		t.Fatalf("incorrect alias disclosure: %s", body)
 	}
-	c.Endpoints[2].URLTemplate = "https://example.test/platform/git/{namespace}/{repository}/{other}"
+	c.Endpoints[2].URITemplate = "https://example.test/platform/git/{namespace}/{repository}/{other}"
 	if err := h.Update(c); err == nil {
 		t.Fatal("ambiguous template accepted")
+	}
+}
+
+type blockingResponseWriter struct {
+	header    http.Header
+	started   chan struct{}
+	release   chan struct{}
+	status    int
+	blockBody bool
+}
+
+func (w *blockingResponseWriter) Header() http.Header { return w.header }
+
+func (w *blockingResponseWriter) WriteHeader(status int) {
+	w.status = status
+	if !w.blockBody {
+		close(w.started)
+		<-w.release
+	}
+}
+
+func (w *blockingResponseWriter) Write(body []byte) (int, error) {
+	if w.blockBody {
+		close(w.started)
+		<-w.release
+	}
+	return len(body), nil
+}
+
+func TestWithdrawalWaitsForInFlightResponse(t *testing.T) {
+	for _, conditional := range []bool{false, true} {
+		t.Run(fmt.Sprintf("conditional=%t", conditional), func(t *testing.T) {
+			h, err := New(testConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			etag := request(h, http.MethodGet, nil).Header().Get("ETag")
+			writer := &blockingResponseWriter{header: make(http.Header), started: make(chan struct{}), release: make(chan struct{}), blockBody: !conditional}
+			req := httptest.NewRequest(http.MethodGet, "/.well-known/gitstore", nil)
+			if conditional {
+				req.Header.Set("If-None-Match", etag)
+			}
+			served := make(chan struct{})
+			go func() {
+				h.ServeHTTP(writer, req)
+				close(served)
+			}()
+			<-writer.started
+
+			withdrawn := make(chan error, 1)
+			go func() { withdrawn <- h.Update(Config{Enabled: false}) }()
+			select {
+			case err := <-withdrawn:
+				t.Fatalf("withdrawal completed before the in-flight response: %v", err)
+			case <-time.After(20 * time.Millisecond):
+			}
+
+			close(writer.release)
+			<-served
+			wantStatus := http.StatusOK
+			if conditional {
+				wantStatus = http.StatusNotModified
+			}
+			if writer.status != wantStatus {
+				t.Fatalf("response status: got %d, want %d", writer.status, wantStatus)
+			}
+			if err := <-withdrawn; err != nil {
+				t.Fatal(err)
+			}
+			if got := request(h, http.MethodGet, map[string]string{"If-None-Match": etag}); got.Code != http.StatusNotFound || got.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("withdrawn discovery remained available: %d %q", got.Code, got.Header().Get("Cache-Control"))
+			}
+		})
 	}
 }

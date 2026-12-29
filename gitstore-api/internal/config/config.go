@@ -643,7 +643,7 @@ func load(paths []string, discoveryOnly bool) (*Config, error) {
 	v.SetDefault("api.discovery.required_features", []string{})
 	v.SetDefault("api.discovery.allowed_origins", []string{})
 	v.SetDefault("api.discovery.allow_local_http", false)
-	v.SetDefault("api.discovery.max_age", 60)
+	v.SetDefault("api.discovery.max_age", "60s")
 	v.SetDefault("api.discovery.rate_per_second", 200)
 	v.SetDefault("api.discovery.burst", 400)
 	v.SetDefault("api.discovery.max_concurrent", 128)

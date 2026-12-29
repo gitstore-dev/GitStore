@@ -25,10 +25,10 @@ const (
 )
 
 // Disclosure is the independently configured advertised endpoint policy.
-// URLs are the complete advertised URLs, not listener addresses.
+// URIs are the complete advertised values, not listener addresses.
 type Disclosure struct {
 	Admin, Git, Storefront string
-	// Undisclosed contains private advertised URLs used only to detect aliases.
+	// Undisclosed contains private advertised URIs used only to detect aliases.
 	Undisclosed []string `json:"-"`
 }
 
@@ -59,8 +59,8 @@ type Endpoint struct {
 	// Role is a local publication classification and is never serialized.
 	Role           string                 `json:"-"`
 	Protocol       string                 `json:"protocol"`
-	URL            string                 `json:"url,omitempty"`
-	URLTemplate    string                 `json:"urlTemplate,omitempty"`
+	URI            string                 `json:"uri,omitempty"`
+	URITemplate    string                 `json:"uriTemplate,omitempty"`
 	Variables      []string               `json:"variables,omitempty"`
 	Authentication EndpointAuthentication `json:"authentication"`
 }
@@ -78,7 +78,7 @@ type Credential struct {
 }
 
 // Provider represents an explicitly configured provider with a typed public
-// capability. This baseline supports static-users only; OIDC belongs to PR C.
+// capability. This baseline supports SIMPLE only; OIDC belongs to PR C.
 type Provider struct {
 	ID          string         `json:"id"`
 	DisplayName string         `json:"displayName"`
@@ -112,17 +112,17 @@ type Registry struct {
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 var featureID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}@[1-9][0-9]*$`)
 
-func publicURL(raw string, allowLocal bool, websocket bool) error {
+func publicURI(raw string, allowLocal bool, websocket bool) error {
 	if len(raw) > 8192 || strings.ContainsAny(raw, " \t\r\n\\") {
-		return fmt.Errorf("invalid public URL")
+		return fmt.Errorf("invalid public URI")
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return fmt.Errorf("invalid public URL")
+		return fmt.Errorf("invalid public URI")
 	}
 	hostname, err := canonicalHostname(u.Hostname())
 	if err != nil {
-		return fmt.Errorf("invalid public URL hostname")
+		return fmt.Errorf("invalid public URI hostname")
 	}
 	secure := u.Scheme == "https" || (websocket && u.Scheme == "wss")
 	local := hostname == "localhost"
@@ -130,15 +130,15 @@ func publicURL(raw string, allowLocal bool, websocket bool) error {
 		local = ip.IsLoopback()
 	}
 	if !secure && !(allowLocal && local && (u.Scheme == "http" || websocket && u.Scheme == "ws")) {
-		return fmt.Errorf("public URL must use HTTPS or WSS")
+		return fmt.Errorf("public URI must use HTTPS or WSS")
 	}
 	if strings.HasSuffix(u.Host, ":") {
-		return fmt.Errorf("invalid URL port")
+		return fmt.Errorf("invalid URI port")
 	}
 	if port := u.Port(); port != "" {
 		n, err := strconv.Atoi(port)
 		if err != nil || n < 1 || n > 65535 {
-			return fmt.Errorf("invalid URL port")
+			return fmt.Errorf("invalid URI port")
 		}
 	}
 	return nil
@@ -160,7 +160,7 @@ func canonicalHostname(hostname string) (string, error) {
 }
 
 func validateOrigin(origin string, local bool) error {
-	if err := publicURL(origin, local, false); err != nil {
+	if err := publicURI(origin, local, false); err != nil {
 		return err
 	}
 	u, _ := url.Parse(origin)
@@ -170,7 +170,7 @@ func validateOrigin(origin string, local bool) error {
 	return nil
 }
 
-func disclosureURLIdentity(raw string) string {
+func disclosureURIIdentity(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return raw
@@ -237,19 +237,19 @@ func validateConfig(c Config) (document, error) {
 	}
 	providers := map[string]Provider{}
 	for _, p := range c.Providers {
-		if !identifier.MatchString(p.ID) || providers[p.ID].ID != "" || p.Kind != "STATIC_USERS" || !utf8.ValidString(p.DisplayName) || strings.TrimSpace(p.DisplayName) == "" || len(p.DisplayName) > 256 {
+		if !identifier.MatchString(p.ID) || providers[p.ID].ID != "" || p.Kind != "SIMPLE" || !utf8.ValidString(p.DisplayName) || strings.TrimSpace(p.DisplayName) == "" || len(p.DisplayName) > 256 {
 			return d, fmt.Errorf("invalid or unsupported provider")
 		}
 		providers[p.ID] = p
 	}
 	endpoints := map[string]Endpoint{}
-	undisclosedURLs := map[string]bool{}
+	undisclosedURIs := map[string]bool{}
 	for _, raw := range c.Disclosure.Undisclosed {
 		if raw != "" {
-			undisclosedURLs[disclosureURLIdentity(raw)] = true
+			undisclosedURIs[disclosureURIIdentity(raw)] = true
 		}
 	}
-	publishedURLs := map[string]bool{}
+	publishedURIs := map[string]bool{}
 	for _, e := range c.Endpoints {
 		if !identifier.MatchString(e.ID) || endpoints[e.ID].ID != "" {
 			return d, fmt.Errorf("invalid or duplicate endpoint")
@@ -272,26 +272,26 @@ func validateConfig(c Config) (document, error) {
 		default:
 			return d, fmt.Errorf("unknown endpoint role")
 		}
-		if (e.URL == "") == (e.URLTemplate == "") {
-			return d, fmt.Errorf("endpoint needs exactly one URL")
+		if (e.URI == "") == (e.URITemplate == "") {
+			return d, fmt.Errorf("endpoint needs exactly one URI")
 		}
-		raw := e.URL
+		raw := e.URI
 		if e.Role == RoleGit {
-			if e.URL != "" || !slices.Equal(e.Variables, []string{"namespace", "repository"}) || !strings.HasSuffix(e.URLTemplate, "/{namespace}/{repository}") {
+			if e.URI != "" || !slices.Equal(e.Variables, []string{"namespace", "repository"}) || !strings.HasSuffix(e.URITemplate, "/{namespace}/{repository}") {
 				return d, fmt.Errorf("invalid git template")
 			}
-			raw = strings.TrimSuffix(e.URLTemplate, "/{namespace}/{repository}")
-		} else if e.URLTemplate != "" || len(e.Variables) != 0 {
+			raw = strings.TrimSuffix(e.URITemplate, "/{namespace}/{repository}")
+		} else if e.URITemplate != "" || len(e.Variables) != 0 {
 			return d, fmt.Errorf("unexpected template")
 		}
-		if strings.ContainsAny(raw, "{}") || publicURL(raw, c.AllowLocalHTTP, e.Protocol == "graphql-transport-ws") != nil {
-			return d, fmt.Errorf("invalid endpoint URL")
+		if strings.ContainsAny(raw, "{}") || publicURI(raw, c.AllowLocalHTTP, e.Protocol == "graphql-transport-ws") != nil {
+			return d, fmt.Errorf("invalid endpoint URI")
 		}
-		identity := disclosureURLIdentity(raw)
+		identity := disclosureURIIdentity(raw)
 		if disclosed == "" {
-			undisclosedURLs[identity] = true
+			undisclosedURIs[identity] = true
 		} else {
-			publishedURLs[identity] = true
+			publishedURIs[identity] = true
 		}
 		if e.Authentication.AnonymousAccess != "OPERATION_DEPENDENT" {
 			return d, fmt.Errorf("invalid anonymous access")
@@ -341,8 +341,8 @@ func validateConfig(c Config) (document, error) {
 		}
 		d.Endpoints = append(d.Endpoints, e)
 	}
-	for identity := range publishedURLs {
-		if undisclosedURLs[identity] {
+	for identity := range publishedURIs {
+		if undisclosedURIs[identity] {
 			return d, fmt.Errorf("endpoint aliases an undisclosed endpoint")
 		}
 	}

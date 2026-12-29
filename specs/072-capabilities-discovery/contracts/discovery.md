@@ -18,9 +18,9 @@ The example is a proposed fixture, not a claim of current provider support. The 
   "revision": "sha256:<computed digest>",
   "profileId": "store-production-v1",
   "endpoints": [
-    {"id": "admin", "protocol": "graphql-over-http", "url": "https://shop.example.com/platform/admin/graphql", "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["AUTHORIZATION_HEADER"], "clientProfileIds": ["cli"]}]}},
-    {"id": "admin-subscriptions", "protocol": "graphql-transport-ws", "url": "wss://shop.example.com/platform/admin/graphql", "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["CONNECTION_INIT_AUTHORIZATION"], "clientProfileIds": ["cli"]}]}},
-    {"id": "git", "protocol": "git-smart-http", "urlTemplate": "https://shop.example.com/platform/git/{namespace}/{repository}", "variables": ["namespace", "repository"], "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["AUTHORIZATION_HEADER"], "clientProfileIds": ["cli"]}]}}
+    {"id": "admin", "protocol": "graphql-over-http", "uri": "https://shop.example.com/platform/admin/graphql", "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["AUTHORIZATION_HEADER"], "clientProfileIds": ["cli"]}]}},
+    {"id": "admin-subscriptions", "protocol": "graphql-transport-ws", "uri": "wss://shop.example.com/platform/admin/graphql", "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["CONNECTION_INIT_AUTHORIZATION"], "clientProfileIds": ["cli"]}]}},
+    {"id": "git", "protocol": "git-smart-http", "uriTemplate": "https://shop.example.com/platform/git/{namespace}/{repository}", "variables": ["namespace", "repository"], "authentication": {"anonymousAccess": "OPERATION_DEPENDENT", "credentials": [{"providerId": "company", "scheme": "BEARER", "deliveries": ["AUTHORIZATION_HEADER"], "clientProfileIds": ["cli"]}]}}
   ],
   "authentication": {
     "providers": [{
@@ -98,7 +98,7 @@ No automatic priority/fallback between methods. A CLI selects an explicitly comp
 
 ## Provider and Feature Registration Rules
 
-- Publish login descriptors only for providers that implement a new optional public-login-description capability. Internal `CapAuthenticate` alone advertises no interactive flow. Static-users describe the existing Admin `login` mutation with the Admin endpoint ID; bearer-only providers need no login choice.
+- Publish login descriptors only for providers that implement a new optional public-login-description capability. Internal `CapAuthenticate` alone advertises no interactive flow. The `SIMPLE` provider describes the existing Admin `login` mutation with the Admin endpoint ID; bearer-only providers need no login choice.
 - OIDC grants are the intersection of configured public subset and current validated support. Pre-registration grants require operator-attested accepted client configuration; third-party drift is still possible, and the provider remains final authority. No online client-grant introspection is claimed.
 - Optional RFC 8707 target is explicitly configured per profile/grant and compatible with API verification; not inferred from endpoint/proxy URL. Unsupported grant combinations omit it. Proprietary `audience` parameters remain a separate future provider-specific contract.
 - Extension entries: `{id, version, enabled}`. Search entries: `{kind, supportedTerms}`. Terms come from owning implementations; do not register semantic/recommendation terms merely because a dependency is installed. Declaring IDs neither implements optional services nor accepts ADR 0019.
@@ -106,6 +106,6 @@ No automatic priority/fallback between methods. A CLI selects an explicitly comp
 
 ## Configuration Contract
 
-Add `api.discovery` alongside existing endpoint policies: enabled/profile ID, required feature floor, CORS/public admission limits, full endpoint descriptors, expected public provider metadata and separate interactive profiles. Validate all configured references at startup. Existing verifier settings retain their meaning. Configuration examples and exact TOML decoding tests are implementation deliverables; no new env alias bypassing normal Viper mapping.
+Add `api.discovery` alongside existing endpoint policies: enabled/profile ID, required feature floor, CORS/public admission limits, endpoint identities and credential bindings, expected public provider metadata and separate interactive profiles. Endpoint URIs derive from the matching `api.advertised.*.uri`, not discovery endpoint fields. Validate all configured references at startup. Existing verifier settings retain their meaning. Configuration examples and exact TOML decoding tests are implementation deliverables; no new env alias bypassing normal Viper mapping.
 
 An advertised floor entry such as `admin.self-access-review@1` must correspond to implemented code and the selected provider adapter. Unknown mandatory floor entries fail ready. Metadata refresh may reduce availability, never add to the operator profile. See [operations](operations.md) for fleet activation and bounds.

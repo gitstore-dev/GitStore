@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/discovery"
 	"github.com/spf13/viper"
@@ -21,14 +22,14 @@ enabled = true
 profile_id = "production"
 required_features = ["discovery@1"]
 allowed_origins = ["https://client.example"]
-max_age = 30
+max_age = "30s"
 rate_per_second = 20
 burst = 40
 max_concurrent = 8
 [[api.discovery.providers]]
 id = "users"
 display_name = "Users"
-kind = "STATIC_USERS"
+kind = "SIMPLE"
 [api.discovery.providers.login]
 method = "PASSWORD"
 endpoint_id = "admin"
@@ -37,7 +38,6 @@ operation = "login"
 id = "admin"
 role = "admin"
 protocol = "graphql-over-http"
-url = "https://example.com/prefix/admin/graphql"
 [api.discovery.endpoints.authentication]
 anonymous_access = "OPERATION_DEPENDENT"
 [[api.discovery.endpoints.authentication.credentials]]
@@ -72,7 +72,8 @@ deliveries = ["AUTHORIZATION_HEADER"]
 	publication, err = cfg.Api.Discovery.Publication(policy, []string{"simple", "anonymous"}, discovery.Registry{})
 	require.NoError(t, err)
 	_, err = discovery.New(publication)
-	require.Error(t, err)
+	require.NoError(t, err)
+	require.Equal(t, policy.Admin.URI, publication.Endpoints[0].URI)
 }
 
 func TestDiscoveryPublicationUsesImplementationOwnedInventories(t *testing.T) {
@@ -146,15 +147,6 @@ func TestDiscoveryRejectsAliasesOfConfiguredPrivateAdvertisements(t *testing.T) 
 			set(tt.publicRole, tt.publicURI, true)
 			endpoint := DiscoveryEndpoint{ID: "public", Role: tt.publicRole, Protocol: tt.protocol,
 				Authentication: DiscoveryEndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"}}
-			switch tt.protocol {
-			case "git-smart-http":
-				endpoint.URLTemplate = tt.publicURI + "/{namespace}/{repository}"
-				endpoint.Variables = []string{"namespace", "repository"}
-			case "graphql-transport-ws":
-				endpoint.URL = strings.Replace(tt.publicURI, "https://", "wss://", 1)
-			default:
-				endpoint.URL = tt.publicURI
-			}
 			cfg := DiscoveryConfig{Enabled: true, ProfileID: "test", Endpoints: []DiscoveryEndpoint{endpoint}}
 			publication, err := cfg.Publication(policy, nil, discovery.Registry{})
 			require.NoError(t, err)
@@ -181,7 +173,6 @@ func TestDiscoveryAllowsDistinctPrivateAdvertisements(t *testing.T) {
 	}
 	cfg := DiscoveryConfig{Enabled: true, ProfileID: "test", Endpoints: []DiscoveryEndpoint{{
 		ID: "git", Role: "git", Protocol: "git-smart-http",
-		URLTemplate: "https://public.test/git/{namespace}/{repository}", Variables: []string{"namespace", "repository"},
 		Authentication: DiscoveryEndpointAuthentication{AnonymousAccess: "OPERATION_DEPENDENT"},
 	}}}
 	publication, err := cfg.Publication(policy, nil, discovery.Registry{})
@@ -193,6 +184,14 @@ func TestDiscoveryAllowsDistinctPrivateAdvertisements(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	require.Contains(t, response.Body.String(), "public.test/git")
 	require.NotContains(t, response.Body.String(), "private.test")
+}
+
+func TestDiscoveryMaxAgeRequiresWholeSecondDuration(t *testing.T) {
+	for _, maxAge := range []time.Duration{-time.Second, 500 * time.Millisecond, 61 * time.Second} {
+		cfg := DiscoveryConfig{Enabled: true, ProfileID: "test", MaxAge: maxAge}
+		_, err := cfg.Publication(AdvertisedEndpoints{}, nil, discovery.Registry{})
+		require.ErrorContains(t, err, "api.discovery.max_age")
+	}
 }
 
 func TestDiscoveryEnvironmentUsesNormalMapping(t *testing.T) {

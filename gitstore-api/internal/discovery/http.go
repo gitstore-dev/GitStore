@@ -17,7 +17,7 @@ import (
 // Handler is an independent, per-process public admission boundary.
 type Handler struct {
 	current       atomic.Pointer[snapshot]
-	updateMu      sync.Mutex
+	updateMu      sync.RWMutex
 	mu            sync.Mutex
 	tokens        float64
 	last          time.Time
@@ -135,6 +135,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.release()
+	h.updateMu.RLock()
+	defer h.updateMu.RUnlock()
 	s := h.current.Load()
 	if s == nil || !s.valid {
 		errorResponse(w, r, http.StatusServiceUnavailable, "DISCOVERY_UNAVAILABLE")

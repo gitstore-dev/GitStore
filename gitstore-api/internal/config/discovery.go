@@ -6,7 +6,10 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/discovery"
 )
@@ -23,7 +26,7 @@ type DiscoveryConfig struct {
 	RequiredFeatures []string             `mapstructure:"required_features"`
 	AllowedOrigins   []string             `mapstructure:"allowed_origins"`
 	AllowLocalHTTP   bool                 `mapstructure:"allow_local_http"`
-	MaxAge           int                  `mapstructure:"max_age"`
+	MaxAge           time.Duration        `mapstructure:"max_age"`
 	RatePerSecond    float64              `mapstructure:"rate_per_second"`
 	Burst            int                  `mapstructure:"burst"`
 	MaxConcurrent    int                  `mapstructure:"max_concurrent"`
@@ -37,9 +40,6 @@ type DiscoveryEndpoint struct {
 	ID             string                          `mapstructure:"id"`
 	Role           string                          `mapstructure:"role"`
 	Protocol       string                          `mapstructure:"protocol"`
-	URL            string                          `mapstructure:"url"`
-	URLTemplate    string                          `mapstructure:"url_template"`
-	Variables      []string                        `mapstructure:"variables"`
 	Authentication DiscoveryEndpointAuthentication `mapstructure:"authentication"`
 }
 
@@ -87,11 +87,14 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 		Enabled: c.Enabled, ProfileID: c.ProfileID,
 		RequiredFeatures: c.RequiredFeatures, Features: []string{"discovery@1"},
 		AllowedOrigins: c.AllowedOrigins, AllowLocalHTTP: c.AllowLocalHTTP,
-		MaxAge: c.MaxAge, RatePerSecond: c.RatePerSecond, Burst: c.Burst, MaxConcurrent: c.MaxConcurrent,
+		MaxAge: int(c.MaxAge / time.Second), RatePerSecond: c.RatePerSecond, Burst: c.Burst, MaxConcurrent: c.MaxConcurrent,
 		Registered: registered,
 	}
 	if !c.Enabled {
 		return d, nil
+	}
+	if c.MaxAge < 0 || c.MaxAge > time.Minute || c.MaxAge > 0 && c.MaxAge%time.Second != 0 {
+		return d, fmt.Errorf("api.discovery.max_age must be a whole-second duration in [1s,60s]")
 	}
 	if err := advertised.Validate(); err != nil {
 		return d, err
@@ -104,10 +107,10 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 		}
 	}
 	if len(c.Providers) > 1 {
-		return d, fmt.Errorf("api.discovery supports at most one static-users provider")
+		return d, fmt.Errorf("api.discovery supports at most one SIMPLE provider")
 	}
 	for _, p := range c.Providers {
-		if p.Kind != "STATIC_USERS" || !slices.Contains(authChain, "simple") {
+		if p.Kind != "SIMPLE" || !slices.Contains(authChain, "simple") {
 			return d, fmt.Errorf("api.discovery provider is not in the configured authentication chain")
 		}
 		entry := discovery.Provider{ID: p.ID, DisplayName: p.DisplayName, Kind: p.Kind}
@@ -132,9 +135,19 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 		d.Providers = append(d.Providers, entry)
 	}
 	for _, e := range c.Endpoints {
-		entry := discovery.Endpoint{ID: e.ID, Role: e.Role, Protocol: e.Protocol, URL: e.URL,
-			URLTemplate: e.URLTemplate, Variables: e.Variables,
+		uri, uriTemplate, err := endpointURI(e, advertised)
+		if err != nil {
+			return d, err
+		}
+		if uri == "" && uriTemplate == "" {
+			continue
+		}
+		entry := discovery.Endpoint{ID: e.ID, Role: e.Role, Protocol: e.Protocol, URI: uri,
+			URITemplate:    uriTemplate,
 			Authentication: discovery.EndpointAuthentication{AnonymousAccess: e.Authentication.AnonymousAccess}}
+		if uriTemplate != "" {
+			entry.Variables = []string{"namespace", "repository"}
+		}
 		for _, b := range e.Authentication.Credentials {
 			entry.Authentication.Credentials = append(entry.Authentication.Credentials, discovery.Credential{
 				ProviderID: b.ProviderID, Scheme: b.Scheme, Deliveries: b.Deliveries, ClientProfileIDs: b.ClientProfileIDs,
@@ -149,4 +162,51 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 		d.Search = append(d.Search, discovery.Search{Kind: search.Kind, SupportedTerms: search.SupportedTerms})
 	}
 	return d, nil
+}
+
+func endpointURI(endpoint DiscoveryEndpoint, advertised AdvertisedEndpoints) (string, string, error) {
+	switch endpoint.Role {
+	case discovery.RoleAdmin:
+		switch endpoint.Protocol {
+		case "graphql-over-http":
+			return advertised.Admin.URI, "", nil
+		case "graphql-transport-ws":
+			uri, err := websocketURI(advertised.Admin.URI)
+			return uri, "", err
+		default:
+			return "", "", fmt.Errorf("invalid Admin discovery protocol")
+		}
+	case discovery.RoleGit:
+		if endpoint.Protocol != "git-smart-http" {
+			return "", "", fmt.Errorf("invalid Git discovery protocol")
+		}
+		base := strings.TrimRight(advertised.GitHTTP.URI, "/")
+		if base == "" {
+			return "", "", nil
+		}
+		return "", base + "/{namespace}/{repository}", nil
+	case discovery.RoleStorefront:
+		return "", "", fmt.Errorf("Storefront discovery publication is unsupported")
+	default:
+		return "", "", fmt.Errorf("unknown discovery endpoint role")
+	}
+}
+
+func websocketURI(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid advertised Admin URI")
+	}
+	switch parsed.Scheme {
+	case "https":
+		parsed.Scheme = "wss"
+	case "http":
+		parsed.Scheme = "ws"
+	default:
+		return "", fmt.Errorf("advertised Admin URI must use HTTP or HTTPS for WebSocket publication")
+	}
+	return parsed.String(), nil
 }

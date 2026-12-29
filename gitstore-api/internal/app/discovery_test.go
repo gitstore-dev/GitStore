@@ -463,10 +463,10 @@ func (r *blockingRegistryReloader) Reload() error {
 func passwordDiscoverySettings() config.DiscoveryConfig {
 	return config.DiscoveryConfig{
 		Enabled: true, ProfileID: "test",
-		Providers: []config.DiscoveryProvider{{ID: "users", DisplayName: "Users", Kind: "STATIC_USERS",
+		Providers: []config.DiscoveryProvider{{ID: "users", DisplayName: "Users", Kind: "SIMPLE",
 			Login: &config.DiscoveryPasswordLogin{Method: "PASSWORD", EndpointID: "admin", Operation: "login"}}},
 		Endpoints: []config.DiscoveryEndpoint{{ID: "admin", Role: "admin", Protocol: "graphql-over-http",
-			URL: "https://example.com/admin/graphql", Authentication: config.DiscoveryEndpointAuthentication{
+			Authentication: config.DiscoveryEndpointAuthentication{
 				AnonymousAccess: "OPERATION_DEPENDENT",
 				Credentials:     []config.DiscoveryCredential{{ProviderID: "users", Scheme: "BASIC", Deliveries: []string{"AUTHORIZATION_HEADER"}}},
 			}}},
@@ -1413,7 +1413,7 @@ profile_id = "initial"
 [[api.discovery.providers]]
 id = "users"
 display_name = "Users"
-kind = "STATIC_USERS"
+kind = "SIMPLE"
 `
 	require.NoError(t, os.WriteFile(path, []byte(settings), 0600))
 	cfg, err := config.LoadFrom(path)
@@ -1458,7 +1458,6 @@ profile_id = "test"
 id = "admin"
 role = "admin"
 protocol = "graphql-over-http"
-url = "https://example.com/admin/graphql"
 [api.discovery.endpoints.authentication]
 anonymous_access = "OPERATION_DEPENDENT"
 [api.authorization.opa]

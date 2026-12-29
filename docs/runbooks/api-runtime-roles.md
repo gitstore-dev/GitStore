@@ -57,9 +57,9 @@ aggregate `/ready` return 503. Route Admin using `/ready/admin`; do not
 interpret aggregate 503 as an Admin failure. Storefront currently returns 503
 with `STOREFRONT_UNAVAILABLE`; do not route it as a serving endpoint.
 
-## Advertise and route client URLs
+## Advertise and route client URIs
 
-Configure the same advertised URLs and disclosure flags on every API replica,
+Configure the same advertised URIs and disclosure flags on every API replica,
 including replicas that do not serve the advertised role:
 
 ```toml
@@ -84,14 +84,14 @@ Admin listener or a private Admin-only process.
 
 ## Publish discovery without exposing Admin
 
-Configure a discovery profile and explicit external URLs as in the
+Configure a discovery profile and explicit external URIs as in the
 [configuration reference](../configuration.md#public-discovery). Keep the
 direct Admin listener on a private network. On the public proxy allow only the
 discovery path and the intended GET, HEAD and OPTIONS methods, rewriting any
 external prefix to `/.well-known/gitstore`. Do not allow the remaining Admin
 paths through that proxy.
 
-From an external network, substitute your full URLs and check:
+From an external network, substitute your full URIs and check:
 
 ```bash
 curl -i 'https://shop.example.com/platform/.well-known/gitstore'
@@ -147,22 +147,14 @@ To withdraw discovery, set `api.discovery.enabled = false` on every replica
 and reload each one. Verify each Admin replica returns 404 with
 `Cache-Control: no-store` after bootstrap. An unsupported `required_features`
 floor remains invalid even when disabled; correct it before withdrawing.
-Withdrawal replaces each local snapshot but does not wait for in-flight writes.
-A previously selected 200 or 304 can arrive later; a late 304 can renew the
-freshness of an older cached document. Waiting the original lifetime from the
-last replica's reload is therefore insufficient.
-
-Before removing an advertised service or rolling back support, stop old
-responses at every serving path and drain or bound in-flight requests,
-connections, proxy buffers and controlled caches. Verify withdrawal on every
-replica and establish the latest time an old 200 or 304 could reach any cache
-or client. Then retain the advertised service for the maximum applicable
-cache lifetime measured from that time, including intermediary cache policy.
-This only bounds compliant caches with known freshness and transport limits;
-clients and proxies may be unknown, retain stale data, or have unbounded
-delivery delays. If those limits cannot be established or enforced, no finite
-wait proves every client has stopped using the advertisement. Retain the
-service if that assurance is required.
+Once a snapshot update is waiting, new discovery handlers wait while in-flight
+handlers finish writing; the snapshot is then replaced before waiting handlers
+proceed. Verify withdrawal on every replica. A completed write may still be
+buffered or delayed by a proxy or network. Retain the advertised service for
+the applicable cache lifetime and any known delivery delay. If client and
+intermediary retention or delivery limits are unknown, no finite wait proves
+that every client has stopped using the advertisement. Retain the service if
+that assurance is required.
 
 If a reload cannot load or validate configuration, or detects changes requiring
 a restart, it withdraws the old document rather than retaining it. Discovery
