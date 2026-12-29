@@ -219,29 +219,48 @@ func TestDiscoveryMixedCaseEnumsExplainAllowedValues(t *testing.T) {
 	require.ErrorContains(t, err, `api.discovery.providers[0].profiles[0].application_kind must be one of [native, browser, confidential] in lowercase (got "Confidential")`)
 }
 
-func TestOIDCDiscoveryDocumentationTOMLIsValid(t *testing.T) {
-	documentation, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "authentication-configuration.md"))
-	require.NoError(t, err)
-	content := string(documentation)
-	exampleStart := strings.Index(content, "An OIDC discovery provider is published")
+func firstTOMLExampleAfter(t *testing.T, content, marker string) string {
+	t.Helper()
+	exampleStart := strings.Index(content, marker)
 	require.NotEqual(t, -1, exampleStart)
 	fenceStart := strings.Index(content[exampleStart:], "```toml\n")
 	require.NotEqual(t, -1, fenceStart)
 	exampleStart += fenceStart + len("```toml\n")
 	fenceEnd := strings.Index(content[exampleStart:], "\n```")
 	require.NotEqual(t, -1, fenceEnd)
-	input := content[exampleStart : exampleStart+fenceEnd]
+	return content[exampleStart : exampleStart+fenceEnd]
+}
+
+func TestOIDCDiscoveryDocumentationTOMLIsValid(t *testing.T) {
+	documentation, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "authentication-configuration.md"))
+	require.NoError(t, err)
+	content := string(documentation)
+
+	profileV := viper.New()
+	profileV.SetConfigType("toml")
+	require.NoError(t, profileV.ReadConfig(strings.NewReader(firstTOMLExampleAfter(t, content,
+		"This TOML profile overlays an already provisioned"))))
+	var profileConfig Config
+	require.NoError(t, profileV.Unmarshal(&profileConfig))
+	verifier := profileConfig.Api.Authentication.OIDC
+	require.Equal(t, "https://id.example.net/tenant/", verifier.IssuerURI)
+	require.Equal(t, "https://api.example.net/gitstore", verifier.Audience)
 
 	v := viper.New()
 	v.SetConfigType("toml")
-	require.NoError(t, v.ReadConfig(strings.NewReader(input)))
+	require.NoError(t, v.ReadConfig(strings.NewReader(firstTOMLExampleAfter(t, content,
+		"An OIDC discovery provider is published"))))
 	var cfg Config
 	require.NoError(t, v.Unmarshal(&cfg))
 	policy := AdvertisedEndpoints{Admin: AdvertisedEndpoint{URI: "https://shop.example.com/platform/admin/graphql", Disclose: true}}
-	publication, err := cfg.Api.Discovery.Publication(policy, []string{"oidc", "anonymous"}, discovery.Registry{}, OIDCConfig{
-		IssuerURI: "https://id.example.net", Audience: "https://api.example.net/gitstore",
-	})
+	publication, err := cfg.Api.Discovery.Publication(policy, []string{"oidc", "anonymous"}, discovery.Registry{}, verifier)
 	require.NoError(t, err)
+	require.Len(t, publication.Providers, 1)
+	require.NotNil(t, publication.Providers[0].MetadataSource)
+	require.Equal(t, verifier.IssuerURI, publication.Providers[0].MetadataSource.IssuerURI)
+	require.Equal(t, "https://id.example.net/tenant/.well-known/openid-configuration",
+		publication.Providers[0].MetadataSource.DiscoveryURI)
+	require.Equal(t, verifier.Audience, publication.Providers[0].MetadataSource.ExpectedAudience)
 	_, err = discovery.New(publication)
 	require.NoError(t, err)
 }
