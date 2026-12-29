@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 GitStore contributors
+
+package integration
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	capabilitiesDiscoveryFeature = "admin.self-access-review@1"
+	capabilitiesDiagnosticsQuery = `query {
+  deploymentDiagnostics {
+    apiVersion kind
+    status {
+      resolved {
+        publicationRevision
+        metadataRefresh { configured fresh expired pending failed degraded }
+      }
+    }
+  }
+}`
+	capabilitiesConfigurationQuery = `query {
+  deploymentConfiguration {
+    apiVersion kind
+    status {
+      resolved { entries { key state missingFields } }
+    }
+  }
+}`
+)
+
+type capabilitiesDiscoveryDocument struct {
+	Revision  string `json:"revision"`
+	ProfileID string `json:"profileId"`
+	Endpoints []struct {
+		Protocol string `json:"protocol"`
+		URI      string `json:"uri"`
+	} `json:"endpoints"`
+	Authentication struct {
+		Providers []struct {
+			ID            string          `json:"id"`
+			Kind          string          `json:"kind"`
+			MetadataState string          `json:"metadataState"`
+			DiscoveryURL  string          `json:"discoveryUrl"`
+			Metadata      json.RawMessage `json:"metadata"`
+		} `json:"providers"`
+	} `json:"authentication"`
+	SelfAccessReview *struct {
+		Feature         string `json:"feature"`
+		SupportedChecks []struct {
+			Action          string `json:"action"`
+			Selector        string `json:"selector"`
+			ContextRequired bool   `json:"contextRequired"`
+		} `json:"supportedChecks"`
+	} `json:"selfAccessReview"`
+}
+
+type capabilitiesMetadataRefresh struct {
+	Configured int  `json:"configured"`
+	Fresh      int  `json:"fresh"`
+	Expired    int  `json:"expired"`
+	Pending    int  `json:"pending"`
+	Failed     int  `json:"failed"`
+	Degraded   bool `json:"degraded"`
+}
+
+type capabilitiesDeploymentDiagnostics struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Status     struct {
+		Resolved struct {
+			PublicationRevision *string                      `json:"publicationRevision"`
+			MetadataRefresh     *capabilitiesMetadataRefresh `json:"metadataRefresh"`
+		} `json:"resolved"`
+	} `json:"status"`
+}
+
+type capabilitiesDeploymentConfiguration struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Status     struct {
+		Resolved struct {
+			Entries []struct {
+				Key           string   `json:"key"`
+				State         string   `json:"state"`
+				MissingFields []string `json:"missingFields"`
+			} `json:"entries"`
+		} `json:"resolved"`
+	} `json:"status"`
+}
+
+type capabilitiesProtectedObservations struct {
+	Diagnostics   *capabilitiesDeploymentDiagnostics   `json:"deploymentDiagnostics"`
+	Configuration *capabilitiesDeploymentConfiguration `json:"deploymentConfiguration"`
+}
+
+// This opt-in probe uses two explicitly owned API replicas, the existing
+// RBAC_TEST_TOKEN_FILE and namespace, an AuthZ provider that advertises
+// product.list/inNamespace but not product.read/inNamespace, and at least one
+// configured OIDC metadata source that reaches AVAILABLE. It only reads owned
+// state; it creates no resources and sends credentials only to RBAC_TEST_API_A/B.
+func TestCapabilitiesDiscoveryProtectedAndMetadataIntegration(t *testing.T) {
+	if os.Getenv("CAPABILITIES_DISCOVERY_TEST_RUN") != "1" {
+		t.Skip("owned capabilities/discovery integration not selected")
+	}
+	require.Equal(t, "1", os.Getenv("CAPABILITIES_DISCOVERY_TEST_OWNED_DEPLOYMENT"))
+	fixture := ownedRBACNativeFixture(t)
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	var firstProfile string
+	var firstChecks []struct {
+		Action          string `json:"action"`
+		Selector        string `json:"selector"`
+		ContextRequired bool   `json:"contextRequired"`
+	}
+	for _, api := range fixture.apis {
+		discoveryURL := strings.TrimRight(api, "/") + "/.well-known/gitstore"
+		document, body, headers, diagnostics := capabilitiesReadOIDCObservation(t, fixture, client, api, discoveryURL)
+		require.NotEmpty(t, document.Revision)
+		require.NotEmpty(t, document.ProfileID)
+		require.NotEmpty(t, headers.Get("ETag"))
+		require.Contains(t, headers.Get("Cache-Control"), "must-revalidate")
+		require.Empty(t, headers.Values("Set-Cookie"))
+		require.NotNil(t, document.SelfAccessReview)
+		require.Equal(t, capabilitiesDiscoveryFeature, document.SelfAccessReview.Feature)
+		require.NotEmpty(t, document.SelfAccessReview.SupportedChecks)
+		selfReviewJSON, err := json.Marshal(document.SelfAccessReview)
+		require.NoError(t, err)
+		require.False(t, strings.Contains(string(selfReviewJSON), `"providerId"`),
+			"self-review capability publication must not identify the selected provider")
+		capabilitiesRequireNoCredentialLeak(t, string(body), fixture.token)
+
+		checks := make(map[string]bool, len(document.SelfAccessReview.SupportedChecks))
+		contextRequired := make(map[string]bool, len(document.SelfAccessReview.SupportedChecks))
+		for _, check := range document.SelfAccessReview.SupportedChecks {
+			require.NotEmpty(t, check.Action)
+			require.Contains(t, []string{"id", "namespacePath", "inNamespace", "omitted"}, check.Selector)
+			key := check.Action + "\x00" + check.Selector
+			require.False(t, checks[key], "public provider cases must be unique")
+			checks[key] = true
+			contextRequired[key] = check.ContextRequired
+		}
+		require.True(t, checks["product.list\x00inNamespace"],
+			"the selected provider must advertise the supported in-namespace list case")
+		require.False(t, contextRequired["product.list\x00inNamespace"],
+			"the in-namespace list case must be evaluable without invented request context")
+		require.False(t, checks["product.read\x00inNamespace"],
+			"the selected provider must not advertise this unsupported selector")
+
+		invalidCredential := capabilitiesReadDiscoveryWithHeaders(t, client, discoveryURL, http.Header{
+			"Authorization":    {"Bearer deliberately-invalid"},
+			"X-Forwarded-Host": {"attacker.invalid"},
+		})
+		require.Equal(t, string(body), invalidCredential,
+			"public discovery must be independent of credentials and forwarded host headers")
+		require.False(t, strings.Contains(string(body), "deploymentDiagnostics"))
+		require.False(t, strings.Contains(string(body), "deploymentConfiguration"))
+		require.False(t, strings.Contains(string(body), "metadataRefresh"))
+
+		unauthorizedDiagnostics := capabilitiesGraphQL(t, client, api, "", capabilitiesDiagnosticsQuery)
+		capabilitiesRequireForbidden(t, unauthorizedDiagnostics)
+		capabilitiesRequireNoProtectedDiagnosticsLeak(t, unauthorizedDiagnostics, "metadataRefresh", "publicationRevision", "providers")
+		unauthorizedConfiguration := capabilitiesGraphQL(t, client, api, "", capabilitiesConfigurationQuery)
+		capabilitiesRequireForbidden(t, unauthorizedConfiguration)
+		capabilitiesRequireNoProtectedDiagnosticsLeak(t, unauthorizedConfiguration, `"entries"`, "api.discovery")
+
+		require.Empty(t, diagnostics.Errors)
+		configuration := fixture.query(t, api, capabilitiesConfigurationQuery, nil)
+		require.Empty(t, configuration.Errors)
+		protected, err := capabilitiesDecodeProtected(diagnostics, configuration)
+		require.NoError(t, err)
+		require.NotNil(t, protected.Diagnostics)
+		require.NotNil(t, protected.Configuration)
+		require.Equal(t, "DeploymentDiagnostics", protected.Diagnostics.Kind)
+		require.Equal(t, "DeploymentConfiguration", protected.Configuration.Kind)
+		require.NotNil(t, protected.Diagnostics.Status.Resolved.PublicationRevision)
+		require.Equal(t, document.Revision, *protected.Diagnostics.Status.Resolved.PublicationRevision,
+			"protected diagnostics must report the live public publication revision")
+		require.NotNil(t, protected.Diagnostics.Status.Resolved.MetadataRefresh)
+		metadata := protected.Diagnostics.Status.Resolved.MetadataRefresh
+		require.Equal(t, metadata.Configured, metadata.Fresh+metadata.Expired+metadata.Pending)
+		require.LessOrEqual(t, metadata.Failed, metadata.Configured)
+		require.Equal(t, metadata.Degraded, metadata.Expired > 0 || metadata.Pending > 0 || metadata.Failed > 0)
+		require.GreaterOrEqual(t, capabilitiesAvailableOIDCProviders(document), 1,
+			"the owned fixture must publish validated OIDC metadata")
+		require.GreaterOrEqual(t, metadata.Fresh, 1,
+			"diagnostics must observe at least one fresh metadata source")
+		require.Equal(t, http.StatusOK, diagnostics.Status)
+		require.Equal(t, http.StatusOK, configuration.Status)
+
+		apiDiscoveryConfigured := false
+		allowedConfigurationKeys := map[string]bool{
+			"api.authentication": true, "api.authorization": true, "api.userdir": true,
+			"api.discovery": true, "api.advertised.admin": true, "api.advertised.git_http": true,
+			"api.advertised.storefront": true, "api.notification": true,
+			"api.optional.admin": true, "api.optional.oidc_bridge": true,
+			"api.optional.recommendations": true, "api.optional.hooks": true, "api.optional.search": true,
+		}
+		for _, entry := range protected.Configuration.Status.Resolved.Entries {
+			require.True(t, allowedConfigurationKeys[entry.Key], "configuration response must remain allowlisted")
+			require.Contains(t, []string{"CONFIGURED", "MISSING", "DISABLED"}, entry.State)
+			if entry.Key == "api.discovery" {
+				apiDiscoveryConfigured = entry.State == "CONFIGURED"
+			}
+		}
+		require.True(t, apiDiscoveryConfigured,
+			"authorized configuration must expose discovery state without its configured values")
+		protectedBody := string(diagnostics.Data) + string(configuration.Data)
+		capabilitiesRequireNoCredentialLeak(t, protectedBody, fixture.token)
+		require.False(t, strings.Contains(protectedBody, discoveryURL),
+			"protected configuration must not reveal runtime URLs")
+
+		actualList := fixture.query(t, api,
+			`query($namespace:String!){products(namespace:$namespace,first:1){edges{node{id}}}}`,
+			map[string]any{"namespace": fixture.namespace})
+		require.Empty(t, actualList.Errors)
+		subject, reviewed, supportedReview := rbacNativeSelfReview(t, fixture, api, map[string]any{"spec": map[string]any{
+			"action": "product.list", "target": map[string]any{"inNamespace": map[string]any{"name": fixture.namespace}},
+		}})
+		require.Empty(t, supportedReview.Errors)
+		require.NotEmpty(t, subject)
+		require.Len(t, reviewed, 1)
+		require.NotNil(t, reviewed[0])
+		require.True(t, reviewed[0].Status.Resolved.Allowed,
+			"the selected provider's advertised review must match the real product-list authorization")
+
+		_, _, unsupportedReview := rbacNativeSelfReview(t, fixture, api, map[string]any{"spec": map[string]any{
+			"action": "product.read", "target": map[string]any{"inNamespace": map[string]any{"name": fixture.namespace}},
+		}})
+		code, reason, _ := rbacNativeSelfReviewFailure(t, unsupportedReview)
+		require.Equal(t, "UNSUPPORTED_CAPABILITY", code)
+		require.Equal(t, "SELF_ACCESS_REVIEW_UNSUPPORTED", reason)
+
+		if firstProfile == "" {
+			firstProfile = document.ProfileID
+			firstChecks = append(firstChecks, document.SelfAccessReview.SupportedChecks...)
+		} else {
+			require.Equal(t, firstProfile, document.ProfileID)
+			require.Equal(t, firstChecks, document.SelfAccessReview.SupportedChecks,
+				"both replicas must agree on their selected-provider feature floor and advertised cases")
+		}
+	}
+}
+
+func capabilitiesReadDiscovery(t *testing.T, client *http.Client, target string) (capabilitiesDiscoveryDocument, []byte, http.Header) {
+	t.Helper()
+	document, body, headers, err := capabilitiesFetchDiscovery(t.Context(), client, target, nil)
+	require.NoError(t, err)
+	return document, body, headers
+}
+
+func capabilitiesReadDiscoveryWithHeaders(t *testing.T, client *http.Client, target string, headers http.Header) string {
+	t.Helper()
+	_, body, _, err := capabilitiesFetchDiscovery(t.Context(), client, target, headers)
+	require.NoError(t, err)
+	return string(body)
+}
+
+func capabilitiesReadOIDCObservation(t *testing.T, fixture rbacNativeFixture, client *http.Client, api, discoveryURL string) (capabilitiesDiscoveryDocument, []byte, http.Header, gqlResponse) {
+	t.Helper()
+	initial, _, _ := capabilitiesReadDiscovery(t, client, discoveryURL)
+	require.NotNil(t, initial.SelfAccessReview,
+		"the required provider-bound feature must be available on each replica")
+	require.Equal(t, capabilitiesDiscoveryFeature, initial.SelfAccessReview.Feature)
+	require.NotEmpty(t, initial.ProfileID)
+	var document capabilitiesDiscoveryDocument
+	var body []byte
+	var headers http.Header
+	var diagnostics gqlResponse
+	require.Eventually(t, func() bool {
+		var err error
+		document, body, headers, err = capabilitiesFetchDiscovery(t.Context(), client, discoveryURL, nil)
+		if err != nil {
+			return false
+		}
+		diagnostics = fixture.query(t, api, capabilitiesDiagnosticsQuery, nil)
+		if diagnostics.Status != http.StatusOK || len(diagnostics.Errors) != 0 {
+			return false
+		}
+		var observed struct {
+			DeploymentDiagnostics *capabilitiesDeploymentDiagnostics `json:"deploymentDiagnostics"`
+		}
+		if err := json.Unmarshal(diagnostics.Data, &observed); err != nil || observed.DeploymentDiagnostics == nil {
+			return false
+		}
+		resolved := observed.DeploymentDiagnostics.Status.Resolved
+		return capabilitiesAvailableOIDCProviders(document) > 0 &&
+			resolved.MetadataRefresh != nil && resolved.MetadataRefresh.Fresh > 0 &&
+			resolved.PublicationRevision != nil && *resolved.PublicationRevision == document.Revision
+	}, 45*time.Second, 500*time.Millisecond,
+		"the owned OIDC source must converge to a fresh public and protected observation")
+	return document, body, headers, diagnostics
+}
+
+func capabilitiesFetchDiscovery(ctx context.Context, client *http.Client, target string, headers http.Header) (capabilitiesDiscoveryDocument, []byte, http.Header, error) {
+	var document capabilitiesDiscoveryDocument
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return document, nil, nil, err
+	}
+	request.Header = headers.Clone()
+	response, err := client.Do(request)
+	if err != nil {
+		return document, nil, nil, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 256*1024+1))
+	if err != nil {
+		return document, nil, nil, err
+	}
+	if response.StatusCode != http.StatusOK || len(body) > 256*1024 {
+		return document, nil, response.Header.Clone(), io.ErrUnexpectedEOF
+	}
+	if err := json.Unmarshal(body, &document); err != nil {
+		return document, nil, response.Header.Clone(), err
+	}
+	return document, body, response.Header.Clone(), nil
+}
+
+func capabilitiesGraphQL(t *testing.T, client *http.Client, api, token, query string) gqlResponse {
+	t.Helper()
+	body, err := json.Marshal(gqlRequest{Query: query})
+	require.NoError(t, err)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, strings.TrimRight(api, "/")+"/admin/graphql", strings.NewReader(string(body)))
+	require.NoError(t, err)
+	request.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	response, err := client.Do(request)
+	require.NoError(t, err)
+	defer response.Body.Close()
+	var result gqlResponse
+	result.Status = response.StatusCode
+	require.NoError(t, json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result))
+	return result
+}
+
+func capabilitiesRequireForbidden(t *testing.T, response gqlResponse) {
+	t.Helper()
+	require.Equal(t, http.StatusOK, response.Status)
+	require.Len(t, response.Errors, 1)
+	var failure struct {
+		Extensions struct {
+			Code string `json:"code"`
+		} `json:"extensions"`
+	}
+	require.NoError(t, json.Unmarshal(response.Errors[0], &failure))
+	require.Equal(t, "FORBIDDEN", failure.Extensions.Code)
+}
+
+func capabilitiesRequireNoProtectedDiagnosticsLeak(t *testing.T, response gqlResponse, markers ...string) {
+	t.Helper()
+	protectedResponse := string(response.Data)
+	for _, failure := range response.Errors {
+		protectedResponse += string(failure)
+	}
+	for _, marker := range markers {
+		require.False(t, strings.Contains(protectedResponse, marker),
+			"unauthorized response must not expose protected deployment state")
+	}
+}
+
+func capabilitiesDecodeProtected(diagnostics, configuration gqlResponse) (capabilitiesProtectedObservations, error) {
+	var result capabilitiesProtectedObservations
+	var diagnosticsData struct {
+		DeploymentDiagnostics *capabilitiesDeploymentDiagnostics `json:"deploymentDiagnostics"`
+	}
+	if err := json.Unmarshal(diagnostics.Data, &diagnosticsData); err != nil {
+		return result, err
+	}
+	result.Diagnostics = diagnosticsData.DeploymentDiagnostics
+	var configurationData struct {
+		DeploymentConfiguration *capabilitiesDeploymentConfiguration `json:"deploymentConfiguration"`
+	}
+	if err := json.Unmarshal(configuration.Data, &configurationData); err != nil {
+		return result, err
+	}
+	result.Configuration = configurationData.DeploymentConfiguration
+	return result, nil
+}
+
+func capabilitiesAvailableOIDCProviders(document capabilitiesDiscoveryDocument) int {
+	available := 0
+	for _, provider := range document.Authentication.Providers {
+		if provider.Kind == "OIDC" && provider.MetadataState == "AVAILABLE" && len(provider.Metadata) > 0 &&
+			string(provider.Metadata) != "null" && provider.DiscoveryURL != "" {
+			available++
+		}
+	}
+	return available
+}
+
+func capabilitiesRequireNoCredentialLeak(t *testing.T, body, token string) {
+	t.Helper()
+	require.False(t, token != "" && strings.Contains(body, token),
+		"responses must not disclose caller credentials")
+	for _, field := range []string{`"accessToken"`, `"refreshToken"`, `"clientSecret"`, `"apiKey"`} {
+		require.False(t, strings.Contains(body, field),
+			"public and protected discovery views must not contain credentials")
+	}
+}
