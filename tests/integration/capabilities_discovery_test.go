@@ -6,6 +6,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -113,7 +114,11 @@ func TestCapabilitiesDiscoveryProtectedAndMetadataIntegration(t *testing.T) {
 	if os.Getenv("CAPABILITIES_DISCOVERY_TEST_RUN") != "1" {
 		t.Skip("owned capabilities/discovery integration not selected")
 	}
-	require.Equal(t, "1", os.Getenv("CAPABILITIES_DISCOVERY_TEST_OWNED_DEPLOYMENT"))
+	require.NoError(t, capabilitiesDiscoveryOwnedPrerequisites(
+		os.Getenv("CAPABILITIES_DISCOVERY_TEST_OWNED_DEPLOYMENT"),
+		os.Getenv("RBAC_TEST_RUN"),
+		os.Getenv("RBAC_TEST_OWNED_DEPLOYMENT"),
+	))
 	fixture := ownedRBACNativeFixture(t)
 	client := &http.Client{
 		Timeout: 10 * time.Second,
@@ -121,6 +126,13 @@ func TestCapabilitiesDiscoveryProtectedAndMetadataIntegration(t *testing.T) {
 			return http.ErrUseLastResponse
 		},
 	}
+	instanceIDs := make([]string, 0, len(fixture.apis))
+	for _, api := range fixture.apis {
+		instanceIDs = append(instanceIDs, capabilitiesProcessInstanceID(t, client, api))
+	}
+	require.Len(t, instanceIDs, 2)
+	require.NotEqual(t, instanceIDs[0], instanceIDs[1],
+		"distinct API URLs must identify distinct API processes")
 
 	var firstProfile string
 	var firstChecks []struct {
@@ -162,12 +174,15 @@ func TestCapabilitiesDiscoveryProtectedAndMetadataIntegration(t *testing.T) {
 		require.False(t, checks["product.read\x00inNamespace"],
 			"the selected provider must not advertise this unsupported selector")
 
-		invalidCredential := capabilitiesReadDiscoveryWithHeaders(t, client, discoveryURL, http.Header{
+		invalidCredential, invalidBody, _, err := capabilitiesFetchDiscovery(t.Context(), client, discoveryURL, http.Header{
 			"Authorization":    {"Bearer deliberately-invalid"},
 			"X-Forwarded-Host": {"attacker.invalid"},
 		})
-		require.Equal(t, string(body), invalidCredential,
-			"public discovery must be independent of credentials and forwarded host headers")
+		require.NoError(t, err)
+		require.Equal(t, capabilitiesStableDiscovery(document), capabilitiesStableDiscovery(invalidCredential),
+			"public discovery semantics must be independent of credentials and forwarded host headers")
+		capabilitiesRequireNoCredentialLeak(t, string(invalidBody), fixture.token)
+		require.NotContains(t, string(invalidBody), "attacker.invalid")
 		require.False(t, strings.Contains(string(body), "deploymentDiagnostics"))
 		require.False(t, strings.Contains(string(body), "deploymentConfiguration"))
 		require.False(t, strings.Contains(string(body), "metadataRefresh"))
@@ -229,6 +244,17 @@ func TestCapabilitiesDiscoveryProtectedAndMetadataIntegration(t *testing.T) {
 			`query($namespace:String!){products(namespace:$namespace,first:1){edges{node{id}}}}`,
 			map[string]any{"namespace": fixture.namespace})
 		require.Empty(t, actualList.Errors)
+		require.Equal(t, http.StatusOK, actualList.Status)
+		var actualListData struct {
+			Products *struct {
+				Edges []json.RawMessage `json:"edges"`
+			} `json:"products"`
+		}
+		require.NoError(t, json.Unmarshal(actualList.Data, &actualListData))
+		require.NotNil(t, actualListData.Products,
+			"the real list operation must return its connection, not merely avoid a GraphQL error")
+		require.NotNil(t, actualListData.Products.Edges,
+			"the real list operation must return a valid edges result")
 		subject, reviewed, supportedReview := rbacNativeSelfReview(t, fixture, api, map[string]any{"spec": map[string]any{
 			"action": "product.list", "target": map[string]any{"inNamespace": map[string]any{"name": fixture.namespace}},
 		}})
@@ -257,18 +283,61 @@ func TestCapabilitiesDiscoveryProtectedAndMetadataIntegration(t *testing.T) {
 	}
 }
 
+func TestCapabilitiesDiscoveryOwnedPrerequisitesRequireRBACOptIn(t *testing.T) {
+	tests := []struct {
+		name           string
+		discoveryOwned string
+		rbacRun        string
+		rbacOwned      string
+		wantErrText    string
+	}{
+		{name: "discovery deployment not owned", rbacRun: "1", rbacOwned: "1", wantErrText: "CAPABILITIES_DISCOVERY_TEST_OWNED_DEPLOYMENT"},
+		{name: "RBAC runner not selected", discoveryOwned: "1", rbacOwned: "1", wantErrText: "RBAC_TEST_RUN"},
+		{name: "RBAC deployment not owned", discoveryOwned: "1", rbacRun: "1", wantErrText: "RBAC_TEST_OWNED_DEPLOYMENT"},
+		{name: "all owned deployment gates selected", discoveryOwned: "1", rbacRun: "1", rbacOwned: "1"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := capabilitiesDiscoveryOwnedPrerequisites(test.discoveryOwned, test.rbacRun, test.rbacOwned)
+			if test.wantErrText == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, test.wantErrText)
+		})
+	}
+}
+
+func capabilitiesDiscoveryOwnedPrerequisites(discoveryOwned, rbacRun, rbacOwned string) error {
+	for _, prerequisite := range []struct {
+		name  string
+		value string
+	}{
+		{name: "CAPABILITIES_DISCOVERY_TEST_OWNED_DEPLOYMENT", value: discoveryOwned},
+		{name: "RBAC_TEST_RUN", value: rbacRun},
+		{name: "RBAC_TEST_OWNED_DEPLOYMENT", value: rbacOwned},
+	} {
+		if prerequisite.value != "1" {
+			return fmt.Errorf("%s=1 is required when the capabilities/discovery probe is explicitly selected", prerequisite.name)
+		}
+	}
+	return nil
+}
+
+func capabilitiesStableDiscovery(document capabilitiesDiscoveryDocument) capabilitiesDiscoveryDocument {
+	document.Revision = ""
+	for i := range document.Authentication.Providers {
+		document.Authentication.Providers[i].MetadataState = ""
+		document.Authentication.Providers[i].Metadata = nil
+	}
+	return document
+}
+
 func capabilitiesReadDiscovery(t *testing.T, client *http.Client, target string) (capabilitiesDiscoveryDocument, []byte, http.Header) {
 	t.Helper()
 	document, body, headers, err := capabilitiesFetchDiscovery(t.Context(), client, target, nil)
 	require.NoError(t, err)
 	return document, body, headers
-}
-
-func capabilitiesReadDiscoveryWithHeaders(t *testing.T, client *http.Client, target string, headers http.Header) string {
-	t.Helper()
-	_, body, _, err := capabilitiesFetchDiscovery(t.Context(), client, target, headers)
-	require.NoError(t, err)
-	return string(body)
 }
 
 func capabilitiesReadOIDCObservation(t *testing.T, fixture rbacNativeFixture, client *http.Client, api, discoveryURL string) (capabilitiesDiscoveryDocument, []byte, http.Header, gqlResponse) {
@@ -288,7 +357,10 @@ func capabilitiesReadOIDCObservation(t *testing.T, fixture rbacNativeFixture, cl
 		if err != nil {
 			return false
 		}
-		diagnostics = fixture.query(t, api, capabilitiesDiagnosticsQuery, nil)
+		diagnostics, err = capabilitiesFetchGraphQL(t.Context(), client, api, fixture.token, capabilitiesDiagnosticsQuery)
+		if err != nil {
+			return false
+		}
 		if diagnostics.Status != http.StatusOK || len(diagnostics.Errors) != 0 {
 			return false
 		}
@@ -305,6 +377,35 @@ func capabilitiesReadOIDCObservation(t *testing.T, fixture rbacNativeFixture, cl
 	}, 45*time.Second, 500*time.Millisecond,
 		"the owned OIDC source must converge to a fresh public and protected observation")
 	return document, body, headers, diagnostics
+}
+
+func capabilitiesProcessInstanceID(t *testing.T, client *http.Client, api string) string {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, strings.TrimRight(api, "/")+"/metrics", nil)
+	require.NoError(t, err)
+	response, err := client.Do(request)
+	require.NoError(t, err)
+	defer response.Body.Close()
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	require.NoError(t, err)
+	const metricPrefix = `gitstore_api_process_instance_info{instance_id="`
+	for _, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, metricPrefix) {
+			continue
+		}
+		const metricSuffix = `"} 1`
+		if !strings.HasSuffix(line, metricSuffix) {
+			continue
+		}
+		instanceID := strings.TrimSuffix(strings.TrimPrefix(line, metricPrefix), metricSuffix)
+		if instanceID != "" {
+			return instanceID
+		}
+	}
+	require.FailNow(t, "API metrics omitted the process instance identity")
+	return ""
 }
 
 func capabilitiesFetchDiscovery(ctx context.Context, client *http.Client, target string, headers http.Header) (capabilitiesDiscoveryDocument, []byte, http.Header, error) {
@@ -332,22 +433,36 @@ func capabilitiesFetchDiscovery(ctx context.Context, client *http.Client, target
 	return document, body, response.Header.Clone(), nil
 }
 
-func capabilitiesGraphQL(t *testing.T, client *http.Client, api, token, query string) gqlResponse {
-	t.Helper()
+func capabilitiesFetchGraphQL(ctx context.Context, client *http.Client, api, token, query string) (gqlResponse, error) {
+	var result gqlResponse
 	body, err := json.Marshal(gqlRequest{Query: query})
-	require.NoError(t, err)
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, strings.TrimRight(api, "/")+"/admin/graphql", strings.NewReader(string(body)))
-	require.NoError(t, err)
+	if err != nil {
+		return result, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(api, "/")+"/admin/graphql", strings.NewReader(string(body)))
+	if err != nil {
+		return result, err
+	}
 	request.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	response, err := client.Do(request)
-	require.NoError(t, err)
+	if err != nil {
+		return result, err
+	}
 	defer response.Body.Close()
-	var result gqlResponse
 	result.Status = response.StatusCode
-	require.NoError(t, json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result))
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+func capabilitiesGraphQL(t *testing.T, client *http.Client, api, token, query string) gqlResponse {
+	t.Helper()
+	result, err := capabilitiesFetchGraphQL(t.Context(), client, api, token, query)
+	require.NoError(t, err)
 	return result
 }
 
