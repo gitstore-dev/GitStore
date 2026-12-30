@@ -9,8 +9,16 @@ import (
 	"context"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
 	"github.com/gocql/gocql"
+	"github.com/scylladb/gocqlx/v3"
 )
+
+func WatchJournalWithSessionForTest(session *gocql.Session) datastore.ResourceWatchJournal {
+	store := &scyllaDatastore{session: gocqlx.NewSession(session)}
+	store.namespaceWatchBucketSize.Store(watchjournal.DefaultBucketSize)
+	return store
+}
 
 // WatchBucketSizeForTest exposes the bucket size a store currently uses.
 func WatchBucketSizeForTest(ds datastore.Datastore) int64 {

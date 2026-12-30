@@ -27,7 +27,7 @@ func RepositoryJournalEventToGraphQL(event datastore.ResourceWatchEvent, reposit
 		}
 	}
 	out := &model.RepositoryWatchEvent{
-		Type:            model.WatchEventType(event.Type),
+		Type:            watchEventType(event),
 		Namespace:       event.Namespace,
 		Name:            event.Name,
 		ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence),

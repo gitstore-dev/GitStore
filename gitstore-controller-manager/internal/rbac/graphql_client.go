@@ -191,7 +191,7 @@ func (l *GraphQLListWatcher) Watch(ctx context.Context, cursor string) (listwatc
 	if !slices.Contains(Kinds, l.kind) {
 		return nil, errors.New("rbac: unsupported watch kind")
 	}
-	subscription, err := l.client.client.Subscribe(ctx, watchSubscription, map[string]any{"kind": l.kind, "resourceVersion": cursor})
+	subscription, err := l.client.client.SubscribeResourceWatch(ctx, watchSubscription, map[string]any{"kind": l.kind, "resourceVersion": cursor})
 	if err != nil {
 		return nil, watchError(err)
 	}
@@ -259,15 +259,18 @@ func (w *resourceWatcher) run(kind string) {
 				w.err = errors.New("rbac: watch crossed its kind or omitted its cursor")
 				return
 			}
-			if event.Type != "BOOKMARK" && namespaced(kind) != (event.Namespace != "") {
+			if event.Type != "BOOKMARK" && event.Type != "REPLAY_COMPLETE" && namespaced(kind) != (event.Namespace != "") {
 				w.err = errors.New("rbac: watch has an invalid resource scope")
 				return
 			}
 			update := listwatch.WatchEvent[Resource]{ResourceVersion: event.ResourceVersion,
 				Object: Resource{Kind: kind, Metadata: Metadata{Name: event.Name, Namespace: event.Namespace}}}
 			switch event.Type {
-			case "BOOKMARK":
+			case "BOOKMARK", "REPLAY_COMPLETE":
 				update.Type = listwatch.Bookmark
+				if event.Type == "REPLAY_COMPLETE" {
+					update.Type = listwatch.ReplayComplete
+				}
 				if event.Object != nil {
 					w.err = errors.New("rbac: bookmark contained a resource")
 					return

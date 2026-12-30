@@ -5,12 +5,98 @@ package watchjournal
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/google/uuid"
 )
+
+func TestAppendWakeBroadcastsAndCoalesces(t *testing.T) {
+	var wake AppendWake
+	first, second := wake.Listen(), wake.Listen()
+	wake.Signal()
+	wake.Signal()
+	for _, signal := range []<-chan struct{}{first, second} {
+		select {
+		case <-signal:
+		default:
+			t.Fatal("an existing reader missed the append")
+		}
+	}
+	select {
+	case <-wake.Listen():
+		t.Fatal("a new reader received a stale append signal")
+	default:
+	}
+}
+
+type pausedWakeJournal struct {
+	*subscriberJournal
+	wake   AppendWake
+	first  sync.Once
+	empty  chan struct{}
+	resume chan struct{}
+}
+
+func (j *pausedWakeJournal) WatchAppendSignal() <-chan struct{} { return j.wake.Listen() }
+
+func (j *pausedWakeJournal) ReadAfter(ctx context.Context, cursor datastore.ResourceWatchCursor, limit int) ([]datastore.ResourceWatchEvent, error) {
+	events, err := j.subscriberJournal.ReadAfter(ctx, cursor, limit)
+	j.first.Do(func() {
+		close(j.empty)
+		select {
+		case <-j.resume:
+		case <-ctx.Done():
+		}
+	})
+	return events, err
+}
+
+func TestSharedTailerWakesAfterAppendRacesFirstEmptyRead(t *testing.T) {
+	testTailerAppendRace(t, true)
+}
+
+func TestSharedTailerPollsForRemoteAppendWithoutSignal(t *testing.T) {
+	testTailerAppendRace(t, false)
+}
+
+func testTailerAppendRace(t *testing.T, local bool) {
+	t.Helper()
+	epoch := uuid.NewString()
+	journal := &pausedWakeJournal{
+		subscriberJournal: &subscriberJournal{bounds: datastore.ResourceWatchBounds{Epoch: epoch}},
+		empty:             make(chan struct{}),
+		resume:            make(chan struct{}),
+	}
+	poll := 10 * time.Millisecond
+	if local {
+		poll = time.Hour // The test must complete without a poll.
+	}
+	subscriber := NewSubscriber(journal, SubscriberConfig{PollMin: poll, PollMax: poll})
+	stream, err := subscriber.Subscribe(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-journal.empty:
+	case <-time.After(time.Second):
+		t.Fatal("tailer did not start")
+	}
+	for i := uint64(1); i <= 3; i++ {
+		appendSubscriberJournalEvent(journal.subscriberJournal, datastore.ResourceWatchEvent{
+			Epoch: epoch, Sequence: i, Type: datastore.ResourceWatchAdded,
+		})
+		if local {
+			journal.wake.Signal()
+		}
+	}
+	close(journal.resume)
+	for i := uint64(1); i <= 3; i++ {
+		requireSequence(t, stream, i)
+	}
+}
 
 func TestSharedTailerPollsOnceForManyLiveSubscribers(t *testing.T) {
 	epoch := uuid.NewString()

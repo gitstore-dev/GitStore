@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/repair"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gocql/gocql"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -45,24 +45,15 @@ func TestRepairNativeScyllaTwoAppInstancesGateReadinessOnFeedFrontier(t *testing
 	if addr == "" {
 		t.Skip("GITSTORE_TEST_SCYLLA_ADDR must point to a test-owned Scylla fixture")
 	}
-	host, portText, err := net.SplitHostPort(addr)
-	require.NoError(t, err)
-	port, err := strconv.Atoi(portText)
-	require.NoError(t, err)
-	ip := net.ParseIP(host)
-	require.NotNil(t, ip)
-	translator := gocql.AddressTranslatorFunc(func(net.IP, int) (net.IP, int) { return ip, port })
-	cluster := gocql.NewCluster(host)
-	cluster.Port = port
+	cluster := testutil.ScyllaFixtureCluster(addr)
 	cluster.Consistency = gocql.Quorum
 	cluster.ConnectTimeout = 5 * time.Second
 	cluster.Timeout = 5 * time.Second
-	cluster.DisableShardAwarePort = true
-	cluster.IgnorePeerAddr = true
-	cluster.AddressTranslator = translator
 	root, err := cluster.CreateSession()
 	require.NoError(t, err)
 	defer root.Close()
+	translations, err := testutil.ScyllaFixtureTranslations(root, addr)
+	require.NoError(t, err)
 	keyspace := "repair_app_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	t.Logf("isolated Scylla keyspace: %s", keyspace)
 	ctx, cancel := context.WithTimeout(t.Context(), 420*time.Second)
@@ -125,7 +116,7 @@ func TestRepairNativeScyllaTwoAppInstancesGateReadinessOnFeedFrontier(t *testing
 		cfg.Api.Datastore.Provider = "scylla"
 		cfg.Api.Datastore.Scylla = config.ScyllaConfig{
 			AutoMigrate: true, Hosts: []string{addr}, Keyspace: keyspace,
-			DisableShardAwarePort: true, IgnorePeerAddr: true, AddressTranslator: translator,
+			DisableShardAwarePort: true, AddressTranslations: translations,
 		}
 		server, err := NewServer(cfg, zap.New(core).With(zap.Int("replica", i)))
 		require.NoError(t, err)

@@ -246,7 +246,7 @@ func TestDiskRunnerStreamsThenResumesWithoutRestoringCatalogIntoMemory(t *testin
 	makeRunner := func(lw *streamedWidgetListWatcher) *listwatch.Runner[widget] {
 		return &listwatch.Runner[widget]{
 			Kind: "Widget", Cache: cache.New[widget](), Disk: store, ListWatcher: lw,
-			KeyFunc: widgetKey, RevisionFunc: widgetRevision, WaitForWatchBookmark: true,
+			KeyFunc: widgetKey, RevisionFunc: widgetRevision, WaitForReplayComplete: true,
 			MaxBackoff: time.Millisecond, Log: zap.NewNop(),
 		}
 	}
@@ -270,14 +270,20 @@ func TestDiskRunnerStreamsThenResumesWithoutRestoringCatalogIntoMemory(t *testin
 	require.True(t, runner.Cache.RecoveryState().Recovering)
 	require.Empty(t, runner.Cache.List())
 	require.EqualValues(t, 1000, store.Counts().Pending)
-	watcher.ch <- listwatch.WatchEvent[widget]{Type: listwatch.Bookmark, ResourceVersion: "validated"}
-	require.Eventually(t, func() bool { return !runner.Cache.RecoveryState().Recovering }, time.Second, time.Millisecond)
+	watcher.ch <- listwatch.WatchEvent[widget]{Type: listwatch.Bookmark, ResourceVersion: "mid-replay"}
+	require.Eventually(t, func() bool {
+		_, cursor, err := store.Active(t.Context())
+		return err == nil && cursor == "mid-replay"
+	}, time.Second, time.Millisecond)
 	changed := widget{Namespace: "shop", Name: "w-00000", ResourceVersion: "2"}
 	watcher.ch <- listwatch.WatchEvent[widget]{Type: listwatch.Modified, Object: changed, ResourceVersion: "event-2"}
 	require.Eventually(t, func() bool {
 		_, cursor, err := store.Active(t.Context())
 		return err == nil && cursor == "event-2"
 	}, time.Second, time.Millisecond)
+	require.True(t, runner.Cache.RecoveryState().Recovering, "persisting a replay bookmark must not release dispatch")
+	watcher.ch <- listwatch.WatchEvent[widget]{Type: listwatch.ReplayComplete, ResourceVersion: "event-2"}
+	require.Eventually(t, func() bool { return !runner.Cache.RecoveryState().Recovering }, time.Second, time.Millisecond)
 	cancel()
 	<-done
 	staging, err := store.BeginSnapshot(t.Context())
@@ -288,7 +294,7 @@ func TestDiskRunnerStreamsThenResumesWithoutRestoringCatalogIntoMemory(t *testin
 	require.NoError(t, store.Close())
 	store, err = checkpoint.OpenDiskStore(dir, "Widget")
 	require.NoError(t, err)
-	resumedWatcher := newStubWatcher([]listwatch.WatchEvent[widget]{{Type: listwatch.Bookmark, ResourceVersion: "resumed"}}, nil)
+	resumedWatcher := newStubWatcher([]listwatch.WatchEvent[widget]{{Type: listwatch.ReplayComplete, ResourceVersion: "resumed"}}, nil)
 	resumedLW := &streamedWidgetListWatcher{stubListWatcher: &stubListWatcher[widget]{watchers: []*stubWatcher[widget]{resumedWatcher}}, rows: 1000}
 	resumed := makeRunner(resumedLW)
 	_, _ = start(resumed)
@@ -449,7 +455,7 @@ func TestDiskRunnerExpiryKeepsAdmissionClosedThroughSnapshotAndBookmark(t *testi
 	}
 	runner := &listwatch.Runner[widget]{
 		Kind: "Widget", Disk: store, Cache: cache.New[widget](), ListWatcher: lw,
-		KeyFunc: widgetKey, RevisionFunc: widgetRevision, WaitForWatchBookmark: true, Log: zap.NewNop(),
+		KeyFunc: widgetKey, RevisionFunc: widgetRevision, WaitForReplayComplete: true, Log: zap.NewNop(),
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -471,7 +477,7 @@ func TestDiskRunnerExpiryKeepsAdmissionClosedThroughSnapshotAndBookmark(t *testi
 	data, _, err := store.DataPage(t.Context(), "", 10)
 	require.NoError(t, err)
 	require.Len(t, data, 2)
-	watcher.ch <- listwatch.WatchEvent[widget]{Type: listwatch.Bookmark, ResourceVersion: "fresh-valid"}
+	watcher.ch <- listwatch.WatchEvent[widget]{Type: listwatch.ReplayComplete, ResourceVersion: "fresh-valid"}
 	require.Eventually(t, func() bool { return !runner.Cache.RecoveryState().Recovering }, time.Second, time.Millisecond)
 }
 

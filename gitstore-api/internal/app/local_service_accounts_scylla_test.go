@@ -9,14 +9,14 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
-	"github.com/gocql/gocql"
+	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla/migrations"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -27,29 +27,33 @@ func TestConfiguredServiceAccountDeletionAndReplacementScylla(t *testing.T) {
 	if addr == "" {
 		addr = "127.0.0.1:9042"
 	}
-	host, portText, err := net.SplitHostPort(addr)
-	require.NoError(t, err)
-	port, err := strconv.Atoi(portText)
-	require.NoError(t, err)
-	translator := gocql.AddressTranslatorFunc(func(_ net.IP, _ int) (net.IP, int) {
-		return net.ParseIP(host), port
-	})
-	cluster := gocql.NewCluster(host)
-	cluster.Port, cluster.DisableShardAwarePort, cluster.IgnorePeerAddr = port, true, true
-	cluster.AddressTranslator = translator
-	session, err := cluster.CreateSession()
+	session, err := testutil.ScyllaFixtureCluster(addr).CreateSession()
 	require.NoError(t, err)
 	defer session.Close()
+	translations, err := testutil.ScyllaFixtureTranslations(session, addr)
+	require.NoError(t, err)
+	unavailable, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	unavailableAddr := unavailable.Addr().String()
+	require.NoError(t, unavailable.Close())
+
 	keyspace := "gitstore_auth_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	require.NoError(t, session.Query(fmt.Sprintf(
 		"CREATE KEYSPACE %s WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': '1'}", keyspace,
 	)).Exec())
 	defer func() { require.NoError(t, session.Query("DROP KEYSPACE "+keyspace).Exec()) }()
 	cfg := config.ScyllaConfig{
-		Hosts: []string{addr}, Keyspace: keyspace, DisableShardAwarePort: true,
-		IgnorePeerAddr: true, AddressTranslator: translator,
+		Hosts: []string{addr, unavailableAddr}, Keyspace: keyspace, DisableShardAwarePort: true,
+		AddressTranslations: translations,
 	}
-	require.NoError(t, scylla.Migrate(t.Context(), cfg, zap.NewNop()))
+	// This fixture exercises cold ServiceAccount writes, not catalog admission.
+	// Install the production schema without creating unrelated Paxos tables.
+	cluster := testutil.ScyllaFixtureCluster(addr)
+	cluster.Keyspace = keyspace
+	migrationSession, err := cluster.CreateSession()
+	require.NoError(t, err)
+	defer migrationSession.Close()
+	require.NoError(t, scylla.RunMigrationsWithFS(t.Context(), migrationSession, keyspace, uuid.NewString(), zap.NewNop(), migrations.Files))
 	store, err := scylla.New(cfg, zap.NewNop())
 	require.NoError(t, err)
 	defer func() { require.NoError(t, store.Close()) }()

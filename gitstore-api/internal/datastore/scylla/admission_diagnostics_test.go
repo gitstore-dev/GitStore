@@ -18,7 +18,8 @@ import (
 )
 
 func TestAdmissionDiagnosticBoundsIntegrityAndTTL(t *testing.T) {
-	db := newTestStore(t)
+	// Admission diagnostics do not use catalog projection or repair coverage.
+	db := openTestStore(t, testScyllaConfigWithoutAutoMigrate(t), 0)
 	reports := db.(datastore.AdmissionReportCapable).AdmissionReportStore()
 	diagnostics := db.(datastore.AdmissionReportDiagnosticsCapable).AdmissionReportDiagnostics()
 	session := newRawSession(t)

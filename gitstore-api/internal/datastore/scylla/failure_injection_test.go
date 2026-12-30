@@ -107,6 +107,14 @@ func PrepareProductVariantNamespaceSourceClockForTest(ctx context.Context, store
 	return store.(*scyllaDatastore).prepareProductVariantNamespaceSourceClock(ctx, owner)
 }
 
+func ProductVariantNamespaceSourceClockOwnerForTest(ctx context.Context, store datastore.Datastore, owner datastore.ProductVariantNamespaceOperation) (string, error) {
+	row, _, _, err := store.(*scyllaDatastore).readProductVariantNamespaceSettlementSource(ctx, owner)
+	if err != nil {
+		return "", err
+	}
+	return encodeProductVariantNamespaceSourceClock(owner, row)
+}
+
 func PrepareProductVariantNamespaceTargetForTest(ctx context.Context, store datastore.Datastore, owner datastore.ProductVariantNamespaceOperation) (func() (*datastore.TranslationTargetFence, error), error) {
 	return store.(*scyllaDatastore).prepareProductVariantNamespaceTarget(ctx, owner)
 }

@@ -37,7 +37,7 @@ func (lw *blockedRecoveryList) List(ctx context.Context) (listwatch.ListResponse
 	}
 }
 
-func TestExpiredCheckpointBlocksBothReplicasUntilFreshSnapshotAndBookmark(t *testing.T) {
+func TestExpiredCheckpointBlocksBothReplicasUntilFreshSnapshotAndReplayComplete(t *testing.T) {
 	for replica := range 2 {
 		t.Run(fmt.Sprint(replica), func(t *testing.T) {
 			t.Parallel()
@@ -59,7 +59,7 @@ func TestExpiredCheckpointBlocksBothReplicasUntilFreshSnapshotAndBookmark(t *tes
 			}
 			r, c, _ := newRunner(t, lw.stubListWatcher, store)
 			r.ListWatcher = lw
-			r.WaitForWatchBookmark = true
+			r.WaitForReplayComplete = true
 			var calls atomic.Int64
 			mgr := manager.New()
 			require.NoError(t, mgr.Register(manager.ReconcilerRegistration{
@@ -88,7 +88,7 @@ func TestExpiredCheckpointBlocksBothReplicasUntilFreshSnapshotAndBookmark(t *tes
 			require.Eventually(t, func() bool { return lw.watchCalls.Load() == 2 }, time.Second, time.Millisecond)
 			require.True(t, c.RecoveryState().Recovering, "opening an asynchronous stream is not validation")
 			require.Zero(t, calls.Load())
-			stream.ch <- listwatch.WatchEvent[widget]{Type: listwatch.Bookmark, ResourceVersion: "validated"}
+			stream.ch <- listwatch.WatchEvent[widget]{Type: listwatch.ReplayComplete, ResourceVersion: "validated"}
 			require.Eventually(t, func() bool { return calls.Load() > 0 }, time.Second, time.Millisecond)
 			require.False(t, c.RecoveryState().Recovering)
 			cancel()

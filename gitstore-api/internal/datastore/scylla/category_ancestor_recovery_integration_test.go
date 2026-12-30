@@ -236,7 +236,8 @@ func TestCategoryAncestorReadFailsWhenCategoryChangesDuringQuery(t *testing.T) {
 
 	address, paused, release := pauseCategoryAncestorQuery(t)
 	cfg.Hosts = []string{address.String()}
-	cfg.AddressTranslator = contactPointTranslator("127.0.0.1", address.Port)
+	advertised, _, _ := strings.Cut(cfg.AddressTranslations[0], "=")
+	cfg.AddressTranslations = []string{advertised + "=" + address.String()}
 	reader, err := scylla.New(cfg, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reader.Close() })

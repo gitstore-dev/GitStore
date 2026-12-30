@@ -17,7 +17,8 @@ import (
 )
 
 func TestRepairCheckpointStoreFencesTakeoverAndFeedCAS(t *testing.T) {
-	first, second, _ := newIsolatedTestStores(t)
+	cfg := testScyllaConfigWithoutAutoMigrate(t)
+	first, second := openTestStore(t, cfg, 0), openTestStore(t, cfg, 0)
 	writer := first.(repair.Provider).RepairCheckpointStore()
 	reader := second.(repair.Provider).RepairCheckpointStore()
 	require.NotNil(t, writer)

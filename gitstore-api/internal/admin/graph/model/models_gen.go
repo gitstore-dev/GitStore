@@ -3215,9 +3215,10 @@ type WatchEvent struct {
 	Kind      string         `json:"kind"`
 	Namespace *string        `json:"namespace,omitempty"`
 	Name      string         `json:"name"`
-	// Opaque resume cursor. Present on every event, including BOOKMARK.
+	// Opaque resume cursor. Present on every event. REPLAY_COMPLETE may repeat
+	// the latest cursor, including the requested cursor when no replay was needed.
 	ResourceVersion string `json:"resourceVersion"`
-	// Full resource payload for ADDED/MODIFIED. Null for DELETED/BOOKMARK.
+	// Full resource payload for ADDED/MODIFIED. Null for cursor-only and deletion events.
 	// JSON-boxed because the generic watchResources path has no
 	// compile-time-known shape for CRD kinds.
 	Object         map[string]any   `json:"object,omitempty"`
@@ -4330,6 +4331,10 @@ const (
 	// to let a long-idle subscription periodically refresh its cursor
 	// without a corresponding resource change. object is always null.
 	WatchEventTypeBookmark WatchEventType = "BOOKMARK"
+	// Cursor-only marker sent after initial replay on a resumed WebSocket
+	// subscription that requested replayBookmark in connection_init.
+	// Earlier BOOKMARK events may advance the cursor during replay.
+	WatchEventTypeReplayComplete WatchEventType = "REPLAY_COMPLETE"
 )
 
 var AllWatchEventType = []WatchEventType{
@@ -4337,11 +4342,12 @@ var AllWatchEventType = []WatchEventType{
 	WatchEventTypeModified,
 	WatchEventTypeDeleted,
 	WatchEventTypeBookmark,
+	WatchEventTypeReplayComplete,
 }
 
 func (e WatchEventType) IsValid() bool {
 	switch e {
-	case WatchEventTypeAdded, WatchEventTypeModified, WatchEventTypeDeleted, WatchEventTypeBookmark:
+	case WatchEventTypeAdded, WatchEventTypeModified, WatchEventTypeDeleted, WatchEventTypeBookmark, WatchEventTypeReplayComplete:
 		return true
 	}
 	return false

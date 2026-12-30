@@ -88,7 +88,7 @@ func (r *subscriptionResolver) WatchTranslations(ctx context.Context, namespace 
 	return watchTranslationJournal(ctx, r.Resolver, namespace, selector, resourceVersion, "typed",
 		func(event datastore.ResourceWatchEvent, value *model.Translation, historical bool) (*model.TranslationWatchEvent, error) {
 			return &model.TranslationWatchEvent{
-				Type: model.WatchEventType(event.Type), Namespace: &event.Namespace, Name: event.Name,
+				Type: watchEventType(event), Namespace: &event.Namespace, Name: event.Name,
 				ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence), Translation: value, Historical: historical,
 			}, nil
 		})
