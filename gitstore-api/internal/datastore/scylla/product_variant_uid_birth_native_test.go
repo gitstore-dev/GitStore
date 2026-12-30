@@ -25,7 +25,22 @@ import (
 )
 
 func TestProductVariantNativeOrdinaryCreateClosesOwnedOperation(t *testing.T) {
-	first, _, session := newIsolatedTestStores(t)
+	cfg := newIsolatedTestKeyspace(t)
+	first := openTestStore(t, cfg, 0)
+	session := newRawSessionForKeyspace(t, cfg.Keyspace)
+	// This fresh tablet keyspace has never accepted a ProductVariant write.
+	for _, table := range []string{"namespace_catalog_fences_by_uid", "product_variants_by_key", "product_variants_by_uid",
+		"product_variant_names_by_key", "product_variant_skus_by_key", "translation_target_mutations_by_namespace",
+		"translation_index_heads_by_shard", "translation_index_reservations_by_token", "translation_target_maintenance_by_segment"} {
+		var actual string
+		require.NoError(t, session.Query("SELECT table_name FROM system_schema.tables WHERE keyspace_name=? AND table_name=?",
+			cfg.Keyspace, table+"$paxos").WithContext(t.Context()).Scan(&actual), "migration must prepare %s before the first create", table)
+	}
+	var actual string
+	require.ErrorIs(t, session.Query("SELECT table_name FROM system_schema.tables WHERE keyspace_name=? AND table_name=?",
+		cfg.Keyspace, "service_accounts_by_cluster_uid$paxos").WithContext(t.Context()).Scan(&actual), gocql.ErrNotFound)
+	ensureCategoryTaxonomyLocatorTestReadiness(t, first)
+	ensureProductVariantProjectionTestReadiness(t, first)
 	namespace := &datastore.Namespace{
 		UID: newID(), Name: "owned-create-" + newID(), Tier: datastore.NamespaceTierOrganization,
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond), ResourceVersion: "1",

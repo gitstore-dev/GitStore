@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -265,51 +264,15 @@ func (s *ProjectionRepairService) RepairTranslationAuditTurn(ctx context.Context
 }
 
 func OpenProjectionRepairService(cfg config.ScyllaConfig) (*ProjectionRepairService, error) {
-	hosts, port := parseRepairHosts(cfg.Hosts)
-	cluster := gocql.NewCluster(hosts...)
-	cluster.Keyspace = cfg.Keyspace
-	cluster.Consistency = gocql.Quorum
-	cluster.DisableShardAwarePort = cfg.DisableShardAwarePort
-	cluster.IgnorePeerAddr = cfg.IgnorePeerAddr
-	if translator, ok := cfg.AddressTranslator.(gocql.AddressTranslator); ok {
-		cluster.AddressTranslator = translator
-	}
-	if port > 0 {
-		cluster.Port = port
-	}
-	if cfg.Username != "" {
-		cluster.Authenticator = gocql.PasswordAuthenticator{Username: cfg.Username, Password: cfg.Password}
-	}
-	if cfg.TLS {
-		cluster.SslOpts = &gocql.SslOptions{EnableHostVerification: true}
-	}
-	raw, err := cluster.CreateSession()
+	raw, err := openSession(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("scylla projection repair: open session: %w", err)
+		return nil, fmt.Errorf("scylla projection repair: %w", err)
 	}
 	return &ProjectionRepairService{store: &scyllaProjectionRepairStore{
 		session:  gocqlx.NewSession(raw),
 		raw:      raw,
 		keyspace: cfg.Keyspace,
 	}}, nil
-}
-
-func parseRepairHosts(hosts []string) ([]string, int) {
-	parsed := make([]string, 0, len(hosts))
-	port := 0
-	for _, address := range hosts {
-		address = strings.TrimSpace(address)
-		host, rawPort, err := net.SplitHostPort(address)
-		if err != nil {
-			parsed = append(parsed, address)
-			continue
-		}
-		parsed = append(parsed, host)
-		if value, parseErr := strconv.Atoi(rawPort); parseErr == nil && value > 0 {
-			port = value
-		}
-	}
-	return parsed, port
 }
 
 func (s *ProjectionRepairService) Close() {

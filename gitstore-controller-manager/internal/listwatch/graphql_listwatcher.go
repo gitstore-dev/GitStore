@@ -256,7 +256,7 @@ func (lw *CategoryTaxonomyListWatcher) Watch(ctx context.Context, resourceVersio
 	if resourceVersion != "" {
 		vars["resourceVersion"] = resourceVersion
 	}
-	sub, err := lw.client.Subscribe(ctx, watchCategoriesSubscription, vars)
+	sub, err := lw.client.SubscribeResourceWatch(ctx, watchCategoriesSubscription, vars)
 	if err != nil {
 		if isWatchExpiredErr(err) {
 			return nil, fmt.Errorf("listwatch: watch categories: %w", ErrWatchExpired)
@@ -319,6 +319,8 @@ func (w *categoryWatcher) run() {
 			evType = Deleted
 		case "BOOKMARK":
 			evType = Bookmark
+		case "REPLAY_COMPLETE":
+			evType = ReplayComplete
 		default:
 			w.err = fmt.Errorf("listwatch: unknown watchCategories event type %q", ev.Type)
 			return
@@ -618,7 +620,7 @@ func (lw *ProductListWatcher) Watch(ctx context.Context, resourceVersion string)
 	if resourceVersion != "" {
 		vars["resourceVersion"] = resourceVersion
 	}
-	sub, err := lw.client.Subscribe(ctx, watchProductsSubscription, vars)
+	sub, err := lw.client.SubscribeResourceWatch(ctx, watchProductsSubscription, vars)
 	if err != nil {
 		if isWatchExpiredErr(err) {
 			return nil, fmt.Errorf("listwatch: watch products: %w", ErrWatchExpired)
@@ -672,6 +674,8 @@ func (w *productWatcher) run() {
 			evType = Deleted
 		case "BOOKMARK":
 			evType = Bookmark
+		case "REPLAY_COMPLETE":
+			evType = ReplayComplete
 		default:
 			w.err = fmt.Errorf("listwatch: unknown watchProducts event type %q", ev.Type)
 			return

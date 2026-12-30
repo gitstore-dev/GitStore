@@ -6,12 +6,13 @@ package watchjournal
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 )
 
-// journalTailer is the one durable-journal poller shared by every Namespace
+// journalTailer is the one durable-journal reader shared by every resource
 // watch attached to a Resolver. Scylla remains the source of truth; the ring
 // only avoids repeating the same live read for every local WebSocket.
 type journalTailer struct {
@@ -29,6 +30,32 @@ type liveSubscriber struct {
 	tailer *journalTailer
 	ready  chan struct{}
 	errors chan error
+}
+
+// AppendWake is a process-local, coalescing hint for durable journal readers.
+// Its zero value is ready to use.
+type AppendWake struct {
+	mu sync.Mutex
+	ch chan struct{}
+}
+
+func (w *AppendWake) Listen() <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ch == nil {
+		w.ch = make(chan struct{})
+	}
+	return w.ch
+}
+
+// Signal wakes current readers. Readers that arrive later check durable state.
+func (w *AppendWake) Signal() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ch != nil {
+		close(w.ch)
+		w.ch = nil
+	}
 }
 
 func (s *Subscriber) registerLive(_ context.Context, cursor datastore.NamespaceWatchCursor, bounds datastore.NamespaceWatchBounds) (*liveSubscriber, uint64, error) {
@@ -92,6 +119,7 @@ func (s *Subscriber) liveRingSize() int {
 
 func (s *Subscriber) runTailer(tailer *journalTailer) {
 	delay := s.cfg.PollMin
+	local, _ := s.store.(interface{ WatchAppendSignal() <-chan struct{} })
 	for {
 		s.mu.Lock()
 		if s.live != tailer {
@@ -101,6 +129,12 @@ func (s *Subscriber) runTailer(tailer *journalTailer) {
 		cursor := tailer.cursor
 		s.mu.Unlock()
 
+		// Listen before reading so an append racing an empty read cannot be
+		// missed. The signal carries no events or cursor.
+		var appendSignal <-chan struct{}
+		if local != nil {
+			appendSignal = local.WatchAppendSignal()
+		}
 		batch, err := s.store.ReadAfter(tailer.ctx, cursor, s.cfg.ReadBatchSize)
 		if err != nil {
 			if tailer.ctx.Err() == nil {
@@ -109,10 +143,14 @@ func (s *Subscriber) runTailer(tailer *journalTailer) {
 			return
 		}
 		if len(batch) == 0 {
+			timer := time.NewTimer(delay)
 			select {
 			case <-tailer.ctx.Done():
+				timer.Stop()
 				return
-			case <-time.After(delay):
+			case <-appendSignal:
+				timer.Stop()
+			case <-timer.C:
 			}
 			bounds, boundsErr := s.store.Bounds(tailer.ctx)
 			if boundsErr != nil {

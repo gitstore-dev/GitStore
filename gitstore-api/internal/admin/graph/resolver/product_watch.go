@@ -61,7 +61,7 @@ func productJournalEventToGraphQL(event datastore.ResourceWatchEvent) (*model.Pr
 	if err != nil {
 		return nil, err
 	}
-	out := &model.ProductWatchEvent{Type: model.WatchEventType(event.Type), Namespace: &event.Namespace, Name: event.Name, ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence)}
+	out := &model.ProductWatchEvent{Type: watchEventType(event), Namespace: &event.Namespace, Name: event.Name, ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence)}
 	if event.Type == datastore.ResourceWatchAdded || event.Type == datastore.ResourceWatchModified {
 		out.Product = DatastoreProductToGraphQL(product)
 	}

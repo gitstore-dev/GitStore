@@ -502,6 +502,73 @@ func TestGraphQLWebSocketConnectionInitPrincipalAuthorizesSubscription(t *testin
 	assert.Equal(t, "next", response["type"])
 }
 
+func TestGraphQLWebSocketReplayCompletionPreservesHistoricalBookmarks(t *testing.T) {
+	env := newWebSocketTestEnvironment(t, time.Now().Add(time.Minute))
+	ctx := t.Context()
+	journal := env.store.(datastore.ResourceWatchCapable).ResourceWatchJournal()
+	original, err := journal.Bounds(ctx)
+	require.NoError(t, err)
+	lease, acquired, err := journal.AcquireLease(ctx, "replay-fixture", time.Now(), time.Minute)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	bookmark, err := journal.Append(ctx, lease, datastore.ResourceWatchEvent{Type: datastore.ResourceWatchBookmark}, time.Hour)
+	require.NoError(t, err)
+	require.NoError(t, env.store.CreateFile(ctx, &datastore.File{
+		UID: "00000000-0000-0000-0000-000000000102", Namespace: webSocketTestNamespace, Name: "watched-file",
+	}))
+	head, err := journal.Bounds(ctx)
+	require.NoError(t, err)
+	require.Greater(t, head.HighWater, bookmark.Sequence)
+	headCursor := watchjournal.EncodeCursor(head.Epoch, head.HighWater)
+	type watchEvent struct {
+		Type            string `json:"type"`
+		ResourceVersion string `json:"resourceVersion"`
+	}
+	for _, test := range []struct {
+		name, query string
+		wantData    bool
+	}{
+		{"typed-file", `watchFiles(namespace: "controllers", resourceVersion: $cursor)`, true},
+		{"generic-rbac", `watchResources(kind: "Role", resourceVersion: $cursor)`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			conn := env.dial(t)
+			require.Equal(t, "connection_ack", initWebSocket(t, conn, map[string]any{
+				"Authorization": "Bearer valid", "replayBookmark": true,
+			})["type"])
+			require.NoError(t, conn.WriteJSON(map[string]any{
+				"id": "replay", "type": "subscribe",
+				"payload": map[string]any{
+					"query":     `subscription($cursor:String!) { event: ` + test.query + ` { type resourceVersion } }`,
+					"variables": map[string]any{"cursor": watchjournal.EncodeCursor(original.Epoch, original.HighWater)},
+				},
+			}))
+			read := func() watchEvent {
+				t.Helper()
+				var response struct {
+					Type    string `json:"type"`
+					Payload struct {
+						Data struct {
+							Event watchEvent
+						}
+					}
+				}
+				require.NoError(t, conn.ReadJSON(&response))
+				require.Equal(t, "next", response.Type)
+				return response.Payload.Data.Event
+			}
+			require.Equal(t, watchEvent{"BOOKMARK", watchjournal.EncodeCursor(bookmark.Epoch, bookmark.Sequence)}, read())
+			if test.wantData {
+				require.Equal(t, watchEvent{"ADDED", headCursor}, read())
+			}
+			require.Equal(t, watchEvent{"REPLAY_COMPLETE", headCursor}, read())
+		})
+	}
+	after, err := journal.Bounds(ctx)
+	require.NoError(t, err)
+	require.Equal(t, head, after, "the acknowledgment must not advance journal progress")
+}
+
 func TestAdminWebSocketOperationCapacityAcrossConnections(t *testing.T) {
 	env := newWebSocketTestEnvironment(t, time.Now().Add(time.Minute), func(p *config.EndpointConfig) { p.Limits.WSOperations = 1 })
 	first := env.dial(t)

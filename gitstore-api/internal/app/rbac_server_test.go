@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,8 +31,8 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/gitclient"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gitstore-dev/gitstore/observability"
-	"github.com/gocql/gocql"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -56,17 +55,16 @@ func TestRBACNativeProcess(t *testing.T) {
 	_, err = rbacNativeProcessAllowsRBAC(cfg.Api.Auth.AuthZ.Provider,
 		os.Getenv("GITSTORE_RBAC_NATIVE_TEST_STATIC"))
 	require.NoError(t, err)
-	if os.Getenv("GITSTORE_RBAC_NATIVE_TEST_SCYLLA_NAT") == "1" {
+	if os.Getenv("GITSTORE_RBAC_NATIVE_TEST_SCYLLA_NAT") == "1" && len(cfg.Api.Datastore.Scylla.AddressTranslations) == 0 {
 		require.Len(t, cfg.Api.Datastore.Scylla.Hosts, 1)
-		host, portText, err := net.SplitHostPort(cfg.Api.Datastore.Scylla.Hosts[0])
+		addr := cfg.Api.Datastore.Scylla.Hosts[0]
+		raw, err := testutil.ScyllaFixtureCluster(addr).CreateSession()
 		require.NoError(t, err)
-		ip := net.ParseIP(host)
-		require.NotNil(t, ip)
-		port, err := strconv.Atoi(portText)
+		translations, err := testutil.ScyllaFixtureTranslations(raw, addr)
+		raw.Close()
 		require.NoError(t, err)
-		cfg.Api.Datastore.Scylla.AddressTranslator = gocql.AddressTranslatorFunc(func(net.IP, int) (net.IP, int) {
-			return ip, port
-		})
+		cfg.Api.Datastore.Scylla.AddressTranslations = translations
+		cfg.Api.Datastore.Scylla.DisableShardAwarePort = true
 	}
 	ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

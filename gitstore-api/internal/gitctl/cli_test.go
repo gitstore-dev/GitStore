@@ -208,6 +208,7 @@ func TestCommittedAuthorizationCatalogParity(t *testing.T) {
 }
 
 func TestMigrateRunsExplicitlyWithDeadlineAndReportsFailure(t *testing.T) {
+	t.Setenv("GITSTORE_API__DATASTORE__SCYLLA__ADDRESS_TRANSLATIONS", "10.0.0.1=127.0.0.1:19042")
 	original := migrateSchema
 	t.Cleanup(func() { migrateSchema = original })
 	calls := 0
@@ -216,6 +217,9 @@ func TestMigrateRunsExplicitlyWithDeadlineAndReportsFailure(t *testing.T) {
 		calls++
 		if cfg.Keyspace != "prepared" || len(cfg.Hosts) != 1 || cfg.Hosts[0] != "scylla:9042" {
 			t.Fatalf("unexpected migration connection")
+		}
+		if len(cfg.AddressTranslations) != 1 || cfg.AddressTranslations[0] != "10.0.0.1=127.0.0.1:19042" {
+			t.Fatalf("migration did not receive Scylla address translations")
 		}
 		if _, ok := ctx.Deadline(); !ok || log == nil {
 			t.Fatal("migration needs a bounded context and logger")

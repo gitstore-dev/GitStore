@@ -88,6 +88,9 @@ Update dashboards and alerts that match the old label sets:
 Schema migrations apply on API startup unless
 `GITSTORE_API__DATASTORE__SCYLLA__AUTO_MIGRATE=false`; with automatic migration
 disabled, run `/app/api gitctl migrate` in the matching API image first.
+Both paths prepare Scylla's transaction state for catalog operations with short
+request deadlines. Preparation automatically retries transient errors.
+Wait for migration to finish successfully before routing writes to the API.
 In-memory deployments need no migration step. Validate compatibility with the
 deployed schema before mixing versions;
 the [resource schema baseline](../architecture/datastore-resource-storage.md#schema-compatibility)

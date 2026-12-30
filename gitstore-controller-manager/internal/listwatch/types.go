@@ -40,14 +40,17 @@ const (
 	// Bookmark carries only a resourceVersion cursor update; Object is the
 	// zero value and MUST NOT be interpreted.
 	Bookmark
+	// ReplayComplete carries the cursor of the initial replay boundary.
+	ReplayComplete
 )
 
+func (t EventType) cursorOnly() bool { return t == Bookmark || t == ReplayComplete }
+
 // WatchEvent is a single streaming change notification delivered by a
-// Watcher after a List. Every variant carries ResourceVersion; Bookmark
-// carries only the version.
+// Watcher after a List. Every variant carries ResourceVersion.
 type WatchEvent[T any] struct {
 	Type            EventType
-	Object          T // zero value when Type == Bookmark
+	Object          T // unused for Bookmark and ReplayComplete
 	ResourceVersion string
 }
 

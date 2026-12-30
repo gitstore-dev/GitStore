@@ -570,10 +570,7 @@ type ScyllaConfig struct {
 	Password              string   `mapstructure:"password"`
 	TLS                   bool     `mapstructure:"tls"`
 	DisableShardAwarePort bool     `mapstructure:"disable_shard_aware_port"`
-	IgnorePeerAddr        bool     `mapstructure:"ignore_peer_addr"`
-	// AddressTranslator is an optional runtime-only field (not populated from config files).
-	// Set it when Scylla runs behind a NAT (e.g. Docker) to redirect peer addresses.
-	AddressTranslator interface{} `mapstructure:"-"`
+	AddressTranslations   []string `mapstructure:"address_translations"`
 }
 
 // Load reads configuration from all sources (defaults → config file → env vars)
@@ -714,7 +711,7 @@ func load(paths []string, discoveryOnly bool) (*Config, error) {
 	v.SetDefault("api.datastore.scylla.password", "")
 	v.SetDefault("api.datastore.scylla.tls", false)
 	v.SetDefault("api.datastore.scylla.disable_shard_aware_port", false)
-	v.SetDefault("api.datastore.scylla.ignore_peer_addr", false)
+	v.SetDefault("api.datastore.scylla.address_translations", []string{})
 	v.SetDefault("api.watch.journal.retention", "168h")
 	v.SetDefault("api.watch.journal.bookmark_interval", "30s")
 	v.SetDefault("api.watch.journal.cdc.confidence_window", "500ms")
@@ -1323,16 +1320,16 @@ func validateWatchJournalConfig(w *WatchJournalConfig) error {
 
 // validateDatastoreConfig validates provider selection and ScyllaDB settings.
 func validateDatastoreConfig(ds *DatastoreConfig) error {
-	switch strings.ToLower(ds.Provider) {
-	case "simple":
-		ds.Provider = "simple"
-		return nil
-	case "scylla":
-		ds.Provider = "scylla"
-		return nil
+	switch provider := strings.ToLower(ds.Provider); provider {
+	case "simple", "scylla":
+		ds.Provider = provider
 	default:
 		return fmt.Errorf("invalid datastore provider %q; valid values: simple, scylla", ds.Provider)
 	}
+	if _, err := ds.Scylla.Endpoints(); err != nil {
+		return fmt.Errorf("invalid api.datastore.scylla configuration: %w", err)
+	}
+	return nil
 }
 
 // iecSizePattern restricts size strings to IEC-unit byte counts (plain bytes,

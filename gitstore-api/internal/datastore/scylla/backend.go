@@ -9,9 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -63,6 +61,7 @@ type scyllaDatastore struct {
 	// namespaceWatchBucketSize starts at the configured constant and adopts the
 	// journal's persisted bucket size on first clock read.
 	namespaceWatchBucketSize       atomic.Int64
+	watchAppendWake                watchjournal.AppendWake
 	categoryProductProjectionReady atomic.Bool
 }
 
@@ -281,36 +280,6 @@ type namespaceIndexRow struct {
 	UID               gocql.UUID `db:"uid"`
 }
 
-func openSession(cfg config.ScyllaConfig) (*gocql.Session, error) {
-	parsedHosts, port := parseHosts(cfg.Hosts)
-	cluster := gocql.NewCluster(parsedHosts...)
-	cluster.Keyspace = cfg.Keyspace
-	cluster.Consistency = gocql.Quorum
-	cluster.DisableShardAwarePort = cfg.DisableShardAwarePort
-	cluster.IgnorePeerAddr = cfg.IgnorePeerAddr
-	if at, ok := cfg.AddressTranslator.(gocql.AddressTranslator); ok {
-		cluster.AddressTranslator = at
-	}
-	if port > 0 {
-		cluster.Port = port
-	}
-	if cfg.Username != "" {
-		cluster.Authenticator = gocql.PasswordAuthenticator{
-			Username: cfg.Username,
-			Password: cfg.Password,
-		}
-	}
-
-	if cfg.TLS {
-		cluster.SslOpts = &gocql.SslOptions{EnableHostVerification: true}
-	}
-	rawSession, err := cluster.CreateSession()
-	if err != nil {
-		return nil, fmt.Errorf("scylla: open session: %w", err)
-	}
-	return rawSession, nil
-}
-
 // New opens an existing keyspace, optionally migrates it, and validates its
 // migration history before exposing the datastore.
 func New(cfg config.ScyllaConfig, log *zap.Logger, watchBucketSize ...int) (datastore.Datastore, error) {
@@ -385,26 +354,6 @@ func (s *scyllaDatastore) refreshCategoryProductProjectionReady(ctx context.Cont
 	}
 	s.categoryProductProjectionReady.Store(ready.Ready)
 	return nil
-}
-
-// parseHosts splits "host:port" entries into plain hostnames and returns
-// them alongside the port (0 meaning "use the default CQL port 9042").
-// gocql.NewCluster only accepts hostnames; the port is set via cluster.Port.
-func parseHosts(hosts []string) ([]string, int) {
-	out := make([]string, 0, len(hosts))
-	port := 0
-	for _, h := range hosts {
-		h = strings.TrimSpace(h)
-		if host, portStr, err := net.SplitHostPort(h); err == nil {
-			if p, err := strconv.Atoi(portStr); err == nil && p > 0 {
-				port = p
-			}
-			out = append(out, host)
-		} else {
-			out = append(out, h)
-		}
-	}
-	return out, port
 }
 
 func (s *scyllaDatastore) Close() error {

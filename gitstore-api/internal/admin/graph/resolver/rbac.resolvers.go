@@ -260,7 +260,7 @@ func (r *subscriptionResolver) WatchRoles(ctx context.Context, namespace *string
 		if err != nil {
 			return nil, err
 		}
-		out := &model.RoleWatchEvent{Type: model.WatchEventType(event.Type), Namespace: rbacJournalNamespace(event),
+		out := &model.RoleWatchEvent{Type: watchEventType(event), Namespace: rbacJournalNamespace(event),
 			Name: event.Name, ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence)}
 		if node != nil {
 			out.Role = node.(*model.Role)
@@ -276,7 +276,7 @@ func (r *subscriptionResolver) WatchClusterRoles(ctx context.Context, selector *
 		if err != nil {
 			return nil, err
 		}
-		out := &model.ClusterRoleWatchEvent{Type: model.WatchEventType(event.Type),
+		out := &model.ClusterRoleWatchEvent{Type: watchEventType(event),
 			Name: event.Name, ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence)}
 		if node != nil {
 			out.ClusterRole = node.(*model.ClusterRole)
@@ -292,7 +292,7 @@ func (r *subscriptionResolver) WatchRoleBindings(ctx context.Context, namespace 
 		if err != nil {
 			return nil, err
 		}
-		out := &model.RoleBindingWatchEvent{Type: model.WatchEventType(event.Type), Namespace: rbacJournalNamespace(event),
+		out := &model.RoleBindingWatchEvent{Type: watchEventType(event), Namespace: rbacJournalNamespace(event),
 			Name: event.Name, ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence)}
 		if node != nil {
 			out.RoleBinding = node.(*model.RoleBinding)
@@ -308,7 +308,7 @@ func (r *subscriptionResolver) WatchClusterRoleBindings(ctx context.Context, sel
 		if err != nil {
 			return nil, err
 		}
-		out := &model.ClusterRoleBindingWatchEvent{Type: model.WatchEventType(event.Type),
+		out := &model.ClusterRoleBindingWatchEvent{Type: watchEventType(event),
 			Name: event.Name, ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence)}
 		if node != nil {
 			out.ClusterRoleBinding = node.(*model.ClusterRoleBinding)
