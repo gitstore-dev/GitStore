@@ -518,10 +518,20 @@ func TestAggregateAdmissionAndConcurrency(t *testing.T) {
 		t.Fatal("concurrency limit not enforced")
 	}
 	h.release()
-	if got := request(h, "GET", map[string]string{"X-Forwarded-For": "1.1.1.1"}); got.Code != 200 {
+	remoteRequest := func(remote string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/.well-known/gitstore", nil)
+		r.RemoteAddr = remote + ":1234"
+		r.Header.Set("X-Forwarded-For", remote)
+		r.Header.Set("Authorization", "Bearer "+remote)
+		r.Header.Set("Cookie", "session="+remote)
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, r)
+		return response
+	}
+	if got := remoteRequest("1.1.1.1"); got.Code != 200 {
 		t.Fatal("second token rejected")
 	}
-	if got := request(h, "GET", map[string]string{"X-Forwarded-For": "2.2.2.2"}); got.Code != 429 {
+	if got := remoteRequest("2.2.2.2"); got.Code != 429 || got.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("aggregate limit bypassed")
 	}
 }
@@ -556,6 +566,7 @@ func TestProtocolAliasesAndGitTemplate(t *testing.T) {
 	c.Endpoints = append(c.Endpoints,
 		Endpoint{ID: "ws", Role: RoleAdmin, Protocol: "graphql-transport-ws", URI: "wss://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent", Credentials: []Credential{{ProviderID: "users", Scheme: "bearer", Deliveries: []string{"connection_init_authorization"}}}}},
 		Endpoint{ID: "git", Role: RoleGit, Protocol: "git-smart-http", URITemplate: "https://example.test/platform/git/{namespace}/{repository}", Variables: []string{"namespace", "repository"}, Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent"}},
+		Endpoint{ID: "admin-alias", Role: RoleAdmin, Protocol: "graphql-over-http", URI: c.Disclosure.Admin, Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent"}},
 	)
 	h, err := New(c)
 	if err != nil {

@@ -33,6 +33,14 @@
 
 ## Notes
 
+- The 2026-12-30 discovery/configuration audit verifies T001–T003/T005–T011
+  with a failing-before/passing-after Git trailing-slash template fix,
+  focused config/discovery/app races, subsequently approved full config/discovery
+  races and vet/staticcheck for config/discovery/app. Independent read-only
+  review found no significant issues. T055's ADR preservation is also verified.
+  T004's owned deployment/proxy acceptance and T013's full-default readiness
+  remain open; no opt-in skip or local fixture is treated as deployed proof.
+
 - Deployment reachability is resolved: discovery requires an Admin process; a proxy may expose only its discovery path while keeping Admin GraphQL private. Deployments without an Admin process do not provide discovery. See [plan research](../plan.md#phase-0--research).
 - Disclosure flags remain authoritative, including Admin aliases and dependent login references. The operator owns proxy allowlisting and direct-listener isolation; bootstrap-pending discovery remains unavailable even though post-bootstrap AuthZ/datastore readiness alone does not invalidate a valid snapshot.
 - Existing API/protocol names, error extension paths, and repository-mandated capacity commands are contract constraints and source evidence, not a prescribed implementation stack or new wire schema. User-visible stories explain their purpose; exact response fields and transport remain planning work.

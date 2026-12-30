@@ -571,23 +571,68 @@ func TestMetadataRefreshPreservesDiscoveryAdmissionState(t *testing.T) {
 }
 
 func TestAdminDiscoveryDoesNotProbeReadinessAfterBootstrap(t *testing.T) {
+	for _, test := range []struct {
+		name                     string
+		datastore, authorization bool
+	}{
+		{name: "datastore unavailable", datastore: true},
+		{name: "authorization unavailable", authorization: true},
+		{name: "both unavailable", datastore: true, authorization: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := roleTestConfig(t)
+			cfg.Api.Roles = []string{config.RoleAdmin}
+			cfg.Api.Discovery = config.DiscoveryConfig{Enabled: true, ProfileID: "test"}
+			server, err := NewServer(cfg, zap.NewNop())
+			require.NoError(t, err)
+			defer server.Close()
+			handler := server.httpServers[0].server.Handler
+			request := func() *httptest.ResponseRecorder {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+				return response
+			}
+			require.Equal(t, http.StatusServiceUnavailable, request().Code)
+			server.bootstrap.complete.Store(true)
+			if test.datastore {
+				server.roleReady.store = nil // A request-time datastore readiness probe would panic.
+			}
+			authorizationCalls := 0
+			if test.authorization {
+				server.roleReady.authorization = func(context.Context) error {
+					authorizationCalls++
+					return errors.New("unavailable")
+				}
+			}
+			require.Equal(t, http.StatusOK, request().Code)
+			require.Zero(t, authorizationCalls)
+		})
+	}
+}
+
+func TestAdminAndDiscoveryAdmissionBudgetsAreIndependent(t *testing.T) {
 	cfg := roleTestConfig(t)
 	cfg.Api.Roles = []string{config.RoleAdmin}
-	cfg.Api.Discovery = config.DiscoveryConfig{Enabled: true, ProfileID: "test"}
+	cfg.Api.Discovery = config.DiscoveryConfig{
+		Enabled: true, ProfileID: "test", Burst: 1, RatePerSecond: 0.000001,
+	}
 	server, err := NewServer(cfg, zap.NewNop())
 	require.NoError(t, err)
 	defer server.Close()
+	server.bootstrap.complete.Store(true)
 	handler := server.httpServers[0].server.Handler
-	request := func() *httptest.ResponseRecorder {
+	request := func(path string) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 		return response
 	}
-	require.Equal(t, http.StatusServiceUnavailable, request().Code)
-	server.bootstrap.complete.Store(true)
-	server.roleReady.store = nil // Any request-time datastore readiness probe would panic.
-	server.roleReady.authorization = func(context.Context) error { return errors.New("unavailable") }
-	require.Equal(t, http.StatusOK, request().Code)
+	management := request("/admin/graphql")
+	require.NotEqual(t, http.StatusTooManyRequests, management.Code)
+	require.Equal(t, http.StatusOK, request(discoveryPath).Code, "management must not consume discovery admission")
+	require.Equal(t, http.StatusTooManyRequests, request(discoveryPath).Code)
+	after := request("/admin/graphql")
+	require.Equal(t, management.Code, after.Code, "exhausted discovery must not consume management admission")
+	require.Equal(t, management.Body.String(), after.Body.String())
 }
 
 func TestAdminDiscoveryDisabledStillWaitsForBootstrap(t *testing.T) {

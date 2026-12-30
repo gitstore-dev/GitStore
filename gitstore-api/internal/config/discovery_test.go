@@ -78,6 +78,117 @@ deliveries = ["authorization_header"]
 	require.Equal(t, policy.Admin.URI, publication.Endpoints[0].URI)
 }
 
+func TestDiscoveryTOMLPublicationValidation(t *testing.T) {
+	const input = `
+[api.discovery]
+enabled = true
+profile_id = "production"
+required_features = ["discovery@1"]
+allowed_origins = ["https://client.example"]
+max_age = "30s"
+rate_per_second = 20
+burst = 40
+max_concurrent = 8
+[[api.discovery.providers]]
+id = "users"
+display_name = "Users"
+kind = "simple"
+[[api.discovery.endpoints]]
+id = "admin"
+role = "admin"
+protocol = "graphql-over-http"
+[api.discovery.endpoints.authentication]
+anonymous_access = "operation_dependent"
+[[api.discovery.endpoints.authentication.credentials]]
+provider_id = "users"
+scheme = "basic"
+deliveries = ["authorization_header"]
+[[api.discovery.endpoints]]
+id = "socket"
+role = "admin"
+protocol = "graphql-transport-ws"
+[api.discovery.endpoints.authentication]
+anonymous_access = "operation_dependent"
+[[api.discovery.endpoints]]
+id = "git"
+role = "git"
+protocol = "git-smart-http"
+[api.discovery.endpoints.authentication]
+anonymous_access = "operation_dependent"
+`
+	for _, test := range []struct {
+		name   string
+		change func(*DiscoveryConfig, *AdvertisedEndpoints)
+	}{
+		{name: "explicit encoded URLs and template"},
+		{name: "invalid profile ID", change: func(c *DiscoveryConfig, _ *AdvertisedEndpoints) { c.ProfileID = "bad profile" }},
+		{name: "invalid endpoint ID", change: func(c *DiscoveryConfig, _ *AdvertisedEndpoints) { c.Endpoints[0].ID = "bad endpoint" }},
+		{name: "duplicate endpoint ID", change: func(c *DiscoveryConfig, _ *AdvertisedEndpoints) { c.Endpoints[1].ID = c.Endpoints[0].ID }},
+		{name: "unknown credential provider", change: func(c *DiscoveryConfig, _ *AdvertisedEndpoints) {
+			c.Endpoints[0].Authentication.Credentials[0].ProviderID = "unknown"
+		}},
+		{name: "unsupported delivery", change: func(c *DiscoveryConfig, _ *AdvertisedEndpoints) {
+			c.Endpoints[0].Authentication.Credentials[0].Deliveries = []string{"cookie"}
+		}},
+		{name: "unknown floor", change: func(c *DiscoveryConfig, _ *AdvertisedEndpoints) { c.RequiredFeatures = []string{"unknown@1"} }},
+		{name: "duplicate floor", change: func(c *DiscoveryConfig, _ *AdvertisedEndpoints) {
+			c.RequiredFeatures = []string{"discovery@1", "discovery@1"}
+		}},
+		{name: "CORS path", change: func(c *DiscoveryConfig, _ *AdvertisedEndpoints) {
+			c.AllowedOrigins = []string{"https://client.example/path"}
+		}},
+		{name: "duplicate CORS origin", change: func(c *DiscoveryConfig, _ *AdvertisedEndpoints) {
+			c.AllowedOrigins = append(c.AllowedOrigins, c.AllowedOrigins[0])
+		}},
+		{name: "fractional TTL", change: func(c *DiscoveryConfig, _ *AdvertisedEndpoints) { c.MaxAge = 1500 * time.Millisecond }},
+		{name: "excessive TTL", change: func(c *DiscoveryConfig, _ *AdvertisedEndpoints) { c.MaxAge = 61 * time.Second }},
+		{name: "excessive rate", change: func(c *DiscoveryConfig, _ *AdvertisedEndpoints) { c.RatePerSecond = 100001 }},
+		{name: "negative burst", change: func(c *DiscoveryConfig, _ *AdvertisedEndpoints) { c.Burst = -1 }},
+		{name: "negative concurrency", change: func(c *DiscoveryConfig, _ *AdvertisedEndpoints) { c.MaxConcurrent = -1 }},
+		{name: "disclose without URL", change: func(_ *DiscoveryConfig, a *AdvertisedEndpoints) { a.Admin.URI = "" }},
+		{name: "URL credentials", change: func(_ *DiscoveryConfig, a *AdvertisedEndpoints) {
+			a.Admin.URI = "https://user:password@shop.example/admin/graphql"
+		}},
+		{name: "conflicting disclosure alias", change: func(_ *DiscoveryConfig, a *AdvertisedEndpoints) {
+			a.Admin.Disclose = false
+			a.GitHTTP.URI = a.Admin.URI
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			v := viper.New()
+			v.SetConfigType("toml")
+			require.NoError(t, v.ReadConfig(strings.NewReader(input)))
+			var cfg Config
+			require.NoError(t, v.Unmarshal(&cfg))
+			advertised := AdvertisedEndpoints{
+				Admin:   AdvertisedEndpoint{URI: "https://shop.example/platform%20one/admin/graphql", Disclose: true},
+				GitHTTP: AdvertisedEndpoint{URI: "https://shop.example/platform%20one/git/", Disclose: true},
+			}
+			if test.change != nil {
+				test.change(&cfg.Api.Discovery, &advertised)
+			}
+			publication, err := cfg.Api.Discovery.Publication(advertised, []string{"simple", "anonymous"}, discovery.Registry{})
+			if err == nil {
+				_, err = discovery.New(publication)
+			}
+			if test.change != nil {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, publication.Endpoints, 3)
+			require.Equal(t, advertised.Admin.URI, publication.Endpoints[0].URI)
+			require.Equal(t, "wss://shop.example/platform%20one/admin/graphql", publication.Endpoints[1].URI)
+			require.Equal(t, "https://shop.example/platform%20one/git/{namespace}/{repository}", publication.Endpoints[2].URITemplate)
+			require.Equal(t, []string{"namespace", "repository"}, publication.Endpoints[2].Variables)
+			require.Equal(t, 30, publication.MaxAge)
+			require.Equal(t, float64(20), publication.RatePerSecond)
+			require.Equal(t, 40, publication.Burst)
+			require.Equal(t, 8, publication.MaxConcurrent)
+		})
+	}
+}
+
 func TestSimpleDiscoveryDocumentationTOMLIsValid(t *testing.T) {
 	documentation, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "authentication-configuration.md"))
 	require.NoError(t, err)

@@ -26,20 +26,20 @@ There is no blocking shared runtime foundation. Contracts in `contracts/` are th
 
 ### Tests first
 
-- [ ] T001 [P] [US1] Add publication/config decoding and validation tests for explicit URLs, templates, IDs, conflicting disclosure flags, limits and floor in `gitstore-api/internal/config/discovery_test.go`.
-- [ ] T002 [P] [US1] Add public HTTP contract tests for bootstrap-pending 503/no-store while management remains gated; after bootstrap, independently degrade datastore and AuthZ readiness and verify a valid snapshot still serves without request-time datastore access; also cover disabled/invalid states, 200/304/HEAD/OPTIONS, expiry, CORS, forged headers and redaction in `gitstore-api/internal/discovery/http_test.go`.
-- [ ] T003 [P] [US1] Add aggregate admission and bounded inventory tests across distinct limiter keys, saturation and independent Admin budgets in `gitstore-api/internal/discovery/limits_test.go`.
+- [X] T001 [P] [US1] Add publication/config decoding and validation tests for explicit URLs, templates, IDs, conflicting disclosure flags, limits and floor in `gitstore-api/internal/config/discovery_test.go`.
+- [X] T002 [P] [US1] Add public HTTP contract tests for bootstrap-pending 503/no-store while management remains gated; after bootstrap, independently degrade datastore and AuthZ readiness and verify a valid snapshot still serves without request-time datastore access; also cover disabled/invalid states, 200/304/HEAD/OPTIONS, expiry, CORS, forged headers and redaction in `gitstore-api/internal/discovery/http_test.go`.
+- [X] T003 [P] [US1] Add aggregate admission and bounded inventory tests across distinct limiter keys, saturation and independent Admin budgets in `gitstore-api/internal/discovery/limits_test.go`.
 - [ ] T004 [P] [US1] Add actual Git and GraphQL HTTP/WebSocket password binding, unsupported delivery, no-Admin route and proxy isolation tests in `tests/integration/discovery_test.go`.
-- [ ] T005 [P] [US1] Add registration parity tests for existing search/extension owners, placeholder exclusion and absent A self-review; with Admin disclosure disabled, assert all Admin endpoint aliases and protocol variants plus dependent login choices/references are suppressed, and with disclosure enabled assert only configured eligible entries appear in `gitstore-api/internal/discovery/registry_test.go`.
+- [X] T005 [P] [US1] Add registration parity tests for existing search/extension owners, placeholder exclusion and absent A self-review; with Admin disclosure disabled, assert all Admin endpoint aliases and protocol variants plus dependent login choices/references are suppressed, and with disclosure enabled assert only configured eligible entries appear in `gitstore-api/internal/discovery/registry_test.go`.
 
 ### Implementation
 
-- [ ] T006 [US1] Define and validate `api.discovery` publication, profile/floor, CORS, admission, endpoint and password-provider settings using existing Viper mapping in `gitstore-api/internal/config/config.go` and reuse `AdvertisedEndpoints.Validate` and `Disclosed` from `gitstore-api/internal/config/roles.go` as the disclosure authority.
-- [ ] T007 [US1] Implement typed bounded registrations, owner-sourced search/extension vocabularies, explicit endpoint/password bindings and rejection of duplicate or unknown references in `gitstore-api/internal/discovery/registry.go`.
-- [ ] T008 [US1] Build canonical immutable public snapshots, deterministic revision/ETag, bounded TTL and output size, and invalidation on withdrawal or invalid configuration in `gitstore-api/internal/discovery/snapshot.go`.
-- [ ] T009 [US1] Implement anonymous GET/HEAD/OPTIONS and independent aggregate rate/concurrency admission with 404/503/429 no-store behavior and no credential-dependent output in `gitstore-api/internal/discovery/http.go`.
-- [ ] T010 [US1] Wire discovery only to the Admin listener outside AuthN/RBAC readiness wrappers but inside the bootstrap gate; validate the selected local feature floor and keep management gated in `gitstore-api/internal/app/`.
-- [ ] T011 [US1] Reuse the disclosure policy in `gitstore-api/internal/config/roles.go` to enforce `api.advertised.*.disclose` across endpoint aliases, protocol variants and dependent login references in `gitstore-api/internal/discovery/`, reject conflicts, and publish no unsupported self-review.
+- [X] T006 [US1] Define and validate `api.discovery` publication, profile/floor, CORS, admission, endpoint and password-provider settings using existing Viper mapping in `gitstore-api/internal/config/config.go` and reuse `AdvertisedEndpoints.Validate` and `Disclosed` from `gitstore-api/internal/config/roles.go` as the disclosure authority.
+- [X] T007 [US1] Implement typed bounded registrations, owner-sourced search/extension vocabularies, explicit endpoint/password bindings and rejection of duplicate or unknown references in `gitstore-api/internal/discovery/registry.go`.
+- [X] T008 [US1] Build canonical immutable public snapshots, deterministic revision/ETag, bounded TTL and output size, and invalidation on withdrawal or invalid configuration in `gitstore-api/internal/discovery/snapshot.go`.
+- [X] T009 [US1] Implement anonymous GET/HEAD/OPTIONS and independent aggregate rate/concurrency admission with 404/503/429 no-store behavior and no credential-dependent output in `gitstore-api/internal/discovery/http.go`.
+- [X] T010 [US1] Wire discovery only to the Admin listener outside AuthN/RBAC readiness wrappers but inside the bootstrap gate; validate the selected local feature floor and keep management gated in `gitstore-api/internal/app/`.
+- [X] T011 [US1] Reuse the disclosure policy in `gitstore-api/internal/config/roles.go` to enforce `api.advertised.*.disclose` across endpoint aliases, protocol variants and dependent login references in `gitstore-api/internal/discovery/`, reject conflicts, and publish no unsupported self-review.
 - [X] T012 [US1] Document explicit external URLs, path encoding, disclosure, bootstrap, cache, proxy path/method allowlisting and independently verified private listener/other paths in `docs/api-runtime-roles.md`, `docs/configuration.md` and `docs/runbooks/api-runtime-roles.md`.
 - [ ] T013 [US1] Run focused discovery/config/integration tests, `graphify update .`, and full default `make pr-ready` for PR B from `Makefile`.
 
@@ -289,6 +289,83 @@ staticcheck and vet pass across all eight normal Go modules. Do not report
 unexecuted stages as passes. Real mixed-version rollout and retained load remain
 the separately scoped T056–T058 production qualification.
 
+### Discovery/configuration task audit (2026-12-30)
+
+This audit starts from committed `fe30d559` in the assigned configuration
+worktree. The checked implementation clauses have existing committed code;
+additional local regressions and one concrete Git-template fix passed focused
+config/discovery/app races and the subsequently approved expanded validation.
+Independent read-only review found no significant issues in the eight audit
+files. These are implementation/component results, not deployed qualification.
+
+- **T001:** `TestDiscoveryTOMLPublication` covers actual Viper/password binding
+  decoding and selected authentication-chain validation. The new
+  `TestDiscoveryTOMLPublicationValidation` covers encoded external Admin/WS
+  URLs, Git templates, invalid/duplicate IDs and references, disclosure
+  conflicts, CORS, TTL/admission limits and required feature floors.
+- **T002:** existing HTTP/snapshot tests cover canonical 200/304/HEAD/OPTIONS,
+  expiry/revalidation, disabled/invalid no-store states, CORS, forged headers
+  and credential/redaction invariance. Real Admin bootstrap tests keep
+  management gated. Readiness is now independently degraded for datastore,
+  AuthZ and both; discovery remains 200 without datastore readiness access
+  or authorization callbacks.
+- **T003:** existing HTTP aggregate tests now vary actual remote addresses,
+  forwarded addresses, authorization and cookies across exhausted admission.
+  Concurrency saturation and metadata-preserved admission tests pass.
+  Inventory tests bound every public/owner collection and ensure invalid
+  inventories return 503/no-store; the existing oversized document test
+  covers the 256-KiB output bound. A real `NewServer` routing fixture verifies
+  management requests do not consume discovery admission and exhausted
+  discovery does not change management responses. These tests reuse
+  `http_test.go`, `registry_test.go` and `app/discovery_test.go`, rather than
+  creating a duplicate `limits_test.go`.
+- **T005:** owner-registry tests restrict selections to registered vocabulary
+  and enabled versions. The real owner AdmissionReport terms are compiled
+  through the owning query compiler; unimplemented Product search, unsupported
+  terms and placeholder extensions are rejected. Absent selected-provider
+  self-review is explicitly absent. HTTP/WS and an extra Admin endpoint alias
+  disappear with disclosure disabled, including dependent login references,
+  while eligible Git publication remains.
+- **T006/T007:** inspected `DiscoveryConfig.Publication`, `AdvertisedEndpoints`
+  validation/disclosure and `validateConfigAt` cover typed Viper settings,
+  local floor, CORS/admission, owner-bounded inventory, endpoint/password
+  compatibility and duplicate/unknown references. Current focused races pass
+  their real config-to-publication path.
+- **T008/T009:** inspected canonical immutable snapshot construction and the
+  aggregate handler. Passing snapshot/HTTP cases verify revision/strong ETag,
+  bounded TTL/bytes, concurrent withdrawal/invalid reload, anonymous methods
+  and independent rate/concurrency 404/503/429 no-store behavior.
+- **T010/T011:** `NewServer` mounts the public wrapper only for Admin, outside
+  management readiness/authentication and inside bootstrap. Passing Admin
+  bootstrap, non-Admin mount, all-role floor and reload tests verify the
+  boundary. Config and registry reuse the advertised disclosure authority,
+  suppress aliases and dependent login references, reject identity aliases
+  and never advertise absent provider capability.
+
+The new positive encoded-URL/template test initially failed:
+`endpoint conflicts with advertised disclosure`. The owner template builder
+already trimmed trailing slashes from the configured Git base, but registry
+validation compared against the untrimmed advertised URI. The surgical fix
+normalizes only the Git expected base identically; alias protections,
+explicit disclosure, encoded prefixes and all other protocols are unchanged.
+The focused config/discovery/app race selection then passed all three packages.
+
+The original expanded validation was initially denied before execution.
+After explicit reauthorization and a successful original prerequisite check,
+the same combined command passed on 2026-12-30, exit code 0:
+`go test -race ./gitstore-api/internal/config ./gitstore-api/internal/discovery -count=1`
+(config 3.208s; discovery 6.358s), followed by `go vet` and the existing installed
+`staticcheck` for config, discovery and app. No separately denied T046
+credentials, deployment, logs or scratch were accessed.
+This is not an exact default `make pr-ready` pass.
+
+**T004 remains open:** its existing owned deployment, password HTTP/WS/Git,
+proxy-isolation and no-Admin probes were inspected, not executed.
+`63c83198` separately adds passing isolated password HTTP/WebSocket and
+loopback proxy allowlist race tests using real handlers/providers. An opt-in
+skip or local routing fixture cannot establish native/deployed acceptance.
+T013 remains open for its focused integrated and full-default readiness gate.
+
 ### Main-reconciled validation evidence (2026-12-29)
 
 The source tested was `0e947fb9e7f17529f20c60b61eb1caa6266e952e`, which merges
@@ -348,10 +425,20 @@ configuration contracts; T052 is verified. T023/T046/T053 remain open.
 ## Phase 7 — Final completion and deferred production qualification
 
 - [ ] T054 After A–D and all alpha implementation obligations pass, close `specs/072-capabilities-discovery/spec.md` in E and reconcile #307 and #472 with the Admin-process prerequisite; do not claim production certification.
-- [ ] T055 Preserve accepted `docs/ADRs/0012-admin-storefront-graphql-endpoints.md` and proposed `docs/ADRs/0019-app-installation-and-platform-capabilities.md`; static discovery does not implement the latter's App installation/grant core decision. If a PR actually implements the core decision of a currently proposed ADR, its implementer must change that ADR to `Accepted (YYYY-MM-DD)` with the true implementation date in that same PR and update `docs/ADRs/README.md` where required.
+- [X] T055 Preserve accepted `docs/ADRs/0012-admin-storefront-graphql-endpoints.md` and proposed `docs/ADRs/0019-app-installation-and-platform-capabilities.md`; static discovery does not implement the latter's App installation/grant core decision. If a PR actually implements the core decision of a currently proposed ADR, its implementer must change that ADR to `Accepted (YYYY-MM-DD)` with the true implementation date in that same PR and update `docs/ADRs/README.md` where required.
 - [ ] T056 Extend existing `api/endpoint-split` capacity scenario, preflight, verifier and connected driver under `tests/capacity/` and `tests/integration/` with bounded discovery and 1-/32-review probes, documented selectors, source/config/topology/dataset receipts and domain-correctness oracles before corresponding production claims.
 - [ ] T057 Before production claims, execute owned two-API/two-controller/singleton-Git connected workload and retained dataset, baseline/double-rate/recovery latency and resource gates, recording attributable results under `tests/capacity/` per `specs/072-capabilities-discovery/contracts/operations.md`.
 - [ ] T058 Before production claims, qualify owned API/identity restart and controlled metadata expiry/recovery, policy invalidation and applicable real mixed-version floor/withdrawal/TTL rollback using existing `tests/capacity/` and `specs/072-capabilities-discovery/contracts/operations.md`; do not treat unexecuted cases as passes.
+
+### ADR preservation evidence (2026-12-30)
+
+At `63c83198`, ADR 0012 remains `Accepted (2026-11-05)` and ADR 0019 remains
+`Proposed`. Both ADRs and `docs/ADRs/README.md` have identical Git blobs to
+the PR base `ccff5229`; no ADR was changed or newly accepted. The Admin-only
+discovery mount in `app/server.go` and exact-path wrapper in `app/discovery.go`
+preserve listener/schema isolation. Static registration does not implement
+App installation, grants or activation. T055 is verified independently of
+the unexecuted T046 and T056–T058 qualification obligations.
 
 ## Dependencies, acceptance and delivery
 

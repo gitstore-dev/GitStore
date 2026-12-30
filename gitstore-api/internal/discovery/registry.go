@@ -482,7 +482,9 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 			continue
 		}
 		expected := disclosed
-		if e.Protocol == "graphql-transport-ws" {
+		if e.Role == RoleGit {
+			expected = strings.TrimRight(expected, "/")
+		} else if e.Protocol == "graphql-transport-ws" {
 			if strings.HasPrefix(expected, "https://") {
 				expected = "wss://" + strings.TrimPrefix(expected, "https://")
 			} else if strings.HasPrefix(expected, "http://") {

@@ -136,6 +136,10 @@ The public discovery route is disabled by default. Configuration is tabular;
 see [Local and production API authentication profiles](authentication-configuration.md)
 for provider inventory and complete local/production examples.
 
+Git endpoint templates append `/{namespace}/{repository}` to
+`api.advertised.git_http.uri`, removing trailing slashes from the configured
+base first. Existing encoded path prefixes are preserved.
+
 | Key | Type | Default | Description |
 |---|---|---:|---|
 | `api.discovery.enabled` | boolean | `false` | Enable `/.well-known/gitstore` |
