@@ -299,12 +299,13 @@ func TestCapabilitiesDiscoveryProtectedAndMetadataIntegration(t *testing.T) {
 		require.True(t, reviewed[0].Status.Resolved.Allowed,
 			"the selected provider's advertised review must match the real product-list authorization")
 
-		_, _, unsupportedReview := rbacNativeSelfReview(t, fixture, api, map[string]any{"spec": map[string]any{
+		// product.read requires an existing resource; inNamespace does not select one.
+		_, _, invalidReview := rbacNativeSelfReview(t, fixture, api, map[string]any{"spec": map[string]any{
 			"action": "product.read", "target": map[string]any{"inNamespace": map[string]any{"name": fixture.namespace}},
 		}})
-		code, reason, _ := rbacNativeSelfReviewFailure(t, unsupportedReview)
-		require.Equal(t, "UNSUPPORTED_CAPABILITY", code)
-		require.Equal(t, "SELF_ACCESS_REVIEW_UNSUPPORTED", reason)
+		code, reason, _ := rbacNativeSelfReviewFailure(t, invalidReview)
+		require.Equal(t, "BAD_USER_INPUT", code)
+		require.Equal(t, "INVALID_SELF_ACCESS_REVIEW", reason)
 
 		if firstProfile == "" {
 			firstProfile = document.ProfileID

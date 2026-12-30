@@ -571,7 +571,11 @@ func TestT046IsolatedCapabilitiesIntegration(t *testing.T) {
 	invalid, _ := post(reviewQuery, reviewInput("product.read"), operator)
 	require.NotEmpty(t, invalid["errors"])
 	for _, failure := range invalid["errors"].([]any) {
-		require.Equal(t, "BAD_USER_INPUT", failure.(map[string]any)["extensions"].(map[string]any)["code"])
+		extensions := failure.(map[string]any)["extensions"].(map[string]any)
+		require.Equal(t, "BAD_USER_INPUT", extensions["code"])
+		diagnostics := extensions["diagnostics"].([]any)
+		require.Len(t, diagnostics, 1)
+		require.Equal(t, "INVALID_SELF_ACCESS_REVIEW", diagnostics[0].(map[string]any)["reason"])
 	}
 	unsupportedInput := map[string]any{"reviews": []any{map[string]any{"spec": map[string]any{
 		"action": "product.update", "target": map[string]any{"namespacePath": map[string]any{
@@ -581,7 +585,11 @@ func TestT046IsolatedCapabilitiesIntegration(t *testing.T) {
 	unsupported, _ := post(reviewQuery, unsupportedInput, operator)
 	require.NotEmpty(t, unsupported["errors"])
 	for _, failure := range unsupported["errors"].([]any) {
-		require.Equal(t, "UNSUPPORTED_CAPABILITY", failure.(map[string]any)["extensions"].(map[string]any)["code"])
+		extensions := failure.(map[string]any)["extensions"].(map[string]any)
+		require.Equal(t, "UNSUPPORTED_CAPABILITY", extensions["code"])
+		diagnostics := extensions["diagnostics"].([]any)
+		require.Len(t, diagnostics, 1)
+		require.Equal(t, "SELF_ACCESS_REVIEW_UNSUPPORTED", diagnostics[0].(map[string]any)["reason"])
 	}
 	settings.Enabled = false
 	require.NoError(t, runtime.Update(settings))
