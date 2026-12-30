@@ -576,14 +576,6 @@
       "resource": "publication",
       "verb": "read",
       "reserved": true
-    },
-    {
-      "action": "iam.manage",
-      "kind": "iam",
-      "scope": "cluster",
-      "resource": "iam",
-      "verb": "manage",
-      "reserved": true
     }
   ]
 }

@@ -58,7 +58,7 @@
 
 **Decision**: `deploymentDiagnostics` and `deploymentConfiguration` require new cluster actions `deployment.diagnostics.read` / `deployment.configuration.read`. Reuse bounded health functions and allowlisted registry summary. Preserve existing extension shapes and `AUTHORIZATION_UNAVAILABLE`/retryable behavior.
 
-**Rationale**: No such actions currently exist; `iam.manage` is too broad. Deployment is a non-persisted authorization context. `admission.Error.ToGQLError` already handles diagnostics/forbidden redaction; `admissionreport.Extension` handles successful admission reports.
+**Rationale**: No such actions currently exist; role-management permissions are not a substitute. Deployment is a non-persisted authorization context. `admission.Error.ToGQLError` already handles diagnostics/forbidden redaction; `admissionreport.Extension` handles successful admission reports.
 
 **Alternatives considered**: Raw config reflection/registry Policy serialization leaks facts; a parallel diagnostic error envelope breaks clients; self-HTTP health probes add unnecessary failure modes. Authorize before probing protected details.
 

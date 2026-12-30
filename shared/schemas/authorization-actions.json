@@ -970,14 +970,6 @@
       "reserved": true
     },
     {
-      "action": "iam.manage",
-      "kind": "iam",
-      "scope": "cluster",
-      "resource": "iam",
-      "verb": "manage",
-      "reserved": true
-    },
-    {
       "action": "admissionReport.read",
       "kind": "admissionReport",
       "scope": "namespace",

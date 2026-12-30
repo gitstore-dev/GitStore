@@ -397,7 +397,7 @@ func TestDeploymentDiagnosticsCanonicalGrants(t *testing.T) {
 		{[]string{"deployment/diagnostics"}, []string{"read"}, true},
 		{[]string{"*"}, []string{"*"}, true},
 		{[]string{"*"}, []string{"read"}, true},
-		{[]string{"iam"}, []string{"manage"}, false},
+		{[]string{"role"}, []string{"read"}, false},
 	} {
 		expanded, err := rbaclocal.ExpandActions(grant.resources, grant.verbs)
 		require.NoError(t, err)
@@ -407,6 +407,8 @@ func TestDeploymentDiagnosticsCanonicalGrants(t *testing.T) {
 		}
 		require.Equal(t, grant.want, got, "%v %v", grant.resources, grant.verbs)
 	}
+	_, err := rbaclocal.ExpandActions([]string{"iam"}, []string{"manage"})
+	require.ErrorContains(t, err, `unknown resource "iam"`)
 }
 
 func TestDeploymentDiagnosticsExplicitAndWildcardGrants(t *testing.T) {

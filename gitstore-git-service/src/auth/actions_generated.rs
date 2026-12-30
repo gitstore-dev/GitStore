@@ -65,7 +65,6 @@ pub const FILE_STATUS_WRITE: &str = "file.status.write";
 pub const FILE_TRANSFER: &str = "file.transfer";
 pub const FILE_UPDATE: &str = "file.update";
 pub const FILE_WATCH: &str = "file.watch";
-pub const IAM_MANAGE: &str = "iam.manage";
 pub const NAMESPACE_CREATE: &str = "namespace.create";
 pub const NAMESPACE_DELETE: &str = "namespace.delete";
 pub const NAMESPACE_LIST: &str = "namespace.list";
@@ -209,7 +208,6 @@ pub const AUTHORIZATION_ACTIONS: &[ActionDefinition] = &[
     ActionDefinition { action: "file.transfer", kind: "file", scope: "namespace", resource: "file", verb: "transfer", reserved: false },
     ActionDefinition { action: "file.update", kind: "file", scope: "namespace", resource: "file", verb: "update", reserved: false },
     ActionDefinition { action: "file.watch", kind: "file", scope: "namespace", resource: "file", verb: "watch", reserved: false },
-    ActionDefinition { action: "iam.manage", kind: "iam", scope: "cluster", resource: "iam", verb: "manage", reserved: true },
     ActionDefinition { action: "namespace.create", kind: "namespace", scope: "cluster", resource: "namespace", verb: "create", reserved: false },
     ActionDefinition { action: "namespace.delete", kind: "namespace", scope: "cluster", resource: "namespace", verb: "delete", reserved: false },
     ActionDefinition { action: "namespace.list", kind: "namespace", scope: "cluster", resource: "namespace", verb: "list", reserved: false },

@@ -168,8 +168,8 @@ Merge these entries into the existing policy rather than repeating its
 top-level keys. A namespaced binding cannot grant this cluster-scoped action.
 The existing cluster-admin wildcard rule (`resources: ["*"]`, `verbs: ["*"]`)
 also covers the action when bound at cluster scope; adding the action expands
-what that wildcard can authorize. No new grant is implied for ordinary users
-or by `iam.manage`. Diagnostics access does not grant configuration access,
+what that wildcard can authorize. No new grant is implied for ordinary users.
+Diagnostics access does not grant configuration access,
 and does not require the authorization provider to support self-review.
 See [deployment diagnostics](api-reference.md#deploymentdiagnostics) for the
 returned information and its limits.
@@ -178,7 +178,7 @@ returned information and its limits.
 
 The separate cluster-scoped `deployment.configuration.read` action authorizes
 `deploymentConfiguration`. Grant `read` on `deployment/configuration` in a
-ClusterRole and bind it at cluster scope. Diagnostics access and `iam.manage`
+ClusterRole and bind it at cluster scope. Diagnostics access and role-management grants
 do not grant configuration access. A cluster-scoped `*` resource and `*` verb
 grant includes this action. The selected authorization provider evaluates the
 request; self-review support is not required.

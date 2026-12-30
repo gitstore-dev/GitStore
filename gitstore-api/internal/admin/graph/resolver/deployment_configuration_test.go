@@ -31,7 +31,7 @@ func TestDeploymentConfigurationCanonicalGrants(t *testing.T) {
 		{[]string{"*"}, []string{"*"}, true},
 		{[]string{"*"}, []string{"read"}, true},
 		{[]string{"deployment/diagnostics"}, []string{"read"}, false},
-		{[]string{"iam"}, []string{"manage"}, false},
+		{[]string{"role"}, []string{"read"}, false},
 	} {
 		actions, err := rbaclocal.ExpandActions(grant.resources, grant.verbs)
 		require.NoError(t, err)
@@ -42,6 +42,8 @@ func TestDeploymentConfigurationCanonicalGrants(t *testing.T) {
 
 		require.Equal(t, grant.want, found)
 	}
+	_, err := rbaclocal.ExpandActions([]string{"iam"}, []string{"manage"})
+	require.ErrorContains(t, err, `unknown resource "iam"`)
 }
 
 const configurationQuery = `{ deploymentConfiguration {

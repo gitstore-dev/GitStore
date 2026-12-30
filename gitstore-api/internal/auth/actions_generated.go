@@ -63,7 +63,6 @@ const (
 	ActionFileTransfer                       = "file.transfer"
 	ActionFileUpdate                         = "file.update"
 	ActionFileWatch                          = "file.watch"
-	ActionIamManage                          = "iam.manage"
 	ActionNamespaceCreate                    = "namespace.create"
 	ActionNamespaceDelete                    = "namespace.delete"
 	ActionNamespaceList                      = "namespace.list"
@@ -207,7 +206,6 @@ var authorizationActions = [...]ActionDefinition{
 	{"file.transfer", "file", "namespace", "file", "transfer", false},
 	{"file.update", "file", "namespace", "file", "update", false},
 	{"file.watch", "file", "namespace", "file", "watch", false},
-	{"iam.manage", "iam", "cluster", "iam", "manage", true},
 	{"namespace.create", "namespace", "cluster", "namespace", "create", false},
 	{"namespace.delete", "namespace", "cluster", "namespace", "delete", false},
 	{"namespace.list", "namespace", "cluster", "namespace", "list", false},
