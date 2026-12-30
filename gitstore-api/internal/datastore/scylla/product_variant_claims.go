@@ -1246,8 +1246,10 @@ func (s *scyllaDatastore) readProductVariantNamespaceCommittedSource(ctx context
 			}
 		}
 		if operation.Kind == datastore.ProductVariantMutationAttach {
-			if err := s.qualifyProductVariantNamespaceAttachment(ctx, operation, row, source); err != nil {
-				return nil, nil, err
+			if err := retryProductVariantQualification(ctx, func() error {
+				return s.qualifyProductVariantNamespaceAttachment(ctx, operation, row, source)
+			}); err != nil {
+				return nil, nil, fmt.Errorf("scylla: qualify committed ProductVariant attachment: %w", err)
 			}
 		}
 	}

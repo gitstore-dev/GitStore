@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
 	"github.com/gitstore-dev/gitstore/api/internal/testutil"
@@ -237,12 +238,24 @@ func TestProductVariantNativeCrashRecoveryClosesOwnedOperation(t *testing.T) {
 			_, err = store.(datastore.ProductVariantLifecycleStore).UpdateProductVariantStatus(
 				t.Context(), v.Namespace, v.Name, v.UID,
 				datastore.ProductVariantStatusPatch{ResourceVersion: "1", ObservedGeneration: &observed})
+		case "attach":
+			parent, readErr := store.GetProductByName(t.Context(), v.Namespace, v.ProductRefName)
+			require.NoError(t, readErr)
+			_, err = store.(datastore.ProductVariantLifecycleStore).UpdateProductVariantStatus(
+				t.Context(), v.Namespace, v.Name, v.UID, datastore.ProductVariantStatusPatch{
+					ResourceVersion: "1",
+					Parent:          &datastore.ProductVariantParentObservation{Name: parent.Name, UID: parent.UID, ResourceVersion: parent.ResourceVersion},
+					Conditions: []catalog.Condition{
+						{Type: catalog.ConditionProductResolved, Status: catalog.ConditionTrue, ObservedGeneration: 1},
+						{Type: catalog.ConditionOptionsAccepted, Status: catalog.ConditionTrue, ObservedGeneration: 1},
+					},
+				})
 		case "remove":
 			err = store.DeleteProductVariant(t.Context(), v.UID)
 		}
 		t.Fatalf("%s returned before crash hook: %v", op, err)
 	}
-	for _, op := range []string{"create", "update", "status", "remove"} {
+	for _, op := range []string{"create", "update", "status", "attach", "remove"} {
 		t.Run(op, func(t *testing.T) {
 			first := newTestStore(t)
 			session := newRawSession(t)
@@ -254,6 +267,15 @@ func TestProductVariantNativeCrashRecoveryClosesOwnedOperation(t *testing.T) {
 			v := newProductVariant(namespace.Name, "crash", "", "")
 			v.Generation, v.ResourceVersion = 1, "1"
 			child := v
+			var parent *datastore.Product
+			if op == "attach" {
+				parent = newProduct(namespace.Name, "parent")
+				parent.ResourceVersion, parent.Generation = "1", 1
+				parent.Spec = json.RawMessage(`{"title":"Parent","options":[{"key":"color","inline":{"title":"Color","dataType":"Choice","values":[{"key":"black","title":"Black"}]}}]}`)
+				require.NoError(t, first.CreateProduct(t.Context(), parent))
+				v.ProductRefName = parent.Name
+				v.Spec = json.RawMessage(`{"productRef":{"name":"parent"},"selectedOptions":[{"optionKey":"color","valueKey":"black"}]}`)
+			}
 			if op != "create" {
 				require.NoError(t, first.CreateProductVariant(t.Context(), v))
 			}
@@ -282,6 +304,15 @@ func TestProductVariantNativeCrashRecoveryClosesOwnedOperation(t *testing.T) {
 			owner, err := second.(datastore.ProductVariantNamespaceDiscoveryStore).GetProductVariantNamespaceOperation(t.Context(), namespace.UID)
 			require.NoError(t, err)
 			require.NotNil(t, owner, "the crashed writer leaves its owned operation")
+			if op == "attach" {
+				require.Equal(t, datastore.ProductVariantMutationAttach, owner.Kind)
+				_, err := second.UpdateProductStatus(t.Context(), namespace.Name, parent.Name, datastore.ProductStatusPatch{
+					ResourceVersion: parent.ResourceVersion,
+					Conditions: []catalog.Condition{{Type: catalog.ConditionReady, Status: catalog.ConditionFalse,
+						ObservedGeneration: 1, Reason: "Revalidating"}},
+				})
+				require.NoError(t, err)
+			}
 			require.NoError(t, second.(datastore.ProductVariantNamespaceStore).RecoverProductVariantNamespaceOperation(
 				t.Context(), namespace.UID, owner.Epoch, owner.OperationID))
 			requireProductVariantNamespaceReleased(t, second, session, namespace.UID)
@@ -300,11 +331,16 @@ func TestProductVariantNativeCrashRecoveryClosesOwnedOperation(t *testing.T) {
 				require.Equal(t, "2", got.ResourceVersion)
 				require.Empty(t, got.MutationIntent)
 				require.NoError(t, second.DeleteProductVariant(t.Context(), v.UID))
-			case "status":
+			case "status", "attach":
 				got, err := second.GetProductVariant(t.Context(), v.UID)
 				require.NoError(t, err)
 				require.Equal(t, "2", got.ResourceVersion)
 				require.Empty(t, got.MutationIntent)
+				if op == "attach" {
+					bound, err := datastore.ProductVariantBoundProductUID(got.OwnerReferences)
+					require.NoError(t, err)
+					require.Equal(t, parent.UID, bound)
+				}
 				require.NoError(t, second.DeleteProductVariant(t.Context(), v.UID))
 			case "remove":
 				_, err := second.GetProductVariant(t.Context(), v.UID)
@@ -322,6 +358,7 @@ var productVariantCrashPoints = map[string]string{
 	"create": "publish-owned-variant-initial-source",
 	"update": "publish-owned-variant-source",
 	"status": "publish-owned-variant-source",
+	"attach": "settle-owned-variant-attached-parent",
 	"remove": "publish-owned-variant-retirement",
 }
 
