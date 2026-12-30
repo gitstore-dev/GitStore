@@ -6,7 +6,6 @@ package validate
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 
@@ -14,12 +13,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPricingProfileDigestBindsPolicyAndDependencyVersions(t *testing.T) {
+func TestPricingProfileDigestBindsPolicyAndDependencyBehaviour(t *testing.T) {
 	profile := currentPricingProfile()
 	expected := pricingProfileDigest(profile)
 	require.Equal(t, expected, PricingProfileDigest())
 	cases := map[string]func(*pricingProfile){
-		"language": func(p *pricingProfile) { p.CELVersion += "-changed" },
+		"expressions": func(p *pricingProfile) { p.ExpressionConformanceDigest += "-changed" },
 		"policy": func(p *pricingProfile) {
 			p.Rules = append(append([]string(nil), p.Rules...), "region.extra")
 		},
@@ -28,7 +27,7 @@ func TestPricingProfileDigestBindsPolicyAndDependencyVersions(t *testing.T) {
 			p.Limits[0].Maximum++
 		},
 		"money":    func(p *pricingProfile) { p.MoneyGrammar += "|exponent" },
-		"decimal":  func(p *pricingProfile) { p.DecimalVersion += "-changed" },
+		"amounts":  func(p *pricingProfile) { p.AmountConformanceDigest += "-changed" },
 		"catalog":  func(p *pricingProfile) { p.CurrencyCatalogDigest += "-changed" },
 		"unicode":  func(p *pricingProfile) { p.UnicodeVersion += "-changed" },
 		"strategy": func(p *pricingProfile) { p.Strategies = append(append([]string(nil), p.Strategies...), "new") },
@@ -40,23 +39,22 @@ func TestPricingProfileDigestBindsPolicyAndDependencyVersions(t *testing.T) {
 			require.NotEqual(t, expected, pricingProfileDigest(changed))
 		})
 	}
-	raw, err := os.ReadFile("../../go.mod")
+}
+
+// A failure here means a dependency changed what pricing validation accepts:
+// review the profile before updating the expectation, because the profile
+// digest changes and invalidates stored pricing evidence.
+func TestPricingConformanceCorporaMatchProfileExpectations(t *testing.T) {
+	compiler, err := newPricingCELCompiler()
 	require.NoError(t, err)
-	pinned := map[string]string{
-		"github.com/google/cel-go":      profile.CELVersion,
-		"github.com/shopspring/decimal": profile.DecimalVersion,
-		"golang.org/x/text":             profile.CurrencyCatalogVersion,
+	for _, c := range pricingExpressionConformanceCorpus() {
+		outcome := pricingExpressionOutcome(compiler, c.source)
+		require.Equal(t, c.accept, strings.HasPrefix(outcome, "accept:"), "expression %.60q: %s", c.source, outcome)
 	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 2 {
-			if expected, ok := pinned[fields[0]]; ok {
-				require.Equal(t, expected, fields[1], "review the pricing profile when dependencies change")
-				delete(pinned, fields[0])
-			}
-		}
+	for _, c := range pricingAmountConformanceCorpus() {
+		require.Equal(t, c.canonical, pricingAmountOutcome(c.amount), "amount %q", c.amount)
 	}
-	require.Empty(t, pinned)
+	require.Equal(t, pricingExpressionConformanceDigest(), pricingExpressionConformanceDigest())
 }
 
 func TestPricingEvidenceBindsOwnerExactContentAndCheckedCount(t *testing.T) {

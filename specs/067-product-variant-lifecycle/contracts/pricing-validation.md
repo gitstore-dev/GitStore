@@ -21,9 +21,12 @@ activation.
 
 ## Versioned profile: `pricing-static-v1`
 
-The profile digest includes the exact CEL language/library version, permitted
-AST/operators/paths, all limits, money grammar and supported currency catalog.
-Use pinned cel-go v0.29.0; disable macros/extensions/custom functions.
+The profile digest includes permitted AST/operators/paths, all limits, money
+grammar, the supported currency catalog and digests of observed dependency
+behaviour: a fixed expression corpus compiled through the CEL validator and a
+fixed amount corpus parsed through the decimal parser. It records behaviour,
+not module versions, so dependency updates that preserve acceptance keep stored
+evidence valid. Disable macros/extensions/custom functions.
 
 | Element | Static acceptance |
 | --- | --- |
@@ -103,9 +106,9 @@ use its existing canonical exact representation, not promise lexical identity.
 Signed numbers are structurally decimal data; acceptance does not decide which
 strategies may use them or their percentage/tier meanings.
 
-Currency is exactly three uppercase ASCII letters, accepted by the pinned
-x/text v0.43.0 `currency.ParseISO` CLDR 32 catalog, excluding `XXX` and `XTS`.
-Record catalog/version in the profile. Do not silently uppercase, fetch a live
+Currency is exactly three uppercase ASCII letters, accepted by the x/text
+`currency.ParseISO` CLDR catalog, excluding `XXX` and `XTS`. Record the CLDR
+version and a digest of the accepted code set in the profile. Do not silently uppercase, fetch a live
 catalog or imply this supported historic catalog covers every current ISO code.
 Currency additions/removals are a profile migration, never a deployment-time
 network lookup.

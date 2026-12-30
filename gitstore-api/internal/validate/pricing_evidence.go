@@ -12,11 +12,13 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
+	"golang.org/x/text/currency"
 )
 
 type pricingProfileLimit struct {
@@ -25,24 +27,24 @@ type pricingProfileLimit struct {
 }
 
 type pricingProfile struct {
-	ID                     string                `json:"id"`
-	CELVersion             string                `json:"celVersion"`
-	MoneyProfile           string                `json:"moneyProfile"`
-	DecimalVersion         string                `json:"decimalVersion"`
-	CurrencyCatalogVersion string                `json:"currencyCatalogVersion"`
-	CurrencyCatalog        string                `json:"currencyCatalog"`
-	CurrencyCatalogDigest  string                `json:"currencyCatalogDigest"`
-	UnicodeVersion         string                `json:"unicodeVersion"`
-	MoneyGrammar           string                `json:"moneyGrammar"`
-	Rules                  []string              `json:"rules"`
-	Strategies             []string              `json:"strategies"`
-	Limits                 []pricingProfileLimit `json:"limits"`
+	ID                          string                `json:"id"`
+	ExpressionConformanceDigest string                `json:"expressionConformanceDigest"`
+	MoneyProfile                string                `json:"moneyProfile"`
+	AmountConformanceDigest     string                `json:"amountConformanceDigest"`
+	CurrencyCatalog             string                `json:"currencyCatalog"`
+	CurrencyCatalogDigest       string                `json:"currencyCatalogDigest"`
+	UnicodeVersion              string                `json:"unicodeVersion"`
+	MoneyGrammar                string                `json:"moneyGrammar"`
+	Rules                       []string              `json:"rules"`
+	Strategies                  []string              `json:"strategies"`
+	Limits                      []pricingProfileLimit `json:"limits"`
 }
 
-var activePricingProfileDigest = pricingProfileDigest(currentPricingProfile())
+var activePricingProfileDigest = sync.OnceValue(func() string { return pricingProfileDigest(currentPricingProfile()) })
 
-// PricingProfileDigest fingerprints static policy, not a validation result.
-func PricingProfileDigest() string { return activePricingProfileDigest }
+// PricingProfileDigest fingerprints static policy and observed dependency
+// behaviour, not a validation result or dependency versions.
+func PricingProfileDigest() string { return activePricingProfileDigest() }
 
 func currentPricingProfile() pricingProfile {
 	strategies := make([]string, 0, len(validStrategyTypes))
@@ -51,9 +53,9 @@ func currentPricingProfile() pricingProfile {
 	}
 	sort.Strings(strategies)
 	return pricingProfile{
-		ID: PricingStaticProfile, CELVersion: "v0.29.0", MoneyProfile: "pricing-money-v1",
-		DecimalVersion: "v1.4.0", CurrencyCatalogVersion: "v0.44.0",
-		CurrencyCatalog:       "golang.org/x/text/currency.ParseISO:CLDR32:uppercase:exclude-XXX-XTS",
+		ID: PricingStaticProfile, ExpressionConformanceDigest: pricingExpressionConformanceDigest(),
+		MoneyProfile: "pricing-money-v1", AmountConformanceDigest: pricingAmountConformanceDigest(),
+		CurrencyCatalog:       "golang.org/x/text/currency.ParseISO:CLDR" + currency.CLDRVersion + ":uppercase:exclude-XXX-XTS",
 		CurrencyCatalogDigest: pricingCurrencyCatalogDigest(),
 		UnicodeVersion:        unicode.Version, MoneyGrammar: pricingAmountGrammar,
 		Rules: []string{

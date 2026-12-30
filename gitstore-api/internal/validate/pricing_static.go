@@ -75,6 +75,14 @@ type PricingValidator struct {
 }
 
 func NewPricingValidator() (*PricingValidator, error) {
+	compiler, err := newPricingCELCompiler()
+	if err != nil {
+		return nil, err
+	}
+	return &PricingValidator{compiler: compiler, gate: processPricingCompileGate}, nil
+}
+
+func newPricingCELCompiler() (pricingCELCompiler, error) {
 	env, err := cel.NewEnv(
 		cel.ClearMacros(),
 		cel.Variable("region", cel.MapType(cel.StringType, cel.StringType)),
@@ -82,9 +90,9 @@ func NewPricingValidator() (*PricingValidator, error) {
 		cel.ParserExpressionSizeLimit(pricingExpressionBytes),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrPricingValidatorUnavailable, err)
+		return pricingCELCompiler{}, fmt.Errorf("%w: %v", ErrPricingValidatorUnavailable, err)
 	}
-	return &PricingValidator{compiler: pricingCELCompiler{env: env}, gate: processPricingCompileGate}, nil
+	return pricingCELCompiler{env: env}, nil
 }
 
 // Validate checks a complete candidate before compilation. A result is suitable

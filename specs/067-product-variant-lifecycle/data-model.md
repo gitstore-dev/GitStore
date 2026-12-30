@@ -44,8 +44,8 @@ lifecycle journal events; CDC/no-op filtering needs a focused regression.
 
 Add a system-only pricing evidence object to status:
 `{variantUID, pricingDigest, profileID, profileDigest, checkedExpressions}`.
-The full profile digest covers CEL version/allowlist/limits and monetary/currency
-policy. Absence of pricing/expressions has a successful structural/no-work result,
+The full profile digest covers the CEL allowlist/limits, monetary/currency
+policy and observed CEL/decimal/currency behaviour, not dependency versions. Absence of pricing/expressions has a successful structural/no-work result,
 not an unavailable-CEL error or proof of a usable price.
 
 Parent evidence contains `{parentUID, parentResourceVersion, optionsDigest,
