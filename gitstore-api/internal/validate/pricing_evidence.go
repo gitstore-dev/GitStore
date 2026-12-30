@@ -52,7 +52,7 @@ func currentPricingProfile() pricingProfile {
 	sort.Strings(strategies)
 	return pricingProfile{
 		ID: PricingStaticProfile, CELVersion: "v0.29.0", MoneyProfile: "pricing-money-v1",
-		DecimalVersion: "v1.4.0", CurrencyCatalogVersion: "v0.43.0",
+		DecimalVersion: "v1.4.0", CurrencyCatalogVersion: "v0.44.0",
 		CurrencyCatalog:       "golang.org/x/text/currency.ParseISO:CLDR32:uppercase:exclude-XXX-XTS",
 		CurrencyCatalogDigest: pricingCurrencyCatalogDigest(),
 		UnicodeVersion:        unicode.Version, MoneyGrammar: pricingAmountGrammar,
