@@ -92,8 +92,8 @@ type Runner[T any] struct {
 	// RelatedReplayKeys instead.
 	DisableReplay bool
 	// Durable watches validate resume asynchronously. Do not release recovered
-	// work until a bookmark has actually been consumed from the resumed stream.
-	WaitForWatchBookmark bool
+	// work until the resumed stream's replay completion marker is consumed.
+	WaitForReplayComplete bool
 	// RequeueQuarantinedOnResync lets a runner's manager replay quarantined
 	// durable work during its existing periodic wildcard resync.
 	RequeueQuarantinedOnResync bool
@@ -300,7 +300,7 @@ func (r *Runner[T]) beforeSnapshotChange(ctx context.Context, previous, current 
 }
 
 func (r *Runner[T]) applyDiskEvent(ctx context.Context, event WatchEvent[T]) error {
-	if event.Type == Bookmark {
+	if event.Type.cursorOnly() {
 		return r.Disk.AdvanceCursor(ctx, event.ResourceVersion)
 	}
 	if event.Type != Added && event.Type != Modified && event.Type != Deleted {
@@ -421,7 +421,7 @@ func (r *Runner[T]) runDisk(ctx context.Context) error {
 	for ctx.Err() == nil {
 		watcher, err := lw.Watch(ctx, r.currentRV)
 		if err == nil {
-			if !r.WaitForWatchBookmark {
+			if !r.WaitForReplayComplete {
 				r.Cache.EndRecovery()
 			}
 			opened := time.Now()
@@ -480,7 +480,7 @@ func (r *Runner[T]) consumeDiskWatch(ctx context.Context, watcher Watcher[T], on
 			}
 			r.currentRV = event.ResourceVersion
 			onProgress()
-			if !r.WaitForWatchBookmark || event.Type == Bookmark {
+			if !r.WaitForReplayComplete || event.Type == ReplayComplete {
 				r.Cache.EndRecovery()
 			}
 		}
@@ -659,7 +659,7 @@ func (r *Runner[T]) watchLoop(ctx context.Context, pendingDedup map[types.WorkIt
 		}
 		reconnectBackoff.Reset()
 
-		if !r.WaitForWatchBookmark {
+		if !r.WaitForReplayComplete {
 			r.Cache.EndRecovery()
 		}
 		closeErr, processErr := r.drainWatcher(ctx, watcher, pendingDedup, resyncC)
@@ -725,7 +725,7 @@ func (r *Runner[T]) drainWatcher(ctx context.Context, watcher Watcher[T], pendin
 			if err := r.handleEvent(ctx, ev, pendingDedup); err != nil {
 				return nil, err
 			}
-			if ev.Type == Bookmark {
+			if ev.Type == ReplayComplete {
 				r.Cache.EndRecovery()
 			}
 		}
@@ -792,15 +792,15 @@ func (r *Runner[T]) recoverFromExpiry(ctx context.Context) (map[types.WorkItemKe
 }
 
 // handleEvent applies a single WatchEvent to the cache and, unless
-// suppressed by the list-to-watch transition dedup or the event is a
-// Bookmark, enqueues a work item. It also advances the flush counter and
+// suppressed by the list-to-watch transition dedup or the event is
+// cursor-only, enqueues a work item. It also advances the flush counter and
 // applies backpressure at the configured flush interval (FR-005, SC-004).
 func (r *Runner[T]) handleEvent(ctx context.Context, ev WatchEvent[T], pendingDedup map[types.WorkItemKey]string) error {
 	r.currentRV = ev.ResourceVersion
 	r.eventsSinceFlush++
 	r.markCheckpointDirty()
 
-	if ev.Type != Bookmark {
+	if !ev.Type.cursorOnly() {
 		key := r.KeyFunc(ev.Object)
 		accepted := true
 		shouldEnqueue := true
@@ -833,7 +833,7 @@ func (r *Runner[T]) handleEvent(ctx context.Context, ev WatchEvent[T], pendingDe
 			case Deleted:
 				r.Cache.Delete(key)
 			default:
-				// Bookmark is handled above; this should never happen.
+				// Cursor-only events are handled above.
 			}
 		}
 

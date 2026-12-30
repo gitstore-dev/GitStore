@@ -10,9 +10,7 @@ package datastore_contract_test
 import (
 	"context"
 	"fmt"
-	"net"
 	"os"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -32,6 +30,8 @@ import (
 var (
 	scyllaAddr             string
 	scyllaKeyspaceSequence atomic.Uint64
+	fixtureRoutesOnce      sync.Once
+	fixtureRoutes          []string
 
 	// sharedKeyspace is created, migrated and made ready once per test process.
 	// Suites that scope every key to their own unique namespace or UID use it,
@@ -54,41 +54,12 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// contactPointTranslator redirects all peer addresses to the contact point,
-// needed when Scylla runs behind Docker NAT where rpc_address is an internal IP.
-func contactPointTranslator(contactHost string, contactPort int) gocql.AddressTranslator {
-	contactIP := net.ParseIP(contactHost)
-	return gocql.AddressTranslatorFunc(func(_ net.IP, port int) (net.IP, int) {
-		if contactPort > 0 {
-			port = contactPort
-		}
-		return contactIP, port
-	})
-}
-
 func provisionKeyspace(addr, keyspace string) {
-	host, portStr, splitErr := net.SplitHostPort(addr)
-	if splitErr != nil {
-		host = addr
-		portStr = "9042"
-	}
-	port, _ := strconv.Atoi(portStr)
-	cluster := gocql.NewCluster(host)
-	if port > 0 {
-		cluster.Port = port
-	}
-	cluster.Consistency = gocql.Quorum
-	cluster.ConnectTimeout = 5 * time.Second
-	cluster.Timeout = 5 * time.Second
-	cluster.DisableShardAwarePort = true
-	cluster.IgnorePeerAddr = true
-	cluster.AddressTranslator = contactPointTranslator(host, port)
-
 	var session *gocql.Session
 	var err error
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
-		session, err = cluster.CreateSession()
+		session, err = openRootSession(addr)
 		if err == nil {
 			break
 		}
@@ -98,6 +69,13 @@ func provisionKeyspace(addr, keyspace string) {
 		panic("provisionKeyspace: open session: " + err.Error())
 	}
 	defer session.Close()
+	fixtureRoutesOnce.Do(func() {
+		routes, err := testutil.ScyllaFixtureTranslations(session, addr)
+		if err != nil {
+			panic(err)
+		}
+		fixtureRoutes = routes
+	})
 
 	stmt := fmt.Sprintf(
 		`CREATE KEYSPACE IF NOT EXISTS %s `+
@@ -127,39 +105,20 @@ func dropKeyspace(addr, keyspace string) {
 }
 
 func openRootSession(addr string) (*gocql.Session, error) {
-	host, portStr, splitErr := net.SplitHostPort(addr)
-	if splitErr != nil {
-		host = addr
-		portStr = "9042"
-	}
-	port, _ := strconv.Atoi(portStr)
-	cluster := gocql.NewCluster(host)
-	if port > 0 {
-		cluster.Port = port
-	}
+	cluster := testutil.ScyllaFixtureCluster(addr)
 	cluster.Consistency = gocql.Quorum
 	cluster.ConnectTimeout = 5 * time.Second
 	cluster.Timeout = 5 * time.Second
-	cluster.DisableShardAwarePort = true
-	cluster.IgnorePeerAddr = true
-	cluster.AddressTranslator = contactPointTranslator(host, port)
 	return cluster.CreateSession()
 }
 
 func scyllaTestConfig(keyspace string, autoMigrate bool) config.ScyllaConfig {
-	host, portStr, splitErr := net.SplitHostPort(scyllaAddr)
-	if splitErr != nil {
-		host = scyllaAddr
-		portStr = "9042"
-	}
-	port, _ := strconv.Atoi(portStr)
 	return config.ScyllaConfig{
 		AutoMigrate:           autoMigrate,
 		Hosts:                 []string{scyllaAddr},
 		Keyspace:              keyspace,
 		DisableShardAwarePort: true,
-		IgnorePeerAddr:        true,
-		AddressTranslator:     contactPointTranslator(host, port),
+		AddressTranslations:   fixtureRoutes,
 	}
 }
 
@@ -251,9 +210,8 @@ func newScyllaDatastores(t *testing.T) (datastore.Datastore, datastore.Datastore
 	return newScyllaDatastoreWithMigration(t, keyspace, false), newScyllaDatastoreWithMigration(t, keyspace, false)
 }
 
-// newScyllaDatastoreWithRepair serves guarded ProductVariant reads, such as
-// variant pages and Namespace deletion's child check, through the server's
-// repair runtime, which runs on its own connection.
+// newScyllaDatastoreWithRepair serves guarded ProductVariant pages through the
+// server's repair runtime, which runs on its own connection.
 func newScyllaDatastoreWithRepair(t *testing.T) datastore.Datastore {
 	t.Helper()
 	keyspace := newScyllaTestKeyspace(t)
@@ -265,7 +223,8 @@ func newScyllaDatastoreWithRepair(t *testing.T) datastore.Datastore {
 }
 
 func TestContractScylla(t *testing.T) {
-	RunContractSuiteWithoutInstrumentation(t, newScyllaDatastoreWithRepair(t))
+	// Namespace deletion uses the authoritative variant count; guarded pages have a separate contract.
+	RunContractSuiteWithoutInstrumentation(t, newIsolatedScyllaDatastore(t))
 }
 
 func TestPaginationScylla(t *testing.T) {

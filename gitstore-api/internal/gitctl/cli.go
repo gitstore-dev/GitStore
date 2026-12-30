@@ -670,6 +670,7 @@ func newScyllaFlagSet(name string, stderr io.Writer) (*flag.FlagSet, func() conf
 		envBool("GITSTORE_API__DATASTORE__SCYLLA__DISABLE_SHARD_AWARE_PORT"),
 		"disable shard-aware port discovery",
 	)
+	addressTranslations := flags.String("address-translations", os.Getenv("GITSTORE_API__DATASTORE__SCYLLA__ADDRESS_TRANSLATIONS"), "comma-separated advertised-IP=reachable-IP:port mappings")
 	return flags, func() config.ScyllaConfig {
 		return config.ScyllaConfig{
 			Hosts:                 splitNonEmpty(*hosts),
@@ -678,6 +679,7 @@ func newScyllaFlagSet(name string, stderr io.Writer) (*flag.FlagSet, func() conf
 			Password:              os.Getenv("GITSTORE_API__DATASTORE__SCYLLA__PASSWORD"),
 			TLS:                   *tls,
 			DisableShardAwarePort: *disableShardAware,
+			AddressTranslations:   splitNonEmpty(*addressTranslations),
 		}
 	}
 }

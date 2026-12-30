@@ -179,7 +179,7 @@ func newDiskRunner[T any](kind string, watcher listwatch.ListWatcher[T], store *
 		Kind: kind, ListWatcher: watcher, Disk: store, Cache: cache.New[T](),
 		KeyFunc: key, RevisionFunc: revision, Log: log,
 		DiskProjectionVersion: opaqueIDProjectionVersion,
-		WaitForWatchBookmark:  true,
+		WaitForReplayComplete: true,
 		MaxBackoff:            cfg.Controller.Watch.MaxBackoff,
 	}
 }
@@ -820,12 +820,12 @@ func registerRepository(
 ) (*listwatch.Runner[repositorycontroller.Repository], error) {
 	repositoryCache := cache.New[repositorycontroller.Repository]()
 	runner := &listwatch.Runner[repositorycontroller.Repository]{
-		Kind:                 "Repository",
-		WaitForWatchBookmark: true,
-		ListWatcher:          watcher,
-		Cache:                repositoryCache,
-		Store:                checkpointStore,
-		Enqueue:              mgr.Enqueue,
+		Kind:                  "Repository",
+		WaitForReplayComplete: true,
+		ListWatcher:           watcher,
+		Cache:                 repositoryCache,
+		Store:                 checkpointStore,
+		Enqueue:               mgr.Enqueue,
 		KeyFunc: func(item repositorycontroller.Repository) types.WorkItemKey {
 			return types.WorkItemKey{Kind: "Repository", Namespace: item.Namespace, Name: item.Name}
 		},

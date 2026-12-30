@@ -127,6 +127,8 @@ type ResourceWatchEvent struct {
 	Epoch    string
 	Sequence uint64
 	Type     ResourceWatchEventType
+	// ReplayComplete marks a synthetic subscriber bookmark, never a journal row.
+	ReplayComplete bool
 	// Kind is the canonical API kind (for example Namespace or Repository).
 	Kind string
 	// Namespace is empty only for cluster-scoped resources.

@@ -234,7 +234,16 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceRelation(ctx context.Conte
 			return nil, err
 		}
 		if !productVariantNamespaceCommittedClockClosed(clock, operation, source) {
-			return nil, datastore.ErrConflict
+			if committed {
+				return nil, datastore.ErrConflict
+			}
+			clockOwner, err := encodeProductVariantNamespaceSourceClock(operation, row)
+			if err != nil {
+				return nil, err
+			}
+			if !productVariantNamespaceSourceClockSuperseded(clock, clockOwner, *permission, operation) {
+				return nil, datastore.ErrConflict
+			}
 		}
 	}
 	if permission := operation.TargetPermission; permission != nil {
@@ -274,6 +283,13 @@ func (s *scyllaDatastore) CloseProductVariantNamespaceRelation(ctx context.Conte
 		started.Epoch++
 		if sameProductVariantRelationHead(current, &unstarted) ||
 			(before.Epoch < math.MaxInt64-1 && sameProductVariantRelationHead(current, &started)) {
+			return current, nil
+		}
+		// The source is already revoked above. An independently advanced
+		// Product head can no longer grant the stale exact-image CAS, and
+		// must not be overwritten by compensation.
+		if current.Epoch > before.Epoch &&
+			(current.OperationID == "" || isProductVariantParentMutationPhase(current.Phase)) {
 			return current, nil
 		}
 		if sameProductVariantRelationHead(current, &before) {
@@ -385,6 +401,9 @@ func (s *scyllaDatastore) qualifyProductVariantNamespaceAttachment(ctx context.C
 	}
 	advanced := productVariantNamespaceAdvancedAttachmentHead(operation, source, current, completed)
 	if !sameProductVariantRelationHead(current, expected) && !sameProductVariantRelationHead(current, completed) && !advanced {
+		if err := s.mutations.injector.Inject("verify-owned-variant-attachment-parent-conflict", failureBefore); err != nil {
+			return err
+		}
 		return datastore.ErrConflict
 	}
 	parentVersion := expected.ResourceVersion
@@ -999,6 +1018,9 @@ func (s *scyllaDatastore) prepareProductVariantNamespaceRelationReservation(ctx 
 		return nil, datastore.ErrConflict
 	}
 	return func() (*datastore.ProductVariantRelationHead, error) {
+		if err := s.mutations.injector.Inject("reserve-owned-variant-relation", failureBefore); err != nil {
+			return nil, err
+		}
 		if err := s.compareProductVariantRelationHead(ctx, before, &next); err != nil {
 			if !errors.Is(err, datastore.ErrConflict) {
 				return nil, err

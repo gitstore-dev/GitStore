@@ -8,9 +8,7 @@ package app
 import (
 	"context"
 	"fmt"
-	"net"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +16,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gocql/gocql"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -30,26 +29,15 @@ func TestServiceAccountProjectionMaintenanceNativeWorker(t *testing.T) {
 	if addr == "" {
 		t.Skip("GITSTORE_TEST_SCYLLA_ADDR must point to a test-owned Scylla fixture")
 	}
-	host, portText, err := net.SplitHostPort(addr)
-	require.NoError(t, err)
-	port, err := strconv.Atoi(portText)
-	require.NoError(t, err)
-	ip := net.ParseIP(host)
-	require.NotNil(t, ip, "fixture address must use an IP literal")
-	translator := gocql.AddressTranslatorFunc(func(_ net.IP, _ int) (net.IP, int) {
-		return ip, port
-	})
-	cluster := gocql.NewCluster(host)
-	cluster.Port = port
+	cluster := testutil.ScyllaFixtureCluster(addr)
 	cluster.Consistency = gocql.Quorum
 	cluster.ConnectTimeout = 5 * time.Second
 	cluster.Timeout = 5 * time.Second
-	cluster.DisableShardAwarePort = true
-	cluster.IgnorePeerAddr = true
-	cluster.AddressTranslator = translator
 	raw, err := cluster.CreateSession()
 	require.NoError(t, err)
 	t.Cleanup(raw.Close)
+	translations, err := testutil.ScyllaFixtureTranslations(raw, addr)
+	require.NoError(t, err)
 
 	keyspace := "sa_worker_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -68,7 +56,7 @@ func TestServiceAccountProjectionMaintenanceNativeWorker(t *testing.T) {
 	started := time.Now()
 	store, err := scylla.New(config.ScyllaConfig{
 		AutoMigrate: true, Hosts: []string{addr}, Keyspace: keyspace,
-		DisableShardAwarePort: true, IgnorePeerAddr: true, AddressTranslator: translator,
+		DisableShardAwarePort: true, AddressTranslations: translations,
 	}, zap.NewNop(), 0)
 	require.NoError(t, err)
 	t.Logf("native worker fixture: keyspace=%s migrations_and_store_open=%s", keyspace, time.Since(started))

@@ -181,7 +181,7 @@ func (lw *RepositoryListWatcher) Watch(ctx context.Context, resourceVersion stri
 	if resourceVersion != "" {
 		vars["resourceVersion"] = resourceVersion
 	}
-	subscription, err := lw.client.Subscribe(ctx, watchRepositoriesSubscription, vars)
+	subscription, err := lw.client.SubscribeResourceWatch(ctx, watchRepositoriesSubscription, vars)
 	if err != nil {
 		if isWatchExpiredErr(err) {
 			return nil, fmt.Errorf("listwatch: watch repositories: %w", ErrWatchExpired)
@@ -233,6 +233,8 @@ func (w *repositoryWatcher) run() {
 			eventType = Deleted
 		case "BOOKMARK":
 			eventType = Bookmark
+		case "REPLAY_COMPLETE":
+			eventType = ReplayComplete
 		default:
 			w.err = fmt.Errorf("listwatch: unknown Repository event type %q", event.Type)
 			return
