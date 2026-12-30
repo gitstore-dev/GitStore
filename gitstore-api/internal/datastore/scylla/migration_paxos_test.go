@@ -11,6 +11,7 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -125,7 +126,7 @@ func TestPaxosInventoryCoversProductionStatements(t *testing.T) {
 	require.NoError(t, err)
 	fset := token.NewFileSet()
 	audit := paxosSourceAudit{
-		fset: fset, globals: map[string][]ast.Expr{}, locals: map[*ast.Object][]ast.Expr{},
+		fset: fset, globals: map[string][]ast.Expr{}, locals: map[types.Object][]ast.Expr{},
 		methods: map[string][]*ast.CallExpr{}, functions: map[string]*ast.FuncDecl{},
 		tables: map[string]ast.Expr{},
 	}
@@ -137,6 +138,12 @@ func TestPaxosInventoryCoversProductionStatements(t *testing.T) {
 		src, err := parser.ParseFile(fset, path, nil, 0)
 		require.NoError(t, err)
 		sources = append(sources, src)
+	}
+	audit.info = &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	// Only identifier resolution is needed, so imports may stay unresolved.
+	conf := types.Config{Importer: unresolvedImporter{}, Error: func(error) {}}
+	_, _ = conf.Check("scylla", fset, sources, audit.info)
+	for _, src := range sources {
 		ast.Inspect(src, audit.recordDefinitions)
 	}
 	inventory := map[string]string{}
@@ -223,7 +230,8 @@ func TestPaxosInventoryCoversProductionStatements(t *testing.T) {
 type paxosSourceAudit struct {
 	fset      *token.FileSet
 	globals   map[string][]ast.Expr
-	locals    map[*ast.Object][]ast.Expr
+	info      *types.Info
+	locals    map[types.Object][]ast.Expr
 	methods   map[string][]*ast.CallExpr
 	functions map[string]*ast.FuncDecl
 	tables    map[string]ast.Expr
@@ -242,15 +250,19 @@ func (a *paxosSourceAudit) recordDefinitions(node ast.Node) bool {
 			value := spec.(*ast.ValueSpec)
 			for i, id := range value.Names {
 				if i < len(value.Values) {
-					a.locals[id.Obj] = append(a.locals[id.Obj], value.Values[i])
+					if obj := a.object(id); obj != nil {
+						a.locals[obj] = append(a.locals[obj], value.Values[i])
+					}
 					a.globals[id.Name] = append(a.globals[id.Name], value.Values[i])
 				}
 			}
 		}
 	case *ast.AssignStmt:
 		for i, lhs := range node.Lhs {
-			if id, ok := lhs.(*ast.Ident); ok && id.Obj != nil && i < len(node.Rhs) && node.Tok != token.ADD_ASSIGN {
-				a.locals[id.Obj] = append(a.locals[id.Obj], node.Rhs[i])
+			if id, ok := lhs.(*ast.Ident); ok && i < len(node.Rhs) && node.Tok != token.ADD_ASSIGN {
+				if obj := a.object(id); obj != nil {
+					a.locals[obj] = append(a.locals[obj], node.Rhs[i])
+				}
 			}
 		}
 	case *ast.CallExpr:
@@ -284,9 +296,22 @@ func (a *paxosSourceAudit) recordDefinitions(node ast.Node) bool {
 	return true
 }
 
+type unresolvedImporter struct{}
+
+func (unresolvedImporter) Import(path string) (*types.Package, error) {
+	return nil, errors.New("unresolved import " + path)
+}
+
+func (a paxosSourceAudit) object(id *ast.Ident) types.Object {
+	if obj := a.info.Defs[id]; obj != nil {
+		return obj
+	}
+	return a.info.Uses[id]
+}
+
 func (a paxosSourceAudit) definitions(id *ast.Ident) []ast.Expr {
-	if id.Obj != nil {
-		return a.locals[id.Obj]
+	if obj := a.object(id); obj != nil {
+		return a.locals[obj]
 	}
 	return a.globals[id.Name]
 }
@@ -551,7 +576,9 @@ func (a *paxosSourceAudit) batchQueries(fn *ast.FuncDecl, call *ast.CallExpr) []
 	if !ok {
 		return []string{a.marker(call.Args[0])}
 	}
-	if _, parameter := batch.Obj.Decl.(*ast.Field); parameter && fn.Name.Name == "executeRBACBatch" {
+	batchObj := a.object(batch)
+	params := fn.Type.Params
+	if batchObj != nil && params != nil && batchObj.Pos() >= params.Pos() && batchObj.Pos() < params.End() && fn.Name.Name == "executeRBACBatch" {
 		// Audit its callers instead; they own the batch entries.
 		return nil
 	}
@@ -567,7 +594,7 @@ func (a *paxosSourceAudit) batchQueries(fn *ast.FuncDecl, call *ast.CallExpr) []
 		switch n := node.(type) {
 		case *ast.CallExpr:
 			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Query" {
-				if id, ok := sel.X.(*ast.Ident); ok && id.Obj == batch.Obj && len(n.Args) > 0 {
+				if id, ok := sel.X.(*ast.Ident); ok && a.object(id) == batchObj && len(n.Args) > 0 {
 					statements = append(statements, n.Args[0])
 				}
 			}
