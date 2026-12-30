@@ -34,7 +34,7 @@ func (s *watchFixture) Stop()                        { s.once.Do(func() { close(
 func TestRBACWatchPreservesResourceVersionsAndRejectsCrossScopeImages(t *testing.T) {
 	for _, invalid := range []bool{false, true} {
 		t.Run(map[bool]string{false: "valid", true: "cross-scope"}[invalid], func(t *testing.T) {
-			sub := &watchFixture{data: make(chan json.RawMessage, 2), stopped: make(chan struct{})}
+			sub := &watchFixture{data: make(chan json.RawMessage, 3), stopped: make(chan struct{})}
 			sub.data <- json.RawMessage(`{"watchResources":{"type":"BOOKMARK","kind":"RoleBinding","resourceVersion":"journal-10"}}`)
 			namespace := "shop"
 			if invalid {
@@ -45,6 +45,7 @@ func TestRBACWatchPreservesResourceVersionsAndRejectsCrossScopeImages(t *testing
 				"spec":{"roleRef":{"kind":"ROLE","name":"reader"},"subjects":[{"kind":"SERVICE_ACCOUNT","name":"ci"}]},
 				"status":{"lastAppliedRevision":"main@sha1:applied","resolved":{"roleUID":"` + opaqueRoleID + `","roleKind":"ROLE","roleName":"reader"}}}}}`
 			sub.data <- json.RawMessage(image)
+			sub.data <- json.RawMessage(`{"watchResources":{"type":"REPLAY_COMPLETE","kind":"RoleBinding","resourceVersion":"journal-11"}}`)
 			close(sub.data)
 			watch := newResourceWatcher(t.Context(), "RoleBinding", sub)
 			bookmark := <-watch.Events()
@@ -64,6 +65,9 @@ func TestRBACWatchPreservesResourceVersionsAndRejectsCrossScopeImages(t *testing
 				require.Equal(t, opaqueRoleID, event.Object.Status.Resolved.RoleUID)
 				require.Equal(t, event.Object.ID, event.Object.Metadata.UID)
 				require.Equal(t, "main@sha1:applied", event.Object.Status.LastAppliedRevision)
+				complete := <-watch.Events()
+				require.Equal(t, listwatch.ReplayComplete, complete.Type)
+				require.Equal(t, event.ResourceVersion, complete.ResourceVersion)
 				_, open := <-watch.Events()
 				require.False(t, open)
 				require.NoError(t, watch.Err())

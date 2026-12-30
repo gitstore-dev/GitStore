@@ -460,6 +460,9 @@ func webSocketInitFunc(registry *auth.ProviderRegistry, connectionRegistry *wsre
 				return nil, nil, errors.New("unauthorized")
 			}
 		}
+		if replayBookmark, _ := initPayload["replayBookmark"].(bool); replayBookmark {
+			authCtx = watchjournal.WithReplayBookmark(authCtx)
+		}
 		return auth.ContextWithPrincipal(authCtx, principal), nil, nil
 	}
 }

@@ -389,6 +389,15 @@ type subscribePayload struct {
 // streams "next" payloads until Stop is called or the server closes the
 // stream (via "complete" or "error").
 func (c *Client) Subscribe(ctx context.Context, subscriptionDoc string, vars map[string]any) (Subscription, error) {
+	return c.subscribe(ctx, subscriptionDoc, vars, false)
+}
+
+// SubscribeResourceWatch requests an explicit initial replay completion marker.
+func (c *Client) SubscribeResourceWatch(ctx context.Context, subscriptionDoc string, vars map[string]any) (Subscription, error) {
+	return c.subscribe(ctx, subscriptionDoc, vars, true)
+}
+
+func (c *Client) subscribe(ctx context.Context, subscriptionDoc string, vars map[string]any, replayBookmark bool) (Subscription, error) {
 	token, err := c.requestToken(ctx)
 	if err != nil {
 		return nil, err
@@ -426,6 +435,9 @@ func (c *Client) Subscribe(ctx context.Context, subscriptionDoc string, vars map
 	initPayload := map[string]any{}
 	if token != "" {
 		initPayload["Authorization"] = "Bearer " + token
+	}
+	if replayBookmark {
+		initPayload["replayBookmark"] = true
 	}
 	initPayloadJSON, err := json.Marshal(initPayload)
 	if err != nil {

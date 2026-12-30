@@ -38,6 +38,11 @@ func (s *scyllaDatastore) NamespaceWatchJournal() datastore.NamespaceWatchJourna
 // accessor lets callers be independent of that implementation detail.
 func (s *scyllaDatastore) ResourceWatchJournal() datastore.ResourceWatchJournal { return s }
 
+// WatchAppendSignal is a local hint; journal readers must still check Scylla.
+func (s *scyllaDatastore) WatchAppendSignal() <-chan struct{} {
+	return s.watchAppendWake.Listen()
+}
+
 type namespaceWatchClockRow struct {
 	Epoch         gocql.UUID `db:"epoch"`
 	HighWater     int64      `db:"high_water"`
@@ -234,6 +239,15 @@ func (s *scyllaDatastore) namespaceWatchRetainedOldest(ctx context.Context, cloc
 }
 
 func (s *scyllaDatastore) Append(ctx context.Context, lease datastore.NamespaceWatchLease, event datastore.NamespaceWatchEvent, ttl time.Duration) (datastore.NamespaceWatchEvent, error) {
+	result, err := s.appendWatchEvent(ctx, lease, event, ttl)
+	if err == nil {
+		// The high-water CAS (or its outcome resolution) has made the row visible.
+		s.watchAppendWake.Signal()
+	}
+	return result, err
+}
+
+func (s *scyllaDatastore) appendWatchEvent(ctx context.Context, lease datastore.NamespaceWatchLease, event datastore.NamespaceWatchEvent, ttl time.Duration) (datastore.NamespaceWatchEvent, error) {
 	if event.At.IsZero() {
 		event.At = time.Now().UTC()
 	}
@@ -377,7 +391,7 @@ func (s *scyllaDatastore) AppendBatch(ctx context.Context, lease datastore.Names
 		// publishing its range was ambiguous, the established per-event path
 		// identifies matching rows and advances the clock without gaps.
 		for _, event := range chunk {
-			result, appendErr := s.Append(ctx, lease, event, time.Duration(ttlSeconds)*time.Second)
+			result, appendErr := s.appendWatchEvent(ctx, lease, event, time.Duration(ttlSeconds)*time.Second)
 			if appendErr != nil {
 				if batchErr != nil {
 					return nil, fmt.Errorf("scylla: batch append failed (%v), recovery failed: %w", batchErr, appendErr)
@@ -387,6 +401,9 @@ func (s *scyllaDatastore) AppendBatch(ctx context.Context, lease datastore.Names
 			appended = append(appended, result)
 		}
 		events = events[count:]
+	}
+	if len(appended) > 0 {
+		s.watchAppendWake.Signal()
 	}
 	return appended, nil
 }

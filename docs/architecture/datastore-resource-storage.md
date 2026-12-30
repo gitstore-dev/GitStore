@@ -207,9 +207,12 @@ Namespace when present, never reserved when empty and immutable once assigned.
 
 A writer that fails after its commit point reports success once owned recovery
 proves its frozen candidate committed; one that fails earlier is aborted and
-releases every guard. A writer process that dies mid-operation leaves an owned
-operation that the next API maintenance turn completes or aborts; no operator
-action is needed.
+releases every guard. Once the variant's write token is revoked, recovery
+recognizes that an advanced Product relation or translation clock has already
+fenced the old reservation, without overwriting the newer state. Recovery of a
+committed attachment briefly retries its proof if a Product writer is settling.
+A writer process that dies mid-operation leaves an owned operation that API
+maintenance completes or aborts; no operator action is needed.
 
 An authored update of a resolved variant withdraws its parent resolution in
 the same CAS: `status.resolved` product and selection, and the parent evidence,

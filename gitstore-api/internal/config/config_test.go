@@ -42,6 +42,7 @@ func clearEnv(t *testing.T) func() {
 		"GITSTORE_GIT__REPO__MAX_PACK_SIZE_BYTES",
 		"GITSTORE_DATASTORE__BACKEND",
 		"GITSTORE_DATASTORE__SCYLLA__HOSTS",
+		"GITSTORE_API__DATASTORE__SCYLLA__ADDRESS_TRANSLATIONS",
 		"GITSTORE_FEATURES__NAMESPACE_REPOSITORY_FENCE",
 		"GITSTORE_LOG__LEVEL",
 		"GITSTORE_LOG__FORMAT",
@@ -119,7 +120,6 @@ func clearEnv(t *testing.T) func() {
 		"GITSTORE_API__DATASTORE__SCYLLA__PASSWORD",
 		"GITSTORE_API__DATASTORE__SCYLLA__TLS",
 		"GITSTORE_API__DATASTORE__SCYLLA__DISABLE_SHARD_AWARE_PORT",
-		"GITSTORE_API__DATASTORE__SCYLLA__IGNORE_PEER_ADDR",
 		"GITSTORE_API__WATCH__JOURNAL__RETENTION",
 		"GITSTORE_API__WATCH__JOURNAL__BOOKMARK_INTERVAL",
 		"GITSTORE_API__WATCH__JOURNAL__CDC__CONFIDENCE_WINDOW",
@@ -762,6 +762,23 @@ func TestLoad_DefaultsAppliedWhenNoSourceSet(t *testing.T) {
 	assert.Equal(t, int64(100*1024*1024), cfg.PushLimits.MaxFileSizeBytes)
 }
 
+func TestLoadScyllaAddressTranslations(t *testing.T) {
+	defer clearEnv(t)()
+	setRequiredAuth(t)
+	path := filepath.Join(t.TempDir(), "gitstore.toml")
+	require.NoError(t, os.WriteFile(path, []byte(`[api.datastore.scylla]
+address_translations = ["10.0.0.1=127.0.0.1:19042"]
+`), 0600))
+	cfg, err := LoadFrom(path)
+	require.NoError(t, err)
+	require.Equal(t, []string{"10.0.0.1=127.0.0.1:19042"}, cfg.Api.Datastore.Scylla.AddressTranslations)
+
+	t.Setenv("GITSTORE_API__DATASTORE__SCYLLA__ADDRESS_TRANSLATIONS", "10.0.0.1=127.0.0.1:29042,10.0.0.2=[::1]:39042")
+	cfg, err = LoadFrom(path)
+	require.NoError(t, err)
+	require.Equal(t, []string{"10.0.0.1=127.0.0.1:29042", "10.0.0.2=[::1]:39042"}, cfg.Api.Datastore.Scylla.AddressTranslations)
+}
+
 func TestLoad_WatchJournalEnvOverrides(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
@@ -1332,19 +1349,37 @@ func TestLoad_UnknownKeyInConfigFileDoesNotAbortStartup(t *testing.T) {
 	require.NotNil(t, cfg)
 }
 
-func TestLoad_ScyllaDockerAddressOptionsAreKnown(t *testing.T) {
+func TestLoad_ScyllaShardAwarePortCanBeDisabled(t *testing.T) {
 	restore := clearEnv(t)
 	defer restore()
 	setRequiredAuth(t)
 
 	path := filepath.Join(t.TempDir(), "config.toml")
-	content := "[api.datastore.scylla]\ndisable_shard_aware_port = true\nignore_peer_addr = true\n"
+	content := "[api.datastore.scylla]\ndisable_shard_aware_port = true\n"
 	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
 
 	cfg, err := LoadFrom(path)
 	require.NoError(t, err)
 	assert.True(t, cfg.Api.Datastore.Scylla.DisableShardAwarePort)
-	assert.True(t, cfg.Api.Datastore.Scylla.IgnorePeerAddr)
+}
+
+func TestLoadRejectsInvalidScyllaEndpoints(t *testing.T) {
+	defer clearEnv(t)()
+	setRequiredAuth(t)
+	for _, tc := range []struct {
+		key, value, want string
+	}{
+		{"HOSTS", "db:65536", "invalid contact point"},
+		{"HOSTS", "[::1]:", "invalid contact point"},
+		{"ADDRESS_TRANSLATIONS", "10.0.0.1=127.0.0.1:0", "invalid address translation"},
+		{"ADDRESS_TRANSLATIONS", "10.0.0.1=127.0.0.1:9042,::ffff:10.0.0.1=127.0.0.1:9043", "duplicate address translation"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("GITSTORE_API__DATASTORE__SCYLLA__"+tc.key, tc.value)
+			_, err := Load()
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
 }
 
 // T009: datastore provider config validation tests

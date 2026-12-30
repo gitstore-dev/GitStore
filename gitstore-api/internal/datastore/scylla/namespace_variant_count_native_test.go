@@ -18,7 +18,7 @@ import (
 // Namespace deletion reads the fence's live ProductVariant count, so it is
 // decided immediately and needs no repair runtime or projection coverage.
 func TestNamespaceVariantCountDecidesDeletionImmediately(t *testing.T) {
-	store, peer, session := newIsolatedTestStores(t)
+	store, peer, session := openTestReplicas(t, testScyllaConfigWithoutAutoMigrate(t))
 	namespace := &datastore.Namespace{UID: uuid.NewString(), Name: "variant-count-" + uuid.NewString(), ResourceVersion: "1"}
 	require.NoError(t, store.CreateNamespace(t.Context(), namespace))
 	count := func() int64 {

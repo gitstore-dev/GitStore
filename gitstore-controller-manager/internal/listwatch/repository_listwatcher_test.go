@@ -44,6 +44,9 @@ func TestRepositoryListWatcherListsRepositoriesAcrossNamespaces(t *testing.T) {
 			if conn.ReadJSON(&init) != nil {
 				return
 			}
+			if payload, ok := init["payload"].(map[string]any); !ok || payload["replayBookmark"] != true {
+				t.Error("controller watch must request a replay-completion bookmark")
+			}
 			_ = conn.WriteJSON(map[string]any{"type": "connection_ack"})
 			var subscribe struct {
 				ID      string `json:"id"`
@@ -146,6 +149,7 @@ func TestRepositoryListWatcherMapsTypedWatchEvents(t *testing.T) {
 			t.Errorf("resourceVersion = %#v, want 8", subscribe.Payload.Variables["resourceVersion"])
 		}
 		_ = conn.WriteJSON(map[string]any{"id": subscribe.ID, "type": "next", "payload": map[string]any{"data": map[string]any{"watchRepositories": map[string]any{"type": "MODIFIED", "namespace": "acme", "name": "catalog", "resourceVersion": "9", "repository": repositoryNodeJSON("acme", "catalog", "9")}}}})
+		_ = conn.WriteJSON(map[string]any{"id": subscribe.ID, "type": "next", "payload": map[string]any{"data": map[string]any{"watchRepositories": map[string]any{"type": "REPLAY_COMPLETE", "name": "", "resourceVersion": "9"}}}})
 	}))
 	defer srv.Close()
 	lw := listwatch.NewRepositoryListWatcher(graphqlclient.New("ws"+strings.TrimPrefix(srv.URL, "http")+"/admin/graphql", graphqlclient.NewStaticToken("token")))
@@ -164,6 +168,14 @@ func TestRepositoryListWatcherMapsTypedWatchEvents(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for repository event")
+	}
+	select {
+	case event := <-w.Events():
+		if event.Type != listwatch.ReplayComplete || event.ResourceVersion != "9" {
+			t.Fatalf("event = %+v, want replay completion at cursor 9", event)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for replay completion")
 	}
 }
 

@@ -102,26 +102,37 @@ func validateMigrationHistory(history []migrate.Info, bundle fs.FS) error {
 }
 
 // RunMigrations ensures the migration lock table exists, acquires a distributed
-// LWT lock, applies all pending CQL migrations via gocqlx/migrate, then
-// releases the lock. The session must already be scoped to the target keyspace.
+// LWT lock, applies all pending CQL migrations via gocqlx/migrate, and prepares
+// the conditional tables before releasing the lock. The session must
+// already be scoped to the target keyspace.
 //
 // ScyllaDB schema changes are distributed metadata updates. The runner keeps
 // migration authoring delegated to gocqlx/migrate, while enabling the library's
 // per-statement schema-agreement wait for Scylla's distributed schema metadata.
 // instanceID should be a unique string per process (e.g. a UUID).
 func RunMigrations(ctx context.Context, rawSession *gocql.Session, keyspace, instanceID string, log *zap.Logger) error {
-	return RunMigrationsWithFS(ctx, rawSession, keyspace, instanceID, log, migrations.Files)
+	return runMigrations(ctx, rawSession, keyspace, instanceID, log, migrations.Files, true)
 }
 
-// RunMigrationsWithFS runs the normal startup migration path with an explicit
-// embedded migration bundle. Release tooling and tests use it to verify that a
-// behavior rollback artifact retained every already-applied forward migration.
+// RunMigrationsWithFS runs the migration path with an explicit bundle.
+// Historical bundles need not contain the current application's Paxos tables.
 func RunMigrationsWithFS(
 	ctx context.Context,
 	rawSession *gocql.Session,
 	keyspace, instanceID string,
 	log *zap.Logger,
 	migrationFiles fs.FS,
+) error {
+	return runMigrations(ctx, rawSession, keyspace, instanceID, log, migrationFiles, false)
+}
+
+func runMigrations(
+	ctx context.Context,
+	rawSession *gocql.Session,
+	keyspace, instanceID string,
+	log *zap.Logger,
+	migrationFiles fs.FS,
+	prepareAppTables bool,
 ) error {
 	if log == nil {
 		log = zap.NewNop()
@@ -142,7 +153,6 @@ func RunMigrationsWithFS(
 	if err := waitForTable(ctx, rawSession, keyspace, lockTable); err != nil {
 		return fmt.Errorf("wait for lock table: %w", err)
 	}
-
 	log.Info("acquiring migration lock", zap.String("instance", instanceID))
 
 	acquired, err := acquireLockWithRetry(ctx, rawSession, instanceID, log)
@@ -169,6 +179,13 @@ func RunMigrationsWithFS(
 	}
 	if err := applyGocqlxMigrations(ctx, session, migrationFiles); err != nil {
 		return fmt.Errorf("apply migrations: %w", err)
+	}
+	if prepareAppTables {
+		start := time.Now()
+		if err := preparePaxos(ctx, rawSession, keyspace, paxosTables[:]); err != nil {
+			return err
+		}
+		log.Info("Scylla transaction state prepared", zap.Duration("duration", time.Since(start)))
 	}
 
 	log.Info("migrations complete")

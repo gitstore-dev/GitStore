@@ -14,12 +14,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
 	"github.com/gocql/gocql"
 	"github.com/stretchr/testify/assert"
@@ -37,6 +39,126 @@ type catalogCDCTestRunner interface {
 
 type namespaceWatchBatchAppender interface {
 	AppendBatch(context.Context, datastore.NamespaceWatchLease, []datastore.NamespaceWatchEvent, time.Duration) ([]datastore.NamespaceWatchEvent, error)
+}
+
+type watchInsertObserver func(context.Context, gocql.ObservedQuery)
+
+func (observe watchInsertObserver) ObserveQuery(ctx context.Context, query gocql.ObservedQuery) {
+	observe(ctx, query)
+}
+
+func TestNamespaceWatchAppendSignalsAfterPublication(t *testing.T) {
+	ensureSharedTestSchema(t)
+	inserted, publish := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	cluster := testutil.ScyllaFixtureCluster(scyllaAddr)
+	cluster.Keyspace, cluster.Consistency = scyllaKeyspace, gocql.Quorum
+	cluster.QueryObserver = watchInsertObserver(func(ctx context.Context, query gocql.ObservedQuery) {
+		if query.Err == nil && strings.HasPrefix(query.Statement, "INSERT INTO resource_watch_events ") {
+			once.Do(func() {
+				close(inserted)
+				select {
+				case <-publish:
+				case <-ctx.Done():
+				}
+			})
+		}
+	})
+	session, err := cluster.CreateSession()
+	require.NoError(t, err)
+	defer session.Close()
+	writer := scylla.WatchJournalWithSessionForTest(session)
+	batch := writer.(namespaceWatchBatchAppender)
+	local := writer.(interface{ WatchAppendSignal() <-chan struct{} })
+	ctx := t.Context()
+	lease, acquired, err := writer.AcquireLease(ctx, "append-signal-"+newID(), time.Now(), time.Minute)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	defer func() { require.NoError(t, writer.ReleaseLease(ctx, lease)) }()
+
+	bounds, err := writer.Bounds(ctx)
+	require.NoError(t, err)
+	cursor := datastore.ResourceWatchCursor{Epoch: bounds.Epoch, Sequence: bounds.HighWater}
+	event := datastore.ResourceWatchEvent{
+		Type: datastore.ResourceWatchBookmark, DeduplicationKey: newID(),
+	}
+	signal := local.WatchAppendSignal()
+	notSignalled := func() {
+		t.Helper()
+		select {
+		case <-signal:
+			t.Fatal("woke before publication or on an unsuccessful append")
+		default:
+		}
+	}
+	stale := lease
+	stale.FencingToken++
+	_, err = writer.Append(ctx, stale, event, time.Hour)
+	require.ErrorIs(t, err, datastore.ErrStaleWatchLease)
+	_, err = batch.AppendBatch(ctx, stale, []datastore.ResourceWatchEvent{event}, time.Hour)
+	require.ErrorIs(t, err, datastore.ErrStaleWatchLease)
+	_, err = batch.AppendBatch(ctx, lease, nil, time.Hour)
+	require.NoError(t, err)
+	notSignalled()
+
+	appendCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := writer.Append(appendCtx, lease, event, time.Hour)
+		done <- err
+	}()
+	select {
+	case <-inserted:
+	case err := <-done:
+		t.Fatalf("append returned before pause after row insert: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("append did not reach its row insert")
+	}
+	notSignalled()
+	var bucketSize int64
+	require.NoError(t, session.Query("SELECT bucket_size FROM resource_watch_clock WHERE journal='resource' LIMIT 1").WithContext(ctx).Scan(&bucketSize))
+	require.Positive(t, bucketSize)
+	epoch, err := gocql.ParseUUID(cursor.Epoch)
+	require.NoError(t, err)
+	var stagedKey string
+	require.NoError(t, session.Query("SELECT deduplication_key FROM resource_watch_events WHERE epoch=? AND bucket=? AND sequence=?",
+		epoch, int64(cursor.Sequence)/bucketSize, int64(cursor.Sequence)+1).WithContext(ctx).Scan(&stagedKey))
+	require.Equal(t, event.DeduplicationKey, stagedKey)
+	rows, err := writer.ReadAfter(ctx, cursor, 1)
+	require.NoError(t, err)
+	require.Empty(t, rows, "an inserted but unpublished row is not readable")
+	close(publish)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("journal append did not complete")
+	}
+	select {
+	case <-signal:
+	default:
+		t.Fatal("successful append did not wake a reader")
+	}
+	rows, err = writer.ReadAfter(ctx, cursor, 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, event.DeduplicationKey, rows[0].DeduplicationKey)
+	cursor.Sequence = rows[0].Sequence
+
+	signal = local.WatchAppendSignal()
+	event.DeduplicationKey = newID()
+	_, err = batch.AppendBatch(ctx, lease, []datastore.ResourceWatchEvent{event}, time.Hour)
+	require.NoError(t, err)
+	select {
+	case <-signal:
+	default:
+		t.Fatal("successful batch did not wake a reader")
+	}
+	rows, err = writer.ReadAfter(ctx, cursor, 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, event.DeduplicationKey, rows[0].DeduplicationKey)
 }
 
 func TestCDCCheckpointBatchPreservesProgressAndLeaseFencing(t *testing.T) {
@@ -694,11 +816,9 @@ func serviceAccountAmbiguousWriter(t *testing.T) (*gocql.Session, <-chan struct{
 		}
 	})
 	address := listener.Addr().(*net.TCPAddr)
-	cluster := gocql.NewCluster("127.0.0.1")
-	cluster.Port, cluster.ProtoVersion, cluster.Keyspace = address.Port, 4, scyllaKeyspace
+	cluster := testutil.ScyllaFixtureCluster(address.String())
+	cluster.ProtoVersion, cluster.Keyspace = 4, scyllaKeyspace
 	cluster.Timeout, cluster.ConnectTimeout = 2*time.Second, 5*time.Second
-	cluster.DisableShardAwarePort, cluster.IgnorePeerAddr = true, true
-	cluster.AddressTranslator = contactPointTranslator("127.0.0.1", address.Port)
 	cluster.RetryPolicy = &gocql.SimpleRetryPolicy{NumRetries: 0}
 	writer, err := cluster.CreateSession()
 	require.NoError(t, err)
@@ -1018,9 +1138,11 @@ func TestFileCDCReaderReplaysCommittedWritesAcrossMaterializerReplacement(t *tes
 }
 
 func TestTranslationAdditionalTargetCDCUsesSharedJournal(t *testing.T) {
-	for _, kind := range []string{"ProductVariant", "Collection"} {
+	cfg := newIsolatedTestKeyspace(t)
+	// Use one dedicated journal; run the case that alters its source schema last.
+	for _, kind := range []string{"Collection", "ProductVariant"} {
 		t.Run(kind, func(t *testing.T) {
-			store, peer, session := newIsolatedTestStores(t)
+			store, peer, session := openTestReplicas(t, cfg)
 			journal := store.(datastore.ResourceWatchCapable).ResourceWatchJournal()
 			peerJournal := peer.(datastore.ResourceWatchCapable).ResourceWatchJournal()
 			lease, acquired, err := journal.AcquireLease(t.Context(), "translation-target-"+kind, time.Now().UTC(), 5*time.Minute)

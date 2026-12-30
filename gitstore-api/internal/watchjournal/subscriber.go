@@ -38,6 +38,13 @@ type Subscriber struct {
 	live *journalTailer
 }
 
+type replayBookmarkKey struct{}
+
+// WithReplayBookmark requests a marker after initial replay on a resumed watch.
+func WithReplayBookmark(ctx context.Context) context.Context {
+	return context.WithValue(ctx, replayBookmarkKey{}, true)
+}
+
 func NewSubscriber(store Store, cfg SubscriberConfig) *Subscriber {
 	if cfg.ReadBatchSize <= 0 || cfg.ReadBatchSize > DefaultReadBatchSize {
 		cfg.ReadBatchSize = DefaultReadBatchSize
@@ -121,11 +128,12 @@ func (s *Subscriber) SubscribePath(ctx context.Context, rawCursor, path string) 
 	if s.cfg.Metrics != nil {
 		s.cfg.Metrics.IncSubscribers(path)
 	}
-	go s.run(ctx, start, replayHighWater, path, live, events, errorsOut)
+	wantsReplayBookmark, _ := ctx.Value(replayBookmarkKey{}).(bool)
+	go s.run(ctx, start, replayHighWater, path, live, events, errorsOut, wantsReplayBookmark && rawCursor != "" && !bootstrap)
 	return &Stream{Events: events, Errors: errorsOut, ReplayHighWater: replayHighWater}, nil
 }
 
-func (s *Subscriber) run(ctx context.Context, cursor datastore.NamespaceWatchCursor, replayHighWater uint64, path string, live *liveSubscriber, events chan datastore.NamespaceWatchEvent, errorsOut chan error) {
+func (s *Subscriber) run(ctx context.Context, cursor datastore.NamespaceWatchCursor, replayHighWater uint64, path string, live *liveSubscriber, events chan datastore.NamespaceWatchEvent, errorsOut chan error, replayBookmark bool) {
 	defer close(events)
 	defer close(errorsOut)
 	defer s.unregisterLive(live)
@@ -140,6 +148,15 @@ func (s *Subscriber) run(ctx context.Context, cursor datastore.NamespaceWatchCur
 	}
 	if replayed > 0 && s.cfg.Metrics != nil {
 		s.cfg.Metrics.ObserveReplay(replayed, time.Since(replayStarted))
+	}
+	if replayBookmark {
+		// This local acknowledgment neither advances the journal nor claims new CDC progress.
+		if err := s.deliver(ctx, events, datastore.NamespaceWatchEvent{
+			Epoch: cursor.Epoch, Sequence: cursor.Sequence, Type: datastore.ResourceWatchBookmark, ReplayComplete: true,
+		}); err != nil {
+			s.sendTerminal(errorsOut, err)
+			return
+		}
 	}
 
 	for {

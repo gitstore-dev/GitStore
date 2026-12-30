@@ -170,10 +170,13 @@ When tracing is disabled or an attempt is not recording, this event is absent.
 Initial checkpoint restoration and expired-cursor re-listing close per-kind
 dispatch admission. Recovery drains in-flight reconciliation (including its
 completion callbacks), keeps pending replay work, and atomically replaces the
-cache before dispatch resumes. Every runner waits
-for a bookmark on the resumed watch, not merely a successful asynchronous
-WebSocket open. Cancellation does not reopen admission or discard the old
-checkpoint cursor while listing is incomplete.
+cache before dispatch resumes. Recovery saves cursor progress from ordinary
+bookmarks, but dispatch waits for `REPLAY_COMPLETE`, which confirms replay
+through the journal position captured at subscription time. An idle watch
+does not wait for a periodic bookmark. The marker does not certify CDC health.
+Upgrade all API replicas before the controller: older APIs do not send this
+marker, so a recovering controller connected to one cannot resume dispatch.
+Cancellation does not reopen dispatch or discard the old cursor during listing.
 
 Product enumeration streams 250-row pages without a controller exemption:
 five million rows require 20,000 Product requests.

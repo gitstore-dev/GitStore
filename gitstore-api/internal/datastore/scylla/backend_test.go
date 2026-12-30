@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"reflect"
 	"strconv"
@@ -37,6 +36,8 @@ var (
 	scyllaKeyspace      string
 	sharedMigrationMu   sync.Mutex
 	sharedMigrationDone bool
+	fixtureRoutesOnce   sync.Once
+	fixtureRoutes       []string
 )
 
 func TestMain(m *testing.M) {
@@ -56,18 +57,12 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// contactPointTranslator returns an AddressTranslator that redirects all peer
-// addresses to the original contact point. This is needed when Scylla runs in
-// a Docker container — its rpc_address is an internal Docker IP, but the host
-// connects via a forwarded port on the contact-point address.
-func contactPointTranslator(contactHost string, contactPort int) gocql.AddressTranslator {
-	contactIP := net.ParseIP(contactHost)
-	return gocql.AddressTranslatorFunc(func(_ net.IP, port int) (net.IP, int) {
-		if contactPort > 0 {
-			port = contactPort
-		}
-		return contactIP, port
-	})
+func captureFixtureRoutes(session *gocql.Session, addr string) {
+	routes, err := testutil.ScyllaFixtureTranslations(session, addr)
+	if err != nil {
+		panic(err)
+	}
+	fixtureRoutes = routes
 }
 
 // provisionKeyspace creates the keyspace using a temporary no-keyspace session.
@@ -75,22 +70,10 @@ func contactPointTranslator(contactHost string, contactPort int) gocql.AddressTr
 // Retries for up to 30 s because ScyllaDB logs "Starting listening for CQL clients"
 // slightly before it actually accepts connections.
 func provisionKeyspace(addr, keyspace string) {
-	host, portStr, splitErr := net.SplitHostPort(addr)
-	if splitErr != nil {
-		host = addr
-		portStr = "9042"
-	}
-	port, _ := strconv.Atoi(portStr)
-	cluster := gocql.NewCluster(host)
-	if port > 0 {
-		cluster.Port = port
-	}
+	cluster := testutil.ScyllaFixtureCluster(addr)
 	cluster.Consistency = gocql.Quorum
 	cluster.ConnectTimeout = 5 * time.Second
 	cluster.Timeout = 5 * time.Second
-	cluster.DisableShardAwarePort = true
-	cluster.IgnorePeerAddr = true
-	cluster.AddressTranslator = contactPointTranslator(host, port)
 
 	var session *gocql.Session
 	var err error
@@ -106,6 +89,7 @@ func provisionKeyspace(addr, keyspace string) {
 		panic("provisionKeyspace: open session: " + err.Error())
 	}
 	defer session.Close()
+	fixtureRoutesOnce.Do(func() { captureFixtureRoutes(session, addr) })
 
 	stmt := fmt.Sprintf(
 		`CREATE KEYSPACE IF NOT EXISTS %s `+
@@ -136,22 +120,10 @@ func dropKeyspace(addr, keyspace string) {
 }
 
 func openRootSession(addr string) (*gocql.Session, error) {
-	host, portStr, splitErr := net.SplitHostPort(addr)
-	if splitErr != nil {
-		host = addr
-		portStr = "9042"
-	}
-	port, _ := strconv.Atoi(portStr)
-	cluster := gocql.NewCluster(host)
-	if port > 0 {
-		cluster.Port = port
-	}
+	cluster := testutil.ScyllaFixtureCluster(addr)
 	cluster.Consistency = gocql.Quorum
 	cluster.ConnectTimeout = 5 * time.Second
 	cluster.Timeout = 30 * time.Second
-	cluster.DisableShardAwarePort = true
-	cluster.IgnorePeerAddr = true
-	cluster.AddressTranslator = contactPointTranslator(host, port)
 	return cluster.CreateSession()
 }
 
@@ -162,12 +134,18 @@ func newTestStore(t *testing.T) datastore.Datastore {
 func newTestStoreWithWatchBucket(t *testing.T, watchBucketSize int) datastore.Datastore {
 	t.Helper()
 	cfg := testScyllaConfigWithoutAutoMigrate(t)
-	store, err := scylla.New(cfg, zap.NewNop(), watchBucketSize)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = store.Close() })
+	store := openTestStore(t, cfg, watchBucketSize)
 	ensureCategoryTaxonomyLocatorTestReadiness(t, store)
 	ensureProductVariantProjectionTestReadiness(t, store)
 	startTestRepairRuntime(t, cfg).Guard(store)
+	return store
+}
+
+func openTestStore(t *testing.T, cfg config.ScyllaConfig, watchBucketSize int) datastore.Datastore {
+	t.Helper()
+	store, err := scylla.New(cfg, zap.NewNop(), watchBucketSize)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
 	return store
 }
 
@@ -225,19 +203,21 @@ func testScyllaConfig(t *testing.T) config.ScyllaConfig {
 }
 
 func testScyllaConfigForKeyspace(keyspace string) config.ScyllaConfig {
-	host, portStr, splitErr := net.SplitHostPort(scyllaAddr)
-	if splitErr != nil {
-		host = scyllaAddr
-		portStr = "9042"
-	}
-	port, _ := strconv.Atoi(portStr)
+	fixtureRoutesOnce.Do(func() {
+		// Child processes can open the existing keyspace without provisioning it.
+		session, err := openRootSession(scyllaAddr)
+		if err != nil {
+			panic(err)
+		}
+		defer session.Close()
+		captureFixtureRoutes(session, scyllaAddr)
+	})
 	return config.ScyllaConfig{
 		AutoMigrate:           true,
 		Hosts:                 []string{scyllaAddr},
 		Keyspace:              keyspace,
 		DisableShardAwarePort: true,
-		IgnorePeerAddr:        true,
-		AddressTranslator:     contactPointTranslator(host, port),
+		AddressTranslations:   fixtureRoutes,
 	}
 }
 
@@ -281,7 +261,11 @@ func newIsolatedTestKeyspace(t *testing.T) config.ScyllaConfig {
 
 func newIsolatedTestStores(t *testing.T) (datastore.Datastore, datastore.Datastore, *gocql.Session) {
 	t.Helper()
-	cfg := newIsolatedTestKeyspace(t)
+	return openTestReplicas(t, newIsolatedTestKeyspace(t))
+}
+
+func openTestReplicas(t *testing.T, cfg config.ScyllaConfig) (datastore.Datastore, datastore.Datastore, *gocql.Session) {
+	t.Helper()
 	open := func() datastore.Datastore {
 		store, err := scylla.New(cfg, zap.NewNop(), 0)
 		require.NoError(t, err)

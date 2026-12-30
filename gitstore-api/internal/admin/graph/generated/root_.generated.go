@@ -12875,8 +12875,9 @@ type Subscription {
   - resourceVersion present but expired (older than server retention):
     the subscription terminates immediately with a WATCH_EXPIRED
     extension error instead of silently resuming from scratch.
-  - resourceVersion present and valid: only events after that cursor
-    are delivered, in admission order for that kind.
+  - resourceVersion present and valid: journal events after that cursor
+    are delivered in admission order for that kind. If requested, the
+    replay marker follows the initial replay.
   """
   watchResources(
     kind: String!
@@ -12901,12 +12902,13 @@ type WatchEvent {
   name: String!
 
   """
-  Opaque resume cursor. Present on every event, including BOOKMARK.
+  Opaque resume cursor. Present on every event. REPLAY_COMPLETE may repeat
+  the latest cursor, including the requested cursor when no replay was needed.
   """
   resourceVersion: String!
 
   """
-  Full resource payload for ADDED/MODIFIED. Null for DELETED/BOOKMARK.
+  Full resource payload for ADDED/MODIFIED. Null for cursor-only and deletion events.
   JSON-boxed because the generic watchResources path has no
   compile-time-known shape for CRD kinds.
   """
@@ -12924,6 +12926,13 @@ enum WatchEventType {
   without a corresponding resource change. object is always null.
   """
   BOOKMARK
+
+  """
+  Cursor-only marker sent after initial replay on a resumed WebSocket
+  subscription that requested replayBookmark in connection_init.
+  Earlier BOOKMARK events may advance the cursor during replay.
+  """
+  REPLAY_COMPLETE
 }
 
 """

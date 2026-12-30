@@ -66,7 +66,7 @@ func (r *subscriptionResolver) watchAdmissionReports(ctx context.Context, namesp
 		return nil, reportQueryError("QUERY_TERM_UNSUPPORTED", "query")
 	}
 	return watchAdmissionJournal(ctx, r.Resolver, namespace, resourceVersion, "typed", func(event datastore.ResourceWatchEvent, value *model.AdmissionReport) (*model.AdmissionReportWatchEvent, error) {
-		return &model.AdmissionReportWatchEvent{Type: model.WatchEventType(event.Type), Namespace: reportOptional(event.Namespace), Name: event.Name, ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence), Report: value}, nil
+		return &model.AdmissionReportWatchEvent{Type: watchEventType(event), Namespace: reportOptional(event.Namespace), Name: event.Name, ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence), Report: value}, nil
 	})
 }
 
@@ -75,7 +75,7 @@ func (r *subscriptionResolver) watchAdmissionResources(ctx context.Context, name
 		return nil, reportQueryError("QUERY_TERM_UNSUPPORTED", "selector")
 	}
 	return watchAdmissionJournal(ctx, r.Resolver, namespace, resourceVersion, "generic", func(event datastore.ResourceWatchEvent, value *model.AdmissionReport) (*model.WatchEvent, error) {
-		out := &model.WatchEvent{Type: model.WatchEventType(event.Type), Kind: "AdmissionReport", Namespace: reportOptional(event.Namespace), Name: event.Name, ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence)}
+		out := &model.WatchEvent{Type: watchEventType(event), Kind: "AdmissionReport", Namespace: reportOptional(event.Namespace), Name: event.Name, ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence)}
 		if value != nil {
 			raw, err := json.Marshal(value)
 			if err != nil {

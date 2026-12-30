@@ -14,6 +14,71 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSubscriberAcknowledgesReplayBeforeLiveDelivery(t *testing.T) {
+	epoch := uuid.NewString()
+	now := time.Now().UTC()
+	journal := &subscriberJournal{
+		bounds: datastore.ResourceWatchBounds{Epoch: epoch, Oldest: 1, HighWater: 4, UpdatedAt: now, ProgressAt: now},
+		events: []datastore.ResourceWatchEvent{
+			{Epoch: epoch, Sequence: 1, Type: datastore.ResourceWatchBookmark},
+			{Epoch: epoch, Sequence: 2, Type: datastore.ResourceWatchAdded, Kind: "CategoryTaxonomy"},
+			{Epoch: epoch, Sequence: 3, Type: datastore.ResourceWatchProgress},
+			{Epoch: epoch, Sequence: 4, Type: datastore.ResourceWatchModified, Kind: "Product"},
+		},
+	}
+	subscriber := NewSubscriber(journal, SubscriberConfig{ReadBatchSize: 1, PollMin: time.Millisecond, PollMax: time.Millisecond})
+	stream, err := subscriber.Subscribe(WithReplayBookmark(t.Context()), EncodeCursor(epoch, 0))
+	require.NoError(t, err)
+	appendSubscriberJournalEvent(journal, datastore.ResourceWatchEvent{
+		Epoch: epoch, Sequence: 5, Type: datastore.ResourceWatchAdded, Kind: "File", At: now,
+	})
+	for _, want := range []datastore.ResourceWatchEvent{
+		journal.events[0], journal.events[1], {Epoch: epoch, Sequence: 3, Type: datastore.ResourceWatchBookmark},
+		journal.events[3], {Epoch: epoch, Sequence: 4, Type: datastore.ResourceWatchBookmark, ReplayComplete: true},
+		{Epoch: epoch, Sequence: 5, Type: datastore.ResourceWatchAdded, Kind: "File", At: now},
+	} {
+		select {
+		case got := <-stream.Events:
+			require.Equal(t, want, got)
+		case err := <-stream.Errors:
+			t.Fatalf("unexpected watch error: %v", err)
+		case <-time.After(time.Second):
+			t.Fatalf("missing %s at sequence %d", want.Type, want.Sequence)
+		}
+	}
+
+	atHead, err := subscriber.Subscribe(WithReplayBookmark(t.Context()), EncodeCursor(epoch, 5))
+	require.NoError(t, err)
+	select {
+	case got := <-atHead.Events:
+		require.Equal(t, datastore.ResourceWatchEvent{Epoch: epoch, Sequence: 5, Type: datastore.ResourceWatchBookmark, ReplayComplete: true}, got)
+	case <-time.After(time.Second):
+		t.Fatal("head resume waited for a periodic bookmark")
+	}
+}
+
+func TestSubscriberDoesNotAcknowledgeDiscontinuousReplay(t *testing.T) {
+	epoch := uuid.NewString()
+	journal := &subscriberJournal{
+		bounds: datastore.ResourceWatchBounds{Epoch: epoch, Oldest: 1, HighWater: 3},
+		events: []datastore.ResourceWatchEvent{
+			{Epoch: epoch, Sequence: 1, Type: datastore.ResourceWatchBookmark},
+			{Epoch: epoch, Sequence: 3, Type: datastore.ResourceWatchAdded},
+		},
+	}
+	stream, err := NewSubscriber(journal, SubscriberConfig{}).Subscribe(WithReplayBookmark(t.Context()), EncodeCursor(epoch, 0))
+	require.NoError(t, err)
+	select {
+	case err := <-stream.Errors:
+		assertTerminalReason(t, err, CodeExpired, ReasonJournalDiscontinuity)
+	case <-time.After(time.Second):
+		t.Fatal("discontinuous replay did not expire")
+	}
+	require.Equal(t, journal.events[0], <-stream.Events)
+	event, ok := <-stream.Events
+	require.False(t, ok, "unexpected completion marker on discontinuous replay: %+v", event)
+}
+
 func TestInternalTierProgressDeliversOnlyAnOpaqueBookmark(t *testing.T) {
 	epoch := uuid.NewString()
 	journal := &subscriberJournal{

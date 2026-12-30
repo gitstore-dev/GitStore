@@ -13,8 +13,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"net"
-	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -24,6 +22,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla/migrations"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gocql/gocql"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -37,23 +36,11 @@ func newRawSession(t *testing.T) *gocql.Session {
 
 func newRawSessionForKeyspace(t *testing.T, keyspace string) *gocql.Session {
 	t.Helper()
-	host, portStr, err := net.SplitHostPort(scyllaAddr)
-	if err != nil {
-		host = scyllaAddr
-		portStr = "9042"
-	}
-	port, _ := strconv.Atoi(portStr)
-	cluster := gocql.NewCluster(host)
-	if port > 0 {
-		cluster.Port = port
-	}
+	cluster := testutil.ScyllaFixtureCluster(scyllaAddr)
 	cluster.Keyspace = keyspace
 	cluster.Consistency = gocql.Quorum
 	// Fault writes follow LWTs; use the server clock rather than the test host's.
 	cluster.DefaultTimestamp = false
-	cluster.DisableShardAwarePort = true
-	cluster.IgnorePeerAddr = true
-	cluster.AddressTranslator = contactPointTranslator(host, port)
 	session, sessErr := cluster.CreateSession()
 	require.NoError(t, sessErr)
 	t.Cleanup(session.Close)

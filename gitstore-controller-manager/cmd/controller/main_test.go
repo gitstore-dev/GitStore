@@ -237,7 +237,7 @@ func (*ownerCatchupWatch) Stop()      {}
 
 func (*ownerCatchupSource) Watch(context.Context, string) (listwatch.Watcher[namespacecontroller.Namespace], error) {
 	watch := &ownerCatchupWatch{events: make(chan listwatch.WatchEvent[namespacecontroller.Namespace], 1)}
-	watch.events <- listwatch.WatchEvent[namespacecontroller.Namespace]{Type: listwatch.Bookmark, ResourceVersion: "rwv1:test:2"}
+	watch.events <- listwatch.WatchEvent[namespacecontroller.Namespace]{Type: listwatch.ReplayComplete, ResourceVersion: "rwv1:test:2"}
 	return watch, nil
 }
 
@@ -1304,7 +1304,7 @@ func (w *repositoryRegistrationListWatcher) List(context.Context) (listwatch.Lis
 
 func (w *repositoryRegistrationListWatcher) Watch(ctx context.Context, _ string) (listwatch.Watcher[repositorycontroller.Repository], error) {
 	watch := &repositoryRegistrationWatch{events: make(chan listwatch.WatchEvent[repositorycontroller.Repository], 1)}
-	watch.events <- listwatch.WatchEvent[repositorycontroller.Repository]{Type: listwatch.Bookmark, ResourceVersion: "rwv1:test:2"}
+	watch.events <- listwatch.WatchEvent[repositorycontroller.Repository]{Type: listwatch.ReplayComplete, ResourceVersion: "rwv1:test:2"}
 	go func() {
 		<-ctx.Done()
 		watch.Stop()

@@ -212,14 +212,34 @@ For disclosure, reload and withdrawal behavior, see
 | Key | Environment variable | Type | Default | Description |
 |---|---|---|---|---|
 | `api.datastore.provider` | `GITSTORE_API__DATASTORE__PROVIDER` | string | `simple` | `simple` (`memdb` implementation) or `scylla` |
-| `api.datastore.scylla.hosts` | `GITSTORE_API__DATASTORE__SCYLLA__HOSTS` | string list | `localhost:9042` | Scylla endpoints |
+| `api.datastore.scylla.hosts` | `GITSTORE_API__DATASTORE__SCYLLA__HOSTS` | string list | `localhost:9042` | Scylla contact points; each can specify its own port |
 | `api.datastore.scylla.keyspace` | `GITSTORE_API__DATASTORE__SCYLLA__KEYSPACE` | string | `gitstore` | Scylla keyspace |
 | `api.datastore.scylla.username` | `GITSTORE_API__DATASTORE__SCYLLA__USERNAME` | string | empty | Scylla username |
 | `api.datastore.scylla.password` | `GITSTORE_API__DATASTORE__SCYLLA__PASSWORD` | string | empty | Scylla password |
 | `api.datastore.scylla.tls` | `GITSTORE_API__DATASTORE__SCYLLA__TLS` | boolean | `false` | Enable TLS |
 | `api.datastore.scylla.disable_shard_aware_port` | `GITSTORE_API__DATASTORE__SCYLLA__DISABLE_SHARD_AWARE_PORT` | boolean | `false` | Disable shard-aware port discovery |
 | `api.datastore.scylla.auto_migrate` | `GITSTORE_API__DATASTORE__SCYLLA__AUTO_MIGRATE` | boolean | `true` | Apply schema migrations at startup |
-| `api.datastore.scylla.ignore_peer_addr` | `GITSTORE_API__DATASTORE__SCYLLA__IGNORE_PEER_ADDR` | boolean | `false` | Ignore peer-advertised addresses |
+| `api.datastore.scylla.address_translations` | `GITSTORE_API__DATASTORE__SCYLLA__ADDRESS_TRANSLATIONS` | string list | empty | Map discovered `advertised-IP=reachable-IP:port` endpoints |
+
+Contact points bootstrap Scylla discovery. Use address translations when a
+node advertises an address or CQL port the API cannot reach, for example with
+a Docker-published port. Map each affected node separately:
+
+```toml
+[api.datastore.scylla]
+hosts = ["127.0.0.1:19042", "127.0.0.1:29042"]
+address_translations = ["172.20.0.2=127.0.0.1:19042", "172.20.0.3=127.0.0.1:29042"]
+disable_shard_aware_port = true
+```
+
+Use brackets around IPv6 destinations, such as `[::1]:19042`. Disable
+shard-aware ports if they are not exposed to the client. With TLS enabled,
+the server certificate's IP subject alternative name (SAN) must match the
+translated IP that the driver dials, not the address the node advertises.
+For `gitctl migrate`
+and `gitctl scylla-projection-audit` or `scylla-projection-repair`, use the
+same settings via environment variables or `--hosts`, `--address-translations`
+and `--disable-shard-aware-port`.
 
 ### Authentication
 
