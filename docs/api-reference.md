@@ -1852,8 +1852,9 @@ accept a proposed name, visibility, owner or other mutation payload.
 object. `inNamespace` selects only its Namespace context; for example,
 `product.list` uses `{"inNamespace":{"name":"catalogue"}}`. A Namespace
 resource action is cluster-scoped and uses its existing resource ID instead.
-Returned `targetRef` contains the resolved object's actual UID/version, not
-the opaque input ID. A namespace-context reference identifies the Namespace.
+Returned `targetRef` contains the resolved object's UID and resource version.
+Its `uid` is the same opaque, kind-qualified ID as the resolved resource's `id`
+and `metadata.uid`. A namespace-context reference identifies the Namespace.
 
 A batch accepts 1–32 reviews and returns items in input order. All items must
 resolve to cluster scope or the same Namespace incarnation; mixed or

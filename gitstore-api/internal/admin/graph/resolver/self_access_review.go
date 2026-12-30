@@ -596,13 +596,13 @@ func namespaceReference(namespace *model.Namespace) *model.CatalogObjectReferenc
 		return nil
 	}
 	apiVersion, kind := namespace.APIVersion, namespace.Kind
-	_, uid, err := DecodeNodeID(namespace.ID)
-	if err != nil {
+	nodeKind, _, err := DecodeNodeID(namespace.ID)
+	if err != nil || nodeKind != nodeKindNamespace {
 		return nil
 	}
 	return &model.CatalogObjectReference{
 		APIVersion: &apiVersion, Kind: &kind, Name: namespace.Metadata.Name,
-		UID: stringPointer(uid), ResourceVersion: stringPointer(namespace.Metadata.ResourceVersion),
+		UID: stringPointer(namespace.ID), ResourceVersion: stringPointer(namespace.Metadata.ResourceVersion),
 	}
 }
 
@@ -692,13 +692,13 @@ func selfReviewObjectReference(node model.Node) (*model.CatalogObjectReference, 
 	if metadata == nil || metadata.Name == "" || metadata.UID == "" || metadata.ResourceVersion == "" {
 		return nil, fmt.Errorf("target identity unavailable")
 	}
-	_, uid, err := DecodeNodeID(node.GetID())
+	_, _, err := DecodeNodeID(node.GetID())
 	if err != nil {
 		return nil, fmt.Errorf("target identity unavailable")
 	}
 	return &model.CatalogObjectReference{
 		APIVersion: &apiVersion, Kind: &kind, Name: metadata.Name, Namespace: metadata.Namespace,
-		UID: stringPointer(uid), ResourceVersion: stringPointer(metadata.ResourceVersion),
+		UID: stringPointer(node.GetID()), ResourceVersion: stringPointer(metadata.ResourceVersion),
 	}, nil
 }
 

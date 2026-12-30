@@ -80,8 +80,19 @@
   redaction, digest/deadline/bounds, absence/no-effect and admission tests.
   T029's authoritative `me` is in `shared/schemas/admin/auth.graphqls:158–159`,
   with the planning pointer and generated fields present.
-  T025 remains open because explicit subject/group override rejection coverage
-  was not fully established; positive trusted-identity/group cases are insufficient.
+  T025 subsequently passed its normal resolver-package race selection after
+  correcting a misplaced test-function boundary. It now explicitly rejects
+  subject/group overrides on `me` and in literal/variable review inputs before
+  directory, capability, capture, pin or namespace-read effects, alongside the
+  authenticated/anonymous/malformed/expired and trusted UserDir cases.
+  Opaque Namespace/Product reference regressions and existing operation parity
+  checks passed in the standard resolver package. A new real OPA operation-bound
+  principal/full-snapshot comparison is component/SPI evidence only, not deployed
+  T056 qualification.
+  Clause-by-clause source/test verification also closes T026/T028/T030–T034
+  and T039–T041. These are implementation/component obligations; T027's
+  separately specified integrated acceptance and the full-default readiness
+  tasks remain open.
   T013/T023/T036/T043/T046/T053 remain open for their exact readiness or deployed
   obligations. No unmodified-default readiness pass is claimed.
   See [the task reconciliation](../tasks.md#integrated-evidence-reconciliation-2026-12-29)

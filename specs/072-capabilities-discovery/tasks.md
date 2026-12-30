@@ -85,19 +85,19 @@ readiness gate passes; installed-tool equivalents must not reinstall staticcheck
 ### Tests first
 
 - [X] T024 [P] [US3] Add schema/convention tests for direct ordered review list, versioned envelopes, shared metadata/reference/status types, selector modes, defaults and negative drift mutations in `gitstore-api/internal/admin/graph/resolver/self_access_schema_test.go`.
-- [ ] T025 [P] [US3] Add identity tests for authenticated, anonymous, malformed and expired principals, trusted UserDir groups and rejection of subject/group overrides in `gitstore-api/internal/admin/graph/resolver/self_identity_test.go`.
-- [ ] T026 [P] [US3] Add batch tests for 1–32 ordered checks, indexed errors, ten-second shared deadline, one authoritative scope/capture, ID/path parity, mixed/unknown scopes and namespace incarnation races in `gitstore-api/internal/admin/graph/resolver/self_access_review_test.go`.
+- [X] T025 [P] [US3] Add identity tests for authenticated, anonymous, malformed and expired principals, trusted UserDir groups and rejection of subject/group overrides in `gitstore-api/internal/admin/graph/resolver/self_identity_test.go`.
+- [X] T026 [P] [US3] Add batch tests for 1–32 ordered checks, indexed errors, ten-second shared deadline, one authoritative scope/capture, ID/path parity, mixed/unknown scopes and namespace incarnation races in `gitstore-api/internal/admin/graph/resolver/self_access_review_test.go`.
 - [ ] T027 [P] [US3] Add provider and operation parity tests for unsupported/unavailable policy, context-required creates, no leaked targets, actual authorization recheck and existing arbitrary-review/hypothetical regression in `tests/integration/self_access_review_test.go`.
-- [ ] T028 [P] [US3] Add invalid-envelope no-effects, direct Go caller validation and operation/review context parity tests in `gitstore-api/internal/admin/graph/resolver/self_access_contract_test.go`.
+- [X] T028 [P] [US3] Add invalid-envelope no-effects, direct Go caller validation and operation/review context parity tests in `gitstore-api/internal/admin/graph/resolver/self_access_contract_test.go`.
 
 ### Implementation
 
 - [X] T029 [US3] Promote only implemented `me` and self-review SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/auth.graphqls`, replacing promoted planning fragments with pointers and regenerating GraphQL sources.
-- [ ] T030 [US3] Add an optional provider-owned self-review capability describing supported action/selector combinations and explicit unsupported/unavailable results without fallback in `gitstore-api/internal/auth/types.go` and `gitstore-api/internal/auth/provider/`.
-- [ ] T031 [US3] Implement authenticated `me` and selector-only ordered self-review using trusted principal and UserDir, existing action catalog and owning evaluation/context builders in `gitstore-api/internal/admin/graph/resolver/access_review.go` and `gitstore-api/internal/admin/graph/resolver/auth.resolvers.go`.
-- [ ] T032 [US3] Resolve all checks to cluster or one authoritative Namespace incarnation before a single capture, recheck incarnation, reuse `CatalogObjectReference`, and return context-required rather than invent missing mutation facts in `gitstore-api/internal/admin/graph/resolver/access_review.go`.
-- [ ] T033 [US3] Preserve existing `accessReview(review: ...)` reviewer gate, hypothetical behavior and error/admission extensions while restricting any bypass to self-review in `gitstore-api/internal/admin/graph/resolver/access_review.go`.
-- [ ] T034 [US3] Classify every new operation/input family and enforce envelope, placement, status, generated-source, invalid-input/no-effect and negative drift checks in the normal test path under `gitstore-api/internal/admin/graph/resolver/`.
+- [X] T030 [US3] Add an optional provider-owned self-review capability describing supported action/selector combinations and explicit unsupported/unavailable results without fallback in `gitstore-api/internal/auth/types.go` and `gitstore-api/internal/auth/provider/`.
+- [X] T031 [US3] Implement authenticated `me` and selector-only ordered self-review using trusted principal and UserDir, existing action catalog and owning evaluation/context builders in `gitstore-api/internal/admin/graph/resolver/access_review.go` and `gitstore-api/internal/admin/graph/resolver/auth.resolvers.go`.
+- [X] T032 [US3] Resolve all checks to cluster or one authoritative Namespace incarnation before a single capture, recheck incarnation, reuse `CatalogObjectReference`, and return context-required rather than invent missing mutation facts in `gitstore-api/internal/admin/graph/resolver/access_review.go`.
+- [X] T033 [US3] Preserve existing `accessReview(review: ...)` reviewer gate, hypothetical behavior and error/admission extensions while restricting any bypass to self-review in `gitstore-api/internal/admin/graph/resolver/access_review.go`.
+- [X] T034 [US3] Classify every new operation/input family and enforce envelope, placement, status, generated-source, invalid-input/no-effect and negative drift checks in the normal test path under `gitstore-api/internal/admin/graph/resolver/`.
 - [X] T035 [US3] Document trusted identity, UserDir, advisory decisions, selector limits, provider support and context-required results in `docs/authorization.md` and `docs/api-reference.md`.
 - [ ] T036 [US3] Run focused resolver/provider/integration tests, `graphify update .`, and full default `make pr-ready` for PR A from `Makefile`.
 
@@ -111,9 +111,9 @@ readiness gate passes; installed-tool equivalents must not reinstall staticcheck
 
 - [X] T037 [P] [US4] Add diagnostics contract tests for explicit/wildcard grants, deny-before-probe, redaction, digest, deadlines, bounded results and absent publication/provider observations in `gitstore-api/internal/admin/graph/resolver/deployment_diagnostics_test.go`.
 - [X] T038 [P] [US4] Add schema classification, invalid-envelope/no-effects, negative drift and preserved error/admission extension tests for diagnostics in `gitstore-api/internal/admin/graph/resolver/deployment_diagnostics_contract_test.go`.
-- [ ] T039 [US4] Add only `deployment.diagnostics.read` and static action validation in `shared/schemas/authorization-actions.json`, then run `make generate TARGET=authz` and include generated outputs.
-- [ ] T040 [US4] Promote only diagnostics SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/`, replace the planning fragment with a pointer and regenerate GraphQL sources.
-- [ ] T041 [US4] Implement authorized bounded health, build/schema identity and existing provider-registry diagnostics, authorizing before probes and reporting absent B/C observations as unknown rather than inventing them in `gitstore-api/internal/admin/graph/resolver/deployment_diagnostics.go`.
+- [X] T039 [US4] Add only `deployment.diagnostics.read` and static action validation in `shared/schemas/authorization-actions.json`, then run `make generate TARGET=authz` and include generated outputs.
+- [X] T040 [US4] Promote only diagnostics SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/`, replace the planning fragment with a pointer and regenerate GraphQL sources.
+- [X] T041 [US4] Implement authorized bounded health, build/schema identity and existing provider-registry diagnostics, authorizing before probes and reporting absent B/C observations as unknown rather than inventing them in `gitstore-api/internal/admin/graph/resolver/deployment_diagnostics.go`.
 - [X] T042 [US4] Document diagnostics permission, bounded/redacted fields and unsupported observations in `docs/authorization.md` and `docs/api-reference.md`.
 - [ ] T043 [US4] Run focused diagnostics/auth/schema tests, `graphify update .`, and full default `make pr-ready` for PR D from `Makefile`.
 
@@ -177,11 +177,71 @@ passing tests additionally verifies:
   authorization/probe effects, and preserve typed errors and actual GraphQL
   admission extension paths.
 
-**T025 remains open:** missing/anonymous/malformed/expired/trusted principal
-cases and trusted UserDir group handling are present and passed, but this audit
-did not establish explicit rejection tests for both caller-supplied subject and
-group overrides. A schema excluding those fields alone is not the complete
-test obligation. T013/T023/T036/T043/T046/T053 remain open.
+**T025 is now verified:** after correcting the misplaced test-function boundary,
+the normal resolver package passed both identity tests with `-race -count=1`.
+Missing/anonymous/malformed/expired/trusted principals are covered. The real
+local GraphQL handler verifies trusted UserDir groups replace forged groups and
+rejects subject/group arguments on `me`, literal review inputs and variable
+review inputs before directory, capability, capture, pin or namespace-read
+effects. This closes the earlier audit's explicit override-coverage gap.
+T013/T023/T036/T043/T046/T053 remain open.
+
+The same final-tree standard resolver-package race selection passed opaque
+Namespace and Product `targetRef.uid` regressions, both Product selector modes,
+incarnation/hidden-target safeguards, selected-provider cases, actual OPA
+operation/review parity and protected diagnostics/configuration cases.
+Two pre-existing product-list parity assertions were aligned with the corrected
+opaque Namespace reference contract; their ordinary-operation/log assertions
+then passed unchanged. The new operation-bound OPA test compares the actual
+normalized principal, full policy snapshot, catalog/builtin digests and tier/Git
+revisions using existing provider evidence, without a timestamp or public API
+addition. This is local component/SPI proof, not deployed T056 qualification.
+Application, configuration, discovery, auth, local-RBAC, OPA and RBAC package
+races and the catalog generator/parity/freshness checks also passed after the
+dependency reconciliation and user-requested catalog regrouping.
+
+**T039–T041 are now verified:** the canonical/generated diagnostics action and
+static grant validation passed the already executed authorization generator
+recipe and final generator/parity/freshness checks. The planning SDL points to
+the authoritative diagnostics SDL. That SDL and all generated Admin sources
+are unchanged from `0e947fb9`, whose successful generated-source check is
+recorded above. Current standard-package diagnostics contract tests passed.
+Implementation inspection confirms authorization precedes probes, three-second
+overall and bounded per-probe work, bounded/redacted provider and health
+summaries, actual build/schema identity, and null/unknown absent publication
+or metadata observations. Passing standalone and real-observation diagnostics
+tests cover both paths. This does not close T043's full-default readiness gate.
+
+The remaining independently verified self-review implementation clauses are:
+
+- **T026:** passing single-check, input-order/indexed-error, maximum-32/shared
+  deadline/capture, ID/path Product, mixed/unknown-scope and namespace/target
+  incarnation cases in `self_access_review_test.go` cover the whole batch
+  obligation. The implementation uses one ten-second batch context.
+- **T028:** `self_access_contract_test.go` passes real HTTP invalid-envelope
+  no-effects and direct-Go validation cases. Existing real-operation parity
+  fixtures and the new operation-bound full-snapshot test in
+  `self_access_review_test.go` supply the context-parity clause using the same
+  resolver/provider fixtures rather than a duplicate integration harness.
+- **T030–T032:** inspected `SelfAccessReviewProvider` and `selfAccessReviews`
+  describe optional finite provider-owned cases, use only the selected provider,
+  preserve ingress principal/UserDir membership, resolve canonical selectors
+  and one scope before capture, and revalidate namespace/target incarnation.
+  Unsupported/unavailable/context-required and pinned-proof cases pass without
+  fallback or invented proposal facts. The implementation is factored into
+  `self_access_review.go`, not duplicated in legacy `access_review.go`.
+- **T033:** the separate normal-package `TestAccessReview*` race selection
+  passed the existing reviewer gate (including self-target no-bypass), trusted
+  directory, real denial/hypothetical, unavailable/no-fallback and envelope
+  regressions. Shared diagnostics/configuration admission-extension cases also
+  pass; the arbitrary-review implementation and security classification are
+  unchanged by these fixes.
+- **T034:** normal-package self-review schema classification/negative-drift,
+  envelope/no-effect and transient status tests pass. All generated Admin
+  sources remain byte-identical to the previously verified `0e947fb9` sources.
+
+T027's separately specified integrated acceptance and T036's full-default
+readiness obligation are not inferred from these component passes.
 
 Remaining obligations:
 

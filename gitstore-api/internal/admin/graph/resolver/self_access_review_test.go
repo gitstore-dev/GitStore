@@ -8,8 +8,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -59,6 +62,27 @@ func (p *selfReviewTestProvider) SelfAccessReviewCapabilities() []auth.SelfAcces
 func (p *selfReviewTestProvider) BeginSelfAccessReview(ctx context.Context, principal *auth.Principal, scope auth.SelfReviewScope, checks []auth.SelfReviewCheck) (auth.SelfReviewEvaluation, error) {
 	p.reviewCalls++
 	return rbac.BeginSelfReview(ctx, p.capture, nil, principal, scope, checks)
+}
+
+type selfReviewObservedOperationProvider struct {
+	*opa.Provider
+	principal *auth.Principal
+	action    string
+	resource  auth.ResourceContext
+	decision  auth.Decision
+}
+
+func (p *selfReviewObservedOperationProvider) Authorize(ctx context.Context, principal *auth.Principal, action string, resource auth.ResourceContext) (auth.Decision, error) {
+	decision, err := p.Provider.Authorize(ctx, principal, action, resource)
+	if action == "product.read" && principal != nil {
+		copy := *principal
+		copy.Groups = slices.Clone(principal.Groups)
+		copy.Scopes = slices.Clone(principal.Scopes)
+		copy.Claims = maps.Clone(principal.Claims)
+		p.principal, p.action, p.resource, p.decision = &copy, action, resource, decision
+		p.resource.Attrs = maps.Clone(resource.Attrs)
+	}
+	return decision, err
 }
 
 type selfReviewTestDirectory struct{ auth.UserDirProvider }
@@ -501,6 +525,86 @@ func (s *selfReviewChangedRootStore) GetNamespace(ctx context.Context, uid strin
 		return &copy, nil
 	}
 	return namespace, err
+}
+
+func TestOPASelfReviewMatchesOperationBoundPolicySnapshot(t *testing.T) {
+	root, _, directory, _ := selfContractFixture(t)
+	provider, err := opa.NewProvider(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(provider.Close)
+	capture := root.rbacValidator.Capture
+	capture.Registry = auth.NewProviderRegistry(nil, provider, directory)
+	snapshot, err := capture.Reader.Read(t.Context(), rbac.ClusterTierID)
+	require.NoError(t, err)
+	require.NoError(t, provider.PublishTier(t.Context(), auth.AuthorizationTier{
+		NamespaceVersion: snapshot.Origin.NamespaceVersion, Active: snapshot.Origin.Active,
+		State: snapshot.State, CatalogDigest: snapshot.CatalogDigest, BuiltinDigest: snapshot.BuiltinDigest,
+		ContentDigest: snapshot.ContentDigest, Resources: snapshot.Resources,
+	}))
+	provider.ConfigureSelfAccessReview(capture, nil)
+
+	// Observe the ordinary call without replacing its evaluator; self-review
+	// captures the same OPA provider through its existing authoritative registry.
+	observed := &selfReviewObservedOperationProvider{Provider: provider}
+	root.registry = auth.NewProviderRegistry(nil, observed, directory)
+	namespace, err := root.store.GetNamespaceByName(t.Context(), SystemRepositoryName)
+	require.NoError(t, err)
+	uid := uuid.NewString()
+	require.NoError(t, root.store.CreateProduct(t.Context(), &datastore.Product{
+		UID: uid, Namespace: namespace.Name, Name: "policy-parity-product", ResourceVersion: "1",
+		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", CreationTimestamp: time.Now().UTC(),
+	}))
+	id := mustEncodeNodeID(nodeKindProduct, uid)
+	server := handler.NewDefaultServer(generated.NewExecutableSchema(generated.Config{Resolvers: root}))
+	guard := security.NewAuthorizeWithStore(root.registry, root.store, zap.NewNop())
+	server.AroundOperations(guard.GraphQLAuthorizer)
+	server.AroundFields(guard.GraphQLFieldAuthorizer)
+	server.AroundResponses(guard.GraphQLResponseAuthorizer)
+	payload, err := json.Marshal(map[string]any{
+		"query":     `query($id:ID!){ product(by:{id:$id}) { id } }`,
+		"variables": map[string]any{"id": id},
+	})
+	require.NoError(t, err)
+	request := httptest.NewRequest(http.MethodPost, "/admin/graphql", bytes.NewReader(payload))
+	request.Header.Set("Content-Type", "application/json")
+	request = request.WithContext(auth.ContextWithPrincipal(request.Context(),
+		selfReviewIngress(t, root, &auth.Principal{Subject: "alice", AuthMethod: "static-users"})))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	var operation map[string]any
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &operation))
+	require.NotContains(t, operation, "errors", response.Body.String())
+	require.Equal(t, id, operation["data"].(map[string]any)["product"].(map[string]any)["id"])
+	require.NotNil(t, observed.principal)
+	require.Equal(t, "alice", observed.principal.Subject)
+	require.Contains(t, observed.principal.Groups, "system:group:directory-readers")
+	require.Equal(t, "product.read", observed.action)
+	require.Equal(t, "policy-parity-product", observed.resource.Name)
+	require.Equal(t, auth.OutcomeAllow, observed.decision.Outcome)
+	require.NotNil(t, observed.decision.AuthorizationSnapshot)
+	require.True(t, observed.decision.AuthorizationSnapshot.Loaded)
+	require.NotEmpty(t, observed.decision.PolicyDigest)
+
+	evaluation, err := provider.BeginSelfAccessReview(t.Context(), observed.principal, auth.SelfReviewScope{
+		NamespaceUID: namespace.UID, NamespaceVersion: namespace.ResourceVersion, NamespaceIsRoot: true,
+	}, []auth.SelfReviewCheck{{
+		Action: observed.action, Selector: auth.SelfReviewSelectorID, Resource: observed.resource,
+	}})
+	require.NoError(t, err)
+	defer evaluation.Close()
+	evidence, err := evaluation.Authorize(t.Context(), 0)
+	require.NoError(t, err)
+	require.Equal(t, observed.decision.Outcome, evidence.Decision.Outcome)
+	require.Equal(t, observed.decision.PolicyDigest, evidence.Decision.PolicyDigest)
+	require.Equal(t, observed.decision.AuthorizationSnapshot, evidence.Decision.AuthorizationSnapshot)
+	require.Equal(t, observed.decision.AuthorizationSnapshot.CatalogDigest, evidence.CatalogDigest)
+	require.Equal(t, observed.decision.AuthorizationSnapshot.BuiltinDigest, evidence.BuiltinDigest)
+	require.Len(t, evidence.Revisions, 1)
+	tier := observed.decision.AuthorizationSnapshot.Tiers[0]
+	require.Equal(t, tier.TierID, evidence.Revisions[0].TierID)
+	require.Equal(t, strconv.FormatUint(tier.Revision, 10), evidence.Revisions[0].TierRevision)
+	require.Equal(t, tier.GitRevision, evidence.Revisions[0].GitRevision)
+	require.Equal(t, namespace.UID, evidence.Revisions[0].NamespaceUID)
 }
 
 func TestOPARootProductReviewMatchesOperation(t *testing.T) {
@@ -1225,12 +1329,76 @@ func TestSelfReviewUsesSelectedProviderDecisionWithoutRBACFallback(t *testing.T)
 	namespace, err := root.store.GetNamespaceByName(t.Context(), "shop")
 	require.NoError(t, err)
 	require.Equal(t, namespace.UID, provider.scope.NamespaceUID)
-	require.Equal(t, namespace.UID, *results[0].Spec.TargetRef.UID)
+	require.Equal(t, mustEncodeNodeID(nodeKindNamespace, namespace.UID), *results[0].Spec.TargetRef.UID)
 	require.Len(t, provider.checks, 1)
 	require.Equal(t, "product.list", provider.checks[0].Action)
 	require.Greater(t, time.Until(provider.deadline), time.Duration(0))
 	require.LessOrEqual(t, time.Until(provider.deadline), selfReviewTimeout)
 	require.Zero(t, base.pinCalls)
+}
+
+func TestSelfReviewProductReferenceUIDIsOpaqueForIDAndNamespacePath(t *testing.T) {
+	root, base, directory, _ := selfContractFixture(t)
+	base.capabilities = []auth.SelfAccessReviewCapability{{
+		Action: "product.read",
+		Selectors: []auth.SelfReviewSelector{
+			auth.SelfReviewSelectorID, auth.SelfReviewSelectorNamespacePath,
+		},
+	}}
+	root.registry = auth.NewProviderRegistry(nil, &selfReviewProductDisclosureProvider{selfContractProvider: base}, directory)
+	id := seedSelfReviewProduct(t, root, "visible")
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	ctx := auth.ContextWithPrincipal(t.Context(), selfReviewIngress(t, root, principal))
+	product, err := root.Query().Product(ctx, model.ProductBy{ID: &id})
+	require.NoError(t, err)
+	require.NotNil(t, product)
+	require.NotNil(t, product.Metadata)
+
+	data, errs := selfReviewGraphQLRequest(t, root, principal, []any{
+		selfReviewProductID("product.read", id), selfReviewProductPath("shop", "visible"),
+	})
+	require.Empty(t, errs)
+	reviews := data["me"].(map[string]any)["selfAccessReviews"].([]any)
+	require.Len(t, reviews, 2)
+	for index, selector := range []string{"id", "namespace_path"} {
+		t.Run(selector, func(t *testing.T) {
+			review := reviews[index].(map[string]any)
+			reference := review["spec"].(map[string]any)["targetRef"].(map[string]any)
+			uid := reference["uid"].(string)
+			require.Equal(t, product.ID, uid)
+			require.Equal(t, product.Metadata.UID, uid)
+			kind, rawUID, err := DecodeNodeID(uid)
+			require.NoError(t, err)
+			require.Equal(t, nodeKindProduct, kind)
+			require.NotEqual(t, rawUID, uid)
+		})
+	}
+}
+
+func TestSelfReviewNamespaceReferenceUIDIsOpaque(t *testing.T) {
+	root, _, _, _ := selfContractFixture(t)
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	ctx := auth.ContextWithPrincipal(t.Context(), selfReviewIngress(t, root, principal))
+	namespace, err := root.Query().Namespace(ctx, model.NamespaceBy{Name: stringPointer("shop")})
+	require.NoError(t, err)
+	require.NotNil(t, namespace)
+	require.NotNil(t, namespace.Metadata)
+
+	data, errs := selfReviewGraphQLRequest(t, root, principal, []any{selfContractInput()})
+	require.Empty(t, errs)
+	review := data["me"].(map[string]any)["selfAccessReviews"].([]any)[0].(map[string]any)
+	reference := review["spec"].(map[string]any)["targetRef"].(map[string]any)
+	uid := reference["uid"].(string)
+	require.Equal(t, namespace.ID, uid)
+	require.Equal(t, namespace.Metadata.UID, uid)
+	kind, rawUID, err := DecodeNodeID(uid)
+	require.NoError(t, err)
+	require.Equal(t, nodeKindNamespace, kind)
+	require.NotEqual(t, rawUID, uid)
+
+	wrongKind := *namespace
+	wrongKind.ID = mustEncodeNodeID(nodeKindProduct, rawUID)
+	require.Nil(t, namespaceReference(&wrongKind))
 }
 
 func TestSelfReviewPreservesTrustedAuthenticationGroups(t *testing.T) {
