@@ -4,30 +4,41 @@
 package app
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/resolver"
+	"github.com/gitstore-dev/gitstore/api/internal/admission"
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/allowall"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/anonymous"
+	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/opa"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/staticusers"
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
 	"github.com/gitstore-dev/gitstore/api/internal/discovery"
+	"github.com/gitstore-dev/gitstore/api/internal/rbac"
 	apiruntime "github.com/gitstore-dev/gitstore/api/internal/runtime"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gitstore-dev/gitstore/api/internal/wsregistry"
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func t004PasswordEnvironment(t *testing.T) *webSocketTestEnvironment {
@@ -237,4 +248,355 @@ func TestT004IsolatedProxyPathAndMethodAllowlist(t *testing.T) {
 	}
 	status, _, _ = request(http.MethodPost, "/edge"+discoveryPath)
 	require.Equal(t, http.StatusNotFound, status)
+}
+
+func t046IsolatedRBAC(t *testing.T, authentication auth.AuthNProvider) (datastore.Datastore, *auth.ProviderRegistry, *admission.RBACValidator) {
+	t.Helper()
+	password, err := bcrypt.GenerateFromPassword([]byte(uuid.NewString()), bcrypt.MinCost)
+	require.NoError(t, err)
+	var users strings.Builder
+	users.WriteString("apiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers:\n")
+	for _, subject := range []string{"operator", "reader", "outsider"} {
+		fmt.Fprintf(&users, "  %s:\n    id: %s\n    kind: Staff\n    fullName: Test %s\n    primaryEmail: %s@localhost\n    passwordHash: %q\n    groups: []\n", subject, uuid.NewString(), subject, subject, password)
+	}
+	usersFile := filepath.Join(t.TempDir(), "users.yaml")
+	require.NoError(t, os.WriteFile(usersFile, []byte(users.String()), 0600))
+	directory, err := staticusers.New(config.AuthConfig{StaticUsers: config.StaticUsersConfig{
+		UsersFile: usersFile,
+		JWT:       config.JWTConfig{Secret: uuid.NewString(), Issuer: "isolated", TTL: time.Hour},
+	}}, zap.NewNop())
+	require.NoError(t, err)
+	t.Cleanup(directory.Shutdown)
+	store, err := memdb.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	namespace := &datastore.Namespace{
+		UID: uuid.NewString(), Name: resolver.SystemRepositoryName,
+		ResourceVersion: "1", CreationTimestamp: time.Now().UTC(),
+	}
+	require.NoError(t, store.CreateNamespace(t.Context(), namespace))
+	require.NoError(t, store.CreateProduct(t.Context(), &datastore.Product{
+		UID: uuid.NewString(), Name: "isolated-product", Namespace: namespace.Name,
+		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product",
+		ResourceVersion: "1", CreationTimestamp: time.Now().UTC(),
+	}))
+	builtins, err := rbac.ReleaseBuiltins()
+	require.NoError(t, err)
+	resources := make([]*rbac.Resource, 0, 2)
+	changes := make([]rbac.Change, 0, 2)
+	// The controller builtin grants namespace disclosure, but no protected deployment reads.
+	for _, binding := range []struct{ subject, role string }{
+		{"operator", "cluster-admin"}, {"reader", "controller"},
+	} {
+		spec, err := json.Marshal(rbac.BindingSpec{
+			RoleRef:  rbac.RoleRef{Kind: rbac.ClusterRole, Name: binding.role},
+			Subjects: []rbac.Subject{{Kind: "User", Name: binding.subject}},
+		})
+		require.NoError(t, err)
+		resource := &rbac.Resource{
+			APIVersion: rbac.APIVersion, Kind: rbac.ClusterRoleBinding,
+			Metadata: rbac.Metadata{
+				Name: binding.subject, UID: uuid.NewString(),
+				Finalizers: []string{rbac.LifecycleFinalizer},
+			},
+			Spec: spec,
+		}
+		resources = append(resources, resource)
+		changes = append(changes, rbac.Change{Resource: resource})
+	}
+	digest, err := rbac.ManifestTreeDigest(resources)
+	require.NoError(t, err)
+	// This immutable test origin proves the seeded in-memory rows, not a Git deployment.
+	origin := rbac.SnapshotOrigin{
+		NamespaceUID: namespace.UID, Namespace: namespace.Name, NamespaceVersion: "1",
+		Root: true, Active: true, RepositoryID: uuid.NewString(),
+		GitRef: "refs/heads/main", GitRevision: "main@sha1:" + strings.Repeat("a", 40),
+		TreeDigest: digest,
+	}
+	policyStore := store.(datastore.RBACCapable).RBACStore()
+	_, err = policyStore.ApplyRBAC(t.Context(), rbac.TierWrite{
+		TierID: rbac.ClusterTierID, Changes: changes,
+		Projection: &rbac.ProjectionIdentity{
+			RepositoryID: origin.RepositoryID, GitRef: origin.GitRef,
+			GitRevision: origin.GitRevision, TreeDigest: digest, Actor: "isolated-fixture",
+		},
+	})
+	require.NoError(t, err)
+	for _, resource := range resources {
+		key := rbac.ResourceKey{TierID: rbac.ClusterTierID, Kind: resource.Kind, Name: resource.Metadata.Name}
+		binding, err := policyStore.GetRBAC(t.Context(), key)
+		require.NoError(t, err)
+		_, err = (rbac.References{Store: policyStore, Builtins: builtins}).
+			Resolve(t.Context(), key, binding.Metadata.UID, binding.Metadata.ResourceVersion)
+		require.NoError(t, err)
+	}
+	provider, err := opa.NewProvider(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(provider.Close)
+	registry := auth.NewProviderRegistry(auth.NewChainedAuthN(authentication, anonymous.New()), provider, directory)
+	capture := rbac.ValidationCapture{
+		Registry: registry,
+		Reader: rbac.SnapshotReader{
+			Store: policyStore, CatalogDigest: auth.AuthorizationCatalogDigest(), BuiltinDigest: builtins.Digest(),
+			ReadOrigin: func(ctx context.Context, tier string) (rbac.SnapshotOrigin, error) {
+				if tier != rbac.ClusterTierID {
+					return rbac.SnapshotOrigin{}, datastore.ErrNotFound
+				}
+				live, err := store.GetNamespace(ctx, namespace.UID)
+				if err != nil {
+					return rbac.SnapshotOrigin{}, err
+				}
+				current := origin
+				current.NamespaceVersion = live.ResourceVersion
+				return current, nil
+			},
+		},
+	}
+	snapshot, err := capture.Reader.Read(t.Context(), rbac.ClusterTierID)
+	require.NoError(t, err)
+	require.NoError(t, provider.PublishTier(t.Context(), auth.AuthorizationTier{
+		NamespaceVersion: snapshot.Origin.NamespaceVersion, Active: snapshot.Origin.Active,
+		State: snapshot.State, CatalogDigest: snapshot.CatalogDigest, BuiltinDigest: snapshot.BuiltinDigest,
+		ContentDigest: snapshot.ContentDigest, Resources: snapshot.Resources,
+	}))
+	provider.ConfigureSelfAccessReview(capture, nil)
+	return store, registry, &admission.RBACValidator{Builtins: builtins, Capture: capture}
+}
+
+func TestT046IsolatedCapabilitiesIntegration(t *testing.T) {
+	const audience = "https://isolated.example.test/gitstore"
+	issuer := testutil.NewOIDCIssuer(t)
+	authentication := issuer.Provider(t, audience)
+	t.Cleanup(authentication.Shutdown)
+	store, registry, validator := t046IsolatedRBAC(t, authentication)
+	server := httptest.NewUnstartedServer(nil)
+	t.Cleanup(server.Close)
+	adminURL := "http://" + server.Listener.Addr().String() + "/admin/graphql"
+	settings := config.DiscoveryConfig{
+		Enabled: true, ProfileID: "isolated", AllowLocalHTTP: true,
+		RequiredFeatures: []string{"discovery@1", selfAccessReviewFeature},
+		Providers: []config.DiscoveryProvider{{
+			ID: "issuer", DisplayName: "Test issuer", Kind: "oidc", ApprovedHosts: []string{"127.0.0.1"},
+			Profiles: []config.DiscoveryClientProfile{{
+				ID: "cli", ApplicationKind: "native", BootstrapMethod: "pre_registered",
+				ClientID: "gitstore", Scopes: []string{"openid"}, TokenEndpointAuthMethod: "none",
+				Flows: []string{"authorization_code_pkce"},
+				Callbacks: []config.DiscoveryCallbackConstraints{{
+					Kind: "loopback", Host: "127.0.0.1", Path: "/callback", DynamicPort: true,
+				}},
+				ResourceTarget: &config.DiscoveryResourceTarget{
+					Parameter: "resource", Value: audience, Grants: []string{"authorization_code"},
+				},
+			}},
+		}},
+		Endpoints: []config.DiscoveryEndpoint{{
+			ID: "admin", Role: "admin", Protocol: "graphql-over-http",
+			Authentication: config.DiscoveryEndpointAuthentication{
+				AnonymousAccess: "operation_dependent",
+				Credentials: []config.DiscoveryCredential{{
+					ProviderID: "issuer", Scheme: "bearer", Deliveries: []string{"authorization_header"},
+					ClientProfileIDs: []string{"cli"}, AcceptedAudiences: []string{audience},
+				}},
+			},
+		}},
+	}
+	runtime, err := newDiscoveryRuntimeWithProviders(settings,
+		config.AdvertisedEndpoints{Admin: config.AdvertisedEndpoint{URI: adminURL, Disclose: true}},
+		[]string{"oidc", "anonymous"}, registeredDiscoveryCapabilities(), registry,
+		config.OIDCConfig{IssuerURI: issuer.Server.URL, Audience: audience})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	t.Cleanup(runtime.Close)
+	router, err := NewGraphQLHandler(GraphQLHandlerDeps{
+		Endpoint: config.DefaultEndpoint("admin"), Store: store, Registry: registry,
+		Logger: zap.NewNop(), IDs: apiruntime.NewSequenceIDGenerator(), RBACValidator: validator,
+		ResourceJournal: store.(datastore.ResourceWatchCapable).ResourceWatchJournal(),
+		NamespaceWatch: config.WatchJournalConfig{
+			Subscriber:   config.SubscriberWatchConfig{Buffer: 16},
+			Materializer: config.MaterializerWatchConfig{MaxLag: time.Minute},
+		},
+		ConfigurationObservation: func() resolver.ConfigurationObservation {
+			return deploymentConfigurationObservation(runtime, config.NotificationConfig{})
+		},
+		PublicationRevision: runtime.handler.PublicationRevision,
+		MetadataRefresh:     runtime.metadataRefreshSummary,
+	})
+	require.NoError(t, err)
+	server.Config.Handler = adminDiscoveryHandler(router, runtime, runtime.AdmissionHandler, nil)
+	server.Start()
+	runtime.Start(ctx)
+	client := server.Client()
+	client.Timeout = 3 * time.Second
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	operator := issuer.TokenForSubject(t, audience, "operator")
+	reader := issuer.TokenForSubject(t, audience, "reader")
+	outsider := issuer.TokenForSubject(t, audience, "outsider")
+	request := func(method, path, body, token string) (int, http.Header, string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, server.URL+path, strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		req.Header.Set("X-Forwarded-Host", "attacker.invalid")
+		response, err := client.Do(req)
+		require.NoError(t, err)
+		defer response.Body.Close()
+		data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+		require.NoError(t, err)
+		return response.StatusCode, response.Header, string(data)
+	}
+	var document struct {
+		Revision         string                      `json:"revision"`
+		SelfAccessReview *discovery.SelfAccessReview `json:"selfAccessReview"`
+		Authentication   struct {
+			Providers []struct {
+				MetadataState string `json:"metadataState"`
+				DiscoveryURI  string `json:"discoveryUri"`
+			} `json:"providers"`
+		} `json:"authentication"`
+	}
+	var publicBody string
+	require.Eventually(t, func() bool {
+		status, headers, body := request(http.MethodGet, discoveryPath, "", "")
+		if status != http.StatusOK || headers.Get("ETag") == "" || json.Unmarshal([]byte(body), &document) != nil {
+			return false
+		}
+		publicBody = body
+		return len(document.Authentication.Providers) == 1 && document.Authentication.Providers[0].MetadataState == "available"
+	}, 3*time.Second, 10*time.Millisecond)
+	require.NotEmpty(t, document.Revision)
+	require.NotNil(t, document.SelfAccessReview)
+	require.Equal(t, selfAccessReviewFeature, document.SelfAccessReview.Feature)
+	reviewDescriptor, err := json.Marshal(document.SelfAccessReview)
+	require.NoError(t, err)
+	require.NotContains(t, string(reviewDescriptor), "providerId")
+	require.NotContains(t, string(reviewDescriptor), `"opa"`)
+	foundList := false
+	for _, check := range document.SelfAccessReview.SupportedChecks {
+		if check.Action == "product.list" && check.Selector == "in_namespace" {
+			foundList = true
+			require.False(t, check.ContextRequired)
+		}
+		require.False(t, check.Action == "product.read" && check.Selector == "in_namespace")
+		require.NotEqual(t, "product.update", check.Action)
+	}
+	require.True(t, foundList)
+	require.Equal(t, issuer.Server.URL+"/.well-known/openid-configuration", document.Authentication.Providers[0].DiscoveryURI)
+	for _, forbidden := range []string{"deploymentDiagnostics", "deploymentConfiguration", "metadataRefresh", "attacker.invalid"} {
+		require.NotContains(t, publicBody, forbidden)
+	}
+	for _, token := range []string{"deliberately-invalid", operator} {
+		status, headers, body := request(http.MethodGet, discoveryPath, "", token)
+		require.Equal(t, http.StatusOK, status)
+		require.Empty(t, headers.Values("Set-Cookie"))
+		require.JSONEq(t, publicBody, body)
+		require.False(t, strings.Contains(body, token), "public discovery leaked a credential")
+	}
+	post := func(query string, variables map[string]any, token string) (map[string]any, string) {
+		t.Helper()
+		payload, err := json.Marshal(map[string]any{"query": query, "variables": variables})
+		require.NoError(t, err)
+		status, _, body := request(http.MethodPost, "/admin/graphql", string(payload), token)
+		require.Equal(t, http.StatusOK, status)
+		var result map[string]any
+		require.NoError(t, json.Unmarshal([]byte(body), &result))
+		require.False(t, strings.Contains(body, operator), "GraphQL leaked a credential")
+		return result, body
+	}
+	const protectedQuery = `{ deploymentDiagnostics { kind status { resolved {
+				publicationRevision metadataRefresh { configured fresh expired pending failed degraded }
+			} } } deploymentConfiguration { kind status { resolved { entries { key state missingFields } } } } }`
+	for _, token := range []string{"", reader} {
+		result, body := post(protectedQuery, nil, token)
+		require.NotEmpty(t, result["errors"])
+		require.NotContains(t, body, `"publicationRevision"`)
+		require.NotContains(t, body, `"entries"`)
+		require.NotContains(t, body, issuer.Server.URL)
+	}
+	protected, body := post(protectedQuery, nil, operator)
+	require.Empty(t, protected["errors"])
+	data := protected["data"].(map[string]any)
+	diagnostics := data["deploymentDiagnostics"].(map[string]any)["status"].(map[string]any)["resolved"].(map[string]any)
+	require.Equal(t, document.Revision, diagnostics["publicationRevision"])
+	metadata := diagnostics["metadataRefresh"].(map[string]any)
+	require.EqualValues(t, 1, metadata["configured"])
+	require.EqualValues(t, 1, metadata["fresh"])
+	require.EqualValues(t, 0, metadata["expired"])
+	require.EqualValues(t, 0, metadata["pending"])
+	require.EqualValues(t, 0, metadata["failed"])
+	require.Equal(t, false, metadata["degraded"])
+	configuration := data["deploymentConfiguration"].(map[string]any)["status"].(map[string]any)["resolved"].(map[string]any)
+	configured := false
+	for _, entry := range configuration["entries"].([]any) {
+		value := entry.(map[string]any)
+		require.Contains(t, []string{"CONFIGURED", "MISSING", "DISABLED"}, value["state"])
+		if value["key"] == "api.discovery" {
+			configured = value["state"] == "CONFIGURED"
+		}
+	}
+	require.True(t, configured)
+	require.NotContains(t, body, adminURL)
+	require.NotContains(t, body, issuer.Server.URL)
+	const productQuery = `query($namespace:String!){products(namespace:$namespace,first:1){edges{node{id}}}}`
+	for _, token := range []string{operator, reader} {
+		result, _ := post(productQuery, map[string]any{"namespace": resolver.SystemRepositoryName}, token)
+		require.Empty(t, result["errors"])
+		edges := result["data"].(map[string]any)["products"].(map[string]any)["edges"].([]any)
+		require.Len(t, edges, 1)
+		require.NotEmpty(t, edges[0].(map[string]any)["node"].(map[string]any)["id"])
+	}
+	denied, _ := post(productQuery, map[string]any{"namespace": resolver.SystemRepositoryName}, outsider)
+	require.NotEmpty(t, denied["errors"])
+	const reviewQuery = `query($reviews:[SelfSubjectAccessReviewInput!]!){me{subject selfAccessReviews(reviews:$reviews){
+				status{resolved{allowed reason hypothetical}}}}}`
+	reviewInput := func(action string) map[string]any {
+		return map[string]any{"reviews": []any{map[string]any{"spec": map[string]any{
+			"action": action, "target": map[string]any{"inNamespace": map[string]any{"name": resolver.SystemRepositoryName}},
+		}}}}
+	}
+	for _, token := range []string{operator, reader} {
+		reviewed, _ := post(reviewQuery, reviewInput("product.list"), token)
+		require.Empty(t, reviewed["errors"])
+		current := reviewed["data"].(map[string]any)["me"].(map[string]any)
+		require.NotEmpty(t, current["subject"])
+		reviews := current["selfAccessReviews"].([]any)
+		require.Len(t, reviews, 1)
+		resolved := reviews[0].(map[string]any)["status"].(map[string]any)["resolved"].(map[string]any)
+		require.Equal(t, true, resolved["allowed"])
+		require.Equal(t, false, resolved["hypothetical"])
+	}
+	invalid, _ := post(reviewQuery, reviewInput("product.read"), operator)
+	require.NotEmpty(t, invalid["errors"])
+	for _, failure := range invalid["errors"].([]any) {
+		require.Equal(t, "BAD_USER_INPUT", failure.(map[string]any)["extensions"].(map[string]any)["code"])
+	}
+	unsupportedInput := map[string]any{"reviews": []any{map[string]any{"spec": map[string]any{
+		"action": "product.update", "target": map[string]any{"namespacePath": map[string]any{
+			"namespace": resolver.SystemRepositoryName, "name": "isolated-product",
+		}},
+	}}}}
+	unsupported, _ := post(reviewQuery, unsupportedInput, operator)
+	require.NotEmpty(t, unsupported["errors"])
+	for _, failure := range unsupported["errors"].([]any) {
+		require.Equal(t, "UNSUPPORTED_CAPABILITY", failure.(map[string]any)["extensions"].(map[string]any)["code"])
+	}
+	settings.Enabled = false
+	require.NoError(t, runtime.Update(settings))
+	status, _, _ := request(http.MethodGet, discoveryPath, "", "")
+	require.Equal(t, http.StatusNotFound, status)
+	withdrawn, _ := post(protectedQuery, nil, operator)
+	require.Empty(t, withdrawn["errors"])
+	withdrawnData := withdrawn["data"].(map[string]any)
+	withdrawnDiagnostics := withdrawnData["deploymentDiagnostics"].(map[string]any)["status"].(map[string]any)["resolved"].(map[string]any)
+	require.Nil(t, withdrawnDiagnostics["publicationRevision"])
+	withdrawnConfiguration := withdrawnData["deploymentConfiguration"].(map[string]any)["status"].(map[string]any)["resolved"].(map[string]any)
+	for _, entry := range withdrawnConfiguration["entries"].([]any) {
+		value := entry.(map[string]any)
+		if value["key"] == "api.discovery" {
+			require.Equal(t, "DISABLED", value["state"])
+		}
+	}
 }
