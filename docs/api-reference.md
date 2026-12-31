@@ -4,6 +4,45 @@ This reference documents the current GraphQL contract exposed by `gitstore-api`.
 
 Catalogue reads are GraphQL-first. Catalogue writes are Git-driven today: author Markdown/frontmatter resources, commit them, and push through Git Smart HTTP. Product (`createProduct`, `updateProduct`, `deleteProduct`), ProductVariant (`createProductVariant`, `updateProductVariant`, `deleteProductVariant`), Category (`createCategory`, `updateCategory`, `deleteCategory`) and Collection (`createCollection`, `updateCollection`) GraphQL mutations commit to Git on the caller's behalf and return only their own admitted revision. Collection deletion is not yet available over GraphQL.
 
+## Public discovery
+
+`GET /.well-known/gitstore` is available only on an enabled Admin listener.
+The public document lists configured endpoints and optional capabilities; it
+does not grant access or reveal authorization policy. Configure the external
+addresses and proxy allowlist separately from listener addresses.
+
+GitStore-defined enum values in this JSON document use lowercase snake_case,
+such as `oidc`, `available` and `loopback`. OIDC/OAuth metadata retains its
+protocol-defined values. GraphQL field names and enum values are unchanged.
+
+Self-review is listed only when `admin.self-access-review@1` is in the
+publication floor and the selected authorization provider supplies a valid
+capability description. Its `selfAccessReview` object contains the supported
+action/selector pairs and whether additional context is required. Provider
+identity, policy contents and resource visibility are never included in the
+self-review descriptor. If a serving replica lacks the configured floor, it
+stays unready rather than publishing or serving a misleading capability. A
+descriptor has this shape:
+
+```json
+{
+  "selfAccessReview": {
+    "feature": "admin.self-access-review@1",
+    "supportedChecks": [
+      {
+        "action": "product.list",
+        "selector": "in_namespace",
+        "contextRequired": false
+      }
+    ]
+  }
+}
+```
+
+Public selector values are `id`, `namespace_path`, `in_namespace` and `omitted`.
+These discovery labels do not rename the GraphQL target fields `namespacePath`
+and `inNamespace`, or change the canonical authorization action names.
+
 ## Translations
 
 Translation admission and reads are disabled by default and require compatible,
@@ -320,6 +359,33 @@ query {
 
 ## Query Operations
 
+### deploymentConfiguration
+
+```graphql
+query {
+  deploymentConfiguration {
+    apiVersion kind metadata { name }
+    status {
+      observedGeneration lastAppliedRevision
+      conditions { type status lastTransitionTime reason message }
+      resolved { entries { key state missingFields } }
+    }
+  }
+}
+```
+
+An authenticated caller needs the cluster-scoped
+`deployment.configuration.read` action. A denial returns a null field and
+`FORBIDDEN` before configuration is collected. Entries describe the presence
+of the authentication, authorization and user-directory providers, discovery
+profile, advertised endpoint settings and notification settings. States are
+`CONFIGURED`, `MISSING`, or `DISABLED`; `missingFields` contains only safe,
+relative setting names. A missing credential can make notification `MISSING`
+without naming it. No setting values, secret references or private addresses
+are returned. `Configured` may be `UNKNOWN` when an observation is unavailable.
+This computed view has no persisted metadata, generation or applied revision.
+See [deployment configuration access](authorization.md#deployment-configuration-access).
+
 ### deploymentDiagnostics
 
 ```graphql
@@ -334,6 +400,7 @@ query {
         buildRevision
         adminSchemaDigest
         publicationRevision
+        metadataRefresh { configured fresh expired pending failed degraded }
         components { id conditions { type status lastTransitionTime reason message } }
         providers { authn authz userdir }
       }
@@ -375,10 +442,19 @@ deployment-wide transition history: replicas may disagree, restarts reset it,
 and transitions between observations can be missed. If a component disappears
 and later reappears, its first new observation starts a new interval.
 
-`publicationRevision` is always null: publication revision, discovery health
-and metadata-refresh health are not currently observed by this query. Their
-absence is not evidence that a feature is disabled or healthy. Diagnostics
-permission does not grant access to configuration.
+`publicationRevision` identifies this instance's current usable discovery
+document. It is null when discovery is disabled, invalid or its metadata has
+expired and the snapshot has not yet been refreshed. `metadataRefresh` reports
+local aggregate source counts without fetching providers: `fresh`, `expired`,
+and `pending` sum to `configured`. `pending` means no successful metadata
+observation exists. `failed` counts sources whose latest refresh failed,
+excluding shutdown cancellation, and can overlap any of those three counts;
+a failure can retain fresh metadata until expiry. `degraded` is true if any
+source is pending, expired, or failed. Startup pending is intentionally degraded
+until the first successful fetch; this flag is not deployment readiness. A null
+observation means it is unavailable, including when discovery profile or
+required-feature floor validation fails, not healthy or disabled. No source addresses or credentials
+are returned. Diagnostics permission does not grant access to configuration.
 
 ### admissionReport
 
@@ -1776,8 +1852,9 @@ accept a proposed name, visibility, owner or other mutation payload.
 object. `inNamespace` selects only its Namespace context; for example,
 `product.list` uses `{"inNamespace":{"name":"catalogue"}}`. A Namespace
 resource action is cluster-scoped and uses its existing resource ID instead.
-Returned `targetRef` contains the resolved object's actual UID/version, not
-the opaque input ID. A namespace-context reference identifies the Namespace.
+Returned `targetRef` contains the resolved object's UID and resource version.
+Its `uid` is the same opaque, kind-qualified ID as the resolved resource's `id`
+and `metadata.uid`. A namespace-context reference identifies the Namespace.
 
 A batch accepts 1–32 reviews and returns items in input order. All items must
 resolve to cluster scope or the same Namespace incarnation; mixed or

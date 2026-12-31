@@ -25,6 +25,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
+	"github.com/gitstore-dev/gitstore/api/internal/discovery"
 	apiruntime "github.com/gitstore-dev/gitstore/api/internal/runtime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -195,6 +196,82 @@ func TestDeploymentDiagnosticsReportsActualAdminSchemaDigest(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, response.StatusCode, string(body))
 	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"adminSchemaDigest":"`+expected+`"}}}}}`, string(body))
+}
+
+func TestDeploymentDiagnosticsReportsCurrentDiscoveryRevision(t *testing.T) {
+	discoveryRuntime, err := newDiscoveryRuntime(
+		config.DiscoveryConfig{Enabled: true, ProfileID: "test"},
+		config.AdvertisedEndpoints{}, nil, registeredDiscoveryCapabilities(),
+	)
+	require.NoError(t, err)
+	public := httptest.NewRecorder()
+	discoveryRuntime.ServeHTTP(public, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusOK, public.Code)
+	revision := strings.Trim(public.Header().Get("ETag"), `"`)
+	require.NotEmpty(t, revision)
+
+	env := newWebSocketTestEnvironment(t, time.Now().Add(time.Minute))
+	registry := auth.NewProviderRegistry(
+		auth.NewChainedAuthN(&webSocketAuthProvider{store: env.store, expiresAt: time.Now().Add(time.Minute)}),
+		allowall.New(zap.NewNop()), nil,
+	)
+	handler, err := NewGraphQLHandler(GraphQLHandlerDeps{
+		Store: env.store, Registry: registry, Logger: zap.NewNop(), IDs: apiruntime.NewSequenceIDGenerator(),
+		PublicationRevision: discoveryRuntime.handler.PublicationRevision,
+		MetadataRefresh:     discoveryRuntime.metadataRefreshSummary,
+	})
+	require.NoError(t, err)
+	read := func() string {
+		request := httptest.NewRequest(http.MethodPost, "/admin/graphql", strings.NewReader(
+			`{"query":"{ deploymentDiagnostics { status { resolved { publicationRevision } } } }"}`))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer valid")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		return response.Body.String()
+	}
+	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"publicationRevision":"`+revision+`"}}}}}`, read())
+	require.NoError(t, discoveryRuntime.Withdraw())
+	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"publicationRevision":null}}}}}`, read())
+}
+
+func TestDeploymentDiagnosticsMetadataRefreshGraphQL(t *testing.T) {
+	runtime, err := newDiscoveryRuntime(config.DiscoveryConfig{}, config.AdvertisedEndpoints{}, nil, registeredDiscoveryCapabilities())
+	require.NoError(t, err)
+	require.NoError(t, runtime.metadata.Configure([]discovery.MetadataSource{{
+		ID: "internal-provider", DiscoveryURI: "https://private.example/secret", IssuerURI: "https://private.example",
+	}}))
+	env := newWebSocketTestEnvironment(t, time.Now().Add(time.Minute))
+	registry := auth.NewProviderRegistry(
+		auth.NewChainedAuthN(&webSocketAuthProvider{store: env.store, expiresAt: time.Now().Add(time.Minute)}),
+		allowall.New(zap.NewNop()), nil,
+	)
+	handler, err := NewGraphQLHandler(GraphQLHandlerDeps{
+		Store: env.store, Registry: registry, Logger: zap.NewNop(), IDs: apiruntime.NewSequenceIDGenerator(),
+		MetadataRefresh: runtime.metadataRefreshSummary,
+	})
+	require.NoError(t, err)
+	read := func() string {
+		request := httptest.NewRequest(http.MethodPost, "/admin/graphql", strings.NewReader(
+			`{"query":"{ deploymentDiagnostics { status { resolved { metadataRefresh { configured fresh expired pending failed degraded } } } } }"}`))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer valid")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response.Body.String()
+	}
+	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"metadataRefresh":{"configured":1,"fresh":0,"expired":0,"pending":1,"failed":0,"degraded":true}}}}}}`, read())
+	runtime.invalidateConfig()
+	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"metadataRefresh":null}}}}}`, read())
+	require.NoError(t, runtime.Update(config.DiscoveryConfig{}))
+	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"metadataRefresh":{"configured":0,"fresh":0,"expired":0,"pending":0,"failed":0,"degraded":false}}}}}}`, read())
+	require.Error(t, runtime.Update(config.DiscoveryConfig{Enabled: true, ProfileID: "test", RequiredFeatures: []string{"unknown@1"}}))
+	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"metadataRefresh":null}}}}}`, read())
+	require.Error(t, runtime.Update(config.DiscoveryConfig{Enabled: true}))
+	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"metadataRefresh":null}}}}}`, read())
+	require.NoError(t, runtime.Update(config.DiscoveryConfig{}))
+	require.JSONEq(t, `{"data":{"deploymentDiagnostics":{"status":{"resolved":{"metadataRefresh":{"configured":0,"fresh":0,"expired":0,"pending":0,"failed":0,"degraded":false}}}}}}`, read())
 }
 
 func TestDeploymentDiagnosticsReportsGitTransportFailure(t *testing.T) {

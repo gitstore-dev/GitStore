@@ -34,6 +34,67 @@ func request(h *Handler, method string, headers map[string]string) *httptest.Res
 	return w
 }
 
+func TestPublicationRevisionTracksCurrentSnapshot(t *testing.T) {
+	config := testOIDCDiscoveryConfig()
+	config.Providers[0].MetadataFreshUntil = time.Now().Add(time.Minute)
+	handler, err := New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := request(handler, http.MethodGet, nil)
+	revision, ok := handler.PublicationRevision()
+	if !ok || `"`+revision+`"` != response.Header().Get("ETag") {
+		t.Fatalf("revision %q, available %t, ETag %q", revision, ok, response.Header().Get("ETag"))
+	}
+	if _, ok := handler.publicationRevisionAt(func() time.Time { return config.Providers[0].MetadataFreshUntil }); ok {
+		t.Fatal("expired metadata reported a stale publication revision")
+	}
+	config.Enabled = false
+	if err := handler.Update(config); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := handler.PublicationRevision(); ok {
+		t.Fatal("withdrawn publication retained a revision")
+	}
+	config.Enabled = true
+	config.ProfileID = ""
+	if err := handler.Update(config); err == nil {
+		t.Fatal("invalid configuration was accepted")
+	}
+	if _, ok := handler.PublicationRevision(); ok {
+		t.Fatal("invalid publication retained a revision")
+	}
+}
+
+func TestPublicationRevisionChecksExpiryAfterAcquiringSnapshotLock(t *testing.T) {
+	config := testOIDCDiscoveryConfig()
+	config.Providers[0].MetadataFreshUntil = time.Now().Add(time.Minute)
+	handler, err := New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler.updateMu.Lock()
+	clockCalled := make(chan struct{})
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := handler.publicationRevisionAt(func() time.Time {
+			close(clockCalled)
+			return config.Providers[0].MetadataFreshUntil
+		})
+		done <- ok
+	}()
+	select {
+	case <-clockCalled:
+		handler.updateMu.Unlock()
+		t.Fatal("snapshot time was sampled before the lock was acquired")
+	case <-time.After(30 * time.Millisecond):
+	}
+	handler.updateMu.Unlock()
+	if <-done {
+		t.Fatal("expired metadata reported a stale publication revision")
+	}
+}
+
 func TestHTTPAndSnapshot(t *testing.T) {
 	c := testConfig()
 	h, err := New(c)
@@ -402,6 +463,44 @@ func TestFeatureFloorAndCanonicalRevision(t *testing.T) {
 	}
 }
 
+func TestSelfReviewFeatureFloorRequiresItsProviderDescriptor(t *testing.T) {
+	c := testConfig()
+	c.Features = []string{"discovery@1", "admin.self-access-review@1"}
+	c.RequiredFeatures = []string{"admin.self-access-review@1"}
+	c.SelfAccessReview = &SelfAccessReview{
+		Feature: "admin.self-access-review@1",
+		SupportedChecks: []SelfAccessReviewCheck{{
+			Action: "product.list", Selector: "in_namespace",
+		}},
+	}
+	h, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response := request(h, http.MethodGet, nil); response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), `"selfAccessReview"`) ||
+		!strings.Contains(response.Body.String(), `"action":"product.list"`) ||
+		!strings.Contains(response.Body.String(), `"selector":"in_namespace"`) {
+		t.Fatalf("self-review capability was not published: %s", response.Body.String())
+	}
+
+	for _, invalid := range []func(*Config){
+		func(c *Config) { c.SelfAccessReview = nil },
+		func(c *Config) { c.RequiredFeatures = nil },
+		func(c *Config) { c.SelfAccessReview.Feature = "other@1" },
+		func(c *Config) { c.SelfAccessReview.SupportedChecks[0].Selector = "unknown" },
+		func(c *Config) { c.SelfAccessReview.SupportedChecks[0].Selector = "inNamespace" },
+		func(c *Config) { c.SelfAccessReview.SupportedChecks[0].Selector = "namespacePath" },
+		func(c *Config) { c.SelfAccessReview.SupportedChecks[0].Selector = "IN_NAMESPACE" },
+	} {
+		candidate := cloneConfig(c)
+		invalid(&candidate)
+		if _, err := New(candidate); err == nil {
+			t.Fatal("invalid self-review feature descriptor was accepted")
+		}
+	}
+}
+
 func TestAggregateAdmissionAndConcurrency(t *testing.T) {
 	c := testConfig()
 	c.Burst = 2
@@ -419,10 +518,20 @@ func TestAggregateAdmissionAndConcurrency(t *testing.T) {
 		t.Fatal("concurrency limit not enforced")
 	}
 	h.release()
-	if got := request(h, "GET", map[string]string{"X-Forwarded-For": "1.1.1.1"}); got.Code != 200 {
+	remoteRequest := func(remote string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/.well-known/gitstore", nil)
+		r.RemoteAddr = remote + ":1234"
+		r.Header.Set("X-Forwarded-For", remote)
+		r.Header.Set("Authorization", "Bearer "+remote)
+		r.Header.Set("Cookie", "session="+remote)
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, r)
+		return response
+	}
+	if got := remoteRequest("1.1.1.1"); got.Code != 200 {
 		t.Fatal("second token rejected")
 	}
-	if got := request(h, "GET", map[string]string{"X-Forwarded-For": "2.2.2.2"}); got.Code != 429 {
+	if got := remoteRequest("2.2.2.2"); got.Code != 429 || got.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("aggregate limit bypassed")
 	}
 }
@@ -457,6 +566,7 @@ func TestProtocolAliasesAndGitTemplate(t *testing.T) {
 	c.Endpoints = append(c.Endpoints,
 		Endpoint{ID: "ws", Role: RoleAdmin, Protocol: "graphql-transport-ws", URI: "wss://example.test/admin/graphql", Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent", Credentials: []Credential{{ProviderID: "users", Scheme: "bearer", Deliveries: []string{"connection_init_authorization"}}}}},
 		Endpoint{ID: "git", Role: RoleGit, Protocol: "git-smart-http", URITemplate: "https://example.test/platform/git/{namespace}/{repository}", Variables: []string{"namespace", "repository"}, Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent"}},
+		Endpoint{ID: "admin-alias", Role: RoleAdmin, Protocol: "graphql-over-http", URI: c.Disclosure.Admin, Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent"}},
 	)
 	h, err := New(c)
 	if err != nil {

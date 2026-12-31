@@ -53,6 +53,7 @@ const (
 	ActionCollectionTransfer                 = "collection.transfer"
 	ActionCollectionUpdate                   = "collection.update"
 	ActionCollectionWatch                    = "collection.watch"
+	ActionDeploymentConfigurationRead        = "deployment.configuration.read"
 	ActionDeploymentDiagnosticsRead          = "deployment.diagnostics.read"
 	ActionFileCreate                         = "file.create"
 	ActionFileDelete                         = "file.delete"
@@ -62,7 +63,6 @@ const (
 	ActionFileTransfer                       = "file.transfer"
 	ActionFileUpdate                         = "file.update"
 	ActionFileWatch                          = "file.watch"
-	ActionIamManage                          = "iam.manage"
 	ActionNamespaceCreate                    = "namespace.create"
 	ActionNamespaceDelete                    = "namespace.delete"
 	ActionNamespaceList                      = "namespace.list"
@@ -196,6 +196,7 @@ var authorizationActions = [...]ActionDefinition{
 	{"collection.transfer", "collection", "namespace", "collection", "transfer", false},
 	{"collection.update", "collection", "namespace", "collection", "update", false},
 	{"collection.watch", "collection", "namespace", "collection", "watch", false},
+	{"deployment.configuration.read", "deployment", "cluster", "deployment/configuration", "read", false},
 	{"deployment.diagnostics.read", "deployment", "cluster", "deployment/diagnostics", "read", false},
 	{"file.create", "file", "namespace", "file", "create", false},
 	{"file.delete", "file", "namespace", "file", "delete", false},
@@ -205,7 +206,6 @@ var authorizationActions = [...]ActionDefinition{
 	{"file.transfer", "file", "namespace", "file", "transfer", false},
 	{"file.update", "file", "namespace", "file", "update", false},
 	{"file.watch", "file", "namespace", "file", "watch", false},
-	{"iam.manage", "iam", "cluster", "iam", "manage", true},
 	{"namespace.create", "namespace", "cluster", "namespace", "create", false},
 	{"namespace.delete", "namespace", "cluster", "namespace", "delete", false},
 	{"namespace.list", "namespace", "cluster", "namespace", "list", false},

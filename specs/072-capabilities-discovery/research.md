@@ -12,21 +12,17 @@
 
 **Alternatives considered**: Public GraphQL duplicates bootstrap knowledge; Host/forwarded-header inference risks poisoning and cannot reconstruct rewrites; a new listener adds operational cost. Storefront remains a placeholder and is not advertised as usable.
 
-## 2. Client Identity Alternatives
+## 2. Pre-registered Client Identity
 
-**Decision**: Discriminated pre-registration, RFC 7591 and client-hosted metadata descriptors. Pre-registration is baseline. Optional descriptors require explicit verified support; clients choose, no silent fallback/trial registration, no GitStore registration executor or public confidential credentials.
+**Decision**: This feature describes operator-configured pre-registered clients only. The client identifier and registration-specific accepted grants, scopes, callbacks, client authentication method, and resource target are explicit deployment configuration. OIDC provider metadata is a client reference for issuer/endpoints and issuer-wide capabilities; it is not registration policy and cannot establish that a specific client may use a flow. Do not advertise RFC 7591 or client-hosted metadata as usable bootstrap methods merely because provider metadata mentions them. GitStore performs no registration.
 
-**Rationale**: RFC 7591 obtains an identifier through registration, which may require initial access credentials. Client metadata identities let a provider discover client information at a client-owned HTTPS identifier. Neither proves grant approval. The verifier's `OIDCConfig.ClientID` is an API-audience fallback, not an interactive registration (`config/config.go`, `provider/oidcjwt/provider.go`).
+**Rationale**: Issuer-wide metadata does not prove a specific client's accepted grants or restrictions. The verifier's `OIDCConfig.ClientID` is an API-audience fallback, not an interactive registration (`config/config.go`, `provider/oidcjwt/provider.go`). Keeping client registration constraints explicit avoids turning provider discovery into an accidental registration authority.
 
-**Alternatives considered**: A universal shared CLI ID excludes extensible clients; mandatory DCR adds lifecycle/prerequisite work and excludes providers; mandatory CIMD forces draft adoption. Desired metadata is not approved metadata.
-
-**Sources**: [RFC 7591](https://www.rfc-editor.org/rfc/rfc7591.html), requested [metadata draft -00](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-00), evaluated [draft -03](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-03).
-
-**Draft decision**: Enabled CIMD descriptors pin `draft-ietf-oauth-client-id-metadata-document-03`, dated 2026-11-02. Compared with -00, account for revised authentication-method metadata/defaults, tighter identity/retrieval rules and transient/terminal failures. No silent translation of older profiles; require interoperability fixtures.
+**Alternatives considered**: Dynamic registration and client-hosted metadata require separately implemented and operator-approved contracts and are out of scope here; neither is inferred from metadata. A universal shared client identifier remains inappropriate when deployments use different registered clients.
 
 ## 3. Device Flow and Resource Targets
 
-**Decision**: Device availability requires validated device/token endpoints, the device-code grant, an explicit compatible profile and API-compatible tokens. Public native profiles use `none`; native authorization-code profiles require S256/callback restrictions. RFC 8707 is a separate protected-resource selector.
+**Decision**: Device availability requires fresh validated device/token endpoint metadata, device-code grant support, an explicit operator-configured compatible pre-registration, its configured accepted grant/scopes/callbacks/resource target, and API-compatible tokens. Provider-wide grant support alone is insufficient. Public native profiles use `none`; native authorization-code profiles require S256/callback restrictions. RFC 8707 is a separately configured protected-resource selector.
 
 **Rationale**: `compose.oidc.yml` creates a confidential authorization-code/refresh client through Hydra's private Admin API; it does not prove public DCR, device or CIMD support. Its proprietary `audience` parameter must not be relabeled RFC 8707. This is a deployment finding, not a claim about all Hydra functionality.
 
@@ -36,13 +32,13 @@
 
 ## 4. Metadata, Cache and Fleet Rollout
 
-**Decision**: Publication config pins the intended public provider endpoint/metadata subset. Bounded background refresh validates it against approved provider discovery; upstream changes never activate new fields/grants. Mismatch, missing prerequisites or expiry make affected profiles unavailable. Five-minute refresh/15-minute validity; no per-request fetch. Canonical document SHA-256 ETag, <=60-second freshness, no volatile generated timestamps.
+**Decision**: Publication config explicitly supplies public external addresses and disclosure choices. Derive providers and their issuer metadata from the enabled authentication chain; bounded background refresh validates the approved metadata destinations. Upstream metadata supplies issuer-wide references but never fills in client-registration policy or activates a grant for that registration. Keep only the pre-registration facts issuer metadata cannot reveal. Mismatch or expiry makes affected OIDC flows unavailable. Five-minute refresh/15-minute validity; no per-request fetch. Canonical document SHA-256 ETag, <=60-second freshness, no volatile generated timestamps. Runtime-enabled protocols, simple password login and credential deliveries are inferred from their owning providers/handlers rather than duplicated as operator discovery settings. Do not configure or advertise search terms, recommendations or generic optional capability selections. PR #601 is open and owns planning shared query, planner and provider search capability through this specification's existing discovery contract; no separate capability API or search implementation is in scope.
 
 **Rationale**: Configuration owns exposure; process-local observations can conservatively reduce availability but cannot expand published support. Cache is replaceable observation, not authorization/publication authority.
 
 **Alternatives considered**: Raw upstream JSON permits uncontrolled disclosure/contract drift; indefinite stale data invents availability; distributed metadata storage/controller is unnecessary.
 
-**Fleet decision**: Configure a required local capability floor. Each supporting API checks it before readiness. Roll out code with new ads disabled, verify all eligible replicas, then activate common publication config. Breaking configuration changes require a common overlap or advertisement removal plus cache drain. An old binary cannot enforce a new floor, so activate nothing new until it is drained. Roll back ads before binaries. No automatic membership discovery is claimed.
+**Fleet decision**: Retain the configured required feature floor; validate it on every serving replica. Roll out compatible code with new advertisements disabled, verify all eligible replicas, then activate common publication config. Breaking configuration changes require a common overlap or advertisement removal plus cache drain. An old binary cannot serve behavior it does not implement, so activate new advertisements only after it is drained. Roll back ads before binaries. No automatic membership discovery is claimed. Recommendations remain provisional and unadvertised until their owning contracts exist.
 
 ## 5. Self-Review and Provider Independence
 
@@ -58,7 +54,7 @@
 
 **Decision**: `deploymentDiagnostics` and `deploymentConfiguration` require new cluster actions `deployment.diagnostics.read` / `deployment.configuration.read`. Reuse bounded health functions and allowlisted registry summary. Preserve existing extension shapes and `AUTHORIZATION_UNAVAILABLE`/retryable behavior.
 
-**Rationale**: No such actions currently exist; `iam.manage` is too broad. Deployment is a non-persisted authorization context. `admission.Error.ToGQLError` already handles diagnostics/forbidden redaction; `admissionreport.Extension` handles successful admission reports.
+**Rationale**: No such actions currently exist; role-management permissions are not a substitute. Deployment is a non-persisted authorization context. `admission.Error.ToGQLError` already handles diagnostics/forbidden redaction; `admissionreport.Extension` handles successful admission reports.
 
 **Alternatives considered**: Raw config reflection/registry Policy serialization leaks facts; a parallel diagnostic error envelope breaks clients; self-HTTP health probes add unnecessary failure modes. Authorize before probing protected details.
 

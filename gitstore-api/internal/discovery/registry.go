@@ -23,6 +23,8 @@ const (
 	RoleAdmin      = "admin"
 	RoleGit        = "git"
 	RoleStorefront = "storefront"
+
+	SelfAccessReviewFeatureID = "admin.self-access-review@1"
 )
 
 // Disclosure is the independently configured advertised endpoint policy.
@@ -34,13 +36,14 @@ type Disclosure struct {
 }
 
 type Config struct {
-	Enabled    bool
-	ProfileID  string
-	Disclosure Disclosure
-	Endpoints  []Endpoint
-	Providers  []Provider
-	Extensions []Extension
-	Search     []Search
+	Enabled          bool
+	ProfileID        string
+	Disclosure       Disclosure
+	Endpoints        []Endpoint
+	Providers        []Provider
+	Extensions       []Extension
+	Search           []Search
+	SelfAccessReview *SelfAccessReview
 	// Registered is supplied by implementation owners, not publication config.
 	Registered Registry
 	// Features lists locally implemented, selected features. The required floor
@@ -151,8 +154,8 @@ type ClientProfile struct {
 	ID                      string                `json:"id"`
 	ApplicationKind         string                `json:"applicationKind"`
 	Bootstrap               ClientBootstrap       `json:"bootstrap"`
-	Scopes                  []string              `json:"scopes"`
-	TokenEndpointAuthMethod string                `json:"tokenEndpointAuthMethod"`
+	Scopes                  []string              `json:"scopes,omitempty"`
+	TokenEndpointAuthMethod string                `json:"tokenEndpointAuthMethod,omitempty"`
 	Callbacks               []CallbackConstraints `json:"callbacks,omitempty"`
 	ResourceTarget          *ResourceTarget       `json:"resourceTarget,omitempty"`
 	Flows                   []FlowDescriptor      `json:"flows"`
@@ -168,6 +171,17 @@ type Extension struct {
 type Search struct {
 	Kind           string   `json:"kind"`
 	SupportedTerms []string `json:"supportedTerms"`
+}
+
+type SelfAccessReview struct {
+	Feature         string                  `json:"feature"`
+	SupportedChecks []SelfAccessReviewCheck `json:"supportedChecks"`
+}
+
+type SelfAccessReviewCheck struct {
+	Action          string `json:"action"`
+	Selector        string `json:"selector"`
+	ContextRequired bool   `json:"contextRequired"`
 }
 
 // Registry contains capabilities attested by their implementing owners.
@@ -290,10 +304,33 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 	}
 	features := map[string]bool{}
 	for _, f := range c.Features {
-		if !featureID.MatchString(f) || f != "discovery@1" || features[f] {
+		if !featureID.MatchString(f) || (f != "discovery@1" && f != SelfAccessReviewFeatureID) || features[f] {
 			return d, fmt.Errorf("invalid or duplicate local feature")
 		}
 		features[f] = true
+	}
+	if features[SelfAccessReviewFeatureID] != (c.SelfAccessReview != nil) {
+		return d, fmt.Errorf("self-review feature support does not match its public descriptor")
+	}
+	if c.SelfAccessReview != nil {
+		if c.SelfAccessReview.Feature != SelfAccessReviewFeatureID ||
+			len(c.SelfAccessReview.SupportedChecks) == 0 || len(c.SelfAccessReview.SupportedChecks) > 256 {
+			return d, fmt.Errorf("invalid self-review feature descriptor")
+		}
+		seenChecks := map[string]bool{}
+		for _, check := range c.SelfAccessReview.SupportedChecks {
+			switch check.Selector {
+			case "id", "namespace_path", "in_namespace", "omitted":
+			default:
+				return d, fmt.Errorf("invalid self-review selector")
+			}
+			key := check.Action + "\x00" + check.Selector
+			if !identifier.MatchString(check.Action) || seenChecks[key] {
+				return d, fmt.Errorf("invalid or duplicate self-review check")
+			}
+			seenChecks[key] = true
+		}
+		d.SelfAccessReview = cloneSelfAccessReview(c.SelfAccessReview)
 	}
 	required := map[string]bool{}
 	for _, f := range c.RequiredFeatures {
@@ -301,6 +338,9 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 			return d, fmt.Errorf("unsupported or duplicate required feature")
 		}
 		required[f] = true
+	}
+	if c.SelfAccessReview != nil && !required[SelfAccessReviewFeatureID] {
+		return d, fmt.Errorf("self-review advertisement requires its publication floor")
 	}
 	providers := map[string]Provider{}
 	for _, p := range c.Providers {
@@ -315,8 +355,8 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 				return d, fmt.Errorf("simple provider cannot configure OIDC metadata or profiles")
 			}
 		case "oidc":
-			if p.MetadataSource == nil || p.MetadataSource.ID != p.ID || len(p.ClientProfiles) == 0 || len(p.ClientProfiles) > 32 {
-				return d, fmt.Errorf("OIDC provider requires an approved metadata source and client profiles")
+			if p.MetadataSource == nil || p.MetadataSource.ID != p.ID || len(p.ClientProfiles) > 32 {
+				return d, fmt.Errorf("OIDC provider requires an approved metadata source")
 			}
 			if _, err := validateMetadataURI(p.MetadataSource.DiscoveryURI, *p.MetadataSource); err != nil {
 				return d, fmt.Errorf("invalid OIDC metadata source")
@@ -442,7 +482,9 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 			continue
 		}
 		expected := disclosed
-		if e.Protocol == "graphql-transport-ws" {
+		if e.Role == RoleGit {
+			expected = strings.TrimRight(expected, "/")
+		} else if e.Protocol == "graphql-transport-ws" {
 			if strings.HasPrefix(expected, "https://") {
 				expected = "wss://" + strings.TrimPrefix(expected, "https://")
 			} else if strings.HasPrefix(expected, "http://") {
@@ -564,9 +606,7 @@ func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh 
 	if !identifier.MatchString(profile.ID) ||
 		(profile.ApplicationKind != "native" && profile.ApplicationKind != "browser" && profile.ApplicationKind != "confidential") ||
 		profile.Bootstrap.Method != "pre_registered" || !validClientString(profile.Bootstrap.ClientID, 256) ||
-		len(profile.Scopes) == 0 || len(profile.Scopes) > 32 ||
-		(profile.TokenEndpointAuthMethod != "none" && profile.TokenEndpointAuthMethod != "client_secret_basic" && profile.TokenEndpointAuthMethod != "private_key_jwt") ||
-		len(profile.ConfiguredFlows) == 0 || len(profile.ConfiguredFlows) > 2 || len(profile.Callbacks) > 16 {
+		len(profile.Scopes) > 32 || len(profile.ConfiguredFlows) > 2 || len(profile.Callbacks) > 16 {
 		return ClientProfile{}, fmt.Errorf("invalid OIDC client profile")
 	}
 	seenScopes := map[string]bool{}
@@ -576,11 +616,27 @@ func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh 
 		}
 		seenScopes[scope] = true
 	}
-	if profile.ApplicationKind != "confidential" && profile.TokenEndpointAuthMethod != "none" {
+	if profile.TokenEndpointAuthMethod != "" &&
+		profile.TokenEndpointAuthMethod != "none" &&
+		profile.TokenEndpointAuthMethod != "client_secret_basic" &&
+		profile.TokenEndpointAuthMethod != "private_key_jwt" {
+		return ClientProfile{}, fmt.Errorf("invalid OIDC client profile")
+	}
+	if profile.TokenEndpointAuthMethod != "" && profile.ApplicationKind != "confidential" &&
+		profile.TokenEndpointAuthMethod != "none" {
 		return ClientProfile{}, fmt.Errorf("public OIDC client must not require client authentication")
 	}
-	if profile.ApplicationKind == "confidential" && profile.TokenEndpointAuthMethod == "none" {
+	if profile.TokenEndpointAuthMethod == "none" && profile.ApplicationKind == "confidential" {
 		return ClientProfile{}, fmt.Errorf("confidential OIDC client requires client authentication")
+	}
+	if len(profile.ConfiguredFlows) == 0 {
+		if len(profile.Callbacks) != 0 || profile.ResourceTarget != nil {
+			return ClientProfile{}, fmt.Errorf("OIDC client profile without a configured flow cannot include callbacks or a resource target")
+		}
+		return profile, nil
+	}
+	if len(profile.Scopes) == 0 || profile.TokenEndpointAuthMethod == "" {
+		return ClientProfile{}, fmt.Errorf("OIDC client profile with configured flows requires scopes and a token endpoint authentication method")
 	}
 	flowSet := map[string]bool{}
 	for _, flow := range profile.ConfiguredFlows {

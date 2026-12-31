@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/cataloggrpc"
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/discovery"
 	"github.com/gitstore-dev/gitstore/api/internal/health"
 	"github.com/gitstore-dev/gitstore/api/internal/middleware"
 	"github.com/gitstore-dev/gitstore/api/internal/middleware/security"
@@ -63,6 +65,9 @@ type GraphQLHandlerDeps struct {
 	ResourceWatchReady           func(context.Context) error
 	AuthorizationReady           func(context.Context) error
 	GitTransportReady            func(context.Context) error
+	ConfigurationObservation     func() resolver.ConfigurationObservation
+	PublicationRevision          func() (string, bool)
+	MetadataRefresh              func() (discovery.MetadataRefreshSummary, bool)
 	NamespaceWatch               config.WatchJournalConfig
 	NamespaceMetrics             *watchjournal.Metrics
 	// PushLimits is the shared static platform push-size ceiling; see
@@ -82,6 +87,54 @@ type GraphQLHandlerDeps struct {
 	// ConnectionRegistry tracks authenticated ServiceAccount WebSockets for
 	// immediate local revocation. A fresh registry is created when omitted.
 	ConnectionRegistry *wsregistry.Registry
+}
+
+func deploymentConfigurationObservation(runtime *discoveryRuntime, notification config.NotificationConfig) resolver.ConfigurationObservation {
+	runtime.mu.RLock()
+	defer runtime.mu.RUnlock()
+	settings := runtime.settings
+	advertised := runtime.advertised
+	return resolver.ConfigurationObservation{
+		DiscoveryEnabled: settings.Enabled, DiscoveryProfilePresent: settings.ProfileID != "", DiscoveryValid: runtime.err == nil,
+		AdminDisclosed: advertised.Admin.Disclose, AdminAddressPresent: advertised.Admin.URI != "",
+		GitDisclosed: advertised.GitHTTP.Disclose, GitAddressPresent: advertised.GitHTTP.URI != "",
+		StorefrontDisclosed: advertised.Storefront.Disclose, StorefrontAddressPresent: advertised.Storefront.URI != "",
+		NotificationEnabled:            notification.Provider != "" && notification.Provider != "none",
+		NotificationSenderPresent:      notification.Simple.Sender != "" || notification.Development.Sender != "",
+		NotificationTransportPresent:   notification.Simple.SMTPURI != "" || notification.Development.SMTPURI != "",
+		NotificationCredentialsPresent: notification.APIKey != "" || notification.Simple.APIKey != "",
+		OptionalFeatures:               registeredOptionalFeatures(settings, runtime.registered),
+	}
+}
+
+func registeredOptionalFeatures(settings config.DiscoveryConfig, registered discovery.Registry) []resolver.OptionalFeatureObservation {
+	extensionFeatures := map[string]resolver.ConfigurationFeature{
+		"admin":           resolver.ConfigurationFeatureAdmin,
+		"oidc-bridge":     resolver.ConfigurationFeatureOIDCBridge,
+		"recommendations": resolver.ConfigurationFeatureRecommendations,
+		"hooks":           resolver.ConfigurationFeatureHooks,
+	}
+	features := make([]resolver.OptionalFeatureObservation, 0, len(extensionFeatures)+1)
+	seen := make(map[resolver.ConfigurationFeature]bool, len(extensionFeatures)+1)
+	for _, owner := range registered.Extensions {
+		feature, allowed := extensionFeatures[owner.ID]
+		if !allowed || seen[feature] {
+			continue
+		}
+		seen[feature] = true
+		enabled := false
+		for _, configured := range settings.Extensions {
+			if configured.ID == owner.ID && configured.Version == owner.Version {
+				enabled = owner.Enabled && configured.Enabled
+				break
+			}
+		}
+		features = append(features, resolver.OptionalFeatureObservation{Feature: feature, Enabled: enabled})
+	}
+	slices.SortFunc(features, func(a, b resolver.OptionalFeatureObservation) int {
+		return strings.Compare(string(a.Feature), string(b.Feature))
+	})
+	return features
 }
 
 func (deps GraphQLHandlerDeps) rateLimitConfig() config.RateLimitConfig {
@@ -145,6 +198,9 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 		SoftwareVersion:              version,
 		AdminSchemaDigest:            adminSchemaDigest(adminSchema),
 		DiagnosticsHealth:            diagnosticsHealth.Diagnostics,
+		ConfigurationObservation:     deps.ConfigurationObservation,
+		PublicationRevision:          deps.PublicationRevision,
+		MetadataRefresh:              deps.MetadataRefresh,
 		ConnectionRegistry:           connectionRegistry,
 	})
 	if err != nil {

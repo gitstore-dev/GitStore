@@ -783,6 +783,13 @@ func load(paths []string, discoveryOnly bool) (*Config, error) {
 		strictDurationHookFunc,
 		mapstructure.StringToSliceHookFunc(","),
 	)
+	var discoveryKeys DiscoveryConfig
+	discoveryErr := v.UnmarshalKey("api.discovery", &discoveryKeys, viper.DecodeHook(decodeHook), func(dc *mapstructure.DecoderConfig) {
+		dc.ErrorUnused = true
+	})
+	if discoveryErr != nil {
+		discoveryErr = fmt.Errorf("api.discovery: %w", discoveryErr)
+	}
 	if discoveryOnly {
 		var publication struct {
 			Api struct {
@@ -792,12 +799,15 @@ func load(paths []string, discoveryOnly bool) (*Config, error) {
 			} `mapstructure:"api"`
 		}
 		publicationErr := v.Unmarshal(&publication, viper.DecodeHook(decodeHook))
+		if publicationErr == nil {
+			publicationErr = discoveryErr
+		}
 		cfg.Api.Roles = publication.Api.Roles
 		cfg.Api.Advertised = publication.Api.Advertised
 		cfg.Api.Discovery = publication.Api.Discovery
 		authFailure := func() (*Config, error) {
 			if publicationErr != nil {
-				return nil, ErrDiscoveryAuthenticationConfig
+				return nil, errors.Join(ErrDiscoveryAuthenticationConfig, publicationErr)
 			}
 			return &cfg, ErrDiscoveryAuthenticationConfig
 		}
@@ -842,6 +852,9 @@ func load(paths []string, discoveryOnly bool) (*Config, error) {
 		cfg.Api.Advertised = publication.Api.Advertised
 		cfg.Api.Discovery = publication.Api.Discovery
 		return &cfg, nil
+	}
+	if discoveryErr != nil {
+		return nil, discoveryErr
 	}
 	if err := v.Unmarshal(&cfg, viper.DecodeHook(decodeHook)); err != nil {
 		return nil, err

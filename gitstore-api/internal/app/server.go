@@ -21,6 +21,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	catalogv1 "github.com/gitstore-dev/gitstore/api/gen/gitstore/catalog/v1"
+	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/resolver"
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/anonymous"
@@ -545,9 +546,9 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 		}
 	}()
 	var httpEndpoints []httpEndpoint
-	discoveryRuntime, discoveryErr := newDiscoveryRuntime(
-		cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain,
-		registeredDiscoveryCapabilities(), cfg.Api.Auth.OIDC)
+	discoveryRuntime, discoveryErr := newDiscoveryRuntimeForRoles(
+		cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, cfg.Api.Roles,
+		registeredDiscoveryCapabilities(), registry, cfg.Api.Auth.OIDC)
 	if discoveryErr != nil {
 		log.Warn("Discovery publication invalid")
 	}
@@ -571,14 +572,19 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 			ResourceJournal:              resourceJournal,
 			ResourceWatchReady:           roleReady.journal,
 			AuthorizationReady:           roleReady.authorization,
-			GitTransportReady:            gitClient.TransportReady,
-			NamespaceWatch:               cfg.Api.Watch.Journal,
-			NamespaceMetrics:             namespaceWatchMetrics(namespaceWatch),
-			ServiceAccountAudience:       cfg.Api.Auth.ServiceAccount.Audience,
-			ServiceAccountDeletionGuard:  authReloader.guardServiceAccountDeletion,
-			RateLimitPerSecond:           cfg.Api.RateLimit.PerSecond,
-			RateLimitBurst:               cfg.Api.RateLimit.Burst,
-			PushLimits:                   cfg.PushLimits,
+			ConfigurationObservation: func() resolver.ConfigurationObservation {
+				return deploymentConfigurationObservation(discoveryRuntime, cfg.Api.Notification)
+			},
+			PublicationRevision:         discoveryRuntime.handler.PublicationRevision,
+			MetadataRefresh:             discoveryRuntime.metadataRefreshSummary,
+			GitTransportReady:           gitClient.TransportReady,
+			NamespaceWatch:              cfg.Api.Watch.Journal,
+			NamespaceMetrics:            namespaceWatchMetrics(namespaceWatch),
+			ServiceAccountAudience:      cfg.Api.Auth.ServiceAccount.Audience,
+			ServiceAccountDeletionGuard: authReloader.guardServiceAccountDeletion,
+			RateLimitPerSecond:          cfg.Api.RateLimit.PerSecond,
+			RateLimitBurst:              cfg.Api.RateLimit.Burst,
+			PushLimits:                  cfg.PushLimits,
 		})
 		if err != nil {
 			return nil, err

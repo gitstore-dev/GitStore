@@ -54,10 +54,11 @@ development fixtures only. Follow the [User Guide](user-guide.md) for starting
 and using this stack and [Configure local authorization](authorization.md)
 for policy examples.
 
-To advertise the existing local password login, merge this discovery-only
-fragment into the Compose configuration. `config/config.toml` already defines
-`[api.advertised.admin]`; update its existing `uri` and `disclose` values for
-your local address instead of repeating that TOML table.
+To publish the existing local password login, enable discovery and set the
+existing `[api.advertised.admin]` URI and disclosure policy for your local
+address. The enabled `simple` AuthN provider and Admin GraphQL handler supply
+the login and endpoint authentication description; do not repeat them in
+discovery configuration.
 
 ```toml
 [api.discovery]
@@ -65,27 +66,14 @@ enabled = true
 profile_id = "local"
 allow_local_http = true
 allowed_origins = ["http://localhost:3000"]
-
-[[api.discovery.providers]]
-id = "local-users"
-display_name = "Local users"
-kind = "simple"
-login = { method = "password", endpoint_id = "admin", operation = "login" }
-
-[[api.discovery.endpoints]]
-id = "admin"
-role = "admin"
-protocol = "graphql-over-http"
-[api.discovery.endpoints.authentication]
-anonymous_access = "operation_dependent"
-[[api.discovery.endpoints.authentication.credentials]]
-provider_id = "local-users"
-scheme = "basic"
-deliveries = ["authorization_header"]
 ```
 
 The HTTP exception permits loopback addresses only. Do not copy it or the
-development password setup into a production profile.
+development password setup into a production profile. Discovery publishes only
+enabled, supported endpoints and credential bindings. When supported by their
+role, protocol and provider, Admin GraphQL HTTP uses bearer `Authorization`,
+Admin GraphQL WebSocket uses bearer `Authorization` in `connection_init`, and
+Git HTTP uses Basic credentials. Storefront publication is currently unavailable.
 
 To run the optional local reference OIDC identity stack alongside GitStore:
 
@@ -200,10 +188,15 @@ part of this profile.
 ## Optional public OIDC discovery
 
 An OIDC discovery provider is published only when the OIDC authentication
-provider is enabled. GitStore derives its Discovery URI from the configured
-issuer, including an issuer path, and verifies that metadata's standard
-`issuer` field exactly matches the verifier issuer. Copy `issuer_uri` exactly
-from the IdP's `issuer` value, including any path and trailing slash.
+provider is enabled.
+
+GitStore derives its Discovery URI and issuer-wide endpoint metadata
+from the configured issuer, including an issuer path, and verifies that the
+metadata's standard `issuer` field exactly matches the verifier issuer. Copy
+`issuer_uri` exactly from the IdP's `issuer` value, including any path and
+trailing slash. Do not configure a second provider descriptor or copy issuer
+metadata into discovery configuration; the provider entry only binds the
+pre-registered profile to the enabled chain.
 
 Set the existing `[api.advertised.admin]` table's URI and disclosure policy in
 the main configuration; do not repeat that table when merging this discovery
@@ -216,70 +209,64 @@ profile_id = "production"
 allowed_origins = ["https://app.example.net"]
 
 [[api.discovery.providers]]
-id = "workforce"
-display_name = "Workforce identity"
-kind = "oidc"
-approved_hosts = ["id.example.net"]
 
 [[api.discovery.providers.profiles]]
 id = "gitstore-cli"
 application_kind = "native"
 bootstrap_method = "pre_registered"
 client_id = "gitstore"
-scopes = ["openid", "profile"]
-token_endpoint_auth_method = "none"
-flows = ["authorization_code_pkce", "device_authorization"]
-[[api.discovery.providers.profiles.callbacks]]
-kind = "loopback"
-host = "127.0.0.1"
-path = "/callback"
-dynamic_port = true
-[[api.discovery.providers.profiles.callbacks]]
-kind = "loopback"
-host = "localhost"
-path = "/callback"
-dynamic_port = true
-[api.discovery.providers.profiles.resource_target]
-parameter = "resource"
-value = "https://api.example.net/gitstore"
-grants = ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code"]
-
-[[api.discovery.endpoints]]
-id = "admin"
-role = "admin"
-protocol = "graphql-over-http"
-[api.discovery.endpoints.authentication]
-anonymous_access = "operation_dependent"
-[[api.discovery.endpoints.authentication.credentials]]
-provider_id = "workforce"
-scheme = "bearer"
-deliveries = ["authorization_header"]
-client_profile_ids = ["gitstore-cli"]
-accepted_audiences = ["https://api.example.net/gitstore"]
 ```
 
-Each profile describes one client already registered with the external OIDC
-provider; GitStore does not register clients or hold their secrets. Register
-the sample `client_id` and each callback with that issuer. Callback restrictions
-are linked to the client profile, support multiple entries, and are published
-as public metadata for native, browser and confidential clients. Only HTTPS
-callback URIs are accepted for browser/confidential clients. `loopback`
-callbacks use only `host`, `path` and `dynamic_port`; `https` callbacks use
-only `uri`. Cross-kind fields are rejected. Do not list callback values whose
-disclosure is not intended. The former singular `callback` configuration key
-is rejected; use `callbacks[]`.
+The provider entry is only a container for the pre-registered profile. Its
+identity, issuer, Discovery URI, endpoints and protocol metadata come from the
+enabled OIDC provider and issuer response. This minimal example does not
+advertise a client flow or an endpoint audience.
 
-`resource_target` tells a client which OAuth `resource` value to request and
-for which grants. `accepted_audiences` is public endpoint information, not a
-credential; the API still independently validates each token against its
-configured audience. The `resource` parameter follows OAuth Resource
-Indicators (RFC 8707); it does not change server-side token validation.
+The profile identifies a client already registered with the external OIDC
+provider; GitStore does not register clients or hold their secrets. Provider
+endpoints and issuer-wide metadata are discovered from the issuer. Registration
+facts such as the client identifier, permitted flows/scopes, callback
+restrictions, and client authentication method cannot be inferred from that
+metadata and remain operator-owned profile inputs. Add only the registration
+facts required by an implemented flow. Do not configure or advertise a flow
+merely because issuer metadata lists its grant, and do not publish an endpoint
+audience unless its verifier and endpoint contract establish that audience.
+When a supported registration uses callbacks, they are tied to that profile:
+`loopback` uses `host`, `path` and `dynamic_port`; `https` uses `uri`.
+Cross-kind fields are rejected. Do not list callback values whose disclosure
+is not intended.
 
-`approved_hosts` is a private exact-host allowlist, not a published provider
-preference. Include the issuer host and every host used by the Discovery
-document's authorization, token, device-authorization and JWKS URIs. GitStore
-rejects unlisted hosts, unsafe resolved addresses, redirects and proxy
-inheritance. Do not enable `allow_local_http` in production.
+Configured flows require scopes and a token endpoint authentication method;
+authorization code also requires a callback. A resource target must match the
+verifier audience and its grants must correspond to configured flows. Endpoint
+credential bindings require matching audience and grant evidence. Check
+[`deploymentDiagnostics`](api-reference.md#deploymentdiagnostics) for metadata
+refresh and expiry information.
+
+Metadata and JWKS destinations are restricted to the exact host from
+`issuer_uri`. Unsafe resolved addresses, redirects and proxy inheritance are
+rejected. Do not enable `allow_local_http` in production.
+
+## Required discovery features
+
+To require discovery and self-access review on each serving replica of the
+[OIDC + OPA profile](#production-capable-provider-profile), merge these
+settings into the existing `[api.discovery]` table:
+
+```toml
+[api.discovery]
+enabled = true
+profile_id = "production"
+required_features = ["discovery@1", "admin.self-access-review@1"]
+```
+
+This list is a requirement floor, not an enablement switch. Every listed
+feature must be supported locally. Self-review requires the `opa` authorization
+provider; the `simple` authorization provider does not support self-review.
+This is independent of the authentication provider chain used for login.
+If a required feature is unavailable, discovery is invalid and the replica
+is unready. Self-review is advertised only when its identifier is in the list;
+omit it when the selected provider does not support it.
 
 GitStore's public discovery field is `discoveryUri`; endpoint addresses use
 `uri`. No GitStore discovery endpoint metadata field is URL-named. OIDC

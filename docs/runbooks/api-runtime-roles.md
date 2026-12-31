@@ -69,7 +69,7 @@ disclose = false
 
 [api.advertised.storefront]
 uri = "https://shop.example.com/team/storefront/graphql"
-disclose = true
+disclose = false
 
 [api.advertised.git_http]
 uri = "https://git.example.com/team"
@@ -77,7 +77,8 @@ disclose = true
 ```
 
 Before routing traffic, compare the `endpoint_config_digest` startup log value
-across replicas. Correct configuration mismatches before rollout. Configure
+across replicas. Correct configuration mismatches before rollout. Keep
+Storefront undisclosed while its boundary is unavailable. Configure
 proxy TLS termination and path-prefix removal without stripping the GraphQL
 path. For a network boundary around management traffic, route to a dedicated
 Admin listener or a private Admin-only process.
@@ -119,6 +120,15 @@ Discovery returns 503/no-store during Admin bootstrap or for an invalid
 publication, and 404/no-store when disabled after bootstrap. Check bootstrap
 and configuration if it remains unavailable.
 
+For metadata refresh availability, query `deploymentDiagnostics` on each
+Admin replica with a principal granted `deployment.diagnostics.read`; the
+[query and count definitions](../api-reference.md#deploymentdiagnostics)
+show how to read `metadataRefresh`. Startup `pending` is intentionally
+`degraded` until the first successful fetch. A failed refresh may overlap a
+still-fresh observation; refresh and recovery are automatic. A null observation
+is unavailable, including after discovery profile or required-feature floor
+validation fails. Check and correct discovery configuration if validation fails.
+
 ## Reload or withdraw discovery
 
 Enable publication only after all serving replicas support it. For an update,
@@ -132,7 +142,7 @@ kill -HUP "$API_PID"
 
 Each process rereads its startup configuration files in order; environment
 variables retain precedence; environment changes require a restart. Discovery
-settings, including its endpoint entries, can be reloaded. Changes to
+settings, including pre-registered client inputs, can be reloaded. Changes to
 `api.advertised` or `api.roles` require a restart and reject discovery reload.
 SIGHUP also attempts to reload authentication providers independently. The
 service-account signing key and audience and Kratos webhook URI require a

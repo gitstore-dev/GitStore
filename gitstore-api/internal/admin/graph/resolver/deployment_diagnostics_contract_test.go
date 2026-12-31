@@ -190,11 +190,16 @@ func TestDeploymentDiagnosticsSchemaClassification(t *testing.T) {
 	for name, typ := range map[string]string{
 		"softwareVersion": "String!", "buildRevision": "String!", "adminSchemaDigest": "String!",
 		"publicationRevision": "String", "components": "[DeploymentComponentHealth!]!",
-		"providers": "DeploymentProviderSummary!",
+		"providers": "DeploymentProviderSummary!", "metadataRefresh": "DeploymentMetadataRefresh",
 	} {
 		requireGraphQLField(t, schema, "DeploymentDiagnosticsResolved", name, typ)
 	}
-	require.Len(t, schema.Types["DeploymentDiagnosticsResolved"].Fields, 6)
+	require.Len(t, schema.Types["DeploymentDiagnosticsResolved"].Fields, 7)
+	for _, name := range []string{"configured", "fresh", "expired", "pending", "failed"} {
+		requireGraphQLField(t, schema, "DeploymentMetadataRefresh", name, "Int!")
+	}
+	requireGraphQLField(t, schema, "DeploymentMetadataRefresh", "degraded", "Boolean!")
+	require.Len(t, schema.Types["DeploymentMetadataRefresh"].Fields, 6)
 	requireGraphQLField(t, schema, "DeploymentComponentHealth", "id", "String!")
 	requireGraphQLField(t, schema, "DeploymentComponentHealth", "conditions", "[Condition!]!")
 	require.Len(t, schema.Types["DeploymentComponentHealth"].Fields, 2)

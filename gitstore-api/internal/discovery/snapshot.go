@@ -18,8 +18,9 @@ type document struct {
 	Authentication struct {
 		Providers []Provider `json:"providers"`
 	} `json:"authentication"`
-	Extensions []Extension `json:"extensions"`
-	Search     []Search    `json:"search"`
+	Extensions       []Extension       `json:"extensions"`
+	Search           []Search          `json:"search"`
+	SelfAccessReview *SelfAccessReview `json:"selfAccessReview,omitempty"`
 }
 
 type snapshot struct {

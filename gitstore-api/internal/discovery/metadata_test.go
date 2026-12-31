@@ -12,10 +12,87 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestMetadataRefreshSummaryLifecycle(t *testing.T) {
+	var requests atomic.Int32
+	var fail atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if fail.Load() {
+			http.Error(w, "private upstream error", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"issuer": serverIssuer(r)})
+	}))
+	defer server.Close()
+	var nanos atomic.Int64
+	start := time.Now()
+	nanos.Store(start.UnixNano())
+	fetcher := NewMetadataFetcher()
+	fetcher.now = func() time.Time { return time.Unix(0, nanos.Load()) }
+	manager := NewMetadataManager(fetcher)
+	source := localMetadataSource(server.URL)
+	if err := manager.Configure([]MetadataSource{source}); err != nil {
+		t.Fatal(err)
+	}
+	assert := func(want MetadataRefreshSummary) {
+		t.Helper()
+		if got := manager.RefreshSummary(); got != want {
+			t.Fatalf("summary = %+v, want %+v", got, want)
+		}
+	}
+	assert(MetadataRefreshSummary{Configured: 1, Pending: 1})
+	fail.Store(true)
+	manager.fetchOne(context.Background(), source.ID)
+	assert(MetadataRefreshSummary{Configured: 1, Pending: 1, Failed: 1})
+	fail.Store(false)
+	manager.fetchOne(context.Background(), source.ID)
+	assert(MetadataRefreshSummary{Configured: 1, Fresh: 1})
+	fail.Store(true)
+	manager.fetchOne(context.Background(), source.ID)
+	assert(MetadataRefreshSummary{Configured: 1, Fresh: 1, Failed: 1})
+	nanos.Store(start.Add(metadataValidity).UnixNano())
+	assert(MetadataRefreshSummary{Configured: 1, Expired: 1, Failed: 1})
+	fail.Store(false)
+	manager.fetchOne(context.Background(), source.ID)
+	assert(MetadataRefreshSummary{Configured: 1, Fresh: 1})
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	manager.fetchOne(cancelled, source.ID)
+	assert(MetadataRefreshSummary{Configured: 1, Fresh: 1})
+	before := requests.Load()
+	var readers sync.WaitGroup
+	for range 8 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for range 100 {
+				manager.RefreshSummary()
+			}
+		}()
+	}
+	for range 10 {
+		manager.fetchOne(context.Background(), source.ID)
+	}
+	readers.Wait()
+	if got := requests.Load(); got != before+10 {
+		t.Fatalf("summary unexpectedly fetched metadata: requests = %d, want %d", got, before+10)
+	}
+	if err := manager.Configure(nil); err != nil {
+		t.Fatal(err)
+	}
+	assert(MetadataRefreshSummary{})
+	if err := manager.Configure([]MetadataSource{source}); err != nil {
+		t.Fatal(err)
+	}
+	assert(MetadataRefreshSummary{Configured: 1, Pending: 1})
+}
 
 type staticResolver []net.IPAddr
 
@@ -133,6 +210,33 @@ func TestMetadataFetcherRevalidatesEndpointDNSOn304(t *testing.T) {
 	}
 	if conditionalRequests.Load() != 1 {
 		t.Fatalf("conditional requests = %d, want 1", conditionalRequests.Load())
+	}
+}
+
+func TestMetadataFetcherRejectsIssuerMismatch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"issuer":"https://other.example"}`)
+	}))
+	defer server.Close()
+	if _, err := NewMetadataFetcher().Fetch(context.Background(), localMetadataSource(server.URL), MetadataObservation{}); err == nil {
+		t.Fatal("metadata with a different issuer was accepted")
+	}
+}
+
+func TestMetadataFetcherDialsOnlyResolvedAddress(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+	defer server.Close()
+	source := localMetadataSource(strings.Replace(server.URL, "127.0.0.1", "localhost", 1))
+	source.ApprovedHosts = []string{"localhost"}
+	fetcher := NewMetadataFetcher()
+	fetcher.resolver = staticResolver{{IP: net.ParseIP("127.0.0.2")}}
+	if _, err := fetcher.Fetch(context.Background(), source, MetadataObservation{}); err == nil {
+		t.Fatal("fetch connected despite the approved address not serving the provider")
+	}
+	if requests.Load() != 0 {
+		t.Fatal("fetch fell back to resolving the hostname while dialing")
 	}
 }
 
@@ -285,6 +389,40 @@ func TestMetadataManagerBoundsWorkersQueueAndCancels(t *testing.T) {
 	}
 	if active.Load() != 0 {
 		t.Fatalf("metadata requests remained active after cancellation: %d", active.Load())
+	}
+}
+
+func TestMetadataManagerDeduplicatesQueuedAndInflightRefreshes(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		entered <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	manager := NewMetadataManager(NewMetadataFetcher())
+	source := localMetadataSource(server.URL)
+	if err := manager.Configure([]MetadataSource{source}); err != nil {
+		t.Fatal(err)
+	}
+	manager.enqueueDue(time.Now().Add(time.Minute))
+	manager.enqueueDue(time.Now().Add(time.Minute))
+	if got := len(manager.jobs); got != 1 {
+		t.Fatalf("queued refreshes = %d, want 1", got)
+	}
+	manager.Start(context.Background(), nil)
+	defer manager.Close()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("metadata fetch did not start")
+	}
+	for range 10 {
+		manager.enqueueDue(time.Now().Add(time.Minute))
+	}
+	if got := len(manager.jobs); got != 0 || requests.Load() != 1 {
+		t.Fatalf("duplicate inflight refresh: queued=%d requests=%d", got, requests.Load())
 	}
 }
 

@@ -40,6 +40,8 @@ client secrets or access tokens. Endpoint credential bindings must explicitly
 select Bearer delivery and accepted audiences. This publication does not enroll
 clients, authenticate users, or grant authorization; callers still require
 valid verifier-audience tokens and ordinary AuthZ bindings.
+See [public discovery configuration](configuration.md#public-discovery) for
+pre-registration, PKCE, device-flow and resource-target prerequisites.
 
 The `subjectUsername` condition matches the resource name to the authenticated
 subject while still requiring a valid directory username and a trusted Staff
@@ -166,11 +168,20 @@ Merge these entries into the existing policy rather than repeating its
 top-level keys. A namespaced binding cannot grant this cluster-scoped action.
 The existing cluster-admin wildcard rule (`resources: ["*"]`, `verbs: ["*"]`)
 also covers the action when bound at cluster scope; adding the action expands
-what that wildcard can authorize. No new grant is implied for ordinary users
-or by `iam.manage`. Diagnostics access does not grant configuration access,
+what that wildcard can authorize. No new grant is implied for ordinary users.
+Diagnostics access does not grant configuration access,
 and does not require the authorization provider to support self-review.
 See [deployment diagnostics](api-reference.md#deploymentdiagnostics) for the
 returned information and its limits.
+
+### Deployment configuration access
+
+The separate cluster-scoped `deployment.configuration.read` action authorizes
+`deploymentConfiguration`. Grant `read` on `deployment/configuration` in a
+ClusterRole and bind it at cluster scope. Diagnostics access and role-management grants
+do not grant configuration access. A cluster-scoped `*` resource and `*` verb
+grant includes this action. The selected authorization provider evaluates the
+request; self-review support is not required.
 
 Admin GraphQL HTTP responses use `Cache-Control: private,no-store`, including
 mixed operations, denied access and invalid requests. This conservative policy

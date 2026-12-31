@@ -8,11 +8,13 @@ import (
 	"errors"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
+	"github.com/gitstore-dev/gitstore/api/internal/discovery"
 	"github.com/gitstore-dev/gitstore/api/internal/health"
 	"github.com/vektah/gqlparser/v2/gqlerror"
 )
@@ -25,6 +27,8 @@ var (
 	diagnosticsAuthorizationSlots = make(chan struct{}, 4)
 	diagnosticsProviderSlots      = make(chan struct{}, 1)
 	diagnosticsHealthSlots        = make(chan struct{}, 1)
+	diagnosticsPublicationSlots   = make(chan struct{}, 1)
+	diagnosticsMetadataSlots      = make(chan struct{}, 1)
 )
 
 func boundedDiagnosticsCall[T any](ctx context.Context, slots chan struct{}, callback func() T) (T, bool) {
@@ -37,6 +41,25 @@ func boundedDiagnosticsCall[T any](ctx context.Context, slots chan struct{}, cal
 	default:
 		return zero, false
 	}
+	return runBoundedDiagnosticsCall(ctx, slots, callback)
+}
+
+func waitBoundedDiagnosticsCall[T any](ctx context.Context, slots chan struct{}, callback func() T) (T, bool) {
+	var zero T
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return zero, false
+	}
+	if ctx.Err() != nil {
+		<-slots
+		return zero, false
+	}
+	return runBoundedDiagnosticsCall(ctx, slots, callback)
+}
+
+func runBoundedDiagnosticsCall[T any](ctx context.Context, slots chan struct{}, callback func() T) (T, bool) {
+	var zero T
 	result := make(chan T, 1)
 	go func() {
 		value := func() T {
@@ -161,6 +184,44 @@ func (r *Resolver) DeploymentDiagnostics(ctx context.Context) (*model.Deployment
 	if !safeHexIdentity(schemaDigest, 64) {
 		schemaDigest = "unknown"
 	}
+	var publicationRevision *string
+	if r.publicationRevision != nil {
+		type observation struct {
+			revision string
+			valid    bool
+		}
+		value, ok := boundedDiagnosticsCall(ctx, diagnosticsPublicationSlots, func() observation {
+			revision, valid := r.publicationRevision()
+			return observation{revision, valid}
+		})
+		if ok && value.valid && strings.HasPrefix(value.revision, "sha256:") &&
+			safeHexIdentity(strings.TrimPrefix(value.revision, "sha256:"), 64) {
+			publicationRevision = &value.revision
+		}
+	}
+	var metadataRefresh *model.DeploymentMetadataRefresh
+	if r.metadataRefresh != nil {
+		type observation struct {
+			summary discovery.MetadataRefreshSummary
+			valid   bool
+		}
+		result, ok := boundedDiagnosticsCall(ctx, diagnosticsMetadataSlots, func() observation {
+			summary, valid := r.metadataRefresh()
+			return observation{summary, valid}
+		})
+		value := result.summary
+		if ok && result.valid && value.Configured >= 0 && value.Configured <= 16 &&
+			value.Fresh >= 0 && value.Expired >= 0 && value.Pending >= 0 && value.Failed >= 0 &&
+			value.Fresh <= value.Configured && value.Expired <= value.Configured &&
+			value.Pending <= value.Configured && value.Failed <= value.Configured &&
+			value.Fresh+value.Expired+value.Pending == value.Configured {
+			metadataRefresh = &model.DeploymentMetadataRefresh{
+				Configured: int32(value.Configured), Fresh: int32(value.Fresh), Expired: int32(value.Expired),
+				Pending: int32(value.Pending), Failed: int32(value.Failed),
+				Degraded: value.Expired > 0 || value.Pending > 0 || value.Failed > 0,
+			}
+		}
+	}
 	return &model.DeploymentDiagnostics{
 		APIVersion: deploymentDiagnosticsAPIVersion,
 		Kind:       "DeploymentDiagnostics",
@@ -170,7 +231,8 @@ func (r *Resolver) DeploymentDiagnostics(ctx context.Context) (*model.Deployment
 				SoftwareVersion:     version,
 				BuildRevision:       deploymentBuildRevision(),
 				AdminSchemaDigest:   schemaDigest,
-				PublicationRevision: nil,
+				PublicationRevision: publicationRevision,
+				MetadataRefresh:     metadataRefresh,
 				Components:          components,
 				Providers: &model.DeploymentProviderSummary{
 					Authn:   authn,
@@ -183,6 +245,13 @@ func (r *Resolver) DeploymentDiagnostics(ctx context.Context) (*model.Deployment
 }
 
 func diagnosticsAuthorizationError(err error) error {
+	var admissionError *admission.Error
+	if errors.As(err, &admissionError) {
+		if admissionError.Code == admission.CodeForbidden {
+			return reviewForbidden()
+		}
+		return admissionError.ToGQLError()
+	}
 	var graphQLError *gqlerror.Error
 	if errors.As(err, &graphQLError) {
 		code := graphQLError.Extensions["code"]
@@ -190,13 +259,6 @@ func diagnosticsAuthorizationError(err error) error {
 			return reviewForbidden()
 		}
 		return rbacUnavailableError()
-	}
-	var admissionError *admission.Error
-	if errors.As(err, &admissionError) {
-		if admissionError.Code == admission.CodeForbidden {
-			return reviewForbidden()
-		}
-		return admissionError.ToGQLError()
 	}
 	return rbacUnavailableError()
 }

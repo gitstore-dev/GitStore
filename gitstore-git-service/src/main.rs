@@ -4,7 +4,6 @@
 // GitStore Server Main Entry Point
 
 use clap::Parser;
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use tracing::{error, info, warn};
 
@@ -109,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     // Start gRPC server
-    let grpc_addr: SocketAddr = format!("0.0.0.0:{}", cfg.git_service.grpc_port).parse()?;
+    let grpc_addr = cfg.git_service.grpc_address()?;
     let hook_pipeline = Arc::new(HookPipeline::new(
         validation_timeout,
         validation_handler,

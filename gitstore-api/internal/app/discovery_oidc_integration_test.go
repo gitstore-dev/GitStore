@@ -64,20 +64,9 @@ func TestPublishedOIDCBindingsAuthenticateAllTransports(t *testing.T) {
 	}))
 	defer gitServer.Close()
 
-	binding := func(delivery string) config.DiscoveryEndpointAuthentication {
-		return config.DiscoveryEndpointAuthentication{
-			AnonymousAccess: "operation_dependent",
-			Credentials: []config.DiscoveryCredential{{
-				ProviderID: "company", Scheme: "bearer", Deliveries: []string{delivery},
-				ClientProfileIDs: []string{"cli"}, AcceptedAudiences: []string{audience},
-			}},
-		}
-	}
 	settings := config.DiscoveryConfig{
 		Enabled: true, ProfileID: "integration", AllowLocalHTTP: true,
 		Providers: []config.DiscoveryProvider{{
-			ID: "company", DisplayName: "Company", Kind: "oidc",
-			ApprovedHosts: []string{"127.0.0.1"},
 			Profiles: []config.DiscoveryClientProfile{{
 				ID: "cli", ApplicationKind: "native", BootstrapMethod: "pre_registered", ClientID: "gitstore",
 				Scopes: []string{"openid"}, TokenEndpointAuthMethod: "none",
@@ -89,11 +78,6 @@ func TestPublishedOIDCBindingsAuthenticateAllTransports(t *testing.T) {
 				Flows:          []string{"authorization_code_pkce"},
 			}},
 		}},
-		Endpoints: []config.DiscoveryEndpoint{
-			{ID: "admin", Role: "admin", Protocol: "graphql-over-http", Authentication: binding("authorization_header")},
-			{ID: "subscriptions", Role: "admin", Protocol: "graphql-transport-ws", Authentication: binding("connection_init_authorization")},
-			{ID: "git", Role: "git", Protocol: "git-smart-http", Authentication: binding("authorization_header")},
-		},
 	}
 	advertised := config.AdvertisedEndpoints{
 		Admin:   config.AdvertisedEndpoint{URI: env.server.URL + "/admin/graphql", Disclose: true},
@@ -124,7 +108,7 @@ func TestPublishedOIDCBindingsAuthenticateAllTransports(t *testing.T) {
 		return len(document.Authentication.Providers) == 1 && document.Authentication.Providers[0].MetadataState == "available"
 	}, 5*time.Second, 20*time.Millisecond)
 	published := document.Authentication.Providers[0]
-	require.Equal(t, "company", published.ID)
+	require.Equal(t, "oidc", published.ID)
 	require.NotNil(t, published.Metadata)
 	require.Equal(t, issuer.Server.URL, published.Metadata.Issuer)
 	require.Equal(t, issuer.Server.URL+"/.well-known/openid-configuration", published.DiscoveryURI)

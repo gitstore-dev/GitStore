@@ -15,6 +15,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/cataloggrpc"
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/discovery"
 	"github.com/gitstore-dev/gitstore/api/internal/health"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
 	apiruntime "github.com/gitstore-dev/gitstore/api/internal/runtime"
@@ -51,9 +52,13 @@ type Resolver struct {
 	softwareVersion              string
 	adminSchemaDigest            string
 	diagnosticsHealth            func(context.Context) map[string]health.Check
+	metadataRefresh              func() (discovery.MetadataRefreshSummary, bool)
+	publicationRevision          func() (string, bool)
 	diagnosticsMu                sync.Mutex
 	diagnosticsReady             diagnosticObservation
 	diagnosticsComponents        map[string]diagnosticObservation
+	configurationObservation     func() ConfigurationObservation
+	configurationCondition       diagnosticObservation
 	connectionRegistry           *wsregistry.Registry
 	rbacBuiltinsResources        []*rbac.Resource
 	rbacBuiltinDigest            string
@@ -89,6 +94,9 @@ type ResolverDeps struct {
 	SoftwareVersion              string
 	AdminSchemaDigest            string
 	DiagnosticsHealth            func(context.Context) map[string]health.Check
+	MetadataRefresh              func() (discovery.MetadataRefreshSummary, bool)
+	PublicationRevision          func() (string, bool)
+	ConfigurationObservation     func() ConfigurationObservation
 	ConnectionRegistry           *wsregistry.Registry
 	RBACValidator                *admission.RBACValidator
 	TranslationActivation        cataloggrpc.TranslationActivation
@@ -170,6 +178,9 @@ func NewResolver(deps ResolverDeps) (*Resolver, error) {
 		softwareVersion:              deps.SoftwareVersion,
 		adminSchemaDigest:            deps.AdminSchemaDigest,
 		diagnosticsHealth:            deps.DiagnosticsHealth,
+		metadataRefresh:              deps.MetadataRefresh,
+		publicationRevision:          deps.PublicationRevision,
+		configurationObservation:     deps.ConfigurationObservation,
 		connectionRegistry:           deps.ConnectionRegistry,
 		rbacBuiltinsResources:        builtinResources,
 		rbacBuiltinDigest:            builtins.Digest(),

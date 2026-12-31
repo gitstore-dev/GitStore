@@ -36,6 +36,22 @@
   an existing cluster-scoped controller identity with controller RBAC.
   `SECRET_TEST_SERVICEACCOUNT` may select another test identity;
   `SECRET_TEST_NAMESPACE` is rejected. Enroll/remove only test-generated keys.
+- The capabilities/discovery integration probe requires both
+  `CAPABILITIES_DISCOVERY_TEST_RUN=1` and
+  `CAPABILITIES_DISCOVERY_TEST_OWNED_DEPLOYMENT=1`, plus the existing
+  `RBAC_TEST_RUN=1`, `RBAC_TEST_OWNED_DEPLOYMENT=1`, API A/B, Git URL, namespace
+  and private token-file inputs. Verify distinct process metrics and readiness;
+  different URL strings alone do not prove two replicas. The selected provider
+  must support `product.list/inNamespace` and grant the probe identity that
+  operation plus protected deployment diagnostics/configuration reads.
+- To exercise actual metadata expiry/recovery, additionally set
+  `CAPABILITIES_DISCOVERY_TEST_METADATA_CONTROL_ORIGIN` to an exclusively owned,
+  credential-free HTTP loopback issuer origin. Its `POST /control` accepts
+  `{"available":false}` or `{"available":true}`. The lifecycle test first verifies
+  this issuer is published by both APIs, retains the production fifteen-minute
+  validity window, and restores the issuer during cleanup. Run
+  `go test ./tests/integration -run '^TestCapabilitiesDiscovery.*Integration$' -count=1 -timeout=35m`;
+  preserve stage logs and distinguish an unselected lifecycle test from a pass.
 - Never target an operator deployment. Create and remove only test-owned
   resources, keys, records and checkpoints; preserve unrelated identities,
   repositories, containers and volumes.

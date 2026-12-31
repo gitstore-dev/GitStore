@@ -67,6 +67,13 @@
       "verb": "purge"
     },
     {
+      "action": "namespace.system-repository.provision",
+      "kind": "namespace",
+      "scope": "cluster",
+      "resource": "namespace/system-repository",
+      "verb": "provision"
+    },
+    {
       "action": "repository.create",
       "kind": "repository",
       "scope": "namespace",
@@ -128,6 +135,20 @@
       "scope": "namespace",
       "resource": "repository",
       "verb": "purge"
+    },
+    {
+      "action": "repository.contents.read",
+      "kind": "repository",
+      "scope": "namespace",
+      "resource": "repository/contents",
+      "verb": "read"
+    },
+    {
+      "action": "repository.contents.write",
+      "kind": "repository",
+      "scope": "namespace",
+      "resource": "repository/contents",
+      "verb": "write"
     },
     {
       "action": "categoryTaxonomy.create",
@@ -256,6 +277,20 @@
       "verb": "purge"
     },
     {
+      "action": "product.management.read",
+      "kind": "product",
+      "scope": "namespace",
+      "resource": "product/management",
+      "verb": "read"
+    },
+    {
+      "action": "product.management.list",
+      "kind": "product",
+      "scope": "namespace",
+      "resource": "product/management",
+      "verb": "list"
+    },
+    {
       "action": "productVariant.create",
       "kind": "productVariant",
       "scope": "namespace",
@@ -319,6 +354,20 @@
       "verb": "purge"
     },
     {
+      "action": "productVariant.management.read",
+      "kind": "productVariant",
+      "scope": "namespace",
+      "resource": "productVariant/management",
+      "verb": "read"
+    },
+    {
+      "action": "productVariant.management.list",
+      "kind": "productVariant",
+      "scope": "namespace",
+      "resource": "productVariant/management",
+      "verb": "list"
+    },
+    {
       "action": "collection.create",
       "kind": "collection",
       "scope": "namespace",
@@ -345,13 +394,6 @@
       "scope": "namespace",
       "resource": "collection",
       "verb": "watch"
-    },
-    {
-      "action": "deployment.diagnostics.read",
-      "kind": "deployment",
-      "scope": "cluster",
-      "resource": "deployment/diagnostics",
-      "verb": "read"
     },
     {
       "action": "collection.update",
@@ -394,6 +436,20 @@
       "scope": "namespace",
       "resource": "collection",
       "verb": "transfer"
+    },
+    {
+      "action": "deployment.diagnostics.read",
+      "kind": "deployment",
+      "scope": "cluster",
+      "resource": "deployment/diagnostics",
+      "verb": "read"
+    },
+    {
+      "action": "deployment.configuration.read",
+      "kind": "deployment",
+      "scope": "cluster",
+      "resource": "deployment/configuration",
+      "verb": "read"
     },
     {
       "action": "file.create",
@@ -499,55 +555,6 @@
       "scope": "namespace",
       "resource": "translation/status",
       "verb": "write"
-    },
-    {
-      "action": "repository.contents.read",
-      "kind": "repository",
-      "scope": "namespace",
-      "resource": "repository/contents",
-      "verb": "read"
-    },
-    {
-      "action": "repository.contents.write",
-      "kind": "repository",
-      "scope": "namespace",
-      "resource": "repository/contents",
-      "verb": "write"
-    },
-    {
-      "action": "product.management.read",
-      "kind": "product",
-      "scope": "namespace",
-      "resource": "product/management",
-      "verb": "read"
-    },
-    {
-      "action": "product.management.list",
-      "kind": "product",
-      "scope": "namespace",
-      "resource": "product/management",
-      "verb": "list"
-    },
-    {
-      "action": "productVariant.management.read",
-      "kind": "productVariant",
-      "scope": "namespace",
-      "resource": "productVariant/management",
-      "verb": "read"
-    },
-    {
-      "action": "productVariant.management.list",
-      "kind": "productVariant",
-      "scope": "namespace",
-      "resource": "productVariant/management",
-      "verb": "list"
-    },
-    {
-      "action": "namespace.system-repository.provision",
-      "kind": "namespace",
-      "scope": "cluster",
-      "resource": "namespace/system-repository",
-      "verb": "provision"
     },
     {
       "action": "serviceAccount.create",
@@ -960,14 +967,6 @@
       "scope": "namespace",
       "resource": "publication",
       "verb": "read",
-      "reserved": true
-    },
-    {
-      "action": "iam.manage",
-      "kind": "iam",
-      "scope": "cluster",
-      "resource": "iam",
-      "verb": "manage",
       "reserved": true
     },
     {

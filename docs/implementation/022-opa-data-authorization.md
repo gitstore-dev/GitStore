@@ -628,7 +628,7 @@ IAMNamespaceRevision
 
 Every mutation of a role, subject grant, or group binding increments the namespace IAM revision in the
 same logical operation. Administrative GraphQL CRUD uses the existing middleware path and requires
-`iam.manage` for that namespace. An actor cannot mutate built-in roles, grant an unknown role, bind a
+the corresponding RBAC management actions for the resource and scope. An actor cannot mutate built-in roles, grant an unknown role, bind a
 group to an unknown role, or create nested group/role references.
 
 Deletion behavior is fail closed: deleting a custom role is rejected while a subject or group binding
@@ -939,7 +939,7 @@ cardinality review.
 - Subject-to-role assignment and combination with trusted Principal built-in roles.
 - Explicit deny precedence across direct, role, group, wildcard, and default-allow sources.
 - Unknown role/action/scope/namespace and cross-namespace binding isolation.
-- Built-in role immutability, referenced-role deletion rejection, and `iam.manage` enforcement.
+- Built-in role immutability, referenced-role deletion rejection, and RBAC management action enforcement.
 - Decision parity with `rbac-local` for every pre-existing non-catalog action.
 
 ### GraphQL coverage

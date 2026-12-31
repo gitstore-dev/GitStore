@@ -1149,6 +1149,31 @@ type DeploymentComponentHealth struct {
 	Conditions []*Condition `json:"conditions"`
 }
 
+// A bounded, redacted view of deployment configuration state.
+type DeploymentConfiguration struct {
+	APIVersion string                         `json:"apiVersion"`
+	Kind       string                         `json:"kind"`
+	Metadata   *ObjectMeta                    `json:"metadata,omitempty"`
+	Status     *DeploymentConfigurationStatus `json:"status"`
+}
+
+type DeploymentConfigurationEntry struct {
+	Key           string                       `json:"key"`
+	State         DeploymentConfigurationState `json:"state"`
+	MissingFields []string                     `json:"missingFields"`
+}
+
+type DeploymentConfigurationResolved struct {
+	Entries []*DeploymentConfigurationEntry `json:"entries"`
+}
+
+type DeploymentConfigurationStatus struct {
+	ObservedGeneration  *int32                           `json:"observedGeneration,omitempty"`
+	LastAppliedRevision *string                          `json:"lastAppliedRevision,omitempty"`
+	Conditions          []*Condition                     `json:"conditions"`
+	Resolved            *DeploymentConfigurationResolved `json:"resolved"`
+}
+
 // Read a bounded, redacted view of deployment health and provider identifiers.
 type DeploymentDiagnostics struct {
 	APIVersion string                       `json:"apiVersion"`
@@ -1158,12 +1183,14 @@ type DeploymentDiagnostics struct {
 }
 
 type DeploymentDiagnosticsResolved struct {
-	SoftwareVersion     string                       `json:"softwareVersion"`
-	BuildRevision       string                       `json:"buildRevision"`
-	AdminSchemaDigest   string                       `json:"adminSchemaDigest"`
-	PublicationRevision *string                      `json:"publicationRevision,omitempty"`
-	Components          []*DeploymentComponentHealth `json:"components"`
-	Providers           *DeploymentProviderSummary   `json:"providers"`
+	SoftwareVersion     string  `json:"softwareVersion"`
+	BuildRevision       string  `json:"buildRevision"`
+	AdminSchemaDigest   string  `json:"adminSchemaDigest"`
+	PublicationRevision *string `json:"publicationRevision,omitempty"`
+	// Local refresh observations, or null when unavailable, including invalid discovery profile or required feature floor.
+	MetadataRefresh *DeploymentMetadataRefresh   `json:"metadataRefresh,omitempty"`
+	Components      []*DeploymentComponentHealth `json:"components"`
+	Providers       *DeploymentProviderSummary   `json:"providers"`
 }
 
 type DeploymentDiagnosticsStatus struct {
@@ -1171,6 +1198,22 @@ type DeploymentDiagnosticsStatus struct {
 	LastAppliedRevision *string                        `json:"lastAppliedRevision,omitempty"`
 	Conditions          []*Condition                   `json:"conditions"`
 	Resolved            *DeploymentDiagnosticsResolved `json:"resolved"`
+}
+
+// Local, redacted metadata refresh counts; reading them does not contact providers.
+type DeploymentMetadataRefresh struct {
+	// Configured refresh sources. Fresh, expired, and pending sum to this count.
+	Configured int32 `json:"configured"`
+	// Sources with validated metadata whose freshness period has not expired.
+	Fresh int32 `json:"fresh"`
+	// Sources with previously validated metadata whose freshness period has expired.
+	Expired int32 `json:"expired"`
+	// Sources without a successful metadata observation, including during startup.
+	Pending int32 `json:"pending"`
+	// Sources whose latest refresh failed, excluding shutdown cancellation; may overlap fresh, expired, or pending.
+	Failed int32 `json:"failed"`
+	// True if any source is pending, expired, or failed, including startup pending. This is not deployment readiness.
+	Degraded bool `json:"degraded"`
 }
 
 type DeploymentProviderSummary struct {
@@ -3687,6 +3730,63 @@ func (e *ConditionStatus) UnmarshalJSON(b []byte) error {
 }
 
 func (e ConditionStatus) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type DeploymentConfigurationState string
+
+const (
+	DeploymentConfigurationStateConfigured DeploymentConfigurationState = "CONFIGURED"
+	DeploymentConfigurationStateMissing    DeploymentConfigurationState = "MISSING"
+	DeploymentConfigurationStateDisabled   DeploymentConfigurationState = "DISABLED"
+)
+
+var AllDeploymentConfigurationState = []DeploymentConfigurationState{
+	DeploymentConfigurationStateConfigured,
+	DeploymentConfigurationStateMissing,
+	DeploymentConfigurationStateDisabled,
+}
+
+func (e DeploymentConfigurationState) IsValid() bool {
+	switch e {
+	case DeploymentConfigurationStateConfigured, DeploymentConfigurationStateMissing, DeploymentConfigurationStateDisabled:
+		return true
+	}
+	return false
+}
+
+func (e DeploymentConfigurationState) String() string {
+	return string(e)
+}
+
+func (e *DeploymentConfigurationState) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = DeploymentConfigurationState(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid DeploymentConfigurationState", str)
+	}
+	return nil
+}
+
+func (e DeploymentConfigurationState) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *DeploymentConfigurationState) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e DeploymentConfigurationState) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer
 	e.MarshalGQL(&buf)
 	return buf.Bytes(), nil

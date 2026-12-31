@@ -285,6 +285,38 @@ func (ec *executionContext) fieldContext_DeploymentDiagnosticsResolved_publicati
 	return graphql.NewScalarFieldContext("DeploymentDiagnosticsResolved", field, false, false, errors.New("field of type String does not have child fields"))
 }
 
+func (ec *executionContext) _DeploymentDiagnosticsResolved_metadataRefresh(ctx context.Context, field graphql.CollectedField, obj *model.DeploymentDiagnosticsResolved) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_DeploymentDiagnosticsResolved_metadataRefresh(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.MetadataRefresh, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.DeploymentMetadataRefresh) graphql.Marshaler {
+			return ec.marshalODeploymentMetadataRefresh2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐDeploymentMetadataRefresh(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_DeploymentDiagnosticsResolved_metadataRefresh(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "DeploymentDiagnosticsResolved",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_DeploymentMetadataRefresh(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _DeploymentDiagnosticsResolved_components(ctx context.Context, field graphql.CollectedField, obj *model.DeploymentDiagnosticsResolved) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -457,6 +489,144 @@ func (ec *executionContext) fieldContext_DeploymentDiagnosticsStatus_resolved(_ 
 		},
 	}
 	return fc, nil
+}
+
+func (ec *executionContext) _DeploymentMetadataRefresh_configured(ctx context.Context, field graphql.CollectedField, obj *model.DeploymentMetadataRefresh) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_DeploymentMetadataRefresh_configured(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Configured, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v int32) graphql.Marshaler {
+			return ec.marshalNInt2int32(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_DeploymentMetadataRefresh_configured(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("DeploymentMetadataRefresh", field, false, false, errors.New("field of type Int does not have child fields"))
+}
+
+func (ec *executionContext) _DeploymentMetadataRefresh_fresh(ctx context.Context, field graphql.CollectedField, obj *model.DeploymentMetadataRefresh) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_DeploymentMetadataRefresh_fresh(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Fresh, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v int32) graphql.Marshaler {
+			return ec.marshalNInt2int32(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_DeploymentMetadataRefresh_fresh(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("DeploymentMetadataRefresh", field, false, false, errors.New("field of type Int does not have child fields"))
+}
+
+func (ec *executionContext) _DeploymentMetadataRefresh_expired(ctx context.Context, field graphql.CollectedField, obj *model.DeploymentMetadataRefresh) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_DeploymentMetadataRefresh_expired(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Expired, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v int32) graphql.Marshaler {
+			return ec.marshalNInt2int32(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_DeploymentMetadataRefresh_expired(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("DeploymentMetadataRefresh", field, false, false, errors.New("field of type Int does not have child fields"))
+}
+
+func (ec *executionContext) _DeploymentMetadataRefresh_pending(ctx context.Context, field graphql.CollectedField, obj *model.DeploymentMetadataRefresh) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_DeploymentMetadataRefresh_pending(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Pending, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v int32) graphql.Marshaler {
+			return ec.marshalNInt2int32(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_DeploymentMetadataRefresh_pending(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("DeploymentMetadataRefresh", field, false, false, errors.New("field of type Int does not have child fields"))
+}
+
+func (ec *executionContext) _DeploymentMetadataRefresh_failed(ctx context.Context, field graphql.CollectedField, obj *model.DeploymentMetadataRefresh) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_DeploymentMetadataRefresh_failed(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Failed, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v int32) graphql.Marshaler {
+			return ec.marshalNInt2int32(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_DeploymentMetadataRefresh_failed(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("DeploymentMetadataRefresh", field, false, false, errors.New("field of type Int does not have child fields"))
+}
+
+func (ec *executionContext) _DeploymentMetadataRefresh_degraded(ctx context.Context, field graphql.CollectedField, obj *model.DeploymentMetadataRefresh) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_DeploymentMetadataRefresh_degraded(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Degraded, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v bool) graphql.Marshaler {
+			return ec.marshalNBoolean2bool(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_DeploymentMetadataRefresh_degraded(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("DeploymentMetadataRefresh", field, false, false, errors.New("field of type Boolean does not have child fields"))
 }
 
 func (ec *executionContext) _DeploymentProviderSummary_authn(ctx context.Context, field graphql.CollectedField, obj *model.DeploymentProviderSummary) (ret graphql.Marshaler) {
@@ -663,6 +833,8 @@ func (ec *executionContext) _DeploymentDiagnosticsResolved(ctx context.Context, 
 			}
 		case "publicationRevision":
 			out.Values[i] = ec._DeploymentDiagnosticsResolved_publicationRevision(ctx, field, obj)
+		case "metadataRefresh":
+			out.Values[i] = ec._DeploymentDiagnosticsResolved_metadataRefresh(ctx, field, obj)
 		case "components":
 			out.Values[i] = ec._DeploymentDiagnosticsResolved_components(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -718,6 +890,70 @@ func (ec *executionContext) _DeploymentDiagnosticsStatus(ctx context.Context, se
 			}
 		case "resolved":
 			out.Values[i] = ec._DeploymentDiagnosticsStatus_resolved(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.Deferred, int32(min(len(deferred), math.MaxInt32)))
+
+	for label, dfs := range deferred {
+		ec.ProcessDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var deploymentMetadataRefreshImplementors = []string{"DeploymentMetadataRefresh"}
+
+func (ec *executionContext) _DeploymentMetadataRefresh(ctx context.Context, sel ast.SelectionSet, obj *model.DeploymentMetadataRefresh) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, deploymentMetadataRefreshImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("DeploymentMetadataRefresh")
+		case "configured":
+			out.Values[i] = ec._DeploymentMetadataRefresh_configured(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "fresh":
+			out.Values[i] = ec._DeploymentMetadataRefresh_fresh(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "expired":
+			out.Values[i] = ec._DeploymentMetadataRefresh_expired(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "pending":
+			out.Values[i] = ec._DeploymentMetadataRefresh_pending(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "failed":
+			out.Values[i] = ec._DeploymentMetadataRefresh_failed(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "degraded":
+			out.Values[i] = ec._DeploymentMetadataRefresh_degraded(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
@@ -858,6 +1094,13 @@ func (ec *executionContext) marshalODeploymentDiagnostics2ᚖgithubᚗcomᚋgits
 		return graphql.Null
 	}
 	return ec._DeploymentDiagnostics(ctx, sel, v)
+}
+
+func (ec *executionContext) marshalODeploymentMetadataRefresh2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐDeploymentMetadataRefresh(ctx context.Context, sel ast.SelectionSet, v *model.DeploymentMetadataRefresh) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return ec._DeploymentMetadataRefresh(ctx, sel, v)
 }
 
 // endregion ***************************** type.gotpl *****************************

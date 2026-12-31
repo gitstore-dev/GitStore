@@ -5,6 +5,7 @@ package discovery
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -23,6 +24,9 @@ func TestOwnerRegistrationsBoundPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := request(h, "GET", nil).Body.String()
+	if strings.Contains(body, `"selfAccessReview"`) {
+		t.Fatal("an absent selected-provider capability was advertised")
+	}
 	if !strings.Contains(body, `"sku"`) || strings.Contains(body, `"name"`) || !strings.Contains(body, `"example"`) {
 		t.Fatalf("incorrect selected registrations: %s", body)
 	}
@@ -107,5 +111,35 @@ func TestOversizedPublicRegistryIsRejected(t *testing.T) {
 	}
 	if _, err := New(c); err == nil {
 		t.Fatal("public document exceeding 256 KiB was accepted")
+	}
+}
+
+func TestPublicInventoryBounds(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(*Config)
+	}{
+		{"endpoints", func(c *Config) { c.Endpoints = make([]Endpoint, 17) }},
+		{"providers", func(c *Config) { c.Providers = make([]Provider, 17) }},
+		{"extensions", func(c *Config) { c.Extensions = make([]Extension, 129) }},
+		{"owner extensions", func(c *Config) { c.Registered.Extensions = make([]Extension, 129) }},
+		{"search", func(c *Config) { c.Search = make([]Search, 65) }},
+		{"owner search", func(c *Config) { c.Registered.Search = make([]Search, 65) }},
+		{"origins", func(c *Config) { c.AllowedOrigins = make([]string, 65) }},
+		{"required features", func(c *Config) { c.RequiredFeatures = make([]string, 129) }},
+		{"local features", func(c *Config) { c.Features = make([]string, 129) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := testConfig()
+			test.change(&c)
+			h, err := New(c)
+			if err == nil || !strings.Contains(err.Error(), "inventory exceeds limits") {
+				t.Fatalf("oversized inventory did not fail at its bound: %v", err)
+			}
+			response := request(h, http.MethodGet, nil)
+			if response.Code != http.StatusServiceUnavailable || response.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("invalid inventory served a public document: %d", response.Code)
+			}
+		})
 	}
 }

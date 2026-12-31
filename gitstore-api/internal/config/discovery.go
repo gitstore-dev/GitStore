@@ -30,10 +30,9 @@ type DiscoveryConfig struct {
 	RatePerSecond    float64              `mapstructure:"rate_per_second"`
 	Burst            int                  `mapstructure:"burst"`
 	MaxConcurrent    int                  `mapstructure:"max_concurrent"`
-	Endpoints        []DiscoveryEndpoint  `mapstructure:"endpoints"`
+	Endpoints        []DiscoveryEndpoint  `mapstructure:"-"`
 	Providers        []DiscoveryProvider  `mapstructure:"providers"`
-	Extensions       []DiscoveryExtension `mapstructure:"extensions"`
-	Search           []DiscoverySearch    `mapstructure:"search"`
+	Extensions       []DiscoveryExtension `mapstructure:"-"`
 }
 
 type DiscoveryEndpoint struct {
@@ -57,12 +56,10 @@ type DiscoveryCredential struct {
 }
 
 type DiscoveryProvider struct {
-	ID            string                   `mapstructure:"id"`
-	DisplayName   string                   `mapstructure:"display_name"`
-	Kind          string                   `mapstructure:"kind"`
-	Login         *DiscoveryPasswordLogin  `mapstructure:"login"`
-	ApprovedHosts []string                 `mapstructure:"approved_hosts"`
-	Profiles      []DiscoveryClientProfile `mapstructure:"profiles"`
+	ID          string                   `mapstructure:"-"`
+	DisplayName string                   `mapstructure:"-"`
+	Kind        string                   `mapstructure:"-"`
+	Profiles    []DiscoveryClientProfile `mapstructure:"profiles"`
 }
 
 type DiscoveryClientProfile struct {
@@ -93,26 +90,119 @@ type DiscoveryResourceTarget struct {
 	Grants    []string `mapstructure:"grants"`
 }
 
-type DiscoveryPasswordLogin struct {
-	Method     string `mapstructure:"method"`
-	EndpointID string `mapstructure:"endpoint_id"`
-	Operation  string `mapstructure:"operation"`
-}
-
 type DiscoveryExtension struct {
 	ID      string `mapstructure:"id"`
 	Version string `mapstructure:"version"`
 	Enabled bool   `mapstructure:"enabled"`
 }
 
-type DiscoverySearch struct {
-	Kind           string   `mapstructure:"kind"`
-	SupportedTerms []string `mapstructure:"supported_terms"`
+// Derived builds provider and endpoint bindings from the active authentication
+// chain and advertised endpoints. Client registration profiles remain explicit.
+func (c DiscoveryConfig) Derived(advertised AdvertisedEndpoints, authChain []string, oidc OIDCConfig) DiscoveryConfig {
+	return c.DerivedForRoles(advertised, authChain, oidc, DefaultRoles())
 }
 
-// Publication converts only explicitly configured public fields. The local
-// capability floor is compiled in rather than supplied by an operator.
+// DerivedForRoles limits inferred endpoint bindings to listeners enabled by the
+// API runtime. Storefront remains absent until its handler can serve GraphQL.
+func (c DiscoveryConfig) DerivedForRoles(advertised AdvertisedEndpoints, authChain []string, oidc OIDCConfig, roles []string) DiscoveryConfig {
+	if !c.Enabled {
+		return c
+	}
+	if roles == nil {
+		roles = DefaultRoles()
+	}
+	authChain = EffectiveAuthNChain(authChain)
+	audience := oidc.Audience
+	if audience == "" {
+		audience = oidc.ClientID
+	}
+	var profiles []DiscoveryClientProfile
+	for _, provider := range c.Providers {
+		profiles = append(profiles, provider.Profiles...)
+	}
+	c.Providers = nil
+	if slices.Contains(authChain, "simple") {
+		c.Providers = append(c.Providers, DiscoveryProvider{
+			ID: "simple", DisplayName: "Password", Kind: "simple",
+		})
+	}
+	if slices.Contains(authChain, "oidc") {
+		c.Providers = append(c.Providers, DiscoveryProvider{
+			ID: "oidc", DisplayName: "OpenID Connect", Kind: "oidc",
+			Profiles: profiles,
+		})
+	}
+	c.Endpoints = nil
+	if slices.Contains(roles, RoleAdmin) && advertised.Admin.URI != "" && advertised.Admin.Disclose {
+		c.Endpoints = append(c.Endpoints,
+			DiscoveryEndpoint{ID: "admin", Role: discovery.RoleAdmin, Protocol: "graphql-over-http"},
+			DiscoveryEndpoint{ID: "admin-ws", Role: discovery.RoleAdmin, Protocol: "graphql-transport-ws"})
+	}
+	if slices.Contains(roles, RoleSmartHTTP) && advertised.GitHTTP.URI != "" && advertised.GitHTTP.Disclose {
+		c.Endpoints = append(c.Endpoints, DiscoveryEndpoint{ID: "git", Role: discovery.RoleGit, Protocol: "git-smart-http"})
+	}
+	for i := range c.Endpoints {
+		endpoint := &c.Endpoints[i]
+		endpoint.Authentication.AnonymousAccess = "operation_dependent"
+		delivery := "authorization_header"
+		if endpoint.Protocol == "graphql-transport-ws" {
+			delivery = "connection_init_authorization"
+		}
+		for _, provider := range c.Providers {
+			switch provider.Kind {
+			case "simple":
+				if endpoint.Protocol != "graphql-transport-ws" {
+					endpoint.Authentication.Credentials = append(endpoint.Authentication.Credentials, DiscoveryCredential{
+						ProviderID: provider.ID, Scheme: "basic", Deliveries: []string{delivery},
+					})
+				}
+				if endpoint.Role == discovery.RoleAdmin {
+					endpoint.Authentication.Credentials = append(endpoint.Authentication.Credentials, DiscoveryCredential{
+						ProviderID: provider.ID, Scheme: "bearer", Deliveries: []string{delivery},
+					})
+				}
+			case "oidc":
+				// Bind only profiles with explicit audience and grant evidence.
+				var profiles []string
+				for _, profile := range provider.Profiles {
+					if profile.ResourceTarget == nil || profile.ResourceTarget.Parameter != "resource" ||
+						audience == "" || profile.ResourceTarget.Value != audience || len(profile.ResourceTarget.Grants) == 0 {
+						continue
+					}
+					complete := len(profile.Flows) > 0
+					for _, flow := range profile.Flows {
+						grant := "authorization_code"
+						if flow == "device_authorization" {
+							grant = "urn:ietf:params:oauth:grant-type:device_code"
+						}
+						complete = complete && slices.Contains(profile.ResourceTarget.Grants, grant)
+					}
+					if complete {
+						profiles = append(profiles, profile.ID)
+					}
+				}
+				if len(profiles) != 0 {
+					endpoint.Authentication.Credentials = append(endpoint.Authentication.Credentials, DiscoveryCredential{
+						ProviderID: provider.ID, Scheme: "bearer", Deliveries: []string{delivery},
+						ClientProfileIDs: profiles, AcceptedAudiences: []string{audience},
+					})
+				}
+			}
+		}
+	}
+	return c
+}
+
+// Publication combines configured public fields with implementation-owned capabilities.
 func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain []string, registered discovery.Registry, verifier ...OIDCConfig) (discovery.Config, error) {
+	return c.PublicationForRoles(advertised, authChain, registered, DefaultRoles(), verifier...)
+}
+
+// PublicationForRoles publishes only endpoints owned by enabled runtime roles.
+func (c DiscoveryConfig) PublicationForRoles(advertised AdvertisedEndpoints, authChain []string, registered discovery.Registry, roles []string, verifier ...OIDCConfig) (discovery.Config, error) {
+	if roles == nil {
+		roles = DefaultRoles()
+	}
 	authChain = EffectiveAuthNChain(authChain)
 	var oidc OIDCConfig
 	if len(verifier) > 0 {
@@ -139,6 +229,14 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 	if !c.Enabled {
 		return d, nil
 	}
+	if !slices.Contains(authChain, "oidc") {
+		for _, provider := range c.Providers {
+			if len(provider.Profiles) > 0 {
+				return d, fmt.Errorf("api.discovery OIDC settings require an enabled OIDC verifier")
+			}
+		}
+	}
+	c = c.DerivedForRoles(advertised, authChain, oidc, roles)
 	if c.MaxAge < 0 || c.MaxAge > time.Minute || c.MaxAge > 0 && c.MaxAge%time.Second != 0 {
 		return d, fmt.Errorf("api.discovery.max_age must be a whole-second duration in [1s,60s]")
 	}
@@ -146,10 +244,28 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 		return d, err
 	}
 	disclosed := advertised.Disclosed()
-	d.Disclosure = discovery.Disclosure{Admin: disclosed["admin"], Git: disclosed["git_http"], Storefront: disclosed["storefront"]}
-	for _, endpoint := range []AdvertisedEndpoint{advertised.Admin, advertised.GitHTTP, advertised.Storefront} {
-		if !endpoint.Disclose && endpoint.URI != "" {
-			d.Disclosure.Undisclosed = append(d.Disclosure.Undisclosed, endpoint.URI)
+	if !slices.Contains(roles, RoleAdmin) {
+		delete(disclosed, "admin")
+	}
+	if !slices.Contains(roles, RoleSmartHTTP) {
+		delete(disclosed, "git_http")
+	}
+	// Storefront's current route is deliberately unavailable, so it remains
+	// private even when its role and advertised disclosure are configured.
+	delete(disclosed, "storefront")
+	d.Disclosure = discovery.Disclosure{Admin: disclosed["admin"], Git: disclosed["git_http"]}
+	for _, entry := range []struct {
+		endpoint AdvertisedEndpoint
+		enabled  bool
+	}{
+		{advertised.Admin, slices.Contains(roles, RoleAdmin)},
+		{advertised.GitHTTP, slices.Contains(roles, RoleSmartHTTP)},
+		{advertised.Storefront, false},
+	} {
+		if !entry.enabled || !entry.endpoint.Disclose {
+			if entry.endpoint.URI != "" {
+				d.Disclosure.Undisclosed = append(d.Disclosure.Undisclosed, entry.endpoint.URI)
+			}
 		}
 	}
 	if len(c.Providers) > 16 {
@@ -163,17 +279,17 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 		entry := discovery.Provider{ID: p.ID, DisplayName: p.DisplayName, Kind: kind}
 		switch kind {
 		case "simple":
-			if !slices.Contains(authChain, "simple") || len(p.ApprovedHosts) != 0 || len(p.Profiles) != 0 {
+			if !slices.Contains(authChain, "simple") || len(p.Profiles) != 0 {
 				return d, fmt.Errorf("api.discovery simple provider is not in the configured authentication chain or has OIDC settings")
 			}
 		case "oidc":
-			if !slices.Contains(authChain, "oidc") || oidc.IssuerURI == "" || expectedAudience == "" ||
-				len(p.ApprovedHosts) == 0 || len(p.Profiles) == 0 {
-				return d, fmt.Errorf("api.discovery OIDC provider requires an enabled verifier and an approved profile")
+			issuer, issuerErr := url.Parse(oidc.IssuerURI)
+			if !slices.Contains(authChain, "oidc") || issuerErr != nil || issuer.Hostname() == "" || expectedAudience == "" {
+				return d, fmt.Errorf("api.discovery OIDC provider requires an enabled verifier with a valid issuer host")
 			}
 			entry.MetadataSource = &discovery.MetadataSource{
 				ID: p.ID, DiscoveryURI: oidcDiscoveryURI(oidc.IssuerURI), IssuerURI: oidc.IssuerURI,
-				ExpectedAudience: expectedAudience, ApprovedHosts: slices.Clone(p.ApprovedHosts), AllowLocalHTTP: c.AllowLocalHTTP,
+				ExpectedAudience: expectedAudience, ApprovedHosts: []string{issuer.Hostname()}, AllowLocalHTTP: c.AllowLocalHTTP,
 			}
 			for profileIndex, profile := range p.Profiles {
 				profilePath := fmt.Sprintf("api.discovery.providers[%d].profiles[%d].", providerIndex, profileIndex)
@@ -184,9 +300,14 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 				}{
 					{"application_kind", profile.ApplicationKind, []string{"native", "browser", "confidential"}},
 					{"bootstrap_method", profile.BootstrapMethod, []string{"pre_registered"}},
-					{"token_endpoint_auth_method", profile.TokenEndpointAuthMethod, []string{"none", "client_secret_basic", "private_key_jwt"}},
 				} {
 					if err := validateDiscoveryEnum(profilePath+value.field, value.value, value.allowed...); err != nil {
+						return d, err
+					}
+				}
+				if profile.TokenEndpointAuthMethod != "" {
+					if err := validateDiscoveryEnum(profilePath+"token_endpoint_auth_method", profile.TokenEndpointAuthMethod,
+						"none", "client_secret_basic", "private_key_jwt"); err != nil {
 						return d, err
 					}
 				}
@@ -228,30 +349,12 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 		default:
 			return d, fmt.Errorf("api.discovery provider is not supported")
 		}
-		if p.Login != nil {
-			if kind != "simple" {
-				return d, fmt.Errorf("api.discovery OIDC provider cannot use the password login descriptor")
-			}
-			if p.Login.Method != "password" || p.Login.Operation != "login" {
-				return d, fmt.Errorf("api.discovery password login must use password and login")
-			}
-			if !slices.Contains(authChain, "anonymous") {
-				return d, fmt.Errorf("api.discovery password login requires anonymous GraphQL access")
-			}
-			var loginEndpoint *DiscoveryEndpoint
-			for i := range c.Endpoints {
-				if c.Endpoints[i].ID == p.Login.EndpointID {
-					loginEndpoint = &c.Endpoints[i]
+		if kind == "simple" && slices.Contains(authChain, "anonymous") {
+			for _, endpoint := range c.Endpoints {
+				if endpoint.Role == discovery.RoleAdmin && endpoint.Protocol == "graphql-over-http" {
+					entry.Login = &discovery.PasswordLogin{Method: "password", EndpointID: endpoint.ID, Operation: "login"}
 					break
 				}
-			}
-			if loginEndpoint == nil || loginEndpoint.Role != discovery.RoleAdmin ||
-				loginEndpoint.Protocol != "graphql-over-http" ||
-				loginEndpoint.Authentication.AnonymousAccess != "operation_dependent" {
-				return d, fmt.Errorf("api.discovery password login requires an anonymously reachable Admin GraphQL endpoint")
-			}
-			if advertised.Admin.URI != "" {
-				entry.Login = &discovery.PasswordLogin{Method: p.Login.Method, EndpointID: p.Login.EndpointID, Operation: p.Login.Operation}
 			}
 		}
 		d.Providers = append(d.Providers, entry)
@@ -277,12 +380,6 @@ func (c DiscoveryConfig) Publication(advertised AdvertisedEndpoints, authChain [
 			})
 		}
 		d.Endpoints = append(d.Endpoints, entry)
-	}
-	for _, extension := range c.Extensions {
-		d.Extensions = append(d.Extensions, discovery.Extension{ID: extension.ID, Version: extension.Version, Enabled: extension.Enabled})
-	}
-	for _, search := range c.Search {
-		d.Search = append(d.Search, discovery.Search{Kind: search.Kind, SupportedTerms: search.SupportedTerms})
 	}
 	return d, nil
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/allowall"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/rbaclocal"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
+	"github.com/gitstore-dev/gitstore/api/internal/discovery"
 	"github.com/gitstore-dev/gitstore/api/internal/health"
 	"github.com/gitstore-dev/gitstore/api/internal/middleware/security"
 	"github.com/stretchr/testify/require"
@@ -37,6 +38,59 @@ func (c *diagnosticTestClock) set(t time.Time) { c.nanos.Store(t.UnixNano()) }
 type countingAllowAll struct {
 	auth.AuthZProvider
 	calls atomic.Int32
+}
+
+func TestDeploymentDiagnosticsMetadataRefreshAuthorization(t *testing.T) {
+	var calls atomic.Int32
+	provider := &deploymentDiagnosticsProvider{granted: map[string]bool{}}
+	root := deploymentDiagnosticsRoot(t, provider, func(deps *ResolverDeps) {
+		deps.MetadataRefresh = func() (discovery.MetadataRefreshSummary, bool) {
+			calls.Add(1)
+			return discovery.MetadataRefreshSummary{Configured: 2, Fresh: 1, Expired: 1, Failed: 1}, true
+		}
+	})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+	result, err := root.DeploymentDiagnostics(ctx)
+	require.Error(t, err)
+	require.Nil(t, result)
+	require.Zero(t, calls.Load())
+	provider.granted["deployment.diagnostics.read"] = true
+	result, err = root.DeploymentDiagnostics(ctx)
+	require.NoError(t, err)
+	require.Equal(t, &model.DeploymentMetadataRefresh{Configured: 2, Fresh: 1, Expired: 1, Failed: 1, Degraded: true}, result.Status.Resolved.MetadataRefresh)
+	require.EqualValues(t, 1, calls.Load())
+}
+
+func TestDeploymentDiagnosticsMetadataRefreshStates(t *testing.T) {
+	tests := []struct {
+		name     string
+		summary  discovery.MetadataRefreshSummary
+		degraded bool
+	}{
+		{"no sources", discovery.MetadataRefreshSummary{}, false},
+		{"startup pending", discovery.MetadataRefreshSummary{Configured: 1, Pending: 1}, true},
+		{"fresh", discovery.MetadataRefreshSummary{Configured: 1, Fresh: 1}, false},
+		{"failed while fresh", discovery.MetadataRefreshSummary{Configured: 1, Fresh: 1, Failed: 1}, true},
+		{"failed while expired", discovery.MetadataRefreshSummary{Configured: 1, Expired: 1, Failed: 1}, true},
+		{"failed while pending", discovery.MetadataRefreshSummary{Configured: 1, Pending: 1, Failed: 1}, true},
+		{"recovered", discovery.MetadataRefreshSummary{Configured: 1, Fresh: 1}, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			provider := &deploymentDiagnosticsProvider{granted: map[string]bool{"deployment.diagnostics.read": true}}
+			root := deploymentDiagnosticsRoot(t, provider, func(deps *ResolverDeps) {
+				deps.MetadataRefresh = func() (discovery.MetadataRefreshSummary, bool) { return test.summary, true }
+			})
+			ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+			result, err := root.DeploymentDiagnostics(ctx)
+			require.NoError(t, err)
+			require.Equal(t, &model.DeploymentMetadataRefresh{
+				Configured: int32(test.summary.Configured), Fresh: int32(test.summary.Fresh),
+				Expired: int32(test.summary.Expired), Pending: int32(test.summary.Pending),
+				Failed: int32(test.summary.Failed), Degraded: test.degraded,
+			}, result.Status.Resolved.MetadataRefresh)
+		})
+	}
 }
 
 func (p *countingAllowAll) Authorize(ctx context.Context, principal *auth.Principal, action string, resource auth.ResourceContext) (auth.Decision, error) {
@@ -68,6 +122,10 @@ func TestDeploymentDiagnosticsRequiresAuthenticatedPrincipalBeforeAuthorization(
 				deps.DiagnosticsHealth = func(context.Context) map[string]health.Check {
 					probes.Add(1)
 					return nil
+				}
+				deps.MetadataRefresh = func() (discovery.MetadataRefreshSummary, bool) {
+					probes.Add(1)
+					return discovery.MetadataRefreshSummary{}, true
 				}
 			})
 			ctx := context.Background()
@@ -339,7 +397,7 @@ func TestDeploymentDiagnosticsCanonicalGrants(t *testing.T) {
 		{[]string{"deployment/diagnostics"}, []string{"read"}, true},
 		{[]string{"*"}, []string{"*"}, true},
 		{[]string{"*"}, []string{"read"}, true},
-		{[]string{"iam"}, []string{"manage"}, false},
+		{[]string{"role"}, []string{"read"}, false},
 	} {
 		expanded, err := rbaclocal.ExpandActions(grant.resources, grant.verbs)
 		require.NoError(t, err)
@@ -349,6 +407,8 @@ func TestDeploymentDiagnosticsCanonicalGrants(t *testing.T) {
 		}
 		require.Equal(t, grant.want, got, "%v %v", grant.resources, grant.verbs)
 	}
+	_, err := rbaclocal.ExpandActions([]string{"iam"}, []string{"manage"})
+	require.ErrorContains(t, err, `unknown resource "iam"`)
 }
 
 func TestDeploymentDiagnosticsExplicitAndWildcardGrants(t *testing.T) {
@@ -726,6 +786,7 @@ func TestDeploymentDiagnosticsRedactedStandaloneResult(t *testing.T) {
 			} `json:"resolved"`
 		} `json:"status"`
 	}
+
 	require.NoError(t, json.Unmarshal(result.Data["deploymentDiagnostics"], &diagnostic))
 	require.Equal(t, "discovery.gitstore.dev/v1beta1", diagnostic.APIVersion)
 	require.Equal(t, "DeploymentDiagnostics", diagnostic.Kind)
@@ -742,4 +803,36 @@ func TestDeploymentDiagnosticsRedactedStandaloneResult(t *testing.T) {
 	require.Empty(t, next.Errors, nextBody)
 	require.Contains(t, nextBody, resolved.AdminSchemaDigest)
 	require.NotContains(t, strings.ToLower(body), "secret-denial-detail")
+}
+
+func TestDeploymentDiagnosticsPublicationRevisionRequiresAuthorization(t *testing.T) {
+	revision := "sha256:" + strings.Repeat("a", 64)
+	var observations atomic.Int32
+	configure := func(deps *ResolverDeps) {
+		deps.PublicationRevision = func() (string, bool) {
+			observations.Add(1)
+			return revision, true
+		}
+	}
+	denied := &deploymentDiagnosticsProvider{}
+	result, body := deploymentDiagnosticsRequest(t, deploymentDiagnosticsFixture(t, denied, configure), deploymentDiagnosticsQuery)
+	require.NotEmpty(t, result.Errors, body)
+	require.Zero(t, observations.Load())
+	require.NotContains(t, body, revision)
+
+	granted := &deploymentDiagnosticsProvider{granted: map[string]bool{"deployment.diagnostics.read": true}}
+	result, body = deploymentDiagnosticsRequest(t, deploymentDiagnosticsFixture(t, granted, configure), deploymentDiagnosticsQuery)
+	require.Empty(t, result.Errors, body)
+	var output model.DeploymentDiagnostics
+	require.NoError(t, json.Unmarshal(result.Data["deploymentDiagnostics"], &output))
+	require.NotNil(t, output.Status.Resolved.PublicationRevision)
+	require.Equal(t, revision, *output.Status.Resolved.PublicationRevision)
+	require.EqualValues(t, 1, observations.Load())
+
+	revision = "private-upstream-value"
+	result, body = deploymentDiagnosticsRequest(t, deploymentDiagnosticsFixture(t, granted, configure), deploymentDiagnosticsQuery)
+	require.Empty(t, result.Errors, body)
+	require.NoError(t, json.Unmarshal(result.Data["deploymentDiagnostics"], &output))
+	require.Nil(t, output.Status.Resolved.PublicationRevision)
+	require.NotContains(t, body, revision)
 }

@@ -91,6 +91,7 @@ func cloneConfig(c Config) Config {
 	c.RequiredFeatures = append([]string(nil), c.RequiredFeatures...)
 	c.AllowedOrigins = append([]string(nil), c.AllowedOrigins...)
 	c.Features = append([]string(nil), c.Features...)
+	c.SelfAccessReview = cloneSelfAccessReview(c.SelfAccessReview)
 	c.Endpoints = append([]Endpoint(nil), c.Endpoints...)
 	for i := range c.Endpoints {
 		c.Endpoints[i].Variables = append([]string(nil), c.Endpoints[i].Variables...)
@@ -128,6 +129,15 @@ func cloneConfig(c Config) Config {
 	return c
 }
 
+func cloneSelfAccessReview(review *SelfAccessReview) *SelfAccessReview {
+	if review == nil {
+		return nil
+	}
+	copy := *review
+	copy.SupportedChecks = append([]SelfAccessReviewCheck(nil), review.SupportedChecks...)
+	return &copy
+}
+
 func cloneProvider(provider Provider) Provider {
 	provider.ClientProfiles = append([]ClientProfile(nil), provider.ClientProfiles...)
 	for i := range provider.ClientProfiles {
@@ -152,6 +162,21 @@ func cloneProvider(provider Provider) Provider {
 
 func metadataExpired(s *snapshot, now time.Time) bool {
 	return s != nil && !s.metadataExpiry.IsZero() && !now.Before(s.metadataExpiry)
+}
+
+// PublicationRevision reports the current usable snapshot without fetching metadata.
+func (h *Handler) PublicationRevision() (string, bool) {
+	return h.publicationRevisionAt(time.Now)
+}
+
+func (h *Handler) publicationRevisionAt(now func() time.Time) (string, bool) {
+	h.updateMu.RLock()
+	defer h.updateMu.RUnlock()
+	s := h.current.Load()
+	if s == nil || !s.valid || !s.enabled || metadataExpired(s, now()) {
+		return "", false
+	}
+	return strings.Trim(s.etag, `"`), true
 }
 
 func (h *Handler) admit() bool {
