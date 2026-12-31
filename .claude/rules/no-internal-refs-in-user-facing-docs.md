@@ -16,7 +16,7 @@ GraphQL schema docstrings/comments (`shared/schemas/*.graphqls`) and every page 
 
 Describe the behaviour plainly instead. Traceability belongs in Go comments, specs, and ADRs.
 
-**Exception:** `docs/ADRs/` and `docs/implementation/` are contributor documents; references there are fine.
+**Exception:** `docs/ADRs/` and `docs/design/` are contributor documents; references there are fine.
 
 Before finishing an edit to these files, grep for
 `\b(FR|SC|NFR)-[0-9]+|\b[Ss]pecs? ?0?[0-9]{2,3}\b|specs/[0-9]{3}|\bT[0-9]{3}\b|ADR-?[0-9]+`.

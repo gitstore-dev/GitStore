@@ -54,11 +54,11 @@ proposed designs and historical plans are not supported-feature references.
 - [Release process](development/release-process.md)
 - [Secret-material development](development/secret-material.md)
 - [Architecture decisions and open implementation items](ADRs/README.md)
-- [Implementation designs](implementation/): proposals and historical context,
+- [Implementation designs](design/): proposals and historical context,
   not deployment instructions
 - [Draft production-profile push to reconciliation](production-git-push-guide.md):
   an unvalidated end-to-end workflow and its client integration gaps.
-- [Prospective production RBAC baseline](implementation/100-rbac-production-baseline.md):
+- [Prospective production RBAC baseline](design/100-rbac-production-baseline.md):
   current PR implementation boundaries and unapproved broader choices, not an
   installable policy or authorization to bind users or publish roles.
 - [Contributor planning references](ADRs/README.md#contributor-planning-references):

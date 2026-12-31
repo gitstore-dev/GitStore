@@ -2176,7 +2176,7 @@ Runtime pieces:
   See [telemetry configuration](configuration.md#telemetry-and-api-utilities).
   Metrics originate from SDK instruments, including runtime and gRPC sources;
   compatibility scrapes use SDK collection. See the contributor
-  [metrics inventory](implementation/041-sdk-native-metrics.md) for signal contracts.
+  [metrics inventory](design/041-sdk-native-metrics.md) for signal contracts.
 - Paged GraphQL lists and `graphql-transport-ws` watches per registered kind
   (`internal/checkpoint`, `internal/listwatch`). Production runners persist
   projections, replay cursors, work, retry deadlines and quarantine in

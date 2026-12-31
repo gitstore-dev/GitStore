@@ -7,7 +7,7 @@
 **Audience**: catalog authors; Git service, API, and controller-manager maintainers.
 
 **Supersedes**: the proposal previously held in
-[Proposed Product and Variant Publication Lifecycle](../implementation/042-publication-lifecycle.md), which is now an
+[Proposed Product and Variant Publication Lifecycle](../design/042-publication-lifecycle.md), which is now an
 author-facing reference for this ADR. Follow-up design for
 [#314](https://github.com/gitstore-dev/GitStore/issues/314).
 
@@ -114,7 +114,7 @@ spec:
 - **Lifecycle gates.** Preparation requires every `ReleaseEligible` lifecycle gate registered for
   a selected resource to be satisfied ([ADR 0015](0015-resource-lifecycle-hooks.md)). This is the
   seam where seller workflows
-  ([037](../implementation/037-custom-commerce-workflows.md)) attach. Such a gate can block a
+  ([037](../design/037-custom-commerce-workflows.md)) attach. Such a gate can block a
   release, but it can never write a public projection.
 - **Snapshot boundary.** The snapshot freezes catalog content: identity, source revision,
   frontmatter, resolved body, dependency closure and price templates. Some things are **not**
@@ -302,7 +302,7 @@ requires a normal release from an admitted commit.
   against the target's active snapshot, and a line whose identity is absent fails with a typed
   `OFFER_UNAVAILABLE` error. The API never substitutes a line silently.
 - **Orders, returns and refunds.** Unaffected, because they carry their own order-time snapshot
-  ([037](../implementation/037-custom-commerce-workflows.md)).
+  ([037](../design/037-custom-commerce-workflows.md)).
 - **Deletion safety.** A `Namespace` or `Repository` cannot be deleted while any Publication
   under it is `Active` or `Scheduled` (`blockOwnerDeletion`, per ADRs
   [0002](0002-namespace-lifecycle.md)/[0003](0003-repository-lifecycle.md)).
@@ -322,7 +322,7 @@ a workflow transition that a Git edit could undo.
 
 GitStore does not introduce a `Published` condition on Product, ProductVariant, or any other
 source resource. Publication state is derived per target from the relations above
-(`Draft`…`Expired` in the [proposed author reference](../implementation/042-publication-lifecycle.md)), not stored
+(`Draft`…`Expired` in the [proposed author reference](../design/042-publication-lifecycle.md)), not stored
 on source rows. `AdmissionAccepted`, `Ready` and the reference conditions remain source-health
 signals only. The earlier design documents that list `Published` as a condition type are
 superseded on this point. The implementation spec removes it from their enumerations, and from
@@ -381,9 +381,9 @@ Negative:
   Storefront endpoints read `PUBLIC`.
 - [ADR 0013](0013-markdown-body-intermediate-representation.md): resolved bodies in snapshots.
 - [ADR 0015](0015-resource-lifecycle-hooks.md): `ReleaseEligible` lifecycle gates.
-- [022 OPA data authorization](../implementation/022-opa-data-authorization.md): the
+- [022 OPA data authorization](../design/022-opa-data-authorization.md): the
   `catalog.visibility` semantic scope.
-- [037 Custom seller and buyer workflows](../implementation/037-custom-commerce-workflows.md):
+- [037 Custom seller and buyer workflows](../design/037-custom-commerce-workflows.md):
   seller gates and order snapshots.
 
 ## Alternatives considered

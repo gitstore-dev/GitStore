@@ -2,11 +2,11 @@
 
 **Status**: 🟡 Proposed (architecture/design only; no runtime code, config schema, or proto changes are made by this document)
 
-> Extends `docs/implementation/022-opa-data-authorization.md` (pluggable AuthZ provider pattern),
-> `docs/implementation/020-pluggable_auth_architecture.md` / `021-controller_service_account_auth.md`
+> Extends `docs/design/022-opa-data-authorization.md` (pluggable AuthZ provider pattern),
+> `docs/design/020-pluggable_auth_architecture.md` / `021-controller_service_account_auth.md`
 > (provider registry conventions), and the existing `CatalogService.ValidateResources` /
 > `AdmitResources` gRPC contract implemented by `gitstore-git-service`. Raw inspiration for a
-> webhook-shaped config surface exists in [product roadmap exploration](product-roadmap.md) ("Git Service - Extend the
+> webhook-shaped config surface exists in [product roadmap exploration](../product-roadmap.md) ("Git Service - Extend the
 > hooks"); no corresponding Rust code exists anywhere in the repository today, and this document
 > does not treat that sketch as a contract to preserve.
 
@@ -149,7 +149,7 @@ The `CatalogService` gRPC contract (`shared/proto/gitstore/catalog/v1/catalog_se
 
 Two existing subsystems are directly relevant prior art for pieces of the design below, verified by reading their source (not part of the FACTS block, cited separately here):
 
-- **`gitstore-api/internal/auth.AuthZProvider`** (`gitstore-api/internal/auth/types.go`) is the existing pluggable-provider contract: `Authorize(ctx, principal, action, resource) (Decision, error)`, exposed through exactly one active provider at a time via `gitstore-api/internal/auth/registry.go`'s `ProviderRegistry`. `docs/implementation/022-opa-data-authorization.md` (§1, §3, §4) proposes wrapping this single-provider slot with an embedded OPA engine that fails closed on invalid/unsafe decisions and keeps GraphQL middleware, not resolvers, as the sole policy-invocation point — the same "exactly one authoritative decision point, fail closed by default" shape this document recommends for git-service admission.
+- **`gitstore-api/internal/auth.AuthZProvider`** (`gitstore-api/internal/auth/types.go`) is the existing pluggable-provider contract: `Authorize(ctx, principal, action, resource) (Decision, error)`, exposed through exactly one active provider at a time via `gitstore-api/internal/auth/registry.go`'s `ProviderRegistry`. `docs/design/022-opa-data-authorization.md` (§1, §3, §4) proposes wrapping this single-provider slot with an embedded OPA engine that fails closed on invalid/unsafe decisions and keeps GraphQL middleware, not resolvers, as the sole policy-invocation point — the same "exactly one authoritative decision point, fail closed by default" shape this document recommends for git-service admission.
 - **`gitstore-api/internal/auth.DecisionLogger`** (`gitstore-api/internal/auth/logging.go`) wraps any `AuthZProvider` and emits one structured log line per `Authorize` call (`provider`, `subject`, `action`, `resource_kind`, `resource_name`, `outcome`, `reason`, `latency_ms`), recently wired into `gitstore-api` (branch `043-fix-decision-logger`). This decorator-around-a-provider pattern is a direct model for uniform decision logging/audit around any git-service extension call, sync or async (§12).
 - **`gitstore-api/internal/eventbus.Bus`** (`gitstore-api/internal/eventbus/eventbus.go`) is an in-process, per-kind, bounded ring-buffer publish/subscribe bus, explicitly documented in its own header comment as "in-memory only (no durability across a process restart)" (citing `specs/040-controller-watch-status-api/research.md` R2/R3). `Publish` assigns a monotonic per-kind cursor and fans out to every current subscriber over a buffered channel; if a subscriber's channel is full, `Bus` does not block or silently drop the event — it deletes and closes that subscriber's channel and increments `EventsDroppedTotal`, forcing the consumer to relist rather than advance on a gap (eventbus.go L94-121). `Subscribe`/`SubscribeWithCursor` replay retained ring-buffer events from a given cursor and return `ErrWatchExpired` when the requested cursor has already been evicted. This is the mechanism `gitstore-controller-manager`'s `CategoryTaxonomy` and `Product` list-watchers already consume. It is the closest existing GitStore building block to an "event bus + async consumers" extension mechanism (§5.9) — and it carries the same non-durability caveat as `AdmissionControlHandler`'s fire-and-forget calls: useful for at-least-once-ish, best-effort fan-out to consumers that are already running, not a substitute for a durable outbox (§7).
 
@@ -189,7 +189,7 @@ Ten mechanisms are evaluated. None is assumed to be the answer for every phase; 
 
 ### 5.1 HTTP webhooks
 
-Plain outbound HTTP(S) calls, signed per the GitHub/Stripe/Svix convention (HMAC-SHA256 over the raw body, timestamp embedded in the signed string, ~5-minute replay tolerance, versioned signature scheme, constant-time comparison — webhook-security research). Zero new server-side infrastructure to *receive* — any tenant's existing HTTP endpoint works. The [product roadmap exploration](product-roadmap.md) sketches a `[hooks.webhook]` TOML table (per-phase list of `{url, method, body, auth}`), not an implemented Git-hook webhook registry.
+Plain outbound HTTP(S) calls, signed per the GitHub/Stripe/Svix convention (HMAC-SHA256 over the raw body, timestamp embedded in the signed string, ~5-minute replay tolerance, versioned signature scheme, constant-time comparison — webhook-security research). Zero new server-side infrastructure to *receive* — any tenant's existing HTTP endpoint works. The [product roadmap exploration](../product-roadmap.md) sketches a `[hooks.webhook]` TOML table (per-phase list of `{url, method, body, auth}`), not an implemented Git-hook webhook registry.
 
 ### 5.2 gRPC extension services
 

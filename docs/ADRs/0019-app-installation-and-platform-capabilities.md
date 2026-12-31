@@ -602,5 +602,5 @@ security gates or retained commerce records depend on the app.
 - [ADR 0015](0015-resource-lifecycle-hooks.md): hooks, events, functions and gates.
 - [ADR 0016](0016-custom-resource-definitions.md): definitions, discovery and transition surface.
 - [ADR 0018](0018-controller-ownership-concurrency-and-fencing.md): ownership and fencing.
-- [037](../implementation/037-custom-commerce-workflows.md): workflow definitions and bundles.
-- [039](../implementation/039-resource-lifecycle-hooks.md): executable registration contracts.
+- [037](../design/037-custom-commerce-workflows.md): workflow definitions and bundles.
+- [039](../design/039-resource-lifecycle-hooks.md): executable registration contracts.

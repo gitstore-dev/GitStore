@@ -1330,7 +1330,7 @@ Hydra+Kratos reference issuer). It is not, and does not become, the mechanism fo
 `gitstore-controller-manager` or other non-human callers. `specs/061-controller-serviceaccount-auth/`
 adds two new, distinct AuthN providers — `serviceaccount-assertion` (proof-of-possession issuance) and
 `serviceaccount-jwt` (access-token verification) — implementing a GitStore-issued, Kubernetes-ServiceAccount-inspired
-identity plane for machine callers, formalizing `docs/implementation/021-controller_service_account_auth.md`'s
+identity plane for machine callers, formalizing `docs/design/021-controller_service_account_auth.md`'s
 already-decided design. This is the deferred Phase 7 "OIDC JWT provider" slot's originally-intended
 controller-identity use case, now served by a purpose-built machine-identity mechanism instead of a
 human-oriented OIDC Relying Party; `oidc-jwt` and `serviceaccount-jwt` remain two entirely separate

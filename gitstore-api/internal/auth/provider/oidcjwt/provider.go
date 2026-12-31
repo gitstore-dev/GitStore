@@ -2,7 +2,7 @@
 // Copyright (c) 2026 GitStore contributors
 
 // Package oidcjwt implements the Phase 7 `oidc-jwt` AuthN provider
-// (docs/implementation/020-pluggable_auth_architecture.md §7): a generic,
+// (docs/design/020-pluggable_auth_architecture.md §7): a generic,
 // issuer-agnostic OIDC resource server that verifies bearer JWTs via OIDC
 // Discovery + JWKS against whatever issuer_uri an operator configures —
 // including the optional first-party Hydra+Kratos reference stack

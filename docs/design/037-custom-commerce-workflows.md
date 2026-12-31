@@ -606,4 +606,4 @@ Delivery should be phased:
 
 This starts with the workflows that GitStore itself can safely explain and
 operate, while retaining a controlled path to the category-specific models
-envisioned in [product roadmap exploration](product-roadmap.md).
+envisioned in [product roadmap exploration](../product-roadmap.md).

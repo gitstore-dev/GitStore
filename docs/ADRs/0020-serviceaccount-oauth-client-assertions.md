@@ -6,7 +6,7 @@
 
 **Audience**: workload/app authors, identity administrators and API/controller maintainers.
 
-**Contracts**: [040 Reference-issuer workload authentication](../implementation/040-serviceaccount-oauth-token-exchange.md).
+**Contracts**: [040 Reference-issuer workload authentication](../design/040-serviceaccount-oauth-token-exchange.md).
 
 ## Context
 

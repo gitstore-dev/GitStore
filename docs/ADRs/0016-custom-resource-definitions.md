@@ -11,7 +11,7 @@
 ## Context
 
 Some commerce resources, such as pricing tables, workflow definitions
-([037](../implementation/037-custom-commerce-workflows.md)) and marketplace-specific
+([037](../design/037-custom-commerce-workflows.md)) and marketplace-specific
 configuration, matter to specific deployments but should not grow the core API
 ([resource storage: Core vs Extension/CRD](../storage-groups/README.md#resource-catalogue-scope)).
 GitStore needs a way to define new kinds that:
@@ -236,7 +236,7 @@ GitStore does not host arbitrary controllers. A CRD's behaviour comes from:
 - gates for transitions;
 - event subscriptions, which let an external controller act on changes and write `status` back
   through the status API using a service account
-  ([021](../implementation/021-controller_service_account_auth.md)).
+  ([021](../design/021-controller_service_account_auth.md)).
 
 Merchant or authorized automation writes desired state; watches and webhook
 delivery wake reconcilers. Secondary catalog/publication changes do not require
@@ -289,7 +289,7 @@ spec:
 
 This is a fragment of a `SearchIndex` definition. The workflow definition must
 declare the subject and typed command under the proposed custom-resource scope
-in [037](../implementation/037-custom-commerce-workflows.md#custom-resource-transition-adapters).
+in [037](../design/037-custom-commerce-workflows.md#custom-resource-transition-adapters).
 The executor is the API workflow command handler, not arbitrary external code.
 The definition and its schema/command version are pinned on each execution.
 Definition resolution is a prepared dependency; instances remain unavailable
@@ -299,7 +299,7 @@ closed. No CRD-defined transition is needed for normal reconciliation.
 The action must use the kind slug and a registered verb; additional segments
 require an explicit subresource contract. Execution goes through the bounded,
 authorized, idempotent command and evidence checks in
-[039 §11](../implementation/039-resource-lifecycle-hooks.md#11-transition-and-evidence-contracts).
+[039 §11](../design/039-resource-lifecycle-hooks.md#11-transition-and-evidence-contracts).
 A LifecycleGate can constrain the operation only after this declaration is
 validated. A FunctionBinding or EventSubscription cannot declare an operation.
 Removing or changing a transition with live executions requires retirement and
@@ -326,7 +326,7 @@ Negative:
 - [ADR 0010](0010-authorization-model.md): CRD actions.
 - [ADR 0014](0014-catalog-release-and-publication.md): releaseable CRDs.
 - [ADR 0015](0015-resource-lifecycle-hooks.md): hook matrix, Functions and gates.
-- [039](../implementation/039-resource-lifecycle-hooks.md): registration contracts.
+- [039](../design/039-resource-lifecycle-hooks.md): registration contracts.
 - [#253](https://github.com/gitstore-dev/GitStore/issues/253): `PricingTable`, the first
   candidate CRD.
 

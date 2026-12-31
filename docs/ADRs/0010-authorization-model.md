@@ -467,8 +467,8 @@ with non-overlapping replacement and retained storage.
 
 ## References
 
-- [Pluggable AuthN/AuthZ Architecture](../implementation/020-pluggable_auth_architecture.md)
-- [OPA Data-Aware Authorization](../implementation/022-opa-data-authorization.md)
+- [Pluggable AuthN/AuthZ Architecture](../design/020-pluggable_auth_architecture.md)
+- [OPA Data-Aware Authorization](../design/022-opa-data-authorization.md)
 - [Spec 064](../../specs/064-authz-action-vocabulary/spec.md)
 - [Service boundaries](../../specs/064-authz-action-vocabulary/contracts/service-boundaries.md)
 - [Controller authentication](../runbooks/controller-auth.md)
