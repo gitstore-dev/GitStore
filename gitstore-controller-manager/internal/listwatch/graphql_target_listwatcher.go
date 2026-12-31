@@ -11,7 +11,7 @@ import (
 )
 
 const targetMetadataFields = `
-  apiVersion kind
+  id apiVersion kind
   metadata {
     uid name namespace resourceVersion generation revision
     finalizers deletionTimestamp
@@ -28,6 +28,7 @@ var translationTargetQueries = map[string]struct {
 
 // TargetMetadataResource is an invalidation hint, not proof of target material.
 type TargetMetadataResource struct {
+	ID         string               `json:"id"`
 	APIVersion string               `json:"apiVersion"`
 	Kind       string               `json:"kind"`
 	Metadata   translation.Metadata `json:"metadata"`
@@ -75,3 +76,30 @@ subscription($resourceVersion: String) {
 }
 
 var _ PagedListWatcher[TargetMetadataResource] = (*TranslationTargetListWatcher)(nil)
+
+// ProductVariantMetadataListWatcher reuses the bounded metadata-only target
+// stream, requiring an opaque root id for guarded pricing-status requests.
+type ProductVariantMetadataListWatcher struct {
+	*resourceListWatcher[TargetMetadataResource]
+}
+
+func NewProductVariantMetadataListWatcher(client *graphqlclient.Client) (*ProductVariantMetadataListWatcher, error) {
+	target, err := NewTranslationTargetListWatcher(client, "ProductVariant")
+	if err != nil {
+		return nil, err
+	}
+	identity := target.identity
+	target.identity = func(resource TargetMetadataResource) (string, string, error) {
+		namespace, name, err := identity(resource)
+		if err != nil {
+			return "", "", err
+		}
+		if resource.ID == "" {
+			return "", "", fmt.Errorf("listwatch: missing opaque ProductVariant id")
+		}
+		return namespace, name, nil
+	}
+	return &ProductVariantMetadataListWatcher{target.resourceListWatcher}, nil
+}
+
+var _ PagedListWatcher[TargetMetadataResource] = (*ProductVariantMetadataListWatcher)(nil)

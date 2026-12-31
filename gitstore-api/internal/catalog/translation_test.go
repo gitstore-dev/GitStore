@@ -33,7 +33,7 @@ func TestTranslationStatusPreservesResourceBaseline(t *testing.T) {
 
 func TestTranslationSpecRoundTripDoesNotNormalizeAuthoredContent(t *testing.T) {
 	var resource TranslationResource
-	input := []byte("apiVersion: i18n.gitstore.dev/v1beta1\nkind: Translation\nmetadata:\n  name: MiXeD\nspec:\n  locale: de-DE\n  targetRef:\n    apiVersion: catalog.gitstore.dev/v1beta1\n    kind: Product\n    name: CaseSensitive\n  patches:\n  - fieldPath: spec.options{MiXeD}.title\n    translation: \"\"\n")
+	input := []byte("apiVersion: i18n.gitstore.dev/v1beta1\nkind: Translation\nmetadata:\n  name: MiXeD\nspec:\n  locale: de-DE\n  targetRef:\n    apiVersion: catalog.gitstore.dev/v1beta1\n    kind: Product\n    name: CaseSensitive\n  patches:\n  - fieldPath: spec.options{MiXeD}.inline.title\n    translation: \"\"\n")
 	require.NoError(t, yaml.Unmarshal(input, &resource))
 	encoded, err := json.Marshal(resource.Spec)
 	require.NoError(t, err)

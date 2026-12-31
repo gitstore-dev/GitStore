@@ -107,9 +107,13 @@ func (s *instrumentedTranslationTargetMaintenanceStore) RecoverTranslationTarget
 	return page, err
 }
 
-func (s *instrumentedTranslationTargetMaintenanceStore) RecoverTranslationTargetMaintenanceTurn(ctx context.Context) error {
+func (s *instrumentedTranslationTargetMaintenanceStore) RecoverTranslationTargetMaintenanceTurn(ctx context.Context) (err error) {
 	start := time.Now()
-	err := s.next.RecoverTranslationTargetMaintenanceTurn(ctx)
-	s.parent.observe("RecoverTranslationTargetMaintenanceTurn", start, err)
-	return err
+	defer func() { s.parent.observe("RecoverTranslationTargetMaintenanceTurn", start, err) }()
+	ctx, release, err := s.parent.beginProductVariantOperation(ctx, productVariantRecoveryTurnTimeout)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return s.next.RecoverTranslationTargetMaintenanceTurn(ctx)
 }

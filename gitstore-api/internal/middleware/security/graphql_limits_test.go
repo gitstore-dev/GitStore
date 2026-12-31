@@ -62,6 +62,15 @@ func TestPaginationComplexityUsesCardinalityAndSaturates(t *testing.T) {
 	require.Equal(t, 1001, cost)
 }
 
+func TestSARIFReadChargesBoundedWork(t *testing.T) {
+	schema, err := gqlparser.LoadSchema(&ast.Source{Input: `scalar JSON type Query { admissionReport: AdmissionReport } type AdmissionReport { sarif: JSON }`})
+	require.NoError(t, err)
+	bounded := LimitSchema(boundedTestSchema{schema}, config.DefaultEndpoint("admin").Limits)
+	cost, ok := bounded.Complexity(context.Background(), "AdmissionReport", "sarif", 0, nil)
+	require.True(t, ok)
+	require.Equal(t, 500, cost, "a whole snapshot must not be a free scalar read")
+}
+
 func TestEveryStructuralBudgetAtBoundary(t *testing.T) {
 	base := config.DefaultEndpoint("admin").Limits
 	for _, tc := range []struct {
@@ -133,4 +142,16 @@ func TestConfiguredPageBoundIncludesDatastoreFallback(t *testing.T) {
 	for _, query := range []string{`{ping}`, `{products(first:50){id}}`, `{products(last:50){id}}`, `{products(first:0,last:50){id}}`} {
 		require.Nil(t, ValidateOperation(limitOperation(t, query), limits), query)
 	}
+}
+
+func TestAdmissionDiscoveryChargesCandidateWork(t *testing.T) {
+	schema, err := gqlparser.LoadSchema(&ast.Source{Input: `type Query{admissionReports(first:Int,last:Int): ReportConnection!} type ReportConnection{edges:[String!]!}`})
+	require.NoError(t, err)
+	bounded := LimitSchema(boundedTestSchema{schema}, config.DefaultEndpoint("admin").Limits)
+	cost, known := bounded.Complexity(context.Background(), "Query", "admissionReports", 0, map[string]any{"first": 1})
+	require.True(t, known)
+	require.Equal(t, 257, cost)
+	// The fixed discovery budget must add to, never replace, nested SARIF work.
+	cost, _ = bounded.Complexity(context.Background(), "Query", "admissionReports", 500, map[string]any{"first": 2})
+	require.Greater(t, cost, 1000)
 }

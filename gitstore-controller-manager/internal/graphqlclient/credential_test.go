@@ -5,6 +5,8 @@ package graphqlclient
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,6 +63,52 @@ type mockTokenSigner struct {
 	mu        sync.Mutex
 	ttl       time.Duration
 	audience  string
+}
+
+type testSigningKeyResolver struct{ pem []byte }
+
+func (r *testSigningKeyResolver) SigningKey(context.Context) ([]byte, string, error) {
+	return append([]byte(nil), r.pem...), "key-1", nil
+}
+
+func (*testSigningKeyResolver) Close() error { return nil }
+
+func TestServiceAccountSourcePreservesConfiguredOpaqueIdentity(t *testing.T) {
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	signer, err := NewResolvingTokenSigner(t.Context(), &testSigningKeyResolver{pem: privateKeyPEM(t, privateKey)}, opaqueServiceAccountUID)
+	require.NoError(t, err)
+	var seen []string
+	var seenMu sync.Mutex
+	var reject atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertion := decodeAssertion(t, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		require.True(t, ed25519.Verify(publicKey, []byte(assertion.SigningInput), assertion.Signature))
+		seenMu.Lock()
+		seen = append(seen, assertion.Claims.ServiceAccountUID)
+		seenMu.Unlock()
+		if reject.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"data":{"issueServiceAccountToken":{"tokenRequest":{"metadata":{"uid":%q},"status":{"token":"access-token","expirationTimestamp":%q}}}}}`,
+			"untrusted-response-uid", time.Now().Add(time.Minute).Format(time.RFC3339))
+	}))
+	defer server.Close()
+	source := NewServiceAccountSource(server.URL, "manager", signer, "assertion", "access", time.Minute, time.Minute)
+	for range 2 {
+		_, _, err := source.issueToken(t.Context())
+		require.NoError(t, err)
+	}
+	seenMu.Lock()
+	require.Equal(t, []string{opaqueServiceAccountUID, opaqueServiceAccountUID}, seen)
+	seenMu.Unlock()
+	reject.Store(true)
+	_, _, err = source.issueToken(t.Context())
+	require.Error(t, err)
+	seenMu.Lock()
+	require.Equal(t, []string{opaqueServiceAccountUID, opaqueServiceAccountUID, opaqueServiceAccountUID}, seen)
+	seenMu.Unlock()
 }
 
 func (m *mockTokenSigner) SignAssertion(ctx context.Context, name string, ttl time.Duration, audience string) (string, error) {

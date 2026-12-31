@@ -1022,10 +1022,10 @@ func (ec *executionContext) _UpdateRepositoryStatusPayload_repository(ctx contex
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v *model.Repository) graphql.Marshaler {
-			return ec.marshalNRepository2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐRepository(ctx, selections, v)
+			return ec.marshalORepository2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐRepository(ctx, selections, v)
 		},
 		true,
-		true,
+		false,
 	)
 }
 func (ec *executionContext) fieldContext_UpdateRepositoryStatusPayload_repository(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
@@ -2180,9 +2180,6 @@ func (ec *executionContext) _UpdateRepositoryStatusPayload(ctx context.Context, 
 			out.Values[i] = graphql.MarshalString("UpdateRepositoryStatusPayload")
 		case "repository":
 			out.Values[i] = ec._UpdateRepositoryStatusPayload_repository(ctx, field, obj)
-			if out.Values[i] == graphql.Null {
-				out.Invalids++
-			}
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}
@@ -2441,6 +2438,14 @@ func (ec *executionContext) marshalNUpdateRepositoryStatusPayload2ᚖgithubᚗco
 		return graphql.Null
 	}
 	return ec._UpdateRepositoryStatusPayload(ctx, sel, v)
+}
+
+func (ec *executionContext) unmarshalOObjectMetaInput2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐObjectMetaInput(ctx context.Context, v any) (*model.ObjectMetaInput, error) {
+	if v == nil {
+		return nil, nil
+	}
+	res, err := ec.unmarshalInputObjectMetaInput(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
 func (ec *executionContext) marshalORepository2ᚖgithubᚗcomᚋgitstoreᚑdevᚋgitstoreᚋapiᚋinternalᚋadminᚋgraphᚋmodelᚐRepository(ctx context.Context, sel ast.SelectionSet, v *model.Repository) graphql.Marshaler {

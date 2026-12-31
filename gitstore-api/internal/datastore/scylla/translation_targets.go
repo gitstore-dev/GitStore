@@ -11,6 +11,7 @@ import (
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/gocql/gocql"
 )
 
@@ -70,14 +71,15 @@ func (s *scyllaDatastore) ReadTranslationTargetMetadata(ctx context.Context, fen
 	var identity *string
 	var retired *bool
 	var deletion *time.Time
+	var spec, body string
 	owner := datastore.Product{}
 	err := s.session.Session.Query(
-		"SELECT name,api_version,kind,generation,resource_version,revision,translation_source_identity,translation_retired,deletion_timestamp,creation_actor,annotations FROM "+
+		"SELECT name,api_version,kind,generation,resource_version,revision,translation_source_identity,translation_retired,deletion_timestamp,creation_actor,annotations,spec,body FROM "+
 			authoritativeTable(fence.Target.Kind)+" WHERE namespace=? AND creation_timestamp=? AND uid=?",
 		evidence.Namespace, fence.CreationTimestamp, mustParseUUID(evidence.UID),
 	).WithContext(ctx).Consistency(gocql.Serial).Scan(
 		&evidence.Name, &evidence.APIVersion, &evidence.Kind, &evidence.Generation, &evidence.ResourceVersion,
-		&evidence.Revision, &identity, &retired, &deletion, &owner.CreationActor, &owner.Annotations,
+		&evidence.Revision, &identity, &retired, &deletion, &owner.CreationActor, &owner.Annotations, &spec, &body,
 	)
 	if errors.Is(err, gocql.ErrNotFound) {
 		return nil, datastore.ErrNotFound
@@ -85,14 +87,34 @@ func (s *scyllaDatastore) ReadTranslationTargetMetadata(ctx context.Context, fen
 	if err != nil {
 		return nil, err
 	}
+	if fence.Target.Kind == "ProductVariant" && retired != nil && *retired {
+		return nil, datastore.ErrNotFound // owned removal retains a retired row
+	}
 	var source translationTargetSourceRecord
 	if identity == nil || len(*identity) > 512 || json.Unmarshal([]byte(*identity), &source) != nil || source.Invalidated {
 		return nil, datastore.ErrRepairRequired
 	}
 	evidence.ContentDigest = source.ContentDigest
+	sourceIdentity := source.TranslationTargetSourceIdentity
+	// Owned ProductVariant sources carry a false retirement marker while live.
+	// Their identity is a birth binding: updates keep it, and closing the
+	// Namespace operation rotates the stable fence to its revocation token. The
+	// closed operation plus the exact stable image of the stored content, not
+	// token or recorded-digest equality, bind the source to this fence.
+	owned := fence.Target.Kind == "ProductVariant" && retired != nil && !*retired
+	if owned {
+		if sourceIdentity.WriteToken == "" {
+			return nil, datastore.ErrRepairRequired
+		}
+		digest, err := translation.TargetContentDigestStringSpec(ctx, evidence.APIVersion, evidence.Kind, spec, body)
+		if err != nil {
+			return nil, datastore.ErrRepairRequired
+		}
+		evidence.ContentDigest, sourceIdentity.ContentDigest, sourceIdentity.WriteToken = digest, digest, fence.Token
+	}
 	return &datastore.TranslationTargetMetadata{
-		Evidence: evidence, SourceIdentity: source.TranslationTargetSourceIdentity,
-		CreationTimestamp: fence.CreationTimestamp, Active: deletion == nil && retired == nil,
+		Evidence: evidence, SourceIdentity: sourceIdentity,
+		CreationTimestamp: fence.CreationTimestamp, Active: deletion == nil && (retired == nil || owned),
 		OwnerSub: owner.EffectiveOwnerSub(),
 	}, nil
 }

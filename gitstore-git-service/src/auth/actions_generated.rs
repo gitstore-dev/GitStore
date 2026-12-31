@@ -13,6 +13,9 @@ pub struct ActionDefinition {
     pub reserved: bool,
 }
 
+pub const ADMISSIONREPORT_LIST: &str = "admissionReport.list";
+pub const ADMISSIONREPORT_READ: &str = "admissionReport.read";
+pub const ADMISSIONREPORT_WATCH: &str = "admissionReport.watch";
 pub const CATALOGRELEASE_CREATE: &str = "catalogRelease.create";
 pub const CATEGORYTAXONOMY_CREATE: &str = "categoryTaxonomy.create";
 pub const CATEGORYTAXONOMY_DELETE: &str = "categoryTaxonomy.delete";
@@ -45,11 +48,15 @@ pub const CLUSTERROLEBINDING_WATCH: &str = "clusterRoleBinding.watch";
 pub const COLLECTION_CREATE: &str = "collection.create";
 pub const COLLECTION_DELETE: &str = "collection.delete";
 pub const COLLECTION_LIST: &str = "collection.list";
+pub const COLLECTION_MEMBERSHIP_WRITE: &str = "collection.membership.write";
+pub const COLLECTION_PURGE: &str = "collection.purge";
 pub const COLLECTION_READ: &str = "collection.read";
 pub const COLLECTION_STATUS_WRITE: &str = "collection.status.write";
 pub const COLLECTION_TRANSFER: &str = "collection.transfer";
 pub const COLLECTION_UPDATE: &str = "collection.update";
 pub const COLLECTION_WATCH: &str = "collection.watch";
+pub const DEPLOYMENT_CONFIGURATION_READ: &str = "deployment.configuration.read";
+pub const DEPLOYMENT_DIAGNOSTICS_READ: &str = "deployment.diagnostics.read";
 pub const FILE_CREATE: &str = "file.create";
 pub const FILE_DELETE: &str = "file.delete";
 pub const FILE_LIST: &str = "file.list";
@@ -58,7 +65,6 @@ pub const FILE_STATUS_WRITE: &str = "file.status.write";
 pub const FILE_TRANSFER: &str = "file.transfer";
 pub const FILE_UPDATE: &str = "file.update";
 pub const FILE_WATCH: &str = "file.watch";
-pub const IAM_MANAGE: &str = "iam.manage";
 pub const NAMESPACE_CREATE: &str = "namespace.create";
 pub const NAMESPACE_DELETE: &str = "namespace.delete";
 pub const NAMESPACE_LIST: &str = "namespace.list";
@@ -85,6 +91,7 @@ pub const PRODUCTVARIANT_DELETE: &str = "productVariant.delete";
 pub const PRODUCTVARIANT_LIST: &str = "productVariant.list";
 pub const PRODUCTVARIANT_MANAGEMENT_LIST: &str = "productVariant.management.list";
 pub const PRODUCTVARIANT_MANAGEMENT_READ: &str = "productVariant.management.read";
+pub const PRODUCTVARIANT_PURGE: &str = "productVariant.purge";
 pub const PRODUCTVARIANT_READ: &str = "productVariant.read";
 pub const PRODUCTVARIANT_STATUS_WRITE: &str = "productVariant.status.write";
 pub const PRODUCTVARIANT_TRANSFER: &str = "productVariant.transfer";
@@ -149,6 +156,9 @@ pub const WORKFLOW_RELEASE_APPROVE: &str = "workflow.release.approve";
 
 #[rustfmt::skip]
 pub const AUTHORIZATION_ACTIONS: &[ActionDefinition] = &[
+    ActionDefinition { action: "admissionReport.list", kind: "admissionReport", scope: "namespace", resource: "admissionReport", verb: "list", reserved: false },
+    ActionDefinition { action: "admissionReport.read", kind: "admissionReport", scope: "namespace", resource: "admissionReport", verb: "read", reserved: false },
+    ActionDefinition { action: "admissionReport.watch", kind: "admissionReport", scope: "namespace", resource: "admissionReport", verb: "watch", reserved: false },
     ActionDefinition { action: "catalogRelease.create", kind: "catalogRelease", scope: "namespace", resource: "catalogRelease", verb: "create", reserved: true },
     ActionDefinition { action: "categoryTaxonomy.create", kind: "categoryTaxonomy", scope: "namespace", resource: "categoryTaxonomy", verb: "create", reserved: false },
     ActionDefinition { action: "categoryTaxonomy.delete", kind: "categoryTaxonomy", scope: "namespace", resource: "categoryTaxonomy", verb: "delete", reserved: false },
@@ -181,11 +191,15 @@ pub const AUTHORIZATION_ACTIONS: &[ActionDefinition] = &[
     ActionDefinition { action: "collection.create", kind: "collection", scope: "namespace", resource: "collection", verb: "create", reserved: false },
     ActionDefinition { action: "collection.delete", kind: "collection", scope: "namespace", resource: "collection", verb: "delete", reserved: false },
     ActionDefinition { action: "collection.list", kind: "collection", scope: "namespace", resource: "collection", verb: "list", reserved: false },
+    ActionDefinition { action: "collection.membership.write", kind: "collection", scope: "namespace", resource: "collection/membership", verb: "write", reserved: false },
+    ActionDefinition { action: "collection.purge", kind: "collection", scope: "namespace", resource: "collection", verb: "purge", reserved: false },
     ActionDefinition { action: "collection.read", kind: "collection", scope: "namespace", resource: "collection", verb: "read", reserved: false },
     ActionDefinition { action: "collection.status.write", kind: "collection", scope: "namespace", resource: "collection/status", verb: "write", reserved: false },
     ActionDefinition { action: "collection.transfer", kind: "collection", scope: "namespace", resource: "collection", verb: "transfer", reserved: false },
     ActionDefinition { action: "collection.update", kind: "collection", scope: "namespace", resource: "collection", verb: "update", reserved: false },
     ActionDefinition { action: "collection.watch", kind: "collection", scope: "namespace", resource: "collection", verb: "watch", reserved: false },
+    ActionDefinition { action: "deployment.configuration.read", kind: "deployment", scope: "cluster", resource: "deployment/configuration", verb: "read", reserved: false },
+    ActionDefinition { action: "deployment.diagnostics.read", kind: "deployment", scope: "cluster", resource: "deployment/diagnostics", verb: "read", reserved: false },
     ActionDefinition { action: "file.create", kind: "file", scope: "namespace", resource: "file", verb: "create", reserved: false },
     ActionDefinition { action: "file.delete", kind: "file", scope: "namespace", resource: "file", verb: "delete", reserved: false },
     ActionDefinition { action: "file.list", kind: "file", scope: "namespace", resource: "file", verb: "list", reserved: false },
@@ -194,7 +208,6 @@ pub const AUTHORIZATION_ACTIONS: &[ActionDefinition] = &[
     ActionDefinition { action: "file.transfer", kind: "file", scope: "namespace", resource: "file", verb: "transfer", reserved: false },
     ActionDefinition { action: "file.update", kind: "file", scope: "namespace", resource: "file", verb: "update", reserved: false },
     ActionDefinition { action: "file.watch", kind: "file", scope: "namespace", resource: "file", verb: "watch", reserved: false },
-    ActionDefinition { action: "iam.manage", kind: "iam", scope: "cluster", resource: "iam", verb: "manage", reserved: true },
     ActionDefinition { action: "namespace.create", kind: "namespace", scope: "cluster", resource: "namespace", verb: "create", reserved: false },
     ActionDefinition { action: "namespace.delete", kind: "namespace", scope: "cluster", resource: "namespace", verb: "delete", reserved: false },
     ActionDefinition { action: "namespace.list", kind: "namespace", scope: "cluster", resource: "namespace", verb: "list", reserved: false },
@@ -221,6 +234,7 @@ pub const AUTHORIZATION_ACTIONS: &[ActionDefinition] = &[
     ActionDefinition { action: "productVariant.list", kind: "productVariant", scope: "namespace", resource: "productVariant", verb: "list", reserved: false },
     ActionDefinition { action: "productVariant.management.list", kind: "productVariant", scope: "namespace", resource: "productVariant/management", verb: "list", reserved: false },
     ActionDefinition { action: "productVariant.management.read", kind: "productVariant", scope: "namespace", resource: "productVariant/management", verb: "read", reserved: false },
+    ActionDefinition { action: "productVariant.purge", kind: "productVariant", scope: "namespace", resource: "productVariant", verb: "purge", reserved: false },
     ActionDefinition { action: "productVariant.read", kind: "productVariant", scope: "namespace", resource: "productVariant", verb: "read", reserved: false },
     ActionDefinition { action: "productVariant.status.write", kind: "productVariant", scope: "namespace", resource: "productVariant/status", verb: "write", reserved: false },
     ActionDefinition { action: "productVariant.transfer", kind: "productVariant", scope: "namespace", resource: "productVariant", verb: "transfer", reserved: false },

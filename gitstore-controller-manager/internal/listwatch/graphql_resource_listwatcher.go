@@ -94,7 +94,7 @@ func (l *resourceListWatcher[T]) Watch(ctx context.Context, cursor string) (Watc
 	if cursor != "" {
 		variables["resourceVersion"] = cursor
 	}
-	sub, err := l.client.Subscribe(ctx, l.watchQuery, variables)
+	sub, err := l.client.SubscribeResourceWatch(ctx, l.watchQuery, variables)
 	if err != nil {
 		if isWatchExpiredErr(err) {
 			return nil, fmt.Errorf("listwatch: watch %s: %w", l.kind, ErrWatchExpired)
@@ -148,12 +148,14 @@ func (w *resourceWatcher[T]) run() {
 			eventType = Deleted
 		case "BOOKMARK":
 			eventType = Bookmark
+		case "REPLAY_COMPLETE":
+			eventType = ReplayComplete
 		default:
 			w.err = fmt.Errorf("listwatch: unknown %s watch event", w.source.kind)
 			return
 		}
 		if event.ResourceVersion == "" ||
-			(eventType != Bookmark && (event.Namespace == "" || event.Name == "")) ||
+			(!eventType.cursorOnly() && (event.Namespace == "" || event.Name == "")) ||
 			((eventType == Added || eventType == Modified) && event.Resource == nil) {
 			w.err = fmt.Errorf("listwatch: incomplete %s watch event", w.source.kind)
 			return

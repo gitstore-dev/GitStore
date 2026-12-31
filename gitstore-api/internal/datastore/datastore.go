@@ -244,6 +244,13 @@ type CategoryAncestorIndex interface {
 	ListCategoryDescendants(ctx context.Context, q CategoryDescendantQuery) (*PageResult[CategoryDescendant], error)
 }
 
+// CategoryAncestorIndexReadiness fences a filtered read against a concurrent
+// Category hierarchy update while its ancestor projection is being rebuilt.
+type CategoryAncestorIndexReadiness interface {
+	BeginCategoryAncestorRead(ctx context.Context, namespace string) (string, error)
+	ValidateCategoryAncestorRead(ctx context.Context, namespace, epoch string) error
+}
+
 // GlobalRepositoryLister is the optional contract for backends that provide a
 // globally ordered Repository connection.
 type GlobalRepositoryLister interface {
@@ -563,6 +570,191 @@ type ProductVariantStore interface {
 	DeleteProductVariantWithResourceVersion(ctx context.Context, uid, expectedResourceVersion string) error
 }
 
+// ProductVariantLifecycleStore is required before activating lifecycle writers.
+type ProductVariantLifecycleStore interface {
+	MarkProductVariantTerminating(ctx context.Context, uid, expectedResourceVersion, finalizer string, at time.Time) (*ProductVariant, error)
+	UpdateProductVariantStatus(ctx context.Context, namespace, name, exactUID string, patch ProductVariantStatusPatch) (*ProductVariant, error)
+	CompleteProductVariantDeletion(ctx context.Context, uid, expectedResourceVersion string) error
+}
+
+// ProductVariantRetirementStore certifies exact-UID guarded removal and discovery
+// closure. Source absence or an ordinary legacy deletion is not positive proof.
+type ProductVariantRetirementStore interface {
+	ReadProductVariantRetirement(ctx context.Context, namespace, uid string) (bool, error)
+}
+
+// ProductVariantMutationStore exposes private coordination, never authored input.
+type ProductVariantMutationStore interface {
+	GetProductVariantMutation(ctx context.Context, identity ProductVariantIdentity) (*ProductVariant, error)
+	BeginProductVariantMutation(ctx context.Context, intent ProductVariantMutationIntent) (*ProductVariant, error)
+	CommitProductVariantMutation(ctx context.Context, variant *ProductVariant, expectedResourceVersion, writeFence string) error
+	AbortProductVariantMutation(ctx context.Context, identity ProductVariantIdentity, expectedResourceVersion, writeFence string) error
+}
+
+// ProductVariantSourceClosureStore revokes captured unstarted source permission.
+// The caller must retain proved upstream ownership until closure completes;
+// this capability alone does not authorize releasing that owner. False without
+// error means the exact revocation was already observed, not a lost source CAS.
+type ProductVariantSourceClosureStore interface {
+	CloseProductVariantUnstartedMutation(ctx context.Context, closure ProductVariantUnstartedMutationClosure) (bool, error)
+}
+
+// The preparing owner must advance durably before acquiring any downstream
+// coordination. Coordinating owners require full downstream cleanup, not the
+// pre-source recovery path.
+type ProductVariantNamespaceStore interface {
+	ReserveProductVariantNamespaceOperation(ctx context.Context, request ProductVariantNamespaceRequest) (*ProductVariantNamespaceOperation, error)
+	AdvanceProductVariantNamespaceOperation(ctx context.Context, operation ProductVariantNamespaceOperation) (*ProductVariantNamespaceOperation, error)
+	// Consumes frozen source permission, not downstream publication authority.
+	ReserveProductVariantNamespaceSource(ctx context.Context, operation ProductVariantNamespaceOperation, intent ProductVariantMutationIntent) (*ProductVariant, error)
+	RecoverProductVariantNamespaceOperation(ctx context.Context, namespaceUID string, epoch int64, operationID string) error
+}
+
+// Discovery returns bounded scalar observations, not owner or absence proof.
+type ProductVariantNamespaceDiscoveryStore interface {
+	ListProductVariantNamespaceFences(ctx context.Context, shard, limit int, cursor string) (*ProductVariantNamespaceFencePage, error)
+	GetProductVariantNamespaceOperation(ctx context.Context, namespaceUID string) (*ProductVariantNamespaceOperation, error)
+}
+
+type ProductVariantNamespaceRecoveryStore interface {
+	RecoverProductVariantNamespaceFences(ctx context.Context, shard, limit int, cursor string) (*ProductVariantNamespaceFenceRecoveryPage, error)
+}
+
+// The upstream owner freezes this head before any downstream grant.
+type ProductVariantRelationPermissionStore interface {
+	CloseProductVariantUnstartedRelation(ctx context.Context, before *ProductVariantRelationHead) (*ProductVariantRelationHead, error)
+}
+
+// The upstream owner must persist this exact idle-clock permission before grant.
+type ProductVariantSourceClockClosureStore interface {
+	CloseProductVariantUnstartedSourceClock(ctx context.Context, permission ProductVariantSourceClockPermission) error
+}
+
+type ProductVariantTranslationTargetClosureStore interface {
+	// The upstream owner persists this permission; target pending-work cleanup is separate.
+	CloseProductVariantUnstartedTranslationTarget(ctx context.Context, permission ProductVariantTranslationTargetPermission) error
+}
+
+// This revokes only captured absent-slot INSERT permission. The upstream owner
+// must persist the exact descriptor before granting and remain held until all
+// downstream permissions close. Started claims require separate settlement.
+type ProductVariantSKUClaimClosureStore interface {
+	CloseProductVariantUnstartedSKUClaim(ctx context.Context, permission ProductVariantSKUClaimEvidence) (bool, error)
+}
+
+// Like SKU closure, this revokes only an exact unstarted permission and retains
+// negative evidence; it does not release the enclosing lifecycle operation.
+type ProductVariantCombinationClaimClosureStore interface {
+	CloseProductVariantUnstartedCombinationClaim(ctx context.Context, permission ProductVariantCombinationClaimEvidence) (bool, error)
+}
+
+type ProductVariantNamespaceSKUClaimStore interface {
+	FreezeProductVariantNamespaceSKUClaim(ctx context.Context, operation ProductVariantNamespaceOperation, sku string) (*ProductVariantNamespaceOperation, error)
+	ReserveProductVariantNamespaceSKUClaim(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
+type ProductVariantNamespaceCombinationClaimStore interface {
+	FreezeProductVariantNamespaceCombinationClaim(ctx context.Context, operation ProductVariantNamespaceOperation) (*ProductVariantNamespaceOperation, error)
+	ReserveProductVariantNamespaceCombinationClaim(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
+type ProductVariantNamespaceCombinationClaimRecoveryStore interface {
+	ProductVariantNamespaceSourceRecoveryStore
+	CloseProductVariantNamespaceCombinationClaim(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
+type ProductVariantNamespaceMutationStore interface {
+	FreezeProductVariantNamespaceMutation(ctx context.Context, operation ProductVariantNamespaceOperation, intent ProductVariantMutationIntent) (*ProductVariantNamespaceOperation, error)
+}
+
+type ProductVariantNamespaceInitialClaimsStore interface {
+	FreezeProductVariantNamespaceInitialClaims(ctx context.Context, operation ProductVariantNamespaceOperation, candidate *ProductVariant) (*ProductVariantNamespaceOperation, error)
+	ReserveProductVariantNamespaceInitialClaims(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
+type ProductVariantNamespaceInitialSourceStore interface {
+	PublishProductVariantNamespaceInitialSource(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
+type ProductVariantNamespaceRetirementStore interface {
+	FreezeProductVariantNamespaceRetirement(ctx context.Context, operation ProductVariantNamespaceOperation) (*ProductVariantNamespaceOperation, error)
+	BindProductVariantNamespaceRetirementRelation(ctx context.Context, operation ProductVariantNamespaceOperation) error
+	PublishProductVariantNamespaceRetirement(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
+type ProductVariantNamespaceSourceClockStore interface {
+	FreezeProductVariantNamespaceSourceClock(ctx context.Context, operation ProductVariantNamespaceOperation) (*ProductVariantNamespaceOperation, error)
+	ReserveProductVariantNamespaceSourceClock(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
+type ProductVariantNamespaceTargetStore interface {
+	FreezeProductVariantNamespaceTarget(ctx context.Context, operation ProductVariantNamespaceOperation) (*ProductVariantNamespaceOperation, error)
+}
+
+type ProductVariantNamespaceTargetWriteStore interface {
+	FreezeProductVariantNamespaceTargetWrite(ctx context.Context, operation ProductVariantNamespaceOperation, intent TranslationTargetWriteIntent) (*ProductVariantNamespaceOperation, error)
+	ReserveProductVariantNamespaceTarget(ctx context.Context, operation ProductVariantNamespaceOperation) (*TranslationTargetFence, error)
+}
+
+type ProductVariantNamespaceTargetRecoveryStore interface {
+	ProductVariantNamespaceSourceRecoveryStore
+	CloseProductVariantNamespaceTarget(ctx context.Context, operation ProductVariantNamespaceOperation) error
+	CompleteProductVariantNamespaceStatusTarget(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
+type ProductVariantNamespaceTargetPendingRecoveryStore interface {
+	ProductVariantNamespaceTargetRecoveryStore
+	CloseProductVariantNamespaceTargetPending(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
+type ProductVariantNamespaceTargetDiscoveryRecoveryStore interface {
+	ProductVariantNamespaceTargetPendingRecoveryStore
+	CloseProductVariantNamespaceTargetDiscovery(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
+type ProductVariantNamespaceSourceClockRecoveryStore interface {
+	ProductVariantNamespaceSourceRecoveryStore
+	CloseProductVariantNamespaceSourceClock(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
+// Source revocation does not certify other coordinating guards.
+type ProductVariantNamespaceSourceRecoveryStore interface {
+	AbortProductVariantNamespaceSource(ctx context.Context, operation ProductVariantNamespaceOperation) error
+	// Closes only a proved committed STATUS source; downstream guards remain held.
+	CloseProductVariantNamespaceStatusSource(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
+// This closes the owned source/claim slice, not every coordinating guard.
+type ProductVariantNamespaceSKUClaimRecoveryStore interface {
+	ProductVariantNamespaceSourceRecoveryStore
+	CloseProductVariantNamespaceSKUClaim(ctx context.Context, operation ProductVariantNamespaceOperation) error
+}
+
+type ProductVariantNamespaceRelationStore interface {
+	FreezeProductVariantNamespaceRelation(ctx context.Context, operation ProductVariantNamespaceOperation, before *ProductVariantRelationHead) (*ProductVariantNamespaceOperation, error)
+	ReserveProductVariantNamespaceRelation(ctx context.Context, operation ProductVariantNamespaceOperation, intent ProductVariantRelationIntent) (*ProductVariantRelationHead, error)
+}
+
+type ProductVariantNamespaceRelationRecoveryStore interface {
+	CloseProductVariantNamespaceRelation(ctx context.Context, operation ProductVariantNamespaceOperation) (*ProductVariantRelationHead, error)
+}
+
+// ProductVariantRelationStore reads authority itself when binding or finishing;
+// callers cannot supply a cached Variant as completion evidence.
+type ProductVariantRelationStore interface {
+	GetProductVariantRelationHead(ctx context.Context, key ProductVariantRelationKey) (*ProductVariantRelationHead, error)
+	ReserveProductVariantRelationHead(ctx context.Context, key ProductVariantRelationKey, expectedEpoch uint64, intent ProductVariantRelationIntent) (*ProductVariantRelationHead, error)
+	BindProductVariantRelationHead(ctx context.Context, key ProductVariantRelationKey, epoch uint64, operationID string) (*ProductVariantRelationHead, error)
+	FinishProductVariantRelationHead(ctx context.Context, key ProductVariantRelationKey, epoch uint64, operationID string, committed bool) (*ProductVariantRelationHead, error)
+}
+
+// ProductVariantPageStore never falls back to whole-family hydration.
+type ProductVariantPageStore interface {
+	ListProductVariantMetadata(ctx context.Context, namespace string, page PageParams) (*ProductVariantMetadataPage, error)
+	ListProductVariantsByParentName(ctx context.Context, namespace, parentName string, page PageParams) (*ProductVariantPage, error)
+	ListProductVariantsByProductUID(ctx context.Context, namespace, productUID string, page PageParams) (*ProductVariantPage, error)
+}
+
 // CollectionStore persists Collection resources and product selector queries.
 type CollectionStore interface {
 	CreateCollection(ctx context.Context, c *Collection) error
@@ -571,6 +763,12 @@ type CollectionStore interface {
 	ListCollections(ctx context.Context, namespace string, page PageParams) (*PageResult[Collection], error)
 	// UpdateCollection has the same strict CAS contract as UpdateProduct.
 	UpdateCollection(ctx context.Context, c *Collection, expectedResourceVersion string) error
+	// UpdateCollectionStatus applies a partial-merge, status-only write guarded
+	// by patch.ResourceVersion (ErrConflict when stale, ErrNotFound when the
+	// Collection is gone). It touches only status and resourceVersion, never
+	// requires active parents, and an unchanged result neither advances the
+	// resourceVersion nor emits a watch event.
+	UpdateCollectionStatus(ctx context.Context, namespace, name string, patch CollectionStatusPatch) (*Collection, error)
 	DeleteCollection(ctx context.Context, uid string) error
 	DeleteCollectionWithResourceVersion(ctx context.Context, uid, expectedResourceVersion string) error
 	ListProductsByLabelSelector(ctx context.Context, namespace string, selector catalog.LabelSelector) ([]*Product, error)

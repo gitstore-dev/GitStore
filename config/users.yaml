@@ -1,8 +1,20 @@
 # DEVELOPMENT ONLY. Do not reuse these credentials outside local Compose.
 # Password for this fixture: admin123
-version: v1
+apiVersion: authentication.gitstore.dev/v1beta1
+kind: SimpleAuthenticationConfiguration
 users:
-  - username: admin
-    password_hash: "$2a$10$awdOeTC5BhJGSasW9EdvO.4wnP7SbC96ycmbPx5dxIxEdbHye6eOy"
-    display_name: Local administrator
-    email: admin@localhost
+  admin:
+    id: 8fa2f138-8e45-4491-93b0-cf2fd07961a1
+    kind: Staff
+    passwordHash: "$2a$10$awdOeTC5BhJGSasW9EdvO.4wnP7SbC96ycmbPx5dxIxEdbHye6eOy"
+    fullName: Local administrator
+    primaryEmail: admin@localhost
+    groups: []
+  gitstore-controller-manager:
+    id: f56ad288-e5c8-4e51-9ba9-661dd6003bba
+    kind: ServiceAccount
+    groups: []
+    publicKeys:
+      - kid: controller-key
+        algorithm: Ed25519
+        publicKeyFile: ../.gitstore/public-keys/controller.pem

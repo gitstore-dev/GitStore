@@ -47,6 +47,9 @@ type memGit struct {
 	// afterWrite runs after each commit, outside the lock; tests use it to
 	// race a concurrent commit in before admission.
 	afterWrite func(repositoryID string)
+	// beforeConditionalCommit runs before a revision-guarded commit checks its
+	// expected head; tests use it to move the head underneath the writer.
+	beforeConditionalCommit func(repositoryID string)
 }
 
 func newMemGit() *memGit {
@@ -91,6 +94,22 @@ func (g *memGit) CommitFile(context.Context, gitclient.CommitFileParams) (string
 func (g *memGit) CommitFileForRepo(_ context.Context, repositoryID string, p gitclient.CommitFileParams) (string, error) {
 	g.mu.Lock()
 	g.commits = append(g.commits, p)
+	g.mu.Unlock()
+	return g.write(repositoryID, p.Path, p.Content), nil
+}
+func (g *memGit) CommitFileAtRevisionForRepo(_ context.Context, repositoryID string, p gitclient.CommitFileAtRevisionParams) (string, error) {
+	g.mu.Lock()
+	hook := g.beforeConditionalCommit
+	g.mu.Unlock()
+	if hook != nil {
+		hook(repositoryID)
+	}
+	g.mu.Lock()
+	if g.heads[repositoryID] != p.ExpectedCommitSHA {
+		g.mu.Unlock()
+		return "", status.Error(codes.Aborted, "revision conflict")
+	}
+	g.commits = append(g.commits, p.CommitFileParams)
 	g.mu.Unlock()
 	return g.write(repositoryID, p.Path, p.Content), nil
 }

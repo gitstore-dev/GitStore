@@ -9,16 +9,24 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
+	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/rbaclocal"
+	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
 	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestTranslationControllerBuiltinPermissions(t *testing.T) {
@@ -52,7 +60,270 @@ func TestTranslationControllerBuiltinPermissions(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, auth.OutcomeDeny, decision.Outcome)
 			}
+
 		})
+	}
+}
+
+func TestSelfAccessReviewCapabilitiesAreProviderOwnedAndSelectorSpecific(t *testing.T) {
+	provider, err := NewProvider(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(provider.Close)
+
+	require.False(t, auth.SupportsSelfAccessReview(provider, "product.read", auth.SelfReviewSelectorID))
+	provider.ConfigureSelfAccessReview(rbac.ValidationCapture{Registry: auth.NewProviderRegistry(nil, provider, nil)}, nil)
+	require.True(t, auth.SupportsSelfAccessReview(provider, "product.read", auth.SelfReviewSelectorID))
+	require.True(t, auth.SupportsSelfAccessReview(provider, "product.read", auth.SelfReviewSelectorNamespacePath))
+	require.False(t, auth.SupportsSelfAccessReview(provider, "product.read", auth.SelfReviewSelectorInNamespace))
+	capability, ok := auth.LookupSelfAccessReviewCapability(provider, "product.list", auth.SelfReviewSelectorInNamespace)
+	require.True(t, ok)
+	require.False(t, capability.ContextRequired)
+	require.False(t, auth.SupportsSelfAccessReview(provider, "product.list", auth.SelfReviewSelectorID))
+	require.False(t, auth.SupportsSelfAccessReview(provider, "product.list", auth.SelfReviewSelectorNamespacePath))
+	require.False(t, auth.SupportsSelfAccessReview(provider, "categoryTaxonomy.list", auth.SelfReviewSelectorInNamespace))
+	for _, tc := range []struct {
+		action   string
+		selector auth.SelfReviewSelector
+	}{
+		{"product.create", auth.SelfReviewSelectorInNamespace},
+		{"namespace.create", auth.SelfReviewSelectorOmitted},
+	} {
+		capability, ok := auth.LookupSelfAccessReviewCapability(provider, tc.action, tc.selector)
+		require.True(t, ok)
+		require.False(t, capability.ContextRequired)
+	}
+	require.False(t, auth.SupportsSelfAccessReview(provider, "product.create", auth.SelfReviewSelectorID))
+	require.False(t, auth.SupportsSelfAccessReview(provider, "namespace.create", auth.SelfReviewSelectorInNamespace))
+	require.False(t, auth.SupportsSelfAccessReview(provider, "product.update", auth.SelfReviewSelectorID))
+	require.False(t, auth.SupportsSelfAccessReview(provider, "namespace.read", auth.SelfReviewSelectorOmitted))
+	require.False(t, auth.SupportsSelfAccessReview(provider, "not.registered", auth.SelfReviewSelectorID))
+	local := &rbaclocal.RBACLocalProvider{}
+	require.False(t, auth.SupportsSelfAccessReview(local, "product.read", auth.SelfReviewSelectorID))
+	require.ErrorIs(t, auth.RequireSelfAccessReviewCapability(local, "product.read", auth.SelfReviewSelectorID), auth.ErrNotSupported)
+
+	capabilities := provider.SelfAccessReviewCapabilities()
+	require.NotEmpty(t, capabilities)
+	capabilities[0].Action = "forged.action"
+	capabilities[0].Selectors[0] = auth.SelfReviewSelectorOmitted
+	require.True(t, auth.SupportsSelfAccessReview(provider, "product.read", auth.SelfReviewSelectorID),
+		"callers cannot mutate the provider's capability description")
+}
+
+func TestSelfReviewWithProductionDecisionLoggerAndProviderIdentity(t *testing.T) {
+	provider, err := NewProvider(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(provider.Close)
+	ds, err := memdb.New()
+	require.NoError(t, err)
+	store := ds.(datastore.RBACCapable).RBACStore()
+	projection := rbac.ProjectionIdentity{RepositoryID: testUID("repository"), GitRef: "refs/heads/main",
+		GitRevision: "main@sha1:" + strings.Repeat("a", 40), TreeDigest: strings.Repeat("b", 64), Actor: "fixture"}
+	_, err = store.ApplyRBAC(t.Context(), rbac.TierWrite{
+		TierID: rbac.ClusterTierID, Projection: &projection,
+		Changes: []rbac.Change{{Resource: &rbac.Resource{
+			APIVersion: rbac.APIVersion, Kind: rbac.ClusterRole,
+			Metadata: rbac.Metadata{Name: "reader", UID: testUID("reader")},
+			Spec:     json.RawMessage(`{"rules":[{"resources":["product"],"verbs":["read"]}]}`),
+		}}},
+	})
+	require.NoError(t, err)
+	builtins, err := rbac.ReleaseBuiltins()
+	require.NoError(t, err)
+	origin := rbac.SnapshotOrigin{NamespaceUID: testUID("root"), Namespace: "root", NamespaceVersion: "1",
+		Active: true, Root: true, RepositoryID: projection.RepositoryID, GitRef: projection.GitRef,
+		GitRevision: projection.GitRevision, TreeDigest: projection.TreeDigest}
+	reader := rbac.SnapshotReader{Store: store, CatalogDigest: auth.AuthorizationCatalogDigest(), BuiltinDigest: builtins.Digest(),
+		ReadOrigin: func(context.Context, string) (rbac.SnapshotOrigin, error) { return origin, nil }}
+	snapshot, err := reader.Read(t.Context(), rbac.ClusterTierID)
+	require.NoError(t, err)
+	require.NoError(t, provider.PublishTier(t.Context(), auth.AuthorizationTier{
+		NamespaceVersion: snapshot.Origin.NamespaceVersion, Active: snapshot.Origin.Active,
+		State: snapshot.State, CatalogDigest: snapshot.CatalogDigest, BuiltinDigest: snapshot.BuiltinDigest,
+		ContentDigest: snapshot.ContentDigest, Resources: snapshot.Resources,
+	}))
+	core, logs := observer.New(zapcore.InfoLevel)
+	selected := auth.NewDecisionLogger(provider, zap.New(core))
+	registry := auth.NewProviderRegistry(nil, selected, nil)
+	capture := rbac.ValidationCapture{Reader: reader, Registry: registry}
+	provider.ConfigureSelfAccessReview(capture, nil)
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	checks := []auth.SelfReviewCheck{{Action: "clusterRole.read", Selector: auth.SelfReviewSelectorID,
+		Resource: auth.ResourceContext{Kind: "clusterRole", Name: "reader"}}}
+
+	require.True(t, auth.SupportsSelfAccessReview(registry.AuthZ(), checks[0].Action, checks[0].Selector))
+	reviewProvider := registry.AuthZ().(auth.SelfAccessReviewProvider)
+	evaluation, err := reviewProvider.BeginSelfAccessReview(t.Context(), principal, auth.SelfReviewScope{}, checks)
+	require.NoError(t, err)
+	evidence, err := evaluation.Authorize(t.Context(), 0)
+	require.NoError(t, err)
+	require.Equal(t, auth.OutcomeDeny, evidence.Decision.Outcome)
+	require.Len(t, evidence.Revisions, 1)
+	evaluation.Close()
+	require.Len(t, logs.All(), 1)
+	require.Equal(t, "clusterRole.read", logs.All()[0].ContextMap()["action"])
+	require.Equal(t, "alice", logs.All()[0].ContextMap()["subject"])
+
+	evaluation, err = provider.BeginSelfAccessReview(t.Context(), principal, auth.SelfReviewScope{}, checks)
+	require.Nil(t, evaluation)
+	require.ErrorIs(t, err, auth.ErrNotSupported)
+	registry.Swap(nil, auth.NewDecisionLogger(provider, zap.NewNop()), nil)
+	evaluation, err = selected.BeginSelfAccessReview(t.Context(), principal, auth.SelfReviewScope{}, checks)
+	require.Nil(t, evaluation)
+	require.ErrorIs(t, err, auth.ErrNotSupported)
+	registry.Swap(nil, provider, nil)
+	evaluation, err = selected.BeginSelfAccessReview(t.Context(), principal, auth.SelfReviewScope{}, checks)
+	require.Nil(t, evaluation)
+	require.ErrorIs(t, err, auth.ErrNotSupported)
+	evaluation, err = provider.BeginSelfAccessReview(t.Context(), principal, auth.SelfReviewScope{}, checks)
+	require.NoError(t, err)
+	evaluation.Close()
+
+	other, err := NewProvider(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(other.Close)
+	registry.Swap(nil, auth.NewDecisionLogger(other, zap.NewNop()), nil)
+	evaluation, err = provider.BeginSelfAccessReview(t.Context(), principal, auth.SelfReviewScope{}, checks)
+	require.Nil(t, evaluation)
+	require.ErrorIs(t, err, auth.ErrNotSupported)
+
+	registry.Swap(nil, selected, nil)
+	provider.ConfigureSelfAccessReview(capture, func(context.Context) error {
+		registry.Swap(nil, auth.NewDecisionLogger(provider, zap.NewNop()), nil)
+		return nil
+	})
+	evaluation, err = selected.BeginSelfAccessReview(t.Context(), principal, auth.SelfReviewScope{}, checks)
+	require.Nil(t, evaluation)
+	require.ErrorIs(t, err, auth.ErrAuthorizationUnavailable)
+}
+
+func TestReleasePublicReaderAndExplicitContentEditor(t *testing.T) {
+	provider, err := NewProvider(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(provider.Close)
+	cluster := servingTier(t, rbac.ClusterTierID, "", 7, false)
+	cluster.Resources = []*rbac.Resource{
+		{APIVersion: rbac.APIVersion, Kind: rbac.ClusterRole,
+			Metadata: rbac.Metadata{Name: "content-editor", UID: testUID("operator-content-editor")},
+			Spec:     json.RawMessage(`{"rules":[{"resources":["file"],"verbs":["read"]}]}`)},
+		{APIVersion: rbac.APIVersion, Kind: rbac.ClusterRoleBinding,
+			Metadata: rbac.Metadata{Name: "original-editor-access", UID: testUID("original-editor-access")},
+			Spec:     json.RawMessage(`{"roleRef":{"kind":"ClusterRole","name":"content-editor"},"subjects":[{"kind":"User","name":"original-editor"}]}`),
+			Status:   json.RawMessage(`{"resolved":{"roleRef":{"uid":"` + testUID("operator-content-editor") + `"}}}`)},
+	}
+	cluster.State.RoleCount, cluster.State.BindingCount = 1, 1
+	retained, err := json.Marshal(cluster.Resources)
+	require.NoError(t, err)
+	previous, err := Translate(Tier{ID: rbac.ClusterTierID, Active: true, Resources: cluster.Resources})
+	require.NoError(t, err)
+	engine, err := NewEngine(t.Context())
+	require.NoError(t, err)
+	// Existing Git resources and tier identity survive a release rebuild. A
+	// previous release's builtin digest cannot be reused as current evidence.
+	stale := cluster
+	stale.BuiltinDigest = strings.Repeat("a", 64)
+	_, err = provider.PrepareTier(t.Context(), stale)
+	require.ErrorIs(t, err, ErrUnavailable)
+	require.NoError(t, provider.PublishTier(t.Context(), cluster))
+	snapshot, ok := provider.AuthorizationSnapshot()
+	require.True(t, ok)
+	require.Equal(t, cluster.State.Revision, snapshot.Tiers[0].Revision)
+	require.Equal(t, cluster.State.Projection.GitRevision, snapshot.Tiers[0].GitRevision)
+	after, err := json.Marshal(cluster.Resources)
+	require.NoError(t, err)
+	require.Equal(t, retained, after, "release overlay must not rewrite operator Git resources")
+	shop := servingTier(t, testUID("shop"), "shop", 3, false)
+	require.NoError(t, provider.PublishTier(t.Context(), shop))
+	previousShop, err := Translate(Tier{ID: shop.State.TierID, Namespace: "shop", Active: true, Resources: shop.Resources})
+	require.NoError(t, err)
+	originalEditor := &auth.Principal{Subject: "original-editor", AuthMethod: "static-users"}
+	for _, action := range auth.AuthorizationActions() {
+		resource := auth.ResourceContext{Kind: action.Kind, Attrs: map[string]any{"namespace": "shop", "visibility": "private"}}
+		before, err := engine.Evaluate(t.Context(), previous, previousShop, originalEditor, action.Action, resource)
+		require.NoError(t, err)
+		after, err := provider.Authorize(t.Context(), originalEditor, action.Action, resource)
+		require.NoError(t, err)
+		require.Equal(t, before.Outcome, after.Outcome, "preserve original bound grant: %s", action.Action)
+		require.Equal(t, action.Action == "file.read", after.Outcome == auth.OutcomeAllow)
+	}
+	for _, principal := range []*auth.Principal{
+		{Subject: "reader", AuthMethod: "static-users", Groups: []string{"system:authenticated"}},
+		{Subject: "anon", AuthMethod: "none", Groups: []string{"system:unauthenticated"}},
+	} {
+		for _, visibility := range []any{nil, "public", "private", true} {
+			for _, action := range strings.Fields("repository.contents.read repository.contents.write repository.read repository.list product.update file.read") {
+				info, ok := auth.LookupAction(action)
+				require.True(t, ok)
+				decision, err := provider.Authorize(t.Context(), principal, action, auth.ResourceContext{
+					Kind: info.Kind, Attrs: map[string]any{"namespace": "shop", "visibility": visibility}})
+				require.NoError(t, err)
+				require.Equal(t, action == "repository.contents.read" && visibility == "public", decision.Outcome == auth.OutcomeAllow, "%s %s %v", principal.Subject, action, visibility)
+			}
+		}
+	}
+	manifest, err := os.ReadFile("../../../../../config/rbac/roles/content-editor.yaml")
+	require.NoError(t, err)
+	role, err := rbac.ParseManifest(manifest, "rbac/roles/content-editor.yaml", rbac.RepositoryScope{
+		Namespace: "acme", NamespaceUID: shop.State.TierID})
+	require.NoError(t, err)
+	role.Metadata.Namespace = "shop"
+	role.Metadata.UID = testUID("installed-content-editor")
+	spec, err := json.Marshal(rbac.BindingSpec{RoleRef: rbac.RoleRef{Kind: rbac.Role, Name: "content-editor"},
+		Subjects: []rbac.Subject{{Kind: "User", Name: "editor"}}})
+	require.NoError(t, err)
+	status, err := json.Marshal(map[string]any{"resolved": map[string]any{"roleRef": map[string]string{"uid": role.Metadata.UID}}})
+	require.NoError(t, err)
+	allowlist := strings.Fields("product.read product.list product.watch product.update productVariant.read productVariant.list productVariant.watch productVariant.update translation.read translation.list translation.watch translation.create translation.update file.read file.list file.watch product.management.read product.management.list productVariant.management.read productVariant.management.list")
+	editor := &auth.Principal{Subject: "editor", AuthMethod: "static-users"}
+	for _, action := range auth.AuthorizationActions() {
+		decision, err := provider.Authorize(t.Context(), editor, action.Action,
+			auth.ResourceContext{Kind: action.Kind, Attrs: map[string]any{"namespace": "shop"}})
+		require.NoError(t, err)
+		require.Equal(t, auth.OutcomeDeny, decision.Outcome, "unbound %s", action.Action)
+	}
+	shop.Resources = append(shop.Resources, role, &rbac.Resource{APIVersion: rbac.APIVersion, Kind: rbac.RoleBinding,
+		NamespaceUID: shop.State.TierID, Metadata: rbac.Metadata{Name: "editor-access", Namespace: "shop", UID: testUID("editor-binding")},
+		Spec: spec, Status: status})
+	shop.State.Revision++
+	shop.State.BindingCount++
+	shop.State.RoleCount++
+	require.NoError(t, provider.PublishTier(t.Context(), shop))
+	require.NoError(t, provider.PublishTier(t.Context(), servingTier(t, testUID("other"), "other", 1, false)))
+	for _, action := range auth.AuthorizationActions() {
+		decision, err := provider.Authorize(t.Context(), originalEditor, action.Action,
+			auth.ResourceContext{Kind: action.Kind, Attrs: map[string]any{"namespace": "shop", "visibility": "private"}})
+		require.NoError(t, err)
+		require.Equal(t, action.Action == "file.read", decision.Outcome == auth.OutcomeAllow,
+			"installing a namespaced preset must not transfer an existing ClusterRole binding")
+		if slices.Contains(allowlist, action.Action) {
+			require.Equal(t, "namespace", action.Scope, "editor action scope")
+		}
+		for _, namespace := range []string{"shop", "other", ""} {
+			for _, principal := range []*auth.Principal{editor, {Subject: "bob", AuthMethod: "static-users"},
+				{Subject: "anon", AuthMethod: "none", Groups: []string{"system:unauthenticated"}}} {
+				decision, err := provider.Authorize(t.Context(), principal, action.Action,
+					auth.ResourceContext{Kind: action.Kind, Attrs: map[string]any{"namespace": namespace, "visibility": "private"}})
+				require.NoError(t, err)
+				want := principal == editor && namespace == "shop" && slices.Contains(allowlist, action.Action)
+				require.Equal(t, want, decision.Outcome == auth.OutcomeAllow, "%s %s %s", principal.Subject, action.Action, namespace)
+			}
+		}
+	}
+	updatedRole, err := rbac.CloneResource(cluster.Resources[0])
+	require.NoError(t, err)
+	updatedRole.Spec = json.RawMessage(`{"rules":[{"resources":["file"],"verbs":["read","list"]}]}`)
+	next := servingTier(t, rbac.ClusterTierID, "", 8, false)
+	next.Resources = []*rbac.Resource{updatedRole, cluster.Resources[1]}
+	next.State.RoleCount, next.State.BindingCount = 1, 1
+	require.NoError(t, provider.PublishTier(t.Context(), next))
+	require.Equal(t, cluster.Resources[0].Metadata.UID, updatedRole.Metadata.UID)
+	for _, action := range []string{"file.read", "file.list", "file.update", "product.update"} {
+		info, ok := auth.LookupAction(action)
+		require.True(t, ok)
+		decision, err := provider.Authorize(t.Context(), originalEditor, action,
+			auth.ResourceContext{Kind: info.Kind, Attrs: map[string]any{"namespace": "shop"}})
+		require.NoError(t, err)
+		require.Equal(t, action == "file.read" || action == "file.list", decision.Outcome == auth.OutcomeAllow,
+			"only explicit operator changes alter original grants")
 	}
 }
 

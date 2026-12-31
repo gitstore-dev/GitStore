@@ -55,7 +55,7 @@ func TestGraphQLAuthenticatorValidBearerInjectsPrincipal(t *testing.T) {
 	require.Nil(t, resp.Errors)
 	require.NotNil(t, principal)
 	assert.Equal(t, "admin", principal.Subject)
-	assert.Equal(t, "static-users", principal.AuthMethod)
+	assert.Equal(t, "simple", principal.AuthMethod)
 }
 
 func TestRepositoryNodeAbsenceDoesNotReachResolverOrHideOtherFailures(t *testing.T) {
@@ -589,6 +589,26 @@ func TestGraphQLAdditionalCatalogReadBoundaries(t *testing.T) {
 	}
 }
 
+// Collection.products is authorized before the resolver runs, so a caller
+// without product.list learns neither the membership nor its size.
+func TestGraphQLCollectionProductsDeniedBeforeResolverRuns(t *testing.T) {
+	store := &testutil.StubStore{
+		GetNamespaceByNameFunc: func(context.Context, string) (*datastore.Namespace, error) {
+			return &datastore.Namespace{Name: "acme", CreationActor: "alice"}, nil
+		},
+	}
+	recorder := testutil.NewDenyAllAuthZ(t)
+	mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, recorder, nil), store, zap.NewNop())
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "mallory", AuthMethod: "static-users"})
+	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{Result: &model.Collection{Metadata: &model.ObjectMeta{Namespace: new("acme"), Name: "summer"}}})
+	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{Object: "Collection", Field: graphql.CollectedField{Field: &ast.Field{Name: "products"}}})
+	resolved := false
+	_, err := mw.GraphQLFieldAuthorizer(ctx, func(context.Context) (any, error) { resolved = true; return nil, nil })
+	require.Error(t, err)
+	require.False(t, resolved, "the resolver must not run for a denied caller")
+	require.NotEmpty(t, recorder.Calls)
+}
+
 func TestGraphQLCanonicalNamespaceBoundaries(t *testing.T) {
 	ns := &datastore.Namespace{UID: "ns-id", Name: "alice", CreationActor: "alice", Tier: datastore.NamespaceTierUser}
 	store := &testutil.StubStore{GetNamespaceFunc: func(context.Context, string) (*datastore.Namespace, error) { return ns, nil }, GetNamespaceByNameFunc: func(context.Context, string) (*datastore.Namespace, error) { return ns, nil }}
@@ -645,6 +665,9 @@ func TestShippedPolicyGraphQLBoundaryBaseline(t *testing.T) {
 		{"namespace", "Query", "namespace.read", map[string]any{"by": model.NamespaceBy{Name: &bob}}, map[string]bool{"admin": true, "controller": true}},
 		{"namespaces", "Query", "namespace.list", nil, map[string]bool{"admin": true, "controller": true}},
 		{"watchProducts", "Subscription", "product.watch", map[string]any{"namespace": "acme"}, map[string]bool{"admin": true, "controller": true}},
+		{"watchProductVariants", "Subscription", "productVariant.watch", map[string]any{"namespace": "acme"}, map[string]bool{"admin": true, "controller": true}},
+		{"updateProductVariantStatus", "Mutation", "productVariant.status.write", map[string]any{"input": model.UpdateProductVariantStatusInput{Name: "blue", Namespace: "acme"}}, map[string]bool{"admin": true, "controller": true}},
+		{"completeProductVariantDeletion", "Mutation", "productVariant.purge", map[string]any{"input": model.CompleteProductVariantDeletionInput{Name: "blue", Namespace: "acme"}}, map[string]bool{"admin": true, "controller": true}},
 		{"updateProductStatus", "Mutation", "product.status.write", map[string]any{"input": model.UpdateProductStatusInput{Name: "widget", Namespace: "acme"}}, map[string]bool{"admin": true, "controller": true}},
 		{"completeNamespaceDeletion", "Mutation", "namespace.purge", map[string]any{"input": model.CompleteNamespaceDeletionInput{Name: "acme"}}, map[string]bool{"admin": true, "controller": true}},
 		{"createNamespace", "Mutation", "namespace.create", map[string]any{"input": model.CreateNamespaceInput{Metadata: &model.ObjectMetaInput{Name: "alice"}, Spec: &model.NamespaceSpecInput{Tier: model.NamespaceTierUser}}}, map[string]bool{"admin": true, "alice": true, "controller": true, "internal": true}},
@@ -1174,6 +1197,25 @@ func TestGraphQLFieldAuthorizerUpdateProductStatusUsesPolicy(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, called)
 	assert.Equal(t, "product.status.write", authz.Action)
+}
+
+func TestGraphQLFieldAuthorizerUpdateProductVariantStatusUsesScopedCapability(t *testing.T) {
+	provider := testutil.NewAllowAllAuthZ()
+	mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, provider, nil), &testutil.StubStore{}, zap.NewNop())
+	field := &graphql.FieldContext{
+		Object: "Mutation", Field: graphql.CollectedField{Field: &ast.Field{Name: "updateProductVariantStatus"}},
+		Args: map[string]any{"input": model.UpdateProductVariantStatusInput{Name: "blue", Namespace: "shop", ResourceVersion: "7"}},
+	}
+	require.True(t, graphqlFieldRequiresAuthorization(field))
+	ctx := graphql.WithFieldContext(auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "controller"}), field)
+	called := false
+	_, err := mw.GraphQLFieldAuthorizer(ctx, func(context.Context) (any, error) { called = true; return "ok", nil })
+	require.NoError(t, err)
+	require.True(t, called)
+	require.Equal(t, "productVariant.status.write", provider.Action)
+	require.Equal(t, "productVariant", provider.Resource.Kind)
+	require.Equal(t, "blue", provider.Resource.Name)
+	require.Equal(t, "shop", provider.Resource.Attrs["namespace"])
 }
 
 func TestGraphQLFieldAuthorizerDeleteCategoryUsesPersistedScope(t *testing.T) {

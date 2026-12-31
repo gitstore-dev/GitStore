@@ -214,8 +214,9 @@ func TestTranslationCapacityRejectionReceiptJoinsRealRejectedCommitAndBothAPIs(t
 	root := t.TempDir()
 	remote := filepath.Join(root, namespace, "gitstore-system")
 	require.NoError(t, os.MkdirAll(filepath.Dir(remote), 0o700))
-	_, err = secretCapacityGit(t.Context(), root, "", "init", "--bare", "--initial-branch=main", remote)
+	_, err = secretCapacityGit(t.Context(), root, "", "init", "--bare", "--template=", "--initial-branch=main", remote)
 	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(remote, "hooks"), 0o700))
 	seed, err := newCapacityPushWorker(t.Context(), capacityPushConfig{remote: remote}, t.TempDir(), "", 0)
 	require.NoError(t, err)
 	parent, err := commitTranslationIntegrationSources(t.Context(), seed, map[string][]byte{

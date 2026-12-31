@@ -148,34 +148,10 @@ var (
 		SortKey: []string{"creation_timestamp", "uid"},
 	})
 
-	ProductVariantByNamespace = table.New(table.Metadata{
-		Name:    "product_variants_by_namespace",
-		Columns: authoritativeColumns(true, true, "sku", "product_ref_name", "translation_retired", "translation_source_identity"),
-		PartKey: []string{"namespace"},
-		SortKey: []string{"creation_timestamp", "uid"},
-	})
-	ProductVariantByName = table.New(table.Metadata{
-		Name:    "product_variants_by_name",
-		Columns: []string{"namespace", "name", "uid", "creation_timestamp"},
-		PartKey: []string{"namespace"},
-		SortKey: []string{"name"},
-	})
 	ProductVariantByUID = table.New(table.Metadata{
 		Name:    "product_variants_by_uid",
 		Columns: []string{"uid", "namespace", "creation_timestamp"},
 		PartKey: []string{"uid"},
-	})
-	ProductVariantBySKU = table.New(table.Metadata{
-		Name:    "product_variants_by_sku",
-		Columns: []string{"namespace", "sku", "uid", "creation_timestamp"},
-		PartKey: []string{"namespace"},
-		SortKey: []string{"sku"},
-	})
-	ProductVariantByProductRef = table.New(table.Metadata{
-		Name:    "product_variants_by_product_ref",
-		Columns: []string{"namespace", "product_ref_name", "uid", "creation_timestamp"},
-		PartKey: []string{"namespace", "product_ref_name"},
-		SortKey: []string{"creation_timestamp", "uid"},
 	})
 
 	NamespaceMapping = table.New(table.Metadata{
@@ -200,13 +176,13 @@ var (
 			"creation_timestamp", "uid", "name",
 			"generation", "resource_version",
 			"creation_actor", "update_timestamp", "update_actor",
-			"deletion_timestamp", "disabled", "public_keys", "enrollment_complete",
+			"deletion_timestamp", "disabled", "public_keys", "enrollment_complete", "enrollment_token",
 		},
 		PartKey: []string{"name"},
 	})
 	ServiceAccountByUID = table.New(table.Metadata{
 		Name:    "service_accounts_by_cluster_uid",
-		Columns: []string{"uid", "name", "creation_timestamp"},
+		Columns: []string{"uid", "name", "creation_timestamp", "enrollment_token"},
 		PartKey: []string{"uid"},
 	})
 	ServiceAccountByBucket = table.New(table.Metadata{

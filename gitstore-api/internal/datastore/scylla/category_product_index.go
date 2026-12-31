@@ -38,9 +38,10 @@ type categoryProductRow struct {
 	ProductUID        gocql.UUID `db:"product_uid"`
 }
 type categoryProductReverseRow struct {
-	CategoryUID     string `db:"category_uid"`
-	Shard           int8   `db:"shard"`
-	ResourceVersion string `db:"resource_version"`
+	CategoryUID     string  `db:"category_uid"`
+	Shard           int8    `db:"shard"`
+	ResourceVersion string  `db:"resource_version"`
+	RecoveryEpoch   *string `db:"recovery_epoch"`
 }
 
 // ReplaceCategoryProductMembership replaces the small, resolved ancestor set
@@ -50,12 +51,23 @@ func (s *scyllaDatastore) ReplaceCategoryProductMembership(ctx context.Context, 
 	if product == nil {
 		return fmt.Errorf("%w: product is nil", datastore.ErrInvalidArgument)
 	}
+	epoch, err := s.categoryProductWriteEpoch(ctx, product.Namespace)
+	if err != nil {
+		return err
+	}
+	return s.replaceCategoryProductMembership(ctx, product, categoryUIDs, epoch)
+}
+
+func (s *scyllaDatastore) replaceCategoryProductMembership(ctx context.Context, product *datastore.Product, categoryUIDs []string, recoveryEpoch string) error {
+	if product == nil {
+		return fmt.Errorf("%w: product is nil", datastore.ErrInvalidArgument)
+	}
 	uid, err := gocql.ParseUUID(product.UID)
 	if err != nil {
 		return fmt.Errorf("%w: invalid product uid", datastore.ErrInvalidArgument)
 	}
 	var old []categoryProductReverseRow
-	if err := s.session.Query("SELECT category_uid, shard, resource_version FROM "+categoryProductsByProductTable+" WHERE namespace=? AND product_uid=?", nil).WithContext(ctx).Bind(product.Namespace, uid).SelectRelease(&old); err != nil {
+	if err := s.session.Query("SELECT category_uid, shard, resource_version, recovery_epoch FROM "+categoryProductsByProductTable+" WHERE namespace=? AND product_uid=?", nil).WithContext(ctx).Bind(product.Namespace, uid).SelectRelease(&old); err != nil {
 		return fmt.Errorf("scylla: list product category memberships: %w", err)
 	}
 	seen := make(map[string]struct{}, len(categoryUIDs))
@@ -68,7 +80,7 @@ func (s *scyllaDatastore) ReplaceCategoryProductMembership(ctx context.Context, 
 			continue
 		}
 		seen[categoryUID] = struct{}{}
-		if err := s.upsertCategoryProductMembership(ctx, product, uid, categoryUID, shard); err != nil {
+		if err := s.upsertCategoryProductMembership(ctx, product, uid, categoryUID, shard, recoveryEpoch); err != nil {
 			return err
 		}
 	}
@@ -85,12 +97,13 @@ func (s *scyllaDatastore) ReplaceCategoryProductMembership(ctx context.Context, 
 
 const categoryProductWriteAttempts = 5
 
-func (s *scyllaDatastore) upsertCategoryProductMembership(ctx context.Context, product *datastore.Product, uid gocql.UUID, categoryUID string, shard int8) error {
+func (s *scyllaDatastore) upsertCategoryProductMembership(ctx context.Context, product *datastore.Product, uid gocql.UUID, categoryUID string, shard int8, recoveryEpoch string) error {
 	for attempt := 0; attempt < categoryProductWriteAttempts; attempt++ {
 		var current struct {
-			ResourceVersion string `db:"resource_version"`
+			ResourceVersion string  `db:"resource_version"`
+			RecoveryEpoch   *string `db:"recovery_epoch"`
 		}
-		err := s.session.Query("SELECT resource_version FROM "+categoryProductsByProductTable+" WHERE namespace=? AND product_uid=? AND category_uid=?", nil).WithContext(ctx).Bind(product.Namespace, uid, categoryUID).GetRelease(&current)
+		err := s.session.Query("SELECT resource_version, recovery_epoch FROM "+categoryProductsByProductTable+" WHERE namespace=? AND product_uid=? AND category_uid=?", nil).WithContext(ctx).Bind(product.Namespace, uid, categoryUID).GetRelease(&current)
 		if err != nil && !errors.Is(err, gocql.ErrNotFound) {
 			return fmt.Errorf("scylla: read category membership fence: %w", err)
 		}
@@ -99,15 +112,25 @@ func (s *scyllaDatastore) upsertCategoryProductMembership(ctx context.Context, p
 			case 1:
 				return nil
 			case 0:
-				// The reverse write may have survived an interrupted forward write.
-				return s.upsertCategoryProductForward(ctx, product, uid, categoryUID, shard)
+				if recoveryEpoch == "" || categoryProductEpochValue(current.RecoveryEpoch) == recoveryEpoch {
+					// The reverse write may have survived an interrupted forward write.
+					return s.upsertCategoryProductForward(ctx, product, uid, categoryUID, shard, recoveryEpoch)
+				}
 			}
 		}
 		var applied bool
 		if errors.Is(err, gocql.ErrNotFound) {
-			applied, err = s.session.Query("INSERT INTO "+categoryProductsByProductTable+" (namespace,product_uid,category_uid,shard,resource_version) VALUES (?,?,?,?,?) IF NOT EXISTS", nil).WithContext(ctx).Bind(product.Namespace, uid, categoryUID, shard, product.ResourceVersion).ExecCASRelease()
+			applied, err = s.session.Query("INSERT INTO "+categoryProductsByProductTable+" (namespace,product_uid,category_uid,shard,resource_version,recovery_epoch) VALUES (?,?,?,?,?,?) IF NOT EXISTS", nil).WithContext(ctx).Bind(product.Namespace, uid, categoryUID, shard, product.ResourceVersion, categoryProductEpochArg(recoveryEpoch)).ExecCASRelease()
 		} else {
-			applied, err = s.session.Query("UPDATE "+categoryProductsByProductTable+" SET shard=?,resource_version=? WHERE namespace=? AND product_uid=? AND category_uid=? IF resource_version=?", nil).WithContext(ctx).Bind(shard, product.ResourceVersion, product.Namespace, uid, categoryUID, current.ResourceVersion).ExecCASRelease()
+			statement := "UPDATE " + categoryProductsByProductTable + " SET shard=?,resource_version=?"
+			args := []any{shard, product.ResourceVersion}
+			if recoveryEpoch != "" {
+				statement += ",recovery_epoch=?"
+				args = append(args, recoveryEpoch)
+			}
+			statement += " WHERE namespace=? AND product_uid=? AND category_uid=? IF resource_version=?"
+			args = append(args, product.Namespace, uid, categoryUID, current.ResourceVersion)
+			applied, err = s.session.Query(statement, nil).WithContext(ctx).Bind(args...).ExecCASRelease()
 		}
 		if err != nil {
 			return fmt.Errorf("scylla: write category reverse membership: %w", err)
@@ -115,28 +138,41 @@ func (s *scyllaDatastore) upsertCategoryProductMembership(ctx context.Context, p
 		if !applied {
 			continue
 		}
-		return s.upsertCategoryProductForward(ctx, product, uid, categoryUID, shard)
+		return s.upsertCategoryProductForward(ctx, product, uid, categoryUID, shard, recoveryEpoch)
 	}
 	return fmt.Errorf("scylla: category membership fence contention")
 }
 
-func (s *scyllaDatastore) upsertCategoryProductForward(ctx context.Context, product *datastore.Product, uid gocql.UUID, categoryUID string, shard int8) error {
+func (s *scyllaDatastore) upsertCategoryProductForward(ctx context.Context, product *datastore.Product, uid gocql.UUID, categoryUID string, shard int8, recoveryEpoch string) error {
 	for attempt := 0; attempt < categoryProductWriteAttempts; attempt++ {
 		var current struct {
-			ResourceVersion string `db:"resource_version"`
+			ResourceVersion string  `db:"resource_version"`
+			RecoveryEpoch   *string `db:"recovery_epoch"`
 		}
-		err := s.session.Query("SELECT resource_version FROM "+categoryProductsByCategoryTable+" WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=?", nil).WithContext(ctx).Bind(product.Namespace, categoryUID, shard, product.CreationTimestamp, uid).GetRelease(&current)
+		err := s.session.Query("SELECT resource_version, recovery_epoch FROM "+categoryProductsByCategoryTable+" WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=?", nil).WithContext(ctx).Bind(product.Namespace, categoryUID, shard, product.CreationTimestamp, uid).GetRelease(&current)
 		if err != nil && !errors.Is(err, gocql.ErrNotFound) {
 			return fmt.Errorf("scylla: read category forward membership fence: %w", err)
 		}
-		if err == nil && compareResourceVersions(current.ResourceVersion, product.ResourceVersion) >= 0 {
+		if err == nil && compareResourceVersions(current.ResourceVersion, product.ResourceVersion) > 0 {
+			return nil
+		}
+		if err == nil && current.ResourceVersion == product.ResourceVersion &&
+			(recoveryEpoch == "" || categoryProductEpochValue(current.RecoveryEpoch) == recoveryEpoch) {
 			return nil
 		}
 		var applied bool
 		if errors.Is(err, gocql.ErrNotFound) {
-			applied, err = s.session.Query("INSERT INTO "+categoryProductsByCategoryTable+" (namespace,category_uid,shard,creation_timestamp,product_uid,resource_version) VALUES (?,?,?,?,?,?) IF NOT EXISTS", nil).WithContext(ctx).Bind(product.Namespace, categoryUID, shard, product.CreationTimestamp, uid, product.ResourceVersion).ExecCASRelease()
+			applied, err = s.session.Query("INSERT INTO "+categoryProductsByCategoryTable+" (namespace,category_uid,shard,creation_timestamp,product_uid,resource_version,recovery_epoch) VALUES (?,?,?,?,?,?,?) IF NOT EXISTS", nil).WithContext(ctx).Bind(product.Namespace, categoryUID, shard, product.CreationTimestamp, uid, product.ResourceVersion, categoryProductEpochArg(recoveryEpoch)).ExecCASRelease()
 		} else {
-			applied, err = s.session.Query("UPDATE "+categoryProductsByCategoryTable+" SET resource_version=? WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=? IF resource_version=?", nil).WithContext(ctx).Bind(product.ResourceVersion, product.Namespace, categoryUID, shard, product.CreationTimestamp, uid, current.ResourceVersion).ExecCASRelease()
+			statement := "UPDATE " + categoryProductsByCategoryTable + " SET resource_version=?"
+			args := []any{product.ResourceVersion}
+			if recoveryEpoch != "" {
+				statement += ",recovery_epoch=?"
+				args = append(args, recoveryEpoch)
+			}
+			statement += " WHERE namespace=? AND category_uid=? AND shard=? AND creation_timestamp=? AND product_uid=? IF resource_version=?"
+			args = append(args, product.Namespace, categoryUID, shard, product.CreationTimestamp, uid, current.ResourceVersion)
+			applied, err = s.session.Query(statement, nil).WithContext(ctx).Bind(args...).ExecCASRelease()
 		}
 		if err != nil {
 			return fmt.Errorf("scylla: write category forward membership: %w", err)
@@ -163,7 +199,7 @@ func (s *scyllaDatastore) deleteCategoryProductMembership(ctx context.Context, p
 }
 
 func (s *scyllaDatastore) fenceCategoryProductMembership(ctx context.Context, product *datastore.Product, uid gocql.UUID, written map[string]struct{}) error {
-	latest, err := s.GetProduct(ctx, product.UID)
+	latest, err := s.getProductByKey(ctx, product.Namespace, product.CreationTimestamp, uid)
 	if errors.Is(err, datastore.ErrNotFound) {
 		for categoryUID := range written {
 			if err := s.deleteCategoryProductMembership(ctx, product, uid, categoryProductReverseRow{
@@ -212,11 +248,9 @@ func (s *scyllaDatastore) ListCategoryProducts(ctx context.Context, namespace, c
 	if err != nil {
 		return nil, err
 	}
-	if err := s.refreshCategoryProductProjectionReady(ctx); err != nil {
+	epoch, err := s.BeginCategoryProductRead(ctx, namespace)
+	if err != nil {
 		return nil, err
-	}
-	if !s.categoryProductProjectionReady.Load() {
-		return nil, datastore.ErrProjectionNotReady
 	}
 	limit := page.Limit()
 	if limit > datastore.DefaultPageSize {
@@ -255,6 +289,9 @@ func (s *scyllaDatastore) ListCategoryProducts(ctx context.Context, namespace, c
 			return shardRows, nil
 		}, s.GetProduct)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.ValidateCategoryProductRead(ctx, namespace, epoch); err != nil {
 		return nil, err
 	}
 	return buildPageResult(items, limit, page), nil

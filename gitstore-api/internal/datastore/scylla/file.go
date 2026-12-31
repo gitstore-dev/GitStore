@@ -246,7 +246,7 @@ func (s *scyllaDatastore) UpdateFileStatus(ctx context.Context, ns, name string,
 	if err := datastore.ApplyFileStatusPatch(f, p); err != nil {
 		return nil, err
 	}
-	err = s.catalogMutation(ctx, "File", f.Namespace, f.RepositoryID, f.UID, false, func() error {
+	err = s.withExistingNamespaceCatalogFence(ctx, f.Namespace, true, func() error {
 		return s.mutations.executeUpdate(ctx, f.ResourceVersion, mutationAction{
 			Step: catalogueStep("update-status", "File", f.UID, "files_by_namespace", f.UID, "update-authoritative"),
 			Apply: func(ctx context.Context) error {

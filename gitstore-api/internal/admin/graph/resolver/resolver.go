@@ -8,14 +8,18 @@ package resolver
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
 	"github.com/gitstore-dev/gitstore/api/internal/cataloggrpc"
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/discovery"
+	"github.com/gitstore-dev/gitstore/api/internal/health"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
 	apiruntime "github.com/gitstore-dev/gitstore/api/internal/runtime"
+	"github.com/gitstore-dev/gitstore/api/internal/validate"
 	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
 	"github.com/gitstore-dev/gitstore/api/internal/wsregistry"
 	"github.com/vektah/gqlparser/v2/gqlerror"
@@ -44,6 +48,17 @@ type Resolver struct {
 	namespaceWatch               config.WatchJournalConfig
 	namespaceMetrics             *watchjournal.Metrics
 	serviceAccountAudience       string
+	serviceAccountDeletionGuard  func(*datastore.ServiceAccount, func() error) error
+	softwareVersion              string
+	adminSchemaDigest            string
+	diagnosticsHealth            func(context.Context) map[string]health.Check
+	metadataRefresh              func() (discovery.MetadataRefreshSummary, bool)
+	publicationRevision          func() (string, bool)
+	diagnosticsMu                sync.Mutex
+	diagnosticsReady             diagnosticObservation
+	diagnosticsComponents        map[string]diagnosticObservation
+	configurationObservation     func() ConfigurationObservation
+	configurationCondition       diagnosticObservation
 	connectionRegistry           *wsregistry.Registry
 	rbacBuiltinsResources        []*rbac.Resource
 	rbacBuiltinDigest            string
@@ -53,6 +68,7 @@ type Resolver struct {
 	translationActivation        cataloggrpc.TranslationActivation
 	translationControllerSubject string
 	translationMetrics           *translationReadMetrics
+	pricingValidator             validate.PricingStaticValidator
 }
 
 // ResolverDeps contains dependencies for the root GraphQL resolver.
@@ -74,10 +90,18 @@ type ResolverDeps struct {
 	// ServiceAccountAudience is the configured audience value for service
 	// account token issuance (spec 061).
 	ServiceAccountAudience       string
+	ServiceAccountDeletionGuard  func(*datastore.ServiceAccount, func() error) error
+	SoftwareVersion              string
+	AdminSchemaDigest            string
+	DiagnosticsHealth            func(context.Context) map[string]health.Check
+	MetadataRefresh              func() (discovery.MetadataRefreshSummary, bool)
+	PublicationRevision          func() (string, bool)
+	ConfigurationObservation     func() ConfigurationObservation
 	ConnectionRegistry           *wsregistry.Registry
 	RBACValidator                *admission.RBACValidator
 	TranslationActivation        cataloggrpc.TranslationActivation
 	TranslationControllerSubject string
+	PricingValidator             validate.PricingStaticValidator
 }
 
 // NewResolver creates a new GraphQL resolver.
@@ -131,6 +155,13 @@ func NewResolver(deps ResolverDeps) (*Resolver, error) {
 	if clock == nil {
 		clock = apiruntime.SystemClock{}
 	}
+	pricingValidator := deps.PricingValidator
+	if pricingValidator == nil {
+		pricingValidator, err = validate.NewPricingValidator()
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &Resolver{
 		logger:                       deps.Logger,
 		store:                        deps.Store,
@@ -143,6 +174,13 @@ func NewResolver(deps ResolverDeps) (*Resolver, error) {
 		namespaceWatch:               deps.NamespaceWatch,
 		namespaceMetrics:             deps.NamespaceMetrics,
 		serviceAccountAudience:       deps.ServiceAccountAudience,
+		serviceAccountDeletionGuard:  deps.ServiceAccountDeletionGuard,
+		softwareVersion:              deps.SoftwareVersion,
+		adminSchemaDigest:            deps.AdminSchemaDigest,
+		diagnosticsHealth:            deps.DiagnosticsHealth,
+		metadataRefresh:              deps.MetadataRefresh,
+		publicationRevision:          deps.PublicationRevision,
+		configurationObservation:     deps.ConfigurationObservation,
 		connectionRegistry:           deps.ConnectionRegistry,
 		rbacBuiltinsResources:        builtinResources,
 		rbacBuiltinDigest:            builtins.Digest(),
@@ -152,6 +190,7 @@ func NewResolver(deps ResolverDeps) (*Resolver, error) {
 		translationActivation:        deps.TranslationActivation,
 		translationControllerSubject: deps.TranslationControllerSubject,
 		translationMetrics:           defaultTranslationReadMetrics,
+		pricingValidator:             pricingValidator,
 	}, nil
 }
 

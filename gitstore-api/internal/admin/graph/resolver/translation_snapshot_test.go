@@ -30,6 +30,8 @@ func TestTranslationStoredObservationDisclosesOnlyAuthorizedTargetEvidence(t *te
 	observed, err := translationStoredObservation(stored, evidence)
 	require.NoError(t, err)
 	require.Contains(t, observed.Resolved, "target")
+	target := observed.Resolved["target"].(map[string]any)
+	require.Equal(t, mustEncodeNodeID(nodeKindProduct, evidence.UID), target["uid"])
 	evidence.UID = uuid.NewString()
 	observed, err = translationStoredObservation(stored, evidence)
 	require.NoError(t, err)
@@ -76,7 +78,7 @@ func TestTranslationValidationSnapshotRequiresCertifiedAuthorizedAbsence(t *test
 			require.Nil(t, snapshot.Target, "certified absence is an authorized negative snapshot")
 			require.Nil(t, snapshot.Binding.BoundUID)
 			require.Equal(t, source.SourceDigest, snapshot.SourceDigest)
-			require.Equal(t, source.NamespaceID, snapshot.NamespaceUID)
+			require.Equal(t, mustEncodeNodeID(nodeKindNamespace, source.NamespaceID), snapshot.NamespaceUID)
 			require.NotContains(t, snapshot.Observation.Resolved, "target")
 			data, rejected := managedContractRequest(t, root, controller, fmt.Sprintf(`query {
 				translationValidationSnapshot(namespace:%q,name:%q,sourceID:%q,sourceVersion:%q) {
@@ -203,7 +205,7 @@ func TestTranslationValidationSnapshotPreservesRawFieldsAndFences(t *testing.T) 
 						Name: "laptop", APIVersion: version, Kind: kind, CreationTimestamp: created,
 						ResourceVersion: "1", Generation: 1, Spec: spec, Body: "exact\r\n"})
 				case "ProductVariant":
-					err = root.store.CreateProductVariant(ctx, &datastore.ProductVariant{UID: uid, Namespace: source.Namespace, ProductRefName: "laptop", SKU: "laptop",
+					err = root.store.CreateProductVariant(ctx, &datastore.ProductVariant{UID: uid, Namespace: source.Namespace, ProductRefName: "laptop",
 						Name: "laptop", APIVersion: version, Kind: kind, CreationTimestamp: created,
 						ResourceVersion: "1", Generation: 1, Spec: spec, Body: "exact\r\n"})
 				case "CategoryTaxonomy":
@@ -223,7 +225,7 @@ func TestTranslationValidationSnapshotPreservesRawFieldsAndFences(t *testing.T) 
 				snapshot, err := root.readTranslationValidationSnapshot(ctx, source.Namespace, source.Name,
 					mustEncodeNodeID(nodeKindTranslation, source.UID), source.ResourceVersion)
 				require.NoError(t, err)
-				require.Equal(t, uid, snapshot.Target.Evidence.UID)
+				require.Equal(t, mustEncodeNodeID(nodeKindForTarget(t, kind), uid), snapshot.Target.Evidence.UID)
 				require.Equal(t, kind, snapshot.Target.Evidence.Kind)
 				require.Contains(t, snapshot.Target.Fields, "title")
 				require.Nil(t, snapshot.Target.Fields["title"])
@@ -240,7 +242,7 @@ func TestTranslationValidationSnapshotPreservesRawFieldsAndFences(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, id, snapshot.SourceID)
 	require.Equal(t, source.SourceDigest, snapshot.SourceDigest)
-	require.Equal(t, source.NamespaceID, snapshot.NamespaceUID)
+	require.Equal(t, mustEncodeNodeID(nodeKindNamespace, source.NamespaceID), snapshot.NamespaceUID)
 	require.Equal(t, source.ResourceVersion, snapshot.Binding.SourceVersion)
 	require.EqualValues(t, 1, snapshot.Observation.ObservedGeneration, "stored observations are not a currentness assertion")
 	require.Equal(t, "TRUE", string(snapshot.Observation.Conditions[0].Status), "reuse the common YAML-to-GraphQL enum boundary")
@@ -251,7 +253,7 @@ func TestTranslationValidationSnapshotPreservesRawFieldsAndFences(t *testing.T) 
 	require.Contains(t, snapshot.Target.Fields, "title")
 	require.Nil(t, snapshot.Target.Fields["title"], "null is not an empty text leaf")
 	require.NotContains(t, snapshot.Target.Fields, "media", "missing fields must not be invented")
-	require.Equal(t, target.UID, snapshot.Target.Evidence.UID)
+	require.Equal(t, mustEncodeNodeID(nodeKindProduct, target.UID), snapshot.Target.Evidence.UID)
 	require.NotEmpty(t, snapshot.Target.Evidence.ContentDigest)
 	data, rejected := managedContractRequest(t, root, controller, fmt.Sprintf(`query {
 		translationValidationSnapshot(namespace:%q,name:%q,sourceID:%q,sourceVersion:%q) {
@@ -263,10 +265,14 @@ func TestTranslationValidationSnapshotPreservesRawFieldsAndFences(t *testing.T) 
 	}`, source.Namespace, source.Name, id, source.ResourceVersion), nil)
 	require.Empty(t, rejected)
 	require.Equal(t, id, data["translationValidationSnapshot"]["sourceID"])
+	require.Equal(t, mustEncodeNodeID(nodeKindNamespace, source.NamespaceID), data["translationValidationSnapshot"]["namespaceUID"])
 	observed := data["translationValidationSnapshot"]["observation"].(map[string]any)
 	require.Equal(t, float64(1), observed["observedGeneration"])
 	require.Equal(t, "TRUE", observed["conditions"].([]any)[0].(map[string]any)["status"])
 	require.Equal(t, "private-evidence", observed["resolved"].(map[string]any)["descriptorDigest"])
+	targetData := data["translationValidationSnapshot"]["target"].(map[string]any)
+	targetEvidence := targetData["evidence"].(map[string]any)
+	require.Equal(t, mustEncodeNodeID(nodeKindProduct, target.UID), targetEvidence["uid"])
 	provider := &translationControllerAuthorizer{AuthZProvider: root.registry.AuthZ()}
 	root.registry = auth.NewProviderRegistry(nil, provider, nil)
 	provider.denyTarget = true
@@ -279,6 +285,7 @@ func TestTranslationValidationSnapshotPreservesRawFieldsAndFences(t *testing.T) 
 		current.Spec, current.ResourceVersion, current.Generation = json.RawMessage(`{"title":"Changed"}`), "2", 2
 		require.NoError(t, root.store.UpdateProduct(ctx, current, "1"))
 	}
+
 	_, err = root.readTranslationValidationSnapshot(ctx, source.Namespace, source.Name, id, source.ResourceVersion)
 	require.Error(t, err, "content must match the target proof used for authorization")
 	provider.onTarget = func() {
@@ -318,4 +325,11 @@ func TestTranslationValidationSnapshotPreservesRawFieldsAndFences(t *testing.T) 
 	}
 	_, err = root.readTranslationValidationSnapshot(ctx, source.Namespace, source.Name, id, source.ResourceVersion)
 	require.Error(t, err, "source recreation with identical version and digest cannot authorize an old snapshot")
+}
+
+func nodeKindForTarget(t *testing.T, kind string) string {
+	t.Helper()
+	nodeKind, ok := ownerReferenceNodeKind(kind)
+	require.True(t, ok)
+	return nodeKind
 }

@@ -6,7 +6,16 @@ automatic; they are not scheduled maintenance.
 
 ## Lag and stalled work
 
-Compare queue, worker, and outcome signals for the affected resource kind:
+For the affected resource kind, run these checks first:
+
+```promql
+gitstore_controller_queue_depth{kind="<Kind>"}
+gitstore_controller_active_workers{kind="<Kind>"}
+gitstore_controller_stalled_workers{kind="<Kind>"}
+sum by (result) (rate(gitstore_controller_reconcile_total{kind="<Kind>"}[5m]))
+```
+
+Use the results to choose the recovery action:
 
 - `gitstore_controller_queue_depth{kind}` counts queued work and work waiting
   for a pool slot, not actively running reconciles.
@@ -22,6 +31,10 @@ before tuning concurrency. If the queue grows while workers are idle, check
 cache synchronization and watch readiness. For widespread failures, restore
 the shared dependency first; pending work should then drain automatically.
 Do not treat additional controller replicas as a guaranteed throughput fix.
+Translation's incomplete or contradictory validation snapshots retry with
+persisted jittered backoff from 250 ms up to 30 seconds, then continue at the
+bounded cadence until the snapshot is consistent. This retry has no lifetime
+attempt cap.
 
 Category moves and Product changes can legitimately fan out into work for
 affected categories. Retain the Product checkpoint across replacement so former
@@ -41,16 +54,19 @@ When a checkpoint is older than the durable journal's replay window, the
 list/watch runner detects the expired cursor, relists resources, persists a
 fresh checkpoint, and resumes watching automatically.
 
-Allow recovery to progress, then verify that the checkpoint timestamp advances,
-the backlog drains, and watches resume from the fresh cursor. There is no
-manual relist command. Do not delete checkpoints as a routine response to
-expiry.
+Check recovery progress and its log signal:
 
-Use `gitstore_controller_checkpoint_last_write_timestamp_seconds{kind}` to
-check checkpoint age and `gitstore_controller_checkpoint_replay_backlog{kind}`
-to follow recovery progress. The log `"watch cursor expired; re-listing"`
-confirms automatic recovery started. A temporary backlog spike after relisting
-is expected; repeated expiry without progress is not.
+```promql
+gitstore_controller_checkpoint_last_write_timestamp_seconds{kind="<Kind>"}
+gitstore_controller_checkpoint_replay_backlog{kind="<Kind>"}
+```
+
+The log `"watch cursor expired; re-listing"` confirms automatic recovery
+started. Allow it to progress; a temporary backlog spike after relisting is
+expected. There is no manual relist command. Do not delete checkpoints as a
+routine response to expiry. Verify that the checkpoint timestamp advances,
+the backlog drains, and watches resume from the fresh cursor. Repeated expiry
+without progress is not expected.
 
 If relisting does not progress, check API availability, authorization,
 list latency, and watch readiness. `WATCH_UNAVAILABLE` is not expiry:
@@ -61,7 +77,15 @@ back to an unreplayable stream.
 
 Quarantine follows an immediate terminal reconcile failure or exhausted
 transient retries. It persists across replacement on the same per-replica
-checkpoint volume; periodic resync does not clear it.
+checkpoint volume. Periodic resync normally preserves quarantined work.
+Translation opts into bounded replay of quarantined transient failures during
+its periodic wildcard resync so a repaired binding or API dependency can recover
+without a source or target edit. Terminal failures, such as invalid source data
+or exhausted storage budgets, remain quarantined. Other kinds retain all
+quarantines until an operator requeues them. Translation quarantines created
+before explicit classification are replayed once; the resulting terminal or
+recoverable classification is persisted so a legacy terminal failure is not
+replayed on later resyncs.
 
 ### Inspect
 
@@ -90,7 +114,10 @@ resources. Report and fix that cause rather than repeatedly requeuing.
 ### Recover
 
 Fix invalid desired state through the normal push/API path, or restore the
-failed dependency. Only then requeue the affected item:
+failed dependency. Retryable transient Translation quarantines are replayed
+automatically on the next periodic wildcard resync; terminal Translation
+quarantines remain until the source is corrected or an operator requeues them.
+For other kinds, requeue the affected item only after restoring the cause:
 
 ```text
 POST /controller/v1/poison/<namespace>/<Kind>/<name>/requeue

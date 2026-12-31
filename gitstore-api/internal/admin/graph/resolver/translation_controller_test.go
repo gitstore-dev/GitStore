@@ -12,6 +12,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
+	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -61,18 +62,27 @@ func TestTranslationControllerBindingRequiresEnrollmentAndFencesSourceEpoch(t *t
 	_, err = (&mutationResolver{root}).BindTranslationTarget(ctx, model.BindTranslationTargetInput{
 		Namespace: source.Namespace, Name: source.Name, TranslationID: state.TranslationID,
 		SourceVersion: state.SourceVersion, BindingVersion: state.BindingVersion, ReferenceEpoch: state.ReferenceEpoch,
-		TargetUID: uuid.NewString(),
+		TargetUID: mustEncodeNodeID(nodeKindProduct, uuid.NewString()),
 	})
 	require.Error(t, err)
 	after, err := bindings.GetTranslationBinding(ctx, source.UID)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
 	targetUID := uuid.NewString()
+	targetID := mustEncodeNodeID(nodeKindProduct, targetUID)
 	require.NoError(t, root.store.CreateProduct(ctx, &datastore.Product{
 		UID: targetUID, Namespace: source.Namespace, Name: "laptop", APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product",
 		CreationActor: "target-owner", Generation: 1, ResourceVersion: "1",
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond), Spec: json.RawMessage(`{"title":"Laptop"}`),
 	}))
+	for _, invalidID := range []string{targetUID, mustEncodeNodeID(nodeKindFile, targetUID)} {
+		_, err := (&mutationResolver{root}).BindTranslationTarget(ctx, model.BindTranslationTargetInput{
+			Namespace: source.Namespace, Name: source.Name, TranslationID: state.TranslationID,
+			SourceVersion: state.SourceVersion, BindingVersion: state.BindingVersion, ReferenceEpoch: state.ReferenceEpoch,
+			TargetUID: invalidID,
+		})
+		require.Error(t, err, "raw and wrong-kind target IDs must be rejected")
+	}
 	provider := &translationControllerAuthorizer{AuthZProvider: root.registry.AuthZ()}
 	root.registry = auth.NewProviderRegistry(nil, provider, nil)
 	provider.onTarget = func() {
@@ -84,37 +94,40 @@ func TestTranslationControllerBindingRequiresEnrollmentAndFencesSourceEpoch(t *t
 	_, err = (&mutationResolver{root}).BindTranslationTarget(ctx, model.BindTranslationTargetInput{
 		Namespace: source.Namespace, Name: source.Name, TranslationID: state.TranslationID,
 		SourceVersion: state.SourceVersion, BindingVersion: state.BindingVersion, ReferenceEpoch: state.ReferenceEpoch,
-		TargetUID: targetUID,
+		TargetUID: targetID,
 	})
 	require.Error(t, err, "target authorization facts must match the serialized target observation")
 	require.Equal(t, "target-owner", provider.owner)
 	payload, err := (&mutationResolver{root}).BindTranslationTarget(ctx, model.BindTranslationTargetInput{
 		Namespace: source.Namespace, Name: source.Name, TranslationID: state.TranslationID,
 		SourceVersion: state.SourceVersion, BindingVersion: state.BindingVersion, ReferenceEpoch: state.ReferenceEpoch,
-		TargetUID: targetUID,
+		TargetUID: targetID,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, payload)
 	bound := payload.Binding
 	require.NotNil(t, bound)
-	require.Equal(t, &targetUID, bound.BoundUID)
+	require.Equal(t, &targetID, bound.BoundUID)
 	require.NotEqual(t, state.BindingVersion, bound.BindingVersion)
+	after, err = bindings.GetTranslationBinding(ctx, source.UID)
+	require.NoError(t, err)
+	require.Equal(t, targetUID, after.Epochs[len(after.Epochs)-1].BoundUID, "opaque API IDs decode to the raw internal UID")
 	data, rejected := managedContractRequest(t, root, controller, `query {
 		translationBinding(namespace:"acme",name:"laptop-title") { translationID sourceVersion bindingVersion referenceEpoch namespaceUID boundUID }
 	}`, nil)
 	require.Empty(t, rejected)
-	require.Equal(t, targetUID, data["translationBinding"]["boundUID"])
-	require.Equal(t, source.NamespaceID, data["translationBinding"]["namespaceUID"])
+	require.Equal(t, targetID, data["translationBinding"]["boundUID"])
+	require.Equal(t, mustEncodeNodeID(nodeKindNamespace, source.NamespaceID), data["translationBinding"]["namespaceUID"])
 	data, rejected = managedContractRequest(t, root, controller, `mutation($input:BindTranslationTargetInput!) {
 		bindTranslationTarget(input:$input) { binding { translationID sourceVersion bindingVersion referenceEpoch boundUID } }
 	}`, map[string]any{
 		"namespace": source.Namespace, "name": source.Name, "translationID": bound.TranslationID,
 		"sourceVersion": bound.SourceVersion, "bindingVersion": bound.BindingVersion,
-		"referenceEpoch": bound.ReferenceEpoch, "targetUID": targetUID,
+		"referenceEpoch": bound.ReferenceEpoch, "targetUID": targetID,
 	})
 	require.Empty(t, rejected, "a retried completed bind must not create another epoch or version")
 	returned := data["bindTranslationTarget"]["binding"].(map[string]any)
-	require.Equal(t, targetUID, returned["boundUID"])
+	require.Equal(t, targetID, returned["boundUID"])
 	require.Equal(t, bound.BindingVersion, returned["bindingVersion"])
 	provider.denyTarget = true
 	_, err = (&queryResolver{root}).TranslationBinding(ctx, source.Namespace, source.Name)
@@ -132,7 +145,7 @@ func TestTranslationControllerBindingRequiresEnrollmentAndFencesSourceEpoch(t *t
 	}
 	retained, err := (&queryResolver{root}).TranslationBinding(ctx, source.Namespace, source.Name)
 	require.NoError(t, err, "certified target deletion cannot erase the sticky dependency identity")
-	require.Equal(t, &targetUID, retained.BoundUID)
+	require.Equal(t, &targetID, retained.BoundUID)
 	provider.denyTarget = true
 	_, err = (&queryResolver{root}).TranslationBinding(ctx, source.Namespace, source.Name)
 	require.Error(t, err, "certified absence does not bypass target-read authorization")
@@ -148,12 +161,9 @@ func TestTranslationControllerBindingRequiresEnrollmentAndFencesSourceEpoch(t *t
 	_, err = (&mutationResolver{root}).BindTranslationTarget(ctx, model.BindTranslationTargetInput{
 		Namespace: source.Namespace, Name: source.Name, TranslationID: state.TranslationID,
 		SourceVersion: state.SourceVersion, BindingVersion: state.BindingVersion, ReferenceEpoch: state.ReferenceEpoch,
-		TargetUID: uuid.NewString(),
+		TargetUID: mustEncodeNodeID(nodeKindProduct, uuid.NewString()),
 	})
 	require.Error(t, err, "a prior epoch cannot bind the replacement reference")
-	root.translationActivation.Enabled = false
-	_, err = (&queryResolver{root}).TranslationBinding(ctx, source.Namespace, source.Name)
-	require.Error(t, err)
 }
 
 func TestTranslationControllerDependentScansRemainNamespaceBounded(t *testing.T) {
@@ -165,7 +175,7 @@ func TestTranslationControllerDependentScansRemainNamespaceBounded(t *testing.T)
 		UID: controller.ServiceAccountUID, Name: "gitstore-controller-manager",
 	}))
 	ctx := auth.ContextWithPrincipal(t.Context(), controller)
-	input := model.TranslationDependencyInput{Namespace: source.Namespace, NamespaceUID: source.NamespaceID,
+	input := model.TranslationDependencyInput{Namespace: source.Namespace, NamespaceUID: mustEncodeNodeID(nodeKindNamespace, source.NamespaceID),
 		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", Name: "laptop"}
 	data, rejected := managedContractRequest(t, root, controller, `
 		query($input: TranslationDependencyInput!) {
@@ -175,6 +185,13 @@ func TestTranslationControllerDependentScansRemainNamespaceBounded(t *testing.T)
 			}
 		}`, input)
 	require.Empty(t, rejected)
+	rawNamespace := input
+	rawNamespace.NamespaceUID = source.NamespaceID
+	_, rejected = managedContractRequest(t, root, controller, `
+		query($input: TranslationDependencyInput!) {
+			scanTranslationDependents(target: $input) { items { translationID } }
+		}`, rawNamespace)
+	require.NotEmpty(t, rejected, "GraphQL clients must send a typed opaque Namespace ID")
 	require.NotNil(t, data["scanTranslationDependents"]["items"])
 	require.Contains(t, data["scanTranslationDependents"], "continuation")
 	require.NotContains(t, data["scanTranslationDependents"], "next")
@@ -212,6 +229,18 @@ func TestTranslationControllerDependentScansRemainNamespaceBounded(t *testing.T)
 	require.Positive(t, emptyBatches, "scan progress must not require a returned hint")
 	_, err := (&queryResolver{root}).ScanTranslationDependents(human, input, &size, nil)
 	require.Error(t, err, "scan discovery is controller-only")
+	for _, invalidID := range []string{source.NamespaceID, mustEncodeNodeID(nodeKindFile, source.NamespaceID)} {
+		invalid := input
+		invalid.NamespaceUID = invalidID
+		_, err := (&queryResolver{root}).ScanTranslationDependents(ctx, invalid, &size, nil)
+		require.Error(t, err, "raw and wrong-kind Namespace IDs must be rejected")
+	}
+	for _, invalidID := range []string{uuid.NewString(), mustEncodeNodeID(nodeKindFile, uuid.NewString())} {
+		invalid := input
+		invalid.UID = &invalidID
+		_, err := (&queryResolver{root}).ScanTranslationDependents(ctx, invalid, &size, nil)
+		require.Error(t, err, "raw and wrong-kind target IDs must be rejected")
+	}
 	for _, invalid := range []int32{-1, 0, 257} {
 		_, err := (&queryResolver{root}).ScanTranslationDependents(ctx, input, &invalid, nil)
 		require.Error(t, err)
@@ -249,9 +278,9 @@ func TestTranslationControllerTargetObservationUsesOnlyAuthorizedThinProof(t *te
 				}`
 	data, rejected := managedContractRequest(t, root, controller, query, nil)
 	require.Empty(t, rejected)
-	require.Equal(t, source.NamespaceID, data["translationTargetObservation"]["namespaceUID"])
+	require.Equal(t, mustEncodeNodeID(nodeKindNamespace, source.NamespaceID), data["translationTargetObservation"]["namespaceUID"])
 	evidence := data["translationTargetObservation"]["evidence"].(map[string]any)
-	require.Equal(t, product.UID, evidence["uid"], "private target identity must not be a Relay source ID")
+	require.Equal(t, mustEncodeNodeID(nodeKindProduct, product.UID), evidence["uid"])
 	require.NotEmpty(t, evidence["contentDigest"])
 	require.Equal(t, 3, thin.reads, "one serialized fence/metadata/fence observation")
 	require.Zero(t, thin.projectionReads, "invalidation classification must not read target content")
@@ -274,4 +303,17 @@ func TestTranslationControllerTargetObservationUsesOnlyAuthorizedThinProof(t *te
 	result, err = (&queryResolver{root}).TranslationTargetObservation(ctx, source.Namespace, product.APIVersion, product.Kind, product.Name)
 	require.Error(t, err, "the namespace observation must remain unchanged across authorization")
 	require.Nil(t, result)
+}
+
+func TestTranslationTargetEvidenceProjectionRequiresPositiveGeneration(t *testing.T) {
+	evidence := catalog.TranslationTargetEvidence{
+		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", Namespace: "shop",
+		Name: "laptop", UID: uuid.NewString(), ResourceVersion: "1", ContentDigest: "material",
+	}
+	_, err := translationTargetEvidenceModel(evidence)
+	require.Error(t, err, "generation zero is not authoritative target evidence")
+	evidence.Generation = 1
+	projected, err := translationTargetEvidenceModel(evidence)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, projected.Generation)
 }

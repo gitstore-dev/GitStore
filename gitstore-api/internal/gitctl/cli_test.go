@@ -141,11 +141,19 @@ func TestCommittedAuthorizationCatalogParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	additions := map[string]bool{
-		"user.create": true, "user.read": true, "user.list": true,
+		"admissionReport.read":  true,
+		"admissionReport.list":  true,
+		"admissionReport.watch": true,
+		"user.create":           true, "user.read": true, "user.list": true,
 		"user.update": true, "user.delete": true, "user.group.update": true,
 		"role.escalate": true, "clusterRole.escalate": true,
 		"roleBinding.bind": true, "clusterRoleBinding.bind": true,
 		"role.access-review.create": true, "clusterRole.access-review.create": true,
+		"productVariant.purge":          true,
+		"collection.membership.write":   true,
+		"collection.purge":              true,
+		"deployment.diagnostics.read":   true,
+		"deployment.configuration.read": true,
 	}
 	for _, kind := range []string{"role", "roleBinding", "clusterRole", "clusterRoleBinding"} {
 		for _, verb := range []string{"create", "read", "list", "watch", "update", "delete", "purge", "status.write"} {
@@ -201,6 +209,7 @@ func TestCommittedAuthorizationCatalogParity(t *testing.T) {
 }
 
 func TestMigrateRunsExplicitlyWithDeadlineAndReportsFailure(t *testing.T) {
+	t.Setenv("GITSTORE_API__DATASTORE__SCYLLA__ADDRESS_TRANSLATIONS", "10.0.0.1=127.0.0.1:19042")
 	original := migrateSchema
 	t.Cleanup(func() { migrateSchema = original })
 	calls := 0
@@ -209,6 +218,9 @@ func TestMigrateRunsExplicitlyWithDeadlineAndReportsFailure(t *testing.T) {
 		calls++
 		if cfg.Keyspace != "prepared" || len(cfg.Hosts) != 1 || cfg.Hosts[0] != "scylla:9042" {
 			t.Fatalf("unexpected migration connection")
+		}
+		if len(cfg.AddressTranslations) != 1 || cfg.AddressTranslations[0] != "10.0.0.1=127.0.0.1:19042" {
+			t.Fatalf("migration did not receive Scylla address translations")
 		}
 		if _, ok := ctx.Deadline(); !ok || log == nil {
 			t.Fatal("migration needs a bounded context and logger")
@@ -249,15 +261,19 @@ func TestUsersAddCreatesFileWithHashedPassword(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var list staticusers.UserList
+	var list struct {
+		APIVersion string                           `yaml:"apiVersion"`
+		Kind       string                           `yaml:"kind"`
+		Users      map[string]staticusers.UserEntry `yaml:"users"`
+	}
 	if err := yaml.Unmarshal(b, &list); err != nil {
 		t.Fatal(err)
 	}
-	if list.Version != "v1" || len(list.Users) != 1 {
+	if list.APIVersion != "authentication.gitstore.dev/v1beta1" || list.Kind != "SimpleAuthenticationConfiguration" || len(list.Users) != 1 {
 		t.Fatalf("user list = %#v", list)
 	}
-	user := list.Users[0]
-	if user.Username != "alice" || user.Email != "alice@example.com" || user.DisplayName != "Alice Doe" {
+	user := list.Users["alice"]
+	if user.FullName != "Alice Doe" || user.PrimaryEmail != "alice@example.com" || user.Kind != "Staff" || user.ID == "" {
 		t.Fatalf("user = %#v", user)
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte("secret")); err != nil {
@@ -265,6 +281,19 @@ func TestUsersAddCreatesFileWithHashedPassword(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "typed role binding") {
 		t.Fatalf("stdout = %q, want role binding reminder", stdout.String())
+	}
+}
+
+func TestGenerateJWTSecretUsesCanonicalEnvironmentVariable(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"gen-jwt-secret"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("generation failed: code=%d stderr=%s", code, stderr.String())
+	}
+
+	line := strings.TrimSpace(stdout.String())
+	key, secret, ok := strings.Cut(line, "=")
+	if !ok || key != "GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET" || secret == "" || strings.Contains(secret, "\n") {
+		t.Fatal("generated JWT secret output must contain the canonical environment key and a nonempty value")
 	}
 }
 
@@ -286,7 +315,7 @@ func TestValidateLocalConfigRejectsMalformedInputs(t *testing.T) {
 
 	validConfig := filepath.Join("..", "..", "..", "config", "config.toml")
 	stderr.Reset()
-	t.Setenv("GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY", "config-validation-placeholder")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY", "config-validation-placeholder")
 	code = run([]string{"validate-local-config", "--config-file", validConfig, "--policy-file", policyPath}, strings.NewReader(""), &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "Invalid RBAC policy") {
 		t.Fatalf("malformed policy: code = %d, stderr = %q", code, stderr.String())
@@ -295,13 +324,17 @@ func TestValidateLocalConfigRejectsMalformedInputs(t *testing.T) {
 
 func TestUsersAddRejectsDuplicateWithoutChangingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "users.yaml")
-	original := []byte("version: v1\nusers:\n  - username: alice\n    password_hash: old\n")
+	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := []byte("apiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers:\n  alice:\n    id: 8fa2f138-8e45-4491-93b0-cf2fd07961a1\n    kind: Staff\n    passwordHash: \"" + string(hash) + "\"\n    fullName: Alice\n    primaryEmail: alice@example.test\n    groups: []\n")
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
 	code := run([]string{
-		"users", "add", "--file", path, "--username", "alice", "--password-stdin",
+		"users", "add", "--file", path, "--username", "alice", "--display-name", "Alice", "--email", "alice@example.test", "--password-stdin",
 	}, strings.NewReader("new-secret\n"), &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "already exists") {
 		t.Fatalf("run() code = %d, stderr = %q", code, stderr.String())

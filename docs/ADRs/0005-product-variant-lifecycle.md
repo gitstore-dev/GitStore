@@ -237,6 +237,34 @@ Namespace (ADR-0002)
                     └── spec.media[*].fileRef → File (ADR-0008)   [async, Phase 2]
 ```
 
+## Amendment (2026-11-30): lifecycle parity contract
+
+Spec 067 completes the lifecycle on the Git-backed model above. These are
+contract decisions; runtime activation is gated on the alpha safety matrix.
+
+- **Optional immutable SKU.** A variant may be admitted without a SKU. A SKU
+  can be assigned once after admission, is unique within the namespace, and
+  cannot subsequently be changed or cleared. This replaces warning-only
+  handling.
+- **Keyed selections.** Product options are keyed `{key, inline}` bindings with
+  keyed choice objects. A variant selects `{optionKey, valueKey}`. Reusable
+  definitions and references remain with #492.
+- **Deferred parent.** A variant may be admitted before its Product. Parent
+  resolution is asynchronous; reads withhold a stale positive resolution or
+  readiness when current parent evidence cannot be verified.
+- **Terminating parent.** A terminating Product clears variant resolution and
+  readiness (`ProductResolved=False`, reason `ProductTerminating`) without
+  removing deletion-blocking ownership or cascading variant deletion. This
+  closes the open item recorded in the ADR index.
+- **Deletion order.** A push deleting a Product and a still-existing blocking
+  variant is rejected as a whole. Authors delete variants first, wait for final
+  removal, then delete the Product.
+- **State machines.** Lifecycle and SKU transitions are evaluated by the shared,
+  dependency-free `shared/lifecycle` engine; persistence, clocks and effects stay
+  in the resource adapters.
+- **Pricing.** Admission validates structure and bounded CEL; the pricing
+  runtime contract is not decided here.
+
 ## Alternatives considered
 
 ### Allow `spec.productRef` to be optional (variant without a product)

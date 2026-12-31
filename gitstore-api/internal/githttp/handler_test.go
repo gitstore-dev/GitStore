@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -128,6 +129,7 @@ func TestInfoRefsHandler_UploadPack(t *testing.T) {
 			if svc != gitv1.Service_SERVICE_GIT_UPLOAD_PACK {
 				t.Errorf("expected GIT_UPLOAD_PACK, got %v", svc)
 			}
+
 			return advertisement, gitv1.Service_SERVICE_GIT_UPLOAD_PACK, nil
 		},
 	}
@@ -156,6 +158,73 @@ func TestInfoRefsHandler_UploadPack(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if !bytes.Contains(body, []byte("# service=git-upload-pack")) {
 		t.Errorf("expected pkt-line service header in body, got: %q", body)
+	}
+}
+
+func TestGitHTTPAuthenticatesOIDCBearerAndRejectsCredentialConfusion(t *testing.T) {
+	issuer := testutil.NewOIDCIssuer(t)
+	provider := issuer.Provider(t, "gitstore-git")
+	good := issuer.Token(t, "gitstore-git")
+	wrongAudience := issuer.Token(t, "different-audience")
+	var backendCalls atomic.Int32
+	principals := make(chan *auth.Principal, 1)
+	registry := auth.NewProviderRegistry(
+		auth.NewChainedAuthN(provider),
+		testutil.NewAllowAllAuthZ(),
+		nil,
+	)
+	router := NewMux(SmartHttpDeps{
+		GitClient: &mockGitClient{
+			infoRefsFunc: func(ctx context.Context, _ string, service gitv1.Service) ([]byte, gitv1.Service, error) {
+				backendCalls.Add(1)
+				principals <- auth.PrincipalFromContext(ctx)
+				return []byte("001e# service=git-upload-pack\n0000"), service, nil
+			},
+		},
+		Store: newTestStore(), Logger: zap.NewNop(),
+		Ids: apiruntime.NewSequenceIDGenerator(), Registry: registry,
+	})
+	server := httptest.NewServer(router)
+	defer server.Close()
+	request := func(t *testing.T, token, scheme string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, server.URL+"/gitstore/catalog/info/refs?service=git-upload-pack", nil)
+		require.NoError(t, err)
+		if scheme == "basic" {
+			req.SetBasicAuth("oidc-user", token)
+		} else {
+			req.Header.Set("Authorization", scheme+" "+token)
+		}
+		response, err := server.Client().Do(req)
+		require.NoError(t, err)
+		return response
+	}
+
+	response := request(t, good, "Bearer")
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	require.Equal(t, "application/x-git-upload-pack-advertisement", response.Header.Get("Content-Type"))
+	body, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	require.NoError(t, response.Body.Close())
+	require.Contains(t, string(body), "# service=git-upload-pack")
+	principal := <-principals
+	require.NotNil(t, principal)
+	require.Equal(t, "oidc-user", principal.Subject)
+	require.Equal(t, "oidc-jwt", principal.AuthMethod)
+	require.EqualValues(t, 1, backendCalls.Load())
+	for _, test := range []struct {
+		name, token, scheme string
+	}{
+		{"wrong audience", wrongAudience, "Bearer"},
+		{"basic password", good, "basic"},
+		{"unsupported scheme", good, "Digest"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := request(t, test.token, test.scheme)
+			defer response.Body.Close()
+			require.Equal(t, http.StatusUnauthorized, response.StatusCode)
+			require.EqualValues(t, 1, backendCalls.Load())
+		})
 	}
 }
 

@@ -14,12 +14,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
 	"github.com/gocql/gocql"
 	"github.com/stretchr/testify/assert"
@@ -37,6 +39,126 @@ type catalogCDCTestRunner interface {
 
 type namespaceWatchBatchAppender interface {
 	AppendBatch(context.Context, datastore.NamespaceWatchLease, []datastore.NamespaceWatchEvent, time.Duration) ([]datastore.NamespaceWatchEvent, error)
+}
+
+type watchInsertObserver func(context.Context, gocql.ObservedQuery)
+
+func (observe watchInsertObserver) ObserveQuery(ctx context.Context, query gocql.ObservedQuery) {
+	observe(ctx, query)
+}
+
+func TestNamespaceWatchAppendSignalsAfterPublication(t *testing.T) {
+	ensureSharedTestSchema(t)
+	inserted, publish := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	cluster := testutil.ScyllaFixtureCluster(scyllaAddr)
+	cluster.Keyspace, cluster.Consistency = scyllaKeyspace, gocql.Quorum
+	cluster.QueryObserver = watchInsertObserver(func(ctx context.Context, query gocql.ObservedQuery) {
+		if query.Err == nil && strings.HasPrefix(query.Statement, "INSERT INTO resource_watch_events ") {
+			once.Do(func() {
+				close(inserted)
+				select {
+				case <-publish:
+				case <-ctx.Done():
+				}
+			})
+		}
+	})
+	session, err := cluster.CreateSession()
+	require.NoError(t, err)
+	defer session.Close()
+	writer := scylla.WatchJournalWithSessionForTest(session)
+	batch := writer.(namespaceWatchBatchAppender)
+	local := writer.(interface{ WatchAppendSignal() <-chan struct{} })
+	ctx := t.Context()
+	lease, acquired, err := writer.AcquireLease(ctx, "append-signal-"+newID(), time.Now(), time.Minute)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	defer func() { require.NoError(t, writer.ReleaseLease(ctx, lease)) }()
+
+	bounds, err := writer.Bounds(ctx)
+	require.NoError(t, err)
+	cursor := datastore.ResourceWatchCursor{Epoch: bounds.Epoch, Sequence: bounds.HighWater}
+	event := datastore.ResourceWatchEvent{
+		Type: datastore.ResourceWatchBookmark, DeduplicationKey: newID(),
+	}
+	signal := local.WatchAppendSignal()
+	notSignalled := func() {
+		t.Helper()
+		select {
+		case <-signal:
+			t.Fatal("woke before publication or on an unsuccessful append")
+		default:
+		}
+	}
+	stale := lease
+	stale.FencingToken++
+	_, err = writer.Append(ctx, stale, event, time.Hour)
+	require.ErrorIs(t, err, datastore.ErrStaleWatchLease)
+	_, err = batch.AppendBatch(ctx, stale, []datastore.ResourceWatchEvent{event}, time.Hour)
+	require.ErrorIs(t, err, datastore.ErrStaleWatchLease)
+	_, err = batch.AppendBatch(ctx, lease, nil, time.Hour)
+	require.NoError(t, err)
+	notSignalled()
+
+	appendCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := writer.Append(appendCtx, lease, event, time.Hour)
+		done <- err
+	}()
+	select {
+	case <-inserted:
+	case err := <-done:
+		t.Fatalf("append returned before pause after row insert: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("append did not reach its row insert")
+	}
+	notSignalled()
+	var bucketSize int64
+	require.NoError(t, session.Query("SELECT bucket_size FROM resource_watch_clock WHERE journal='resource' LIMIT 1").WithContext(ctx).Scan(&bucketSize))
+	require.Positive(t, bucketSize)
+	epoch, err := gocql.ParseUUID(cursor.Epoch)
+	require.NoError(t, err)
+	var stagedKey string
+	require.NoError(t, session.Query("SELECT deduplication_key FROM resource_watch_events WHERE epoch=? AND bucket=? AND sequence=?",
+		epoch, int64(cursor.Sequence)/bucketSize, int64(cursor.Sequence)+1).WithContext(ctx).Scan(&stagedKey))
+	require.Equal(t, event.DeduplicationKey, stagedKey)
+	rows, err := writer.ReadAfter(ctx, cursor, 1)
+	require.NoError(t, err)
+	require.Empty(t, rows, "an inserted but unpublished row is not readable")
+	close(publish)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("journal append did not complete")
+	}
+	select {
+	case <-signal:
+	default:
+		t.Fatal("successful append did not wake a reader")
+	}
+	rows, err = writer.ReadAfter(ctx, cursor, 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, event.DeduplicationKey, rows[0].DeduplicationKey)
+	cursor.Sequence = rows[0].Sequence
+
+	signal = local.WatchAppendSignal()
+	event.DeduplicationKey = newID()
+	_, err = batch.AppendBatch(ctx, lease, []datastore.ResourceWatchEvent{event}, time.Hour)
+	require.NoError(t, err)
+	select {
+	case <-signal:
+	default:
+		t.Fatal("successful batch did not wake a reader")
+	}
+	rows, err = writer.ReadAfter(ctx, cursor, 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, event.DeduplicationKey, rows[0].DeduplicationKey)
 }
 
 func TestCDCCheckpointBatchPreservesProgressAndLeaseFencing(t *testing.T) {
@@ -84,6 +206,7 @@ func TestCDCCheckpointBatchPreservesProgressAndLeaseFencing(t *testing.T) {
 }
 
 func TestNamespaceWatchBatchAppendPublishesContiguousRangesAcrossBuckets(t *testing.T) {
+	ensureSharedTestSchema(t)
 	raw := newRawSession(t)
 	require.NoError(t, raw.Query("TRUNCATE resource_watch_events").Exec())
 	require.NoError(t, raw.Query("TRUNCATE resource_watch_clock").Exec())
@@ -693,11 +816,9 @@ func serviceAccountAmbiguousWriter(t *testing.T) (*gocql.Session, <-chan struct{
 		}
 	})
 	address := listener.Addr().(*net.TCPAddr)
-	cluster := gocql.NewCluster("127.0.0.1")
-	cluster.Port, cluster.ProtoVersion, cluster.Keyspace = address.Port, 4, scyllaKeyspace
+	cluster := testutil.ScyllaFixtureCluster(address.String())
+	cluster.ProtoVersion, cluster.Keyspace = 4, scyllaKeyspace
 	cluster.Timeout, cluster.ConnectTimeout = 2*time.Second, 5*time.Second
-	cluster.DisableShardAwarePort, cluster.IgnorePeerAddr = true, true
-	cluster.AddressTranslator = contactPointTranslator("127.0.0.1", address.Port)
 	cluster.RetryPolicy = &gocql.SimpleRetryPolicy{NumRetries: 0}
 	writer, err := cluster.CreateSession()
 	require.NoError(t, err)
@@ -1017,9 +1138,11 @@ func TestFileCDCReaderReplaysCommittedWritesAcrossMaterializerReplacement(t *tes
 }
 
 func TestTranslationAdditionalTargetCDCUsesSharedJournal(t *testing.T) {
-	for _, kind := range []string{"ProductVariant", "Collection"} {
+	cfg := newIsolatedTestKeyspace(t)
+	// Use one dedicated journal; run the case that alters its source schema last.
+	for _, kind := range []string{"Collection", "ProductVariant"} {
 		t.Run(kind, func(t *testing.T) {
-			store, peer := newTestStores(t)
+			store, peer, session := openTestReplicas(t, cfg)
 			journal := store.(datastore.ResourceWatchCapable).ResourceWatchJournal()
 			peerJournal := peer.(datastore.ResourceWatchCapable).ResourceWatchJournal()
 			lease, acquired, err := journal.AcquireLease(t.Context(), "translation-target-"+kind, time.Now().UTC(), 5*time.Minute)
@@ -1027,6 +1150,7 @@ func TestTranslationAdditionalTargetCDCUsesSharedJournal(t *testing.T) {
 			require.True(t, acquired)
 			ctx, cancel := context.WithCancel(t.Context())
 			ready, done := make(chan struct{}, 1), make(chan error, 1)
+			readerStarted := time.Now().UTC().Truncate(time.Millisecond)
 			go func() {
 				done <- store.(catalogCDCTestRunner).RunCatalogCDC(ctx, kind,
 					watchjournal.NewMaterializer(journal, watchjournal.MaterializerConfig{EventTTL: time.Hour}),
@@ -1061,6 +1185,42 @@ func TestTranslationAdditionalTargetCDCUsesSharedJournal(t *testing.T) {
 			}
 			bounds, err := peerJournal.Bounds(t.Context())
 			require.NoError(t, err)
+			assertReadThrough := func(at time.Time) {
+				t.Helper()
+				if kind != "ProductVariant" {
+					return
+				}
+				require.Eventually(t, func() bool {
+					progress, err := peerJournal.LoadProgress(t.Context(), watchjournal.SourceReadFrontierKey(kind))
+					if errors.Is(err, datastore.ErrNotFound) {
+						return false
+					}
+					require.NoError(t, err)
+					require.Equal(t, bounds.Epoch, string(progress.Position))
+					if progress.UpdatedAt.Before(at) {
+						return false
+					}
+					bound, err := peerJournal.LoadProgress(t.Context(), kind+":__variant_table_read_frontier__")
+					if errors.Is(err, datastore.ErrNotFound) {
+						return false
+					}
+					require.NoError(t, err)
+					var evidence map[string]any
+					require.NoError(t, json.Unmarshal(bound.Position, &evidence))
+					require.Equal(t, float64(1), evidence["Version"])
+					require.Equal(t, bounds.Epoch, evidence["Epoch"])
+					require.Equal(t, "product_variants_by_key", evidence["Table"])
+					var id, version gocql.UUID
+					require.NoError(t, session.Query(`SELECT id FROM system_schema.tables
+						WHERE keyspace_name=? AND table_name=?`, evidence["Keyspace"], evidence["Table"]).Scan(&id))
+					require.NoError(t, session.Query(`SELECT version FROM system_schema.scylla_tables
+						WHERE keyspace_name=? AND table_name=?`, evidence["Keyspace"], evidence["Table"]).Scan(&version))
+					require.Equal(t, id.String(), evidence["ID"])
+					require.Equal(t, version.String(), evidence["SchemaVersion"])
+					return !bound.UpdatedAt.Before(at)
+				}, 15*time.Second, 100*time.Millisecond, "Variant all-stream read progress must persist through %s", at)
+			}
+			assertReadThrough(readerStarted)
 			cursor := datastore.ResourceWatchCursor{Epoch: bounds.Epoch, Sequence: bounds.HighWater}
 			uid, namespace, name := newID(), "target-"+newID()[:8], "target"
 			now := time.Now().UTC().Truncate(time.Millisecond)
@@ -1098,6 +1258,7 @@ func TestTranslationAdditionalTargetCDCUsesSharedJournal(t *testing.T) {
 				remove = func() error { return store.DeleteCollectionWithResourceVersion(t.Context(), uid, "2") }
 			}
 			for i, write := range []func() error{create, update, remove} {
+				writeStarted := time.Now().UTC().Truncate(time.Millisecond)
 				require.NoError(t, write())
 				want := []datastore.ResourceWatchEventType{datastore.ResourceWatchAdded, datastore.ResourceWatchModified, datastore.ResourceWatchDeleted}[i]
 				require.Eventually(t, func() bool {
@@ -1127,6 +1288,23 @@ func TestTranslationAdditionalTargetCDCUsesSharedJournal(t *testing.T) {
 					}
 					return false
 				}, 75*time.Second, 100*time.Millisecond, "%s %s was not persisted", kind, want)
+				assertReadThrough(writeStarted)
+			}
+			if kind == "ProductVariant" {
+				key := kind + ":__variant_table_read_frontier__"
+				before, err := peerJournal.LoadProgress(t.Context(), key)
+				require.NoError(t, err)
+				require.NoError(t, session.Query(`ALTER TABLE product_variants_by_key ADD retained_frontier_probe text`).Exec())
+				select {
+				case err := <-done:
+					require.ErrorIs(t, err, datastore.ErrNamespaceWatchDiscontinuity, "captured CDC evidence cannot adopt a changed schema")
+					done <- context.Canceled
+				case <-time.After(15 * time.Second):
+					t.Fatal("Variant reader continued under changed source schema")
+				}
+				after, err := peerJournal.LoadProgress(t.Context(), key)
+				require.NoError(t, err)
+				require.Equal(t, before.Position, after.Position, "old-schema progress must never be relabeled as current")
 			}
 		})
 	}

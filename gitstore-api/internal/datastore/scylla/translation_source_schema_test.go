@@ -11,7 +11,7 @@ import (
 )
 
 func TestTranslationSourceCoordinationSchema(t *testing.T) {
-	const file = "015_translation.cql"
+	const file = "011_translation.cql"
 	authority := strings.Join(strings.Fields(createStatement(t, file, "translations_by_key")), " ")
 	for _, column := range []string{
 		"coordination_version text", "phase text", "binding_snapshot text",

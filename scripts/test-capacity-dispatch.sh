@@ -1661,6 +1661,7 @@ assert_dispatch namespace recovery '_capacity-namespace-recovery'
 assert_dispatch repository lifecycle '_capacity-repository-lifecycle'
 assert_dispatch product lifecycle 'CAPACITY_PROFILE=product-lifecycle'
 assert_dispatch category hierarchy 'CAPACITY_PROFILE=category-hierarchy'
+assert_dispatch collection lifecycle 'CAPACITY_PROFILE=collection-lifecycle'
 assert_dispatch scylla soak '_capacity-scylla-soak'
 
 rbac_command="$(CAPACITY_RBAC_WORKLOAD=1 make --no-print-directory -n -C "${repo_root}" _capacity-namespace-watch MODE=diagnostic)"
@@ -2057,6 +2058,22 @@ for target_profile in 'namespace watch' 'product lifecycle' 'api readiness' 'scy
     exit 1
   fi
 done
+
+variant_output="$(REPOSITORY_CAPACITY_VARIANT_SCENARIO=1 CAPACITY_DRY_RUN=1 "${dispatcher}" repository lifecycle alpha)"
+[[ "${variant_output}" == *"REPOSITORY_CAPACITY_VARIANT_SCENARIO=1"* ]]
+variant_off="$(REPOSITORY_CAPACITY_VARIANT_SCENARIO=0 CAPACITY_DRY_RUN=1 "${dispatcher}" repository lifecycle alpha)"
+[[ "${variant_off}" != *"REPOSITORY_CAPACITY_VARIANT_SCENARIO=1"* ]]
+for target_profile in 'namespace watch' 'product lifecycle' 'api readiness' 'scylla soak'; do
+  read -r other_target other_profile <<<"${target_profile}"
+  if REPOSITORY_CAPACITY_VARIANT_SCENARIO=1 CAPACITY_DRY_RUN=1 "${dispatcher}" "${other_target}" "${other_profile}" alpha >/dev/null 2>&1; then
+    echo "variant scenario flag accepted on an unrelated capacity profile" >&2
+    exit 1
+  fi
+done
+if REPOSITORY_CAPACITY_VARIANT_SCENARIO=2 CAPACITY_DRY_RUN=1 "${dispatcher}" repository lifecycle alpha >/dev/null 2>&1; then
+  echo "invalid variant scenario value accepted" >&2
+  exit 1
+fi
 
 assert_rejected "invalid target/profile combination unexpectedly succeeded" "${test_dir}/output" \
   env CAPACITY_DRY_RUN=1 "${dispatcher}" namespace unknown alpha
@@ -2585,7 +2602,7 @@ esac
 MOCK
 export MOCK_SOURCE_REVISION="${source_revision}"
 jq '.[0].Path = "/bin/sh" |
-  .[0].Args = ["-ec","export GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY=\"$(cat /run/secrets/serviceaccount-signing-key)\"; exec /app/api --config-file /etc/gitstore/gitstore.toml"]' \
+  .[0].Args = ["-ec","export GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY=\"$(cat /run/secrets/serviceaccount-signing-key)\"; exec /app/api --config-file /etc/gitstore/gitstore.toml"]' \
   "${test_dir}/base-service-containers.json" >"${test_dir}/service-containers.json"
 jq 'map(.Config.Image |= sub("@sha256:[0-9a-f]+$"; ":local-alpha"))' "${test_dir}/service-containers.json" >"${test_dir}/local-service-containers.json"
 jq 'map(.Config.Env = [
@@ -2909,5 +2926,41 @@ jq -e '.passed == false and .preflightExitCode == 2' "${metadata}" >/dev/null
 
 assert_rejected "invalid capacity observability mode unexpectedly succeeded" "${test_dir}/output" \
   env PATH="${test_dir}/bin:${PATH}" CAPACITY_OBSERVABILITY=invalid "${dispatcher}" namespace validation diagnostic
+
+# Collection lifecycle verifier: every measured candidate must agree with the
+# independent expectation; unmeasured candidates are recorded, and only a
+# production run may not leave any unmeasured.
+collection_summary() {
+  jq -n --argjson mismatches "$1" --argjson timeouts "$2" --argjson index "$3" --argjson search "$4" --argjson search_mismatches "${5:-0}" '{metrics:{
+    checks:{fails:0}, http_req_failed:{value:0},
+    collection_lifecycle_seeded_products:{count:24}, collection_lifecycle_seeded_collections:{count:6},
+    collection_lifecycle_live_scan_checks:{count:6}, collection_lifecycle_live_scan_mismatches:{count:$mismatches},
+    collection_lifecycle_projection_converged:{count:(6 - $timeouts)}, collection_lifecycle_projection_timeouts:{count:$timeouts},
+    collection_lifecycle_inverted_index_checks:{count:$index}, collection_lifecycle_inverted_index_mismatches:{count:0},
+    collection_lifecycle_external_search_checks:{count:$search}, collection_lifecycle_external_search_mismatches:{count:$search_mismatches}}}'
+}
+mkdir -p "${test_dir}/collection-verifier"
+collection_summary 0 0 0 0 >"${test_dir}/collection-verifier/summary.json"
+MODE=diagnostic "${repo_root}/tests/capacity/verifiers/collection-lifecycle.sh" "${test_dir}/collection-verifier"
+jq -e '.passed == true and .complete == false and ([.candidates[] | select(.measured == false)] | length) == 2' \
+  "${test_dir}/collection-verifier/domain-verifier.json" >/dev/null
+assert_rejected "production Collection evidence accepted unmeasured candidates" "${test_dir}/output" \
+  env MODE=production "${repo_root}/tests/capacity/verifiers/collection-lifecycle.sh" "${test_dir}/collection-verifier"
+collection_summary 0 0 6 6 >"${test_dir}/collection-verifier/summary.json"
+MODE=production "${repo_root}/tests/capacity/verifiers/collection-lifecycle.sh" "${test_dir}/collection-verifier"
+jq -e '.passed == true and .complete == true and ([.candidates[] | select(.measured == true and .correct == true)] | length) == 4' \
+  "${test_dir}/collection-verifier/domain-verifier.json" >/dev/null
+collection_summary 0 0 3 6 >"${test_dir}/collection-verifier/summary.json"
+assert_rejected "Collection verifier accepted a partially evaluated prototype" "${test_dir}/output" \
+  env MODE=diagnostic "${repo_root}/tests/capacity/verifiers/collection-lifecycle.sh" "${test_dir}/collection-verifier"
+collection_summary 0 0 6 6 1 >"${test_dir}/collection-verifier/summary.json"
+assert_rejected "Collection verifier accepted an external-search count mismatch" "${test_dir}/output" \
+  env MODE=diagnostic "${repo_root}/tests/capacity/verifiers/collection-lifecycle.sh" "${test_dir}/collection-verifier"
+collection_summary 1 0 0 0 >"${test_dir}/collection-verifier/summary.json"
+assert_rejected "Collection verifier accepted a live-scan count mismatch" "${test_dir}/output" \
+  env MODE=diagnostic "${repo_root}/tests/capacity/verifiers/collection-lifecycle.sh" "${test_dir}/collection-verifier"
+collection_summary 0 1 0 0 >"${test_dir}/collection-verifier/summary.json"
+assert_rejected "Collection verifier accepted an unconverged projection" "${test_dir}/output" \
+  env MODE=diagnostic "${repo_root}/tests/capacity/verifiers/collection-lifecycle.sh" "${test_dir}/collection-verifier"
 
 echo "capacity dispatcher tests passed"

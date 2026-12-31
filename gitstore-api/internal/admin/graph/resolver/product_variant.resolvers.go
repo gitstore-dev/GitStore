@@ -9,20 +9,113 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/generated"
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
+	"github.com/gitstore-dev/gitstore/api/internal/admission"
+	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 )
+
+// CreateProductVariant is the resolver for the createProductVariant field.
+func (r *mutationResolver) CreateProductVariant(ctx context.Context, input model.CreateProductVariantInput) (*model.CreateProductVariantPayload, error) {
+	if !datastore.ProductVariantAuthoringSupported(r.service.store) {
+		return nil, admission.NewError(admission.CodeFailedPrecondition, "PRODUCT_VARIANT_LIFECYCLE_UNAVAILABLE",
+			"ProductVariant authoring is unavailable for this datastore").ToGQLError()
+	}
+	source, err := r.service.commitProductVariantManifest(ctx, productVariantManifestInput{
+		APIVersion: input.APIVersion, Kind: input.Kind, Metadata: input.Metadata, Spec: input.Spec, Body: input.Body,
+	}, callerUsernameOrAnon(ctx, r), true)
+	if err != nil {
+		return nil, admissionMutationGraphQLError(err)
+	}
+	return &model.CreateProductVariantPayload{ProductVariant: DatastoreVariantToGraphQL(source)}, nil
+}
+
+// UpdateProductVariant is the resolver for the updateProductVariant field.
+func (r *mutationResolver) UpdateProductVariant(ctx context.Context, input model.UpdateProductVariantInput) (*model.UpdateProductVariantPayload, error) {
+	if !datastore.ProductVariantAuthoringSupported(r.service.store) {
+		return nil, admission.NewError(admission.CodeFailedPrecondition, "PRODUCT_VARIANT_LIFECYCLE_UNAVAILABLE",
+			"ProductVariant authoring is unavailable for this datastore").ToGQLError()
+	}
+	source, err := r.service.commitProductVariantManifest(ctx, productVariantManifestInput{
+		APIVersion: input.APIVersion, Kind: input.Kind, Metadata: input.Metadata, Spec: input.Spec, Body: input.Body,
+	}, callerUsernameOrAnon(ctx, r), false)
+	if err != nil {
+		return nil, admissionMutationGraphQLError(err)
+	}
+	return &model.UpdateProductVariantPayload{ProductVariant: DatastoreVariantToGraphQL(source)}, nil
+}
+
+// DeleteProductVariant is the resolver for the deleteProductVariant field.
+func (r *mutationResolver) DeleteProductVariant(ctx context.Context, input model.DeleteProductVariantInput) (*model.DeleteProductVariantPayload, error) {
+	uid, err := decodeNodeIDAs(nodeKindProductVariant, input.ID)
+	if err != nil {
+		return nil, err
+	}
+	source, started, err := r.service.deleteProductVariantManifest(ctx, uid, callerUsernameOrAnon(ctx, r))
+	if err != nil {
+		return nil, admissionMutationGraphQLError(err)
+	}
+	outcome := model.ResourceDeletionOutcomeAlreadyTerminating
+	if started {
+		outcome = model.ResourceDeletionOutcomeTerminationStarted
+	}
+	return &model.DeleteProductVariantPayload{ProductVariant: DatastoreVariantToGraphQL(source), Outcome: outcome}, nil
+}
+
+// UpdateProductVariantStatus is the resolver for the updateProductVariantStatus field.
+func (r *mutationResolver) UpdateProductVariantStatus(ctx context.Context, input model.UpdateProductVariantStatusInput) (*model.UpdateProductVariantStatusPayload, error) {
+	variant, err := r.writeProductVariantStatus(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	return &model.UpdateProductVariantStatusPayload{ProductVariant: variant}, nil
+}
+
+// CompleteProductVariantDeletion is the resolver for the completeProductVariantDeletion field.
+func (r *mutationResolver) CompleteProductVariantDeletion(ctx context.Context, input model.CompleteProductVariantDeletionInput) (*model.CompleteProductVariantDeletionPayload, error) {
+	id, err := r.completeVariantDeletion(ctx, input.Namespace, input.Name, input.ID, input.ResourceVersion)
+	if err != nil {
+		return nil, err
+	}
+	return &model.CompleteProductVariantDeletionPayload{ID: id}, nil
+}
 
 // ProductVariants is the resolver for the Product.productVariants field.
 func (r *productResolver) ProductVariants(ctx context.Context, obj *model.Product, first *int32, after *string, last *int32, before *string) (*model.ProductVariantConnection, error) {
 	if obj == nil || obj.Metadata == nil {
 		return &model.ProductVariantConnection{Edges: []*model.ProductVariantEdge{}, PageInfo: &model.PageInfo{}}, nil
 	}
-	variants, err := r.service.GetProductVariantsByProductRef(ctx, namespaceValue(obj.Metadata.Namespace), obj.Metadata.Name)
+	uid, err := decodeNodeIDAs(nodeKindProduct, obj.ID)
+	if err != nil {
+		return nil, err
+	}
+	params := toPageParams(first, after, last, before)
+	variants, err := r.service.GetProductVariantsByProductUID(ctx, namespaceValue(obj.Metadata.Namespace), uid, params)
 	if err != nil {
 		return nil, fmt.Errorf("product.productVariants: %w", err)
 	}
-	params := toPageParams(first, after, last, before)
-	return BuildVariantConnectionFromSlice(variants, params), nil
+	connection, err := BuildVariantPageConnection(variants)
+	if err != nil {
+		return nil, err
+	}
+	r.qualifyVariantParentPage(ctx, obj, uid, connection)
+	return connection, nil
+}
+
+// Spec is the resolver for the spec field.
+func (r *productVariantResolver) Spec(ctx context.Context, obj *model.ProductVariant) (*model.ProductVariantSpec, error) {
+	spec, err := variantSpecFromJSON(obj.RawSpec)
+	if err != nil {
+		return nil, fmt.Errorf("ProductVariant %s/%s: %w", namespaceValue(obj.Metadata.Namespace), obj.Metadata.Name, err)
+	}
+	return spec, nil
+}
+
+// Status is the resolver for the status field.
+func (r *productVariantResolver) Status(ctx context.Context, obj *model.ProductVariant) (*model.ProductVariantStatus, error) {
+	status := variantStatusForRead(obj)
+	r.maskUnprovedVariantParent(ctx, obj, status)
+	return status, nil
 }
 
 // ProductVariant is the resolver for the productVariant field.
@@ -62,3 +155,10 @@ func (r *queryResolver) ProductVariants(ctx context.Context, namespace string, f
 func (r *subscriptionResolver) WatchProductVariants(ctx context.Context, namespace *string, selector *model.LabelSelectorInput, resourceVersion *string) (<-chan *model.ProductVariantWatchEvent, error) {
 	return watchCatalogJournal(ctx, r.Resolver, "ProductVariant", namespace, selector, resourceVersion, "typed", productVariantJournalEventToGraphQL)
 }
+
+// ProductVariant returns generated.ProductVariantResolver implementation.
+func (r *Resolver) ProductVariant() generated.ProductVariantResolver {
+	return &productVariantResolver{r}
+}
+
+type productVariantResolver struct{ *Resolver }

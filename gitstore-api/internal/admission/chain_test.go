@@ -6,6 +6,7 @@ package admission_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
@@ -126,6 +127,47 @@ func TestChain_DenialShortCircuits(t *testing.T) {
 	_, ok := d.(admission.Denied)
 	require.True(t, ok)
 	assert.Equal(t, []string{"validate:first"}, order, "second policy must not be called after denial")
+}
+
+func TestChain_OperationalErrorsShortCircuitEveryPhase(t *testing.T) {
+	cause := errors.New("validator temporarily unavailable")
+	for _, phase := range []string{"mutate", "mutatewebhook", "validate", "validatewebhook"} {
+		t.Run(phase, func(t *testing.T) {
+			c := newChain(t)
+			var order, expected []string
+			stopped := false
+			decisions := make(map[string]admission.AdmissionDecision)
+			for _, name := range []string{"mutate", "mutatewebhook", "validate", "validatewebhook"} {
+				decisions[name] = admission.DecisionAllow(admission.AdmissionCondition{Type: name, Status: true})
+				if !stopped {
+					expected = append(expected, name+":policy")
+				}
+				if name == phase {
+					decisions[name], stopped = admission.DecisionError(cause), true
+				}
+			}
+			c.RegisterMutatingPolicy(&stubMutatingPolicy{name: "policy", decision: decisions["mutate"], callOrder: &order})
+			c.RegisterMutatingWebhook(&stubMutatingWebhook{name: "policy", decision: decisions["mutatewebhook"], callOrder: &order})
+			c.RegisterValidatingPolicy(&stubValidatingPolicy{name: "policy", decision: decisions["validate"], callOrder: &order})
+			c.RegisterValidatingWebhook(&stubValidatingWebhook{name: "policy", decision: decisions["validatewebhook"], callOrder: &order})
+			decision := c.Admit(context.Background(), baseReq())
+			failure, ok := decision.(admission.Errored)
+			require.True(t, ok, "operational failure must not become an author denial or allowance")
+			require.ErrorIs(t, failure, cause)
+			require.Equal(t, expected, order)
+		})
+	}
+	for _, decision := range []admission.AdmissionDecision{
+		admission.DecisionError(nil), &admission.Errored{Cause: cause}, (*admission.Errored)(nil),
+	} {
+		c := newChain(t)
+		c.RegisterValidatingPolicy(&stubValidatingPolicy{name: "unavailable", decision: decision})
+		failure, ok := c.Admit(context.Background(), baseReq()).(admission.Errored)
+		require.True(t, ok, "explicit operational failures must not silently permit admission")
+		if pointer, ok := decision.(*admission.Errored); ok && pointer != nil {
+			require.ErrorIs(t, failure, cause)
+		}
+	}
 }
 
 func TestChain_ConditionsAccumulatedFromMultiplePolicies(t *testing.T) {

@@ -49,6 +49,12 @@ func (index repositoryNamespaceOrderIndex) PrefixFromArgs(args ...interface{}) (
 
 var schema = &memdb.DBSchema{
 	Tables: map[string]*memdb.TableSchema{
+		"admission_discovery":   {Name: "admission_discovery", Indexes: map[string]*memdb.IndexSchema{"id": {Name: "id", Unique: true, Indexer: &memdb.StringFieldIndex{Field: "ID"}}}},
+		"admission_diagnostics": {Name: "admission_diagnostics", Indexes: map[string]*memdb.IndexSchema{"id": {Name: "id", Unique: true, Indexer: &memdb.StringFieldIndex{Field: "UID"}}}},
+		"admission_reports": {
+			Name:    "admission_reports",
+			Indexes: map[string]*memdb.IndexSchema{"id": {Name: "id", Unique: true, Indexer: &memdb.StringFieldIndex{Field: "UID"}}},
+		},
 		"rbac_namespace_cleanup": {
 			Name: "rbac_namespace_cleanup",
 			Indexes: map[string]*memdb.IndexSchema{
@@ -86,6 +92,32 @@ var schema = &memdb.DBSchema{
 		"product": resourceTableSchema("product", map[string]*memdb.IndexSchema{
 			"repository_id": optionalStringIndex("repository_id", "RepositoryID"),
 		}),
+		"product_variant_relation_head": {
+			Name: "product_variant_relation_head",
+			Indexes: map[string]*memdb.IndexSchema{
+				"id": {Name: "id", Unique: true, Indexer: &memdb.CompoundIndex{Indexes: []memdb.Indexer{
+					&memdb.UUIDFieldIndex{Field: "NamespaceUID"},
+					&memdb.UUIDFieldIndex{Field: "ProductUID"},
+				}}},
+				"product_uid": {Name: "product_uid", Unique: true, Indexer: &memdb.UUIDFieldIndex{Field: "ProductUID"}},
+			},
+		},
+		"product_variant_combination": {
+			Name: "product_variant_combination",
+			Indexes: map[string]*memdb.IndexSchema{
+				"id": {Name: "id", Unique: true, Indexer: &memdb.CompoundIndex{Indexes: []memdb.Indexer{
+					&memdb.UUIDFieldIndex{Field: "NamespaceUID"},
+					&memdb.UUIDFieldIndex{Field: "ProductUID"},
+					&memdb.StringFieldIndex{Field: "Hash"},
+				}}},
+			},
+		},
+		"product_variant_assignment": {
+			Name: "product_variant_assignment",
+			Indexes: map[string]*memdb.IndexSchema{
+				"id": {Name: "id", Unique: true, Indexer: &memdb.UUIDFieldIndex{Field: "VariantUID"}},
+			},
+		},
 		"translation": resourceTableSchema("translation", map[string]*memdb.IndexSchema{
 			"repository_id": optionalStringIndex("repository_id", "RepositoryID"),
 		}),
@@ -185,6 +217,16 @@ var schema = &memdb.DBSchema{
 				},
 			},
 		},
+		"owner_fence": {
+			Name: "owner_fence",
+			Indexes: map[string]*memdb.IndexSchema{
+				"id": {
+					Name:    "id",
+					Unique:  true,
+					Indexer: &memdb.StringFieldIndex{Field: "ID"},
+				},
+			},
+		},
 		"owner_reference": {
 			Name: "owner_reference",
 			Indexes: map[string]*memdb.IndexSchema{
@@ -202,6 +244,11 @@ var schema = &memdb.DBSchema{
 						&memdb.StringFieldIndex{Field: "OwnerUID"},
 						&memdb.StringFieldIndex{Field: "BlockKey"},
 					}},
+				},
+				"owner_uid": {
+					Name:    "owner_uid",
+					Unique:  false,
+					Indexer: &memdb.StringFieldIndex{Field: "OwnerUID"},
 				},
 				"owner_product": {
 					Name:   "owner_product",
@@ -225,9 +272,14 @@ var schema = &memdb.DBSchema{
 			},
 		},
 		"product_variant": resourceTableSchema("product_variant", map[string]*memdb.IndexSchema{
+			"namespace_order":   {Name: "namespace_order", Indexer: variantOrderIndex{kind: "namespace"}},
+			"parent_name_order": {Name: "parent_name_order", Indexer: variantOrderIndex{kind: "parent-name"}},
+			"product_uid_order": {Name: "product_uid_order", AllowMissing: true, Indexer: variantOrderIndex{kind: "product-uid"}},
+			"global_order":      {Name: "global_order", Indexer: variantOrderIndex{kind: "global"}},
 			"sku_namespace": {
-				Name:   "sku_namespace",
-				Unique: true,
+				Name:         "sku_namespace",
+				Unique:       true,
+				AllowMissing: true,
 				Indexer: &memdb.CompoundIndex{Indexes: []memdb.Indexer{
 					&memdb.StringFieldIndex{Field: "Namespace"},
 					&memdb.StringFieldIndex{Field: "SKU"},

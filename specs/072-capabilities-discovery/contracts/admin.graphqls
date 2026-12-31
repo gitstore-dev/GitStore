@@ -1,0 +1,8 @@
+# The implemented me and self-review SDL is authoritative in
+# shared/schemas/admin/auth.graphqls.
+
+# DeploymentDiagnostics and Query.deploymentDiagnostics are defined in
+# ../../../shared/schemas/admin/deployment_diagnostics.graphqls.
+
+# DeploymentConfiguration and Query.deploymentConfiguration are defined in
+# ../../../shared/schemas/admin/deployment_configuration.graphqls.

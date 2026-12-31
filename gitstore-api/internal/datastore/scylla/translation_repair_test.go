@@ -112,7 +112,7 @@ func TestTranslationTargetAuditCoverageIgnoresPermanentlyRetiredSources(t *testi
 			require.NoError(t, writeNativeTranslationTarget(t.Context(), first, target, true, ""))
 			require.NoError(t, deleteNativeTranslationTarget(t.Context(), first, kind, target.UID))
 			table := map[string]string{
-				"Product": "products_by_key", "ProductVariant": "product_variants_by_namespace",
+				"Product": "products_by_key", "ProductVariant": "product_variants_by_key",
 				"CategoryTaxonomy": "category_taxonomies_by_namespace", "Collection": "collections_by_namespace", "File": "files_by_namespace",
 			}[kind]
 			if mode == "negative-marker" {
@@ -213,7 +213,7 @@ func TestTranslationTargetAuditOperatorPreviewsWithoutBackfillAndResumes(t *test
 		CreationTimestamp: time.Now().UTC().Truncate(time.Millisecond),
 	}
 	require.NoError(t, first.CreateNamespace(t.Context(), namespace))
-	service, err := scylla.OpenProjectionRepairService(testScyllaConfig(t))
+	service, err := scylla.OpenProjectionRepairService(testScyllaConfigWithoutAutoMigrate(t))
 	require.NoError(t, err)
 	defer service.Close()
 	inspection, err := service.InspectTranslationTargetAuditTurn(t.Context(), namespace.UID, 256)
@@ -263,9 +263,8 @@ func TestTranslationTargetAuditOperatorPreviewsWithoutBackfillAndResumes(t *test
 	require.Zero(t, inspection.Scanned)
 }
 
-func TestTranslationTargetCoverageEpochRejectsPriorNamespaceBirth(t *testing.T) {
+func TestTranslationTargetWriteHoldsCatalogFenceAgainstNamespaceReplacement(t *testing.T) {
 	first, second := newTestStores(t)
-	raw := newRawSession(t)
 	for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
 		t.Run(kind, func(t *testing.T) {
 			namespace := &datastore.Namespace{
@@ -279,25 +278,30 @@ func TestTranslationTargetCoverageEpochRejectsPriorNamespaceBirth(t *testing.T) 
 				target.APIVersion = "storage.gitstore.dev/v1beta1"
 			}
 			require.NoError(t, writeNativeTranslationTarget(t.Context(), first, target, true, ""))
-			readClock := func() string {
-				var epoch string
-				require.NoError(t, raw.Query(
-					"SELECT translation_coverage_epoch FROM translation_target_mutations_by_namespace WHERE namespace=?",
-					namespace.Name).Scan(&epoch))
-				return epoch
-			}
-			before := readClock()
 			replacement := *namespace
 			replacement.UID = newID()
+			// The write holds the namespace catalog fence, so a replacement cannot
+			// overtake it: the delete waits and gives up at its own deadline.
 			restore := scylla.RunMutationBeforeForTest(first, "commit-target-source", func() {
-				require.NoError(t, second.DeleteNamespace(t.Context(), namespace.UID))
-				require.NoError(t, second.CreateNamespace(t.Context(), &replacement))
+				ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+				defer cancel()
+				require.ErrorIs(t, second.DeleteNamespace(ctx, namespace.UID), context.DeadlineExceeded)
 			})
 			target.Generation, target.ResourceVersion, target.Body = 2, "2", "old-lifetime material"
 			err := writeNativeTranslationTarget(t.Context(), first, target, false, "1")
 			restore()
 			require.NoError(t, err)
-			require.NotEqual(t, before, readClock(), "a fenced writer for an old birth cannot preserve current namespace coverage")
+
+			// Once the write has released the fence the namespace can be replaced,
+			// and a late writer for the old birth must not touch the replacement.
+			if kind == "ProductVariant" {
+				// A live variant blocks Namespace deletion.
+				require.NoError(t, second.DeleteProductVariant(t.Context(), target.UID))
+			}
+			require.NoError(t, second.DeleteNamespace(t.Context(), namespace.UID))
+			require.NoError(t, second.CreateNamespace(t.Context(), &replacement))
+			target.Generation, target.ResourceVersion, target.Body = 3, "3", "late old-lifetime material"
+			require.Error(t, writeNativeTranslationTarget(t.Context(), first, target, false, "2"))
 		})
 	}
 }
@@ -306,7 +310,10 @@ func TestTranslationTargetAuditCoversPendingHeadsWithoutPositiveMaterial(t *test
 	first, second := newTestStores(t)
 	auditor := second.(datastore.TranslationTargetAuditStore)
 	fences := second.(datastore.TranslationTargetFenceStore)
-	for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
+	// Owned ProductVariant writes close their own target fence and never
+	// leave a committed-but-pending head; their crash recovery is covered by
+	// TestProductVariantNativeCrashRecoveryClosesOwnedOperation.
+	for _, kind := range []string{"Product", "CategoryTaxonomy", "Collection", "File"} {
 		t.Run(kind, func(t *testing.T) {
 			namespace := &datastore.Namespace{
 				UID: newID(), Name: "pending-coverage-" + newID(), Tier: datastore.NamespaceTierOrganization,
@@ -386,7 +393,7 @@ func TestTranslationAuditOperatorServiceInspectsWithoutMutationAndResumes(t *tes
 	first, second := newTestStores(t)
 	source := newTranslationCreationSource(t, first)
 	require.NoError(t, first.(datastore.TranslationStore).CreateTranslation(t.Context(), source))
-	service, err := scylla.OpenProjectionRepairService(testScyllaConfig(t))
+	service, err := scylla.OpenProjectionRepairService(testScyllaConfigWithoutAutoMigrate(t))
 	require.NoError(t, err)
 	defer service.Close()
 	before, err := service.InspectTranslationAuditTurn(t.Context(), source.NamespaceID, 1)
@@ -404,7 +411,7 @@ func TestTranslationAuditOperatorServiceInspectsWithoutMutationAndResumes(t *tes
 	stored, err := auditor.GetTranslationAuditProgress(t.Context(), source.NamespaceID)
 	require.NoError(t, err)
 	require.Equal(t, progress, stored)
-	replacement, err := scylla.OpenProjectionRepairService(testScyllaConfig(t))
+	replacement, err := scylla.OpenProjectionRepairService(testScyllaConfigWithoutAutoMigrate(t))
 	require.NoError(t, err)
 	defer replacement.Close()
 	for range 2048 {
@@ -491,7 +498,7 @@ func TestTranslationAuditProgressSurvivesReplacementAndDoesNotCertify(t *testing
 }
 
 func TestTranslationAuditFailedPageDoesNotAdvanceOwnedCursor(t *testing.T) {
-	first, _ := newTestStores(t)
+	first := newTestStore(t)
 	source := newTranslationCreationSource(t, first)
 	require.NoError(t, first.(datastore.TranslationStore).CreateTranslation(t.Context(), source))
 	auditor, ok := first.(datastore.TranslationAuditRepairStore)
@@ -519,7 +526,7 @@ func TestTranslationAuditFailedPageDoesNotAdvanceOwnedCursor(t *testing.T) {
 }
 
 func TestTranslationAuditPreservesUnownedPreparingAllocation(t *testing.T) {
-	first, _ := newTestStores(t)
+	first := newTestStore(t)
 	source := newTranslationCreationSource(t, first)
 	require.NoError(t, first.(datastore.TranslationStore).CreateTranslation(t.Context(), source))
 	binding, err := first.(datastore.TranslationBindingStore).GetTranslationBinding(t.Context(), source.UID)

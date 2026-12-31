@@ -487,7 +487,7 @@ func newTranslationCallbackReplica(t *testing.T, original *translationProjection
 	server, err := NewServer(ServerDeps{
 		Store: original.store, GitReader: original.git, Registry: original.server.registry,
 		ServiceSecret: original.server.serviceSecret, Logger: original.server.log,
-		TranslationActivation: TranslationActivation{Enabled: true, DescriptorDigest: translation.CapabilityDigest()},
+		TranslationActivation: TranslationActivation{DescriptorDigest: translation.CapabilityDigest()},
 	})
 	require.NoError(t, err)
 	replica := *original

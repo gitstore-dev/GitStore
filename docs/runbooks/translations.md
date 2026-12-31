@@ -1,39 +1,32 @@
 # Translation safety and recovery
 
-## Availability and activation
+## Availability
 
-**Translation admission and reconciliation are disabled by default; an enabled
-deployment is not yet certified.** Leave
-`GITSTORE_API__TRANSLATION__ENABLED=false` and
-`GITSTORE_CONTROLLER__TRANSLATION__ENABLED=false` for production deployments.
-A repaired index, saved Verified result or healthy endpoint is not an
-activation certificate.
+Translation admission and reconciliation are always on; there is no feature
+flag. The project is in active development with no production deployment, so
+Translation has not been through production certification (deployment-wide
+rolling upgrade, target-writer fencing and fault-recovery acceptance). Do not
+treat a repaired index, saved Verified result or healthy endpoint as a
+certificate. Do not insert rows, replay unsigned callbacks, edit status or relax
+authorization to work around a failure.
 
-There is no supported activation command in this release. Do not bypass the
-gate by inserting rows, replaying unsigned callbacks, editing status or
-relaxing authorization. An enabled release must provide deployment-wide
-reader/writer/controller compatibility, compatible descriptors, complete
-target-writer fencing and connected upgrade/recovery acceptance.
+An optional `translation.descriptor_digest` in the API and controller
+configuration must match the binary's descriptor digest; a mismatch fails startup.
+A matching pin establishes only local semantic compatibility.
 
-Enabled API and controller configuration requires an explicit matching
-`translation.descriptor_digest` in each component's configuration. A missing
-pin or any configured mismatching pin fails startup. A matching pin establishes
-only local semantic compatibility, not the deployment-wide prerequisites above.
-
-Use this guide to preserve retained data, diagnose disabled-feature errors and
-perform the already available bounded maintenance operations. It does not
-certify an enabled deployment or a sustainable workload.
+Use this guide to preserve retained data, diagnose errors and perform the
+bounded maintenance operations. It does not certify a deployment or a
+sustainable workload.
 
 ## Diagnose the boundary first
 
 | Symptom | Action |
 | --- | --- |
-| Startup rejects a Translation capability pin | Keep production activation disabled. Check for a missing enabled-component pin or incompatible build/configuration; do not remove a pin merely to make startup pass. |
-| Translation receive, query or replay reports unavailable | Check activation and the requested runtime role first. Do not retry by writing directly to storage. |
-| Target proof is unavailable or repair-required | Inspect Namespace lifetime, target-writer health and bounded audit results; do not classify the target as missing. |
-| A target-read or status write is forbidden | Repair scoped policy or controller enrollment. Do not grant target material writes to solve a validation failure. |
-| Status is absent or not current | Do not interpret it as Ready. Retain the source and stored observation while investigating authorization, proof and controller progress. |
-| An old watch event has no status | Historical replay does not assert current validation; obtain a current authorized read. |
+| Startup rejects a Translation capability pin | Check the binary and configuration; do not remove the pin to force startup. Restart with compatible configuration and confirm startup succeeds. |
+| Translation receive, query or replay reports unavailable | Check the runtime role and datastore health; follow [controller recovery](controller-recovery.md) or [watch diagnostics](controller-watch-status.md). Do not write directly to storage. |
+| Target proof is unavailable or repair-required | Inspect Namespace lifetime and target-writer health. Run the [bounded target audit](#bounded-maintenance) using the current Namespace UID; do not classify unavailable proof as absence. |
+| A target-read or status write is forbidden | Follow [controller authentication](controller-auth.md), repair scoped policy or enrollment, and retry. Do not grant target material writes to solve a validation failure. |
+| Status is absent or not current, or an old watch event has no status | Obtain a current authorized read and inspect controller progress. Historical replay does not assert current validation; absent status does not mean Ready. |
 
 `lastAppliedRevision` refers to the Translation's reconciled source, not a
 write to its target. `Condition.lastTransitionTime` records condition changes,
@@ -111,3 +104,13 @@ authored/resolved content after recovery.
 The Git service remains singleton-only. If it needs replacement, stop the old
 process before starting one replacement on retained storage. Do not overlap
 Git processes or claim zero-downtime failover.
+
+## ProductVariant and Product targets
+
+Variant titles and Product option and choice labels are keyed, so a
+Translation targets them by key rather than by position. A Translation may be
+accepted before its Variant or Product exists and resolves when the target
+arrives. Variant content changes, termination, removal and replacement withdraw
+stale resolution and queue bounded recovery work for the Translation
+controller. Status-only variant changes do not invalidate a Translation that
+pins content rather than an explicit resource version.

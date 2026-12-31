@@ -58,6 +58,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	switch args[0] {
+	case "bootstrap":
+		return runBootstrap(args[1:], stdout, stderr)
 	case "process-executable":
 		if len(args) != 1 {
 			fmt.Fprintln(stderr, "process-executable accepts no arguments")
@@ -103,7 +105,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runRBAC(args[1:], stdout, stderr)
 
 	case "gen-jwt-secret":
-		return printSecret(stdout, stderr, "GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET")
+		return printSecret(stdout, stderr, "GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET")
 
 	case "gen-hmac-secret":
 		return printSecret(stdout, stderr, "GITSTORE_GRPC_AUTH__HMAC_SECRET")
@@ -149,7 +151,9 @@ func printUsage(output io.Writer) {
 	fmt.Fprintln(output, "  scylla-projection-audit [Scylla flags] [--kind Translation --audit-scope indexes|targets --namespace-uid <uid> --page-size 256 --timeout 1m]")
 	fmt.Fprintln(output, "  migrate [Scylla flags] [--timeout 5m] (prepare an existing keyspace without starting the API)")
 	fmt.Fprintln(output, "  scylla-projection-repair (--dry-run | --confirm) [Scylla flags] [--kind Translation --audit-scope indexes|targets --namespace-uid <uid> --page-size 256 --timeout 1m]")
-	fmt.Fprintln(output, "  enroll-serviceaccount --api-url <url> --admin-token <token> --namespace <namespace> --name <name> --key-id <id> --private-key-path <path> [--replace-existing-key]")
+	fmt.Fprintln(output, "  bootstrap api --private-key-path <path> [--owner-uid <uid> --owner-gid <gid>]")
+	fmt.Fprintln(output, "  bootstrap controller --private-key-path <path> --record-output-path <path> --key-id <id> [--public-key-path <path>] [--owner-uid <uid> --owner-gid <gid>]")
+	fmt.Fprintln(output, "  enroll-serviceaccount --api-url <url> --name <name> --key-id <id> --private-key-path <path> [--identity-output-path <path> --identity-output-format env|toml] [--replace-existing-key] [--replace-identity] (credentials from BOOTSTRAP_TOKEN or GITSTORE_BOOTSTRAP_ADMIN_* environment)")
 	fmt.Fprintln(output, "  generate-signing-key --private-key-path <path> [--record-output-path <path> --key-id <id>]")
 	fmt.Fprintln(output, "  validate-local-config --config-file <config.toml> --policy-file <policy.yaml>")
 }
@@ -417,7 +421,7 @@ func runRBAC(args []string, stdout, stderr io.Writer) int {
 
 func runUsers(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] != "add" {
-		fmt.Fprintln(stderr, "Usage: api gitctl users add --file <users.yaml> --username <name> --password-stdin [--email <email>] [--display-name <name>]")
+		fmt.Fprintln(stderr, "Usage: api gitctl users add --file <users.yaml> --username <name> --display-name <name> --email <email> --password-stdin")
 		return 2
 	}
 	flags := flag.NewFlagSet("users add", flag.ContinueOnError)
@@ -430,8 +434,8 @@ func runUsers(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := flags.Parse(args[1:]); err != nil {
 		return 2
 	}
-	if *path == "" || strings.TrimSpace(*username) == "" || !*passwordStdin {
-		fmt.Fprintln(stderr, "users add requires --file, --username, and --password-stdin")
+	if *path == "" || strings.TrimSpace(*username) == "" || strings.TrimSpace(*displayName) == "" || strings.TrimSpace(*email) == "" || !*passwordStdin {
+		fmt.Fprintln(stderr, "users add requires --file, --username, --display-name, --email, and --password-stdin")
 		return 2
 	}
 	password, err := io.ReadAll(stdin)
@@ -449,8 +453,8 @@ func runUsers(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Error generating hash: %v\n", err)
 		return 1
 	}
-	if err := staticusers.AddUser(*path, staticusers.UserEntry{
-		Username: *username, PasswordHash: string(hash), DisplayName: *displayName, Email: *email,
+	if err := staticusers.AddUser(*path, *username, staticusers.UserEntry{
+		PasswordHash: string(hash), FullName: *displayName, PrimaryEmail: *email,
 	}); err != nil {
 		fmt.Fprintf(stderr, "Error adding user: %v\n", err)
 		return 1
@@ -666,6 +670,7 @@ func newScyllaFlagSet(name string, stderr io.Writer) (*flag.FlagSet, func() conf
 		envBool("GITSTORE_API__DATASTORE__SCYLLA__DISABLE_SHARD_AWARE_PORT"),
 		"disable shard-aware port discovery",
 	)
+	addressTranslations := flags.String("address-translations", os.Getenv("GITSTORE_API__DATASTORE__SCYLLA__ADDRESS_TRANSLATIONS"), "comma-separated advertised-IP=reachable-IP:port mappings")
 	return flags, func() config.ScyllaConfig {
 		return config.ScyllaConfig{
 			Hosts:                 splitNonEmpty(*hosts),
@@ -674,6 +679,7 @@ func newScyllaFlagSet(name string, stderr io.Writer) (*flag.FlagSet, func() conf
 			Password:              os.Getenv("GITSTORE_API__DATASTORE__SCYLLA__PASSWORD"),
 			TLS:                   *tls,
 			DisableShardAwarePort: *disableShardAware,
+			AddressTranslations:   splitNonEmpty(*addressTranslations),
 		}
 	}
 }

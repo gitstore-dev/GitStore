@@ -412,11 +412,50 @@ fn format_rejection(errors: &[catalog_proto::ValidationError]) -> String {
             if e.file_path.is_empty() {
                 e.message.clone()
             } else {
-                format!("{}: {}", e.file_path, e.message)
+                let mut location = e.file_path.clone();
+                if let Some(region) = diagnostic_region(e) {
+                    location.push_str(&format!(":{}", region.start_line));
+                    if region.start_column != 0 {
+                        location.push_str(&format!(":{}", region.start_column));
+                    }
+                }
+                format!("{}: {}", location, e.message)
             }
         })
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+fn diagnostic_region(
+    error: &catalog_proto::ValidationError,
+) -> Option<&catalog_proto::DiagnosticRegion> {
+    let file = &error.file_path;
+    let valid_file = !file.is_empty()
+        && !file.contains(['\\', '\0', '\r', '\n'])
+        && file.as_bytes().get(1) != Some(&b':')
+        && file.split('/').all(|part| !matches!(part, "" | "." | ".."));
+    let region = error.region.as_ref()?;
+    if !valid_file
+        || region.start_line < 1
+        || region.start_column < 0
+        || region.end_line < 0
+        || region.end_column < 0
+    {
+        return None;
+    }
+    let end_line = if region.end_line == 0 {
+        region.start_line
+    } else {
+        region.end_line
+    };
+    if end_line < region.start_line
+        || (end_line == region.start_line
+            && region.end_column != 0
+            && region.end_column < region.start_column)
+    {
+        return None;
+    }
+    Some(region)
 }
 
 fn to_proto_blob(blob: ResourceBlob) -> ProtoBlob {
@@ -648,6 +687,7 @@ mod tests {
             .unwrap()
             .iter()
             .map(|error| ValidationError {
+                region: None,
                 file_path: error["filePath"].as_str().unwrap().into(),
                 field: error["field"].as_str().unwrap().into(),
                 constraint: error["constraint"].as_str().unwrap().into(),
@@ -724,6 +764,7 @@ mod tests {
             Ok(ValidateResourcesResponse {
                 accepted: false,
                 errors: vec![ValidationError {
+region: None,
                     file_path: "repositories/payments.md".into(),
                     field: "metadata.namespace".into(),
                     constraint: "authoring-target".into(),
@@ -784,6 +825,7 @@ mod tests {
                         vec![]
                     } else {
                         vec![ValidationError {
+                            region: None,
                             file_path: "files/product-hero.md".into(),
                             field: "spec.source.credentialsRef".into(),
                             constraint: "InvalidRef".into(),
@@ -828,12 +870,14 @@ mod tests {
                 accepted: false,
                 errors: vec![
                     ValidationError {
+                        region: None,
                         file_path: "products/p.md".into(),
                         field: "spec.title".into(),
                         constraint: "max=200".into(),
                         message: "spec.title exceeds maximum length of 200 characters".into(),
                     },
                     ValidationError {
+                        region: None,
                         file_path: "products/p.md".into(),
                         field: "status".into(),
                         constraint: "system-managed".into(),
@@ -1117,6 +1161,7 @@ mod tests {
             Ok(ValidateResourcesResponse {
                 accepted: false,
                 errors: vec![ValidationError {
+                    region: None,
                     constraint: "RBAC_MANIFEST_INVALID".into(),
                     message: "invalid RBAC manifest".into(),
                     ..Default::default()
@@ -1391,6 +1436,7 @@ mod tests {
                 .expect("errors array")
                 .iter()
                 .map(|e| ValidationError {
+                    region: None,
                     file_path: e["filePath"].as_str().unwrap_or_default().to_string(),
                     field: e["field"].as_str().unwrap_or_default().to_string(),
                     constraint: e["constraint"].as_str().unwrap_or_default().to_string(),
@@ -1403,6 +1449,60 @@ mod tests {
                 "case {}",
                 case["name"]
             );
+        }
+    }
+
+    #[test]
+    fn source_regions_match_shared_fixtures_after_wire_roundtrip() {
+        use prost::Message;
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/admission-regions-golden.json"
+        ))
+        .unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let coordinate =
+                |name| i32::try_from(case["region"][name].as_i64().unwrap_or(0)).unwrap();
+            let error = ValidationError {
+                file_path: case["file"].as_str().unwrap().into(),
+                message: "safe".into(),
+                field: "spec.title".into(),
+                constraint: "required".into(),
+                region: case["region"]
+                    .as_object()
+                    .map(|_| catalog_proto::DiagnosticRegion {
+                        start_line: coordinate("startLine"),
+                        start_column: coordinate("startColumn"),
+                        end_line: coordinate("endLine"),
+                        end_column: coordinate("endColumn"),
+                    }),
+            };
+            let bytes = error.encode_to_vec();
+            let decoded = ValidationError::decode(bytes.as_slice()).unwrap();
+            let location = case["expectedLocation"].as_str().unwrap();
+            let expected = if location.is_empty() {
+                "safe".into()
+            } else {
+                format!("{}: safe", location)
+            };
+            let projected = diagnostic_region(&decoded)
+                .map(|region| {
+                    let mut fields = serde_json::Map::new();
+                    fields.insert("startLine".into(), region.start_line.into());
+                    for (name, value) in [
+                        ("startColumn", region.start_column),
+                        ("endLine", region.end_line),
+                        ("endColumn", region.end_column),
+                    ] {
+                        if value != 0 {
+                            fields.insert(name.into(), value.into());
+                        }
+                    }
+                    serde_json::Value::Object(fields)
+                })
+                .unwrap_or(serde_json::Value::Null);
+            assert_eq!(projected, case["expectedRegion"], "{}", case["name"]);
+            assert_eq!(format_rejection(&[decoded]), expected, "{}", case["name"]);
         }
     }
 }

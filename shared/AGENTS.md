@@ -21,8 +21,12 @@
   Preserve its Apache-2.0 license and
   provenance in `NOTICE.md`. Native and container API builds use the same
   local replacement.
-- All four Go modules participate in the existing build/test/lint families
+- All shared Go modules participate in the existing build/test/lint families
   and standalone `GOWORK=off` CI checks.
+- `lifecycle` is dependency-free pure transition evaluation. Keep definitions
+  resource-neutral and snapshotted, guard evidence caller-owned and decisions
+  immutable. Dependency lookup, clocks, randomness, effects and persistence
+  belong in the resource adapters, not this module.
 - `translation` owns pure locale, field-path and target-descriptor validation
   for API and controller reuse. Keep authorization, target lookup and storage
   in the callers; retain its standalone `GOWORK=off` and aggregate checks.
@@ -33,6 +37,11 @@
   the existing Buf generation configurations.
 - Reserve GraphQL `input` arguments and `*Payload` return types for mutations.
   Queries use descriptive argument names and return their result types directly.
+- GraphQL `id`, `uid` and resource-reference `*UID` fields use opaque `ID`
+  values, not raw storage identifiers. Use `ID!` where the value is required
+  and `ID` where it is genuinely optional, such as a one-of selector.
+  `metadata.uid` must match the resource's `id`; only `gitstore-api` encodes
+  or decodes these identifiers.
 - GraphQL schema docstrings are consumer-facing: read
   `../.claude/rules/no-internal-refs-in-user-facing-docs.md`. After changes to
   embedded schema docstrings, run `go generate ./...` in `gitstore-api`.

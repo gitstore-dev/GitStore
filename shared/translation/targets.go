@@ -34,6 +34,7 @@ type textRule struct {
 	Path     string
 	MinRunes int
 	MaxRunes int
+	Nonblank bool `json:",omitempty"`
 }
 
 type selectorRule struct {
@@ -159,8 +160,12 @@ func DescriptorFor(apiVersion, kind string) (Descriptor, error) {
 	switch kind {
 	case "Product":
 		policy.Fields[0].MaxRunes = 200
-		policy.Fields = append(policy.Fields, textRule{Path: "spec.options{}.title"})
-		policy.Lists = append(policy.Lists, selectorRule{Path: "spec.options", IdentityPath: "name"})
+		policy.Fields = append(policy.Fields,
+			textRule{Path: "spec.options{}.inline.title", MinRunes: 1, MaxRunes: 200, Nonblank: true},
+			textRule{Path: "spec.options{}.inline.values{}.title", MinRunes: 1, MaxRunes: 200, Nonblank: true})
+		policy.Lists = append(policy.Lists,
+			selectorRule{Path: "spec.options", IdentityPath: "key"},
+			selectorRule{Path: "spec.options{}.inline.values", IdentityPath: "key"})
 		policy.Boundaries = append(policy.Boundaries, "spec.categoryRef", "spec.options{}.definitionRef")
 	case "ProductVariant":
 		policy.Boundaries = append(policy.Boundaries, "spec.productRef", "spec.inventory.stockLocationRefs")
@@ -219,7 +224,8 @@ func (d Descriptor) validateText(path, text string) error {
 		return err
 	}
 	length := utf8.RuneCountInString(text)
-	if !utf8.ValidString(text) || length < rule.MinRunes || (rule.MaxRunes > 0 && length > rule.MaxRunes) {
+	if !utf8.ValidString(text) || length < rule.MinRunes || (rule.MaxRunes > 0 && length > rule.MaxRunes) ||
+		(rule.Nonblank && strings.TrimSpace(text) == "") {
 		return invalid("translation", "InvalidText", "translation does not satisfy the target text constraint")
 	}
 	return nil
@@ -309,47 +315,73 @@ type selectorIndexes map[string]map[string]selectedMember
 func buildSelectorIndexes(ctx context.Context, spec map[string]any, rules []selectorRule) (selectorIndexes, error) {
 	indexes := make(selectorIndexes, len(rules))
 	for _, rule := range rules {
-		list, _ := spec[strings.TrimPrefix(rule.Path, "spec.")].([]any)
-		index := make(map[string]selectedMember, len(list))
 		identityPath := strings.Split(rule.IdentityPath, ".")
-		for position, value := range list {
+		var visit func(any, []string, string) error
+		visit = func(value any, path []string, leaf string) error {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return err
 			}
-			member, ok := value.(map[string]any)
-			if !ok {
-				continue
+			if len(path) != 0 {
+				object, _ := value.(map[string]any)
+				property, selected := strings.CutSuffix(path[0], "{}")
+				child := object[property]
+				leaf += "." + property
+				if !selected {
+					return visit(child, path[1:], leaf)
+				}
+				members, _ := child.([]any)
+				for position, member := range members {
+					if err := visit(member, path[1:], fmt.Sprintf("%s[%d]", leaf, position)); err != nil {
+						return err
+					}
+				}
+				return nil
 			}
-			var identity any = member
-			for _, property := range identityPath {
-				object, _ := identity.(map[string]any)
-				identity = object[property]
+			list, _ := value.([]any)
+			index := make(map[string]selectedMember, len(list))
+			for position, value := range list {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				member, ok := value.(map[string]any)
+				if !ok {
+					continue
+				}
+				var identity any = member
+				for _, property := range identityPath {
+					object, _ := identity.(map[string]any)
+					identity = object[property]
+				}
+				name, ok := identity.(string)
+				if !ok || name == "" {
+					continue
+				}
+				_, duplicate := index[name]
+				index[name] = selectedMember{value: member, position: position, ambiguous: duplicate}
 			}
-			name, ok := identity.(string)
-			if !ok || name == "" {
-				continue
-			}
-			_, duplicate := index[name]
-			index[name] = selectedMember{value: member, position: position, ambiguous: duplicate}
+			// Equal keys in sibling owned lists must not share an index.
+			indexes[leaf] = index
+			return nil
 		}
-		indexes[rule.Path] = index
+		if err := visit(spec, strings.Split(strings.TrimPrefix(rule.Path, "spec."), "."), "spec"); err != nil {
+			return nil, err
+		}
 	}
 	return indexes, nil
 }
 
 func resolveTextLeaf(spec map[string]any, segments []Segment, indexes selectorIndexes) (string, error) {
 	var value any = spec
-	pattern, leaf := "spec", "spec"
+	leaf := "spec"
 	for _, segment := range segments {
 		object, ok := value.(map[string]any)
 		if !ok {
 			return "", invalid("fieldPath", "FieldMissing", "expected an existing text leaf")
 		}
-		pattern += "." + segment.Property
 		leaf += "." + segment.Property
 		value = object[segment.Property]
 		if segment.Identity != "" {
-			member, exists := indexes[pattern][segment.Identity]
+			member, exists := indexes[leaf][segment.Identity]
 			if !exists {
 				return "", invalid("fieldPath", "FieldMissing", "selected member does not exist")
 			}
@@ -357,7 +389,6 @@ func resolveTextLeaf(spec map[string]any, segments []Segment, indexes selectorIn
 				return "", invalid("fieldPath", "AmbiguousSelector", "selector matches multiple members")
 			}
 			value = member.value
-			pattern += "{}"
 			leaf += fmt.Sprintf("[%d]", member.position)
 		}
 	}

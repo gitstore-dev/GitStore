@@ -113,10 +113,9 @@ func TestTranslationActivationPreservesOtherResourceValidation(t *testing.T) {
 			require.NoError(t, err)
 			baselineBody := bytes.Clone(body)
 			var baseline *catalogv1.ValidateResourcesResponse
-			for _, enabled := range []bool{false, true} {
+			for range 1 {
 				f := newTranslationCallbackFixture(t)
 				f.server.store = f.store.Datastore
-				f.server.translationActivation.Enabled = enabled
 				content := bytes.Clone(original)
 				response, err := f.server.validateResources(f.ctx, &catalogv1.ValidateResourcesRequest{
 					RepositoryId: f.admCtx.RepositoryID, Trees: []*catalogv1.ResourceValidationTree{{
@@ -197,7 +196,7 @@ func TestTranslationWholeDocumentRejectionPreservesAcceptedRevision(t *testing.T
 			content := []byte(strings.Replace(string(source.RawSource), "Tragbarer Computer", "Anderer Computer", 1))
 			switch mode {
 			case "structural":
-				content = bytes.Replace(content, []byte("spec.options{color}.title"), []byte("spec.price"), 1)
+				content = bytes.Replace(content, []byte("spec.options{color}.inline.title"), []byte("spec.price"), 1)
 			case "invalid-utf8":
 				content = append(content, 0xff)
 			}

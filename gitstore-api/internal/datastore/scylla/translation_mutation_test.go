@@ -115,7 +115,7 @@ type translationMutationIndexes interface {
 }
 
 func TestTranslationNamespaceAnchorSurvivesEveryMutation(t *testing.T) {
-	first, _ := newTestStores(t)
+	first := newTestStore(t)
 	store := first.(translationMutationStore)
 	source := newTranslationCreationSource(t, first)
 	require.NoError(t, store.CreateTranslation(t.Context(), source))

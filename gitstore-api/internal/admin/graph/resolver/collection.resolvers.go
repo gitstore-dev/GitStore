@@ -7,15 +7,19 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/generated"
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
-	"go.uber.org/zap"
+	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/vektah/gqlparser/v2/gqlerror"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 )
 
 // Products is the resolver for the products field.
-func (r *collectionResolver) Products(ctx context.Context, obj *model.Collection, first *int32, after *string, last *int32, before *string) (*model.ProductConnection, error) {
+func (r *collectionResolver) Products(ctx context.Context, obj *model.Collection, first *int32, after *string, last *int32, before *string) (*model.CollectionProductsConnection, error) {
 	uid, err := decodeNodeIDAs(nodeKindCollection, obj.ID)
 	if err != nil {
 		return nil, err
@@ -24,32 +28,187 @@ func (r *collectionResolver) Products(ctx context.Context, obj *model.Collection
 	if err != nil {
 		return nil, fmt.Errorf("collection not found: %w", err)
 	}
-	var spec struct {
-		Selector *struct {
-			MatchLabels      map[string]string `json:"matchLabels"`
-			MatchExpressions []struct {
-				Key      string   `json:"key"`
-				Operator string   `json:"operator"`
-				Values   []string `json:"values"`
-			} `json:"matchExpressions"`
-		} `json:"selector"`
+	return r.collectionProducts(ctx, c, first, after, last, before)
+}
+
+// CreateCollection is the resolver for the createCollection field.
+func (r *mutationResolver) CreateCollection(ctx context.Context, input model.CreateCollectionInput) (*model.CreateCollectionPayload, error) {
+	collection, err := r.service.commitCollectionManifest(ctx, collectionManifestInput{
+		APIVersion: input.APIVersion, Kind: input.Kind, Metadata: input.Metadata, Spec: input.Spec, Body: input.Body,
+	}, callerUsernameOrAnon(ctx, r), true)
+	if err != nil {
+		return nil, admissionMutationGraphQLError(err)
 	}
-	if c.Spec != nil {
-		if err := jsonUnmarshal(c.Spec, &spec); err != nil {
-			r.logger.Warn("collection products: failed to unmarshal spec", zap.String("uid", uid), zap.Error(err))
-		} else if spec.Selector != nil {
-			selector := specSelectorToCatalog(spec.Selector)
-			products, err := r.service.ListProductsByLabelSelector(ctx, c.Namespace, selector)
-			if err != nil {
-				return nil, fmt.Errorf("failed to list collection products: %w", err)
-			}
-			return BuildProductConnectionFromSlice(products, toPageParams(first, after, last, before)), nil
+	return &model.CreateCollectionPayload{Collection: DatastoreCollectionToGraphQL(collection)}, nil
+}
+
+// UpdateCollection is the resolver for the updateCollection field.
+func (r *mutationResolver) UpdateCollection(ctx context.Context, input model.UpdateCollectionInput) (*model.UpdateCollectionPayload, error) {
+	collection, err := r.service.commitCollectionManifest(ctx, collectionManifestInput{
+		APIVersion: input.APIVersion, Kind: input.Kind, Metadata: input.Metadata, Spec: input.Spec, Body: input.Body,
+	}, callerUsernameOrAnon(ctx, r), false)
+	if err != nil {
+		return nil, admissionMutationGraphQLError(err)
+	}
+	return &model.UpdateCollectionPayload{Collection: DatastoreCollectionToGraphQL(collection)}, nil
+}
+
+// UpdateCollectionStatus is the resolver for the updateCollectionStatus field.
+func (r *mutationResolver) UpdateCollectionStatus(ctx context.Context, input model.UpdateCollectionStatusInput) (*model.UpdateCollectionStatusPayload, error) {
+	badInput := func(format string, args ...any) error {
+		return &gqlerror.Error{Message: fmt.Sprintf(format, args...), Extensions: map[string]any{"code": "BAD_USER_INPUT"}}
+	}
+	notFound := &gqlerror.Error{
+		Message:    fmt.Sprintf("Collection %s/%s not found", input.Namespace, input.Name),
+		Extensions: map[string]any{"code": "NOT_FOUND"},
+	}
+	patch := datastore.CollectionStatusPatch{ResourceVersion: input.ResourceVersion, LastAppliedRevision: input.LastAppliedRevision}
+	if input.ObservedGeneration != nil {
+		generation := int64(*input.ObservedGeneration)
+		patch.ObservedGeneration = &generation
+	}
+	if input.Conditions != nil {
+		patch.Conditions = toConditions(input.Conditions)
+	}
+	if input.Resolved != nil {
+		patch.Resolved = &datastore.CollectionResolvedStatus{MemberCount: int64(input.Resolved.MemberCount)}
+		if input.Resolved.Evaluation != nil {
+			patch.Resolved.Evaluation = int64(*input.Resolved.Evaluation)
 		}
 	}
-	return &model.ProductConnection{
-		Edges:    []*model.ProductEdge{},
-		PageInfo: &model.PageInfo{},
-	}, nil
+	if input.MembershipAttempt != nil {
+		attempt := int64(*input.MembershipAttempt)
+		patch.MembershipAttempt = &attempt
+	}
+
+	// The datastore merges the patch into status only (author-owned fields and
+	// generation are never touched), guards it with the resourceVersion CAS and
+	// does not advance the version for an unchanged result. Unlike
+	// UpdateCollection it does not require active parents.
+	collection, err := r.store.UpdateCollectionStatus(ctx, input.Namespace, input.Name, patch)
+	if err != nil {
+		switch {
+		case errors.Is(err, datastore.ErrConflict):
+			StatusWriteConflictsTotal.Add(context.Background(), 1, metric.WithAttributes(attribute.String("kind", "Collection")))
+			current, getErr := r.store.GetCollectionByName(ctx, input.Namespace, input.Name)
+			if getErr != nil {
+				return nil, gqlerror.Errorf("status update conflict, and could not re-fetch current version: %v", getErr)
+			}
+			return nil, statusConflictError("Collection", input.Namespace, input.Name, current.ResourceVersion)
+		case errors.Is(err, datastore.ErrNotFound):
+			return nil, notFound
+		case errors.Is(err, datastore.ErrMembershipRollbackPending):
+			return nil, &gqlerror.Error{
+				Message:    fmt.Sprintf("Collection %s/%s: abandoned membership attempts are not rolled back yet; apply a membership batch of the attempt to continue", input.Namespace, input.Name),
+				Extensions: map[string]any{"code": "FAILED_PRECONDITION", "reason": "MEMBERSHIP_ROLLBACK_PENDING"},
+			}
+		case errors.Is(err, datastore.ErrInvalidArgument):
+			return nil, badInput("%v", err)
+		}
+		return nil, gqlerror.Errorf("update Collection status: %v", err)
+	}
+	return &model.UpdateCollectionStatusPayload{Collection: DatastoreCollectionToGraphQL(collection)}, nil
+}
+
+// ApplyCollectionMembership is the resolver for the applyCollectionMembership field.
+func (r *mutationResolver) ApplyCollectionMembership(ctx context.Context, input model.ApplyCollectionMembershipInput) (*model.ApplyCollectionMembershipPayload, error) {
+	badInput := func(format string, args ...any) error {
+		return &gqlerror.Error{Message: fmt.Sprintf(format, args...), Extensions: map[string]any{"code": "BAD_USER_INPUT"}}
+	}
+	// Clients hold Relay Node IDs only; the rows store the raw UIDs.
+	collectionUID, err := decodeNodeIDAs(nodeKindCollection, input.UID)
+	if err != nil {
+		return nil, err
+	}
+	add, err := decodeNodeIDsAs(nodeKindProduct, input.Add)
+	if err != nil {
+		return nil, err
+	}
+	remove, err := decodeNodeIDsAs(nodeKindProduct, input.Remove)
+	if err != nil {
+		return nil, err
+	}
+	notFound := &gqlerror.Error{
+		Message:    fmt.Sprintf("Collection %s/%s with uid %s not found", input.Namespace, input.Name, input.UID),
+		Extensions: map[string]any{"code": "NOT_FOUND"},
+	}
+	capable, ok := r.store.(datastore.CollectionMembershipCapable)
+	if !ok || capable.CollectionMembership() == nil {
+		return nil, &gqlerror.Error{Message: "collection membership storage is unavailable", Extensions: map[string]any{"code": "SERVICE_UNAVAILABLE"}}
+	}
+	// One keyed read per batch resolves the Collection and its allocated
+	// attempt; the table itself does not know either. A recreated Collection
+	// has a new UID, so a stale controller cannot write rows for it.
+	collection, err := r.store.GetCollectionByName(ctx, input.Namespace, input.Name)
+	if err != nil {
+		if errors.Is(err, datastore.ErrNotFound) {
+			return nil, notFound
+		}
+		return nil, gqlerror.Errorf("get Collection: %v", err)
+	}
+	if collection.UID != collectionUID {
+		return nil, notFound
+	}
+	if input.Evaluation < 1 {
+		return nil, badInput("evaluation must be at least 1")
+	}
+	if allocated := datastore.CollectionMembershipAttempt(collection); int64(input.Evaluation) != allocated {
+		return nil, &gqlerror.Error{
+			Message:    fmt.Sprintf("evaluation %d is not the allocated membership attempt %d of Collection %s/%s", input.Evaluation, allocated, input.Namespace, input.Name),
+			Extensions: map[string]any{"code": "CONFLICT", "allocatedAttempt": allocated},
+		}
+	}
+	published := datastore.CollectionMembershipStatus(collection).Evaluation
+	store := capable.CollectionMembership()
+	rows, err := store.ApplyCollectionMembership(ctx, datastore.CollectionMembershipBatch{
+		CollectionUID: collection.UID, Evaluation: int64(input.Evaluation), Published: published, Add: add, Remove: remove,
+	})
+	if err != nil {
+		if errors.Is(err, datastore.ErrInvalidArgument) {
+			return nil, badInput("%v", err)
+		}
+		return nil, gqlerror.Errorf("apply Collection membership: %v", err)
+	}
+	rolledBack, err := r.continueMembershipRollback(ctx, store, collection, published)
+	if err != nil {
+		return nil, gqlerror.Errorf("roll back abandoned Collection membership: %v", err)
+	}
+	rows += rolledBack
+	return &model.ApplyCollectionMembershipPayload{RowsWritten: int32(rows)}, nil
+}
+
+// DeleteCollection is the resolver for the deleteCollection field.
+func (r *mutationResolver) DeleteCollection(ctx context.Context, input model.DeleteCollectionInput) (*model.DeleteCollectionPayload, error) {
+	uid, err := decodeNodeIDAs(nodeKindCollection, input.ID)
+	if err != nil {
+		return nil, err
+	}
+	collection, outcome, err := r.service.DeleteCollectionManifest(ctx, uid, callerUsernameOrAnon(ctx, r))
+	if err != nil {
+		return nil, admissionMutationGraphQLError(err)
+	}
+	return &model.DeleteCollectionPayload{Collection: DatastoreCollectionToGraphQL(collection), Outcome: outcome}, nil
+}
+
+// CompleteCollectionDeletion is the resolver for the completeCollectionDeletion field.
+func (r *mutationResolver) CompleteCollectionDeletion(ctx context.Context, input model.CompleteCollectionDeletionInput) (*model.CompleteCollectionDeletionPayload, error) {
+	uid, err := decodeNodeIDAs(nodeKindCollection, input.ID)
+	if err != nil {
+		return nil, err
+	}
+	deleted, err := r.service.CompleteCollectionDeletion(ctx, input.Namespace, input.Name, input.ResourceVersion, uid)
+	if errors.Is(err, datastore.ErrConflict) {
+		return nil, statusConflictError(collectionKind, input.Namespace, input.Name, deleted.ResourceVersion)
+	}
+	if err != nil {
+		return nil, admissionMutationGraphQLError(err)
+	}
+	payload := &model.CompleteCollectionDeletionPayload{}
+	if deleted != nil {
+		id := mustEncodeNodeID(nodeKindCollection, deleted.UID)
+		payload.ID = &id
+	}
+	return payload, nil
 }
 
 // Collection is the resolver for the collection field.

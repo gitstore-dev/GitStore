@@ -48,6 +48,7 @@ type productsListResponse struct {
 // spec 062 to also carry Generation/Status for the Product reconciler's
 // category-resolution reconcile).
 type Product struct {
+	ID                string
 	UID               string
 	Namespace         string
 	Name              string
@@ -56,6 +57,8 @@ type Product struct {
 	Revision          string
 	Finalizers        []string
 	DeletionTimestamp *time.Time
+	// Labels mirrors metadata.labels for Collection selector evaluation.
+	Labels map[string]string
 	// CategoryRefName is empty when the product has no category reference.
 	// Mirrors spec.categoryRef.name.
 	CategoryRefName string

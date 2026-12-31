@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	catalogv1 "github.com/gitstore-dev/gitstore/api/gen/gitstore/catalog/v1"
+	"github.com/gitstore-dev/gitstore/api/internal/admission/diagnostic"
 	"github.com/vektah/gqlparser/v2/gqlerror"
 )
 
@@ -23,35 +24,32 @@ const (
 )
 
 // DiagnosticLevel is the severity of one diagnostic entry.
-type DiagnosticLevel string
+type DiagnosticLevel = diagnostic.DiagnosticLevel
 
 const (
-	LevelFailure DiagnosticLevel = "FAILURE"
-	LevelWarning DiagnosticLevel = "WARNING"
-	LevelNotice  DiagnosticLevel = "NOTICE"
+	LevelFailure = diagnostic.LevelFailure
+	LevelWarning = diagnostic.LevelWarning
+	LevelNotice  = diagnostic.LevelNotice
 )
 
 // Diagnostic is one machine-readable finding. Reason is required; File and
 // Field are set for manifest-level problems.
-type Diagnostic struct {
-	Reason  string
-	Message string
-	Level   DiagnosticLevel
-	File    string
-	Field   string
-}
+type Diagnostic = diagnostic.Diagnostic
+
+type DiagnosticRegion = diagnostic.Region
 
 // Code is the kind-neutral domain error code.
 type Code string
 
 const (
-	CodeAdmissionRejected  Code = "ADMISSION_REJECTED"
-	CodeAlreadyExists      Code = "ALREADY_EXISTS"
-	CodeNotFound           Code = "NOT_FOUND"
-	CodeConflict           Code = "CONFLICT"
-	CodeFailedPrecondition Code = "FAILED_PRECONDITION"
-	CodeBadUserInput       Code = "BAD_USER_INPUT"
-	CodeForbidden          Code = "FORBIDDEN"
+	CodeAdmissionRejected     Code = "ADMISSION_REJECTED"
+	CodeAlreadyExists         Code = "ALREADY_EXISTS"
+	CodeNotFound              Code = "NOT_FOUND"
+	CodeConflict              Code = "CONFLICT"
+	CodeFailedPrecondition    Code = "FAILED_PRECONDITION"
+	CodeBadUserInput          Code = "BAD_USER_INPUT"
+	CodeForbidden             Code = "FORBIDDEN"
+	CodeUnsupportedCapability Code = "UNSUPPORTED_CAPABILITY"
 )
 
 // ReasonValidationFailed is the fallback reason for validation errors whose
@@ -89,7 +87,7 @@ func ResourceNotFound(kind, message string) *gqlerror.Error {
 
 // Rejected builds an ADMISSION_REJECTED error for the given phase.
 func Rejected(phase Phase, commitSHA string, diagnostics []Diagnostic) *Error {
-	return &Error{Code: CodeAdmissionRejected, Phase: phase, CommitSHA: commitSHA, Diagnostics: diagnostics}
+	return &Error{Code: CodeAdmissionRejected, Phase: phase, CommitSHA: commitSHA, Diagnostics: diagnostic.CloneAll(diagnostics)}
 }
 
 // Reason returns the first diagnostic's reason, or "" when there is none.
@@ -140,6 +138,9 @@ func (e *Error) ToGQLError() *gqlerror.Error {
 			if d.Field != "" {
 				entry["field"] = d.Field
 			}
+			if region := d.RegionFields(); region != nil {
+				entry["region"] = region
+			}
 			diagnostics = append(diagnostics, entry)
 		}
 		extensions["diagnostics"] = diagnostics
@@ -168,7 +169,7 @@ func FormatRejection(diagnostics []Diagnostic) string {
 		if d.File == "" {
 			parts = append(parts, d.Message)
 		} else {
-			parts = append(parts, d.File+": "+d.Message)
+			parts = append(parts, d.Location()+": "+d.Message)
 		}
 	}
 	return strings.Join(parts, "; ")
@@ -182,21 +183,37 @@ func FromValidationErrors(errs []*catalogv1.ValidationError) []Diagnostic {
 	}
 	diagnostics := make([]Diagnostic, 0, len(errs))
 	for _, e := range errs {
-		diagnostics = append(diagnostics, Diagnostic{
+		d := Diagnostic{
 			Reason:  ReasonForConstraint(e.GetField(), e.GetConstraint()),
 			Message: e.GetMessage(),
 			Level:   LevelFailure,
 			File:    e.GetFilePath(),
 			Field:   e.GetField(),
-		})
+		}
+		if r := e.GetRegion(); r != nil {
+			d.Region = &DiagnosticRegion{StartLine: r.GetStartLine(), StartColumn: r.GetStartColumn(), EndLine: r.GetEndLine(), EndColumn: r.GetEndColumn()}
+		}
+		diagnostics = append(diagnostics, d.Normalized())
 	}
 	return diagnostics
+}
+
+// DiagnosticRegionToProto preserves validated producer coordinates without
+// inventing a location when source evidence is absent or invalid.
+func DiagnosticRegionToProto(d Diagnostic) *catalogv1.DiagnosticRegion {
+	r := d.Normalized().Region
+	if r == nil {
+		return nil
+	}
+	return &catalogv1.DiagnosticRegion{StartLine: r.StartLine, StartColumn: r.StartColumn, EndLine: r.EndLine, EndColumn: r.EndColumn}
 }
 
 // ReasonForConstraint maps a validation constraint to a diagnostic reason.
 // Unmapped constraints fall back to VALIDATION_FAILED.
 func ReasonForConstraint(field, constraint string) string {
 	switch constraint {
+	case "DuplicateSKU":
+		return "SKU_CONFLICT"
 	case "translation/MalformedSource":
 		return "TRANSLATION_MALFORMED_SOURCE"
 	case "translation/UnknownField":

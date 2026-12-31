@@ -916,7 +916,7 @@ func rbacNativeOwnerControllerRecovery(t *testing.T, admin rbacNativeFixture, su
 		for i := range stops {
 			stops[i]()
 			snapshots[i] = readSnapshot(i)
-			info, err := os.Stat(filepath.Join(directories[i], "Namespace.disk-v2"))
+			info, err := os.Stat(filepath.Join(directories[i], "Namespace.disk"))
 			require.NoError(t, err)
 			require.True(t, info.IsDir())
 			checkpoints[i] = info
@@ -932,7 +932,7 @@ func rbacNativeOwnerControllerRecovery(t *testing.T, admin rbacNativeFixture, su
 			start(i)
 		}
 		for i := range endpoints {
-			info, err := os.Stat(filepath.Join(directories[i], "Namespace.disk-v2"))
+			info, err := os.Stat(filepath.Join(directories[i], "Namespace.disk"))
 			require.NoError(t, err)
 			require.True(t, os.SameFile(checkpoints[i], info), "replacement must retain its original private checkpoint directory")
 		}

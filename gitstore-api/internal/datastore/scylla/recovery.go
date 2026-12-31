@@ -84,6 +84,7 @@ func (e *mutationExecutor) executeUpdate(
 	authoritativeAfterErr := e.injector.Inject(authoritative.Step.Action, failureAfter)
 
 	var unresolved []error
+	var fenceRejected error
 	var firstStep datastore.MutationStep
 	for _, action := range projections {
 		if action.Apply == nil {
@@ -104,9 +105,18 @@ func (e *mutationExecutor) executeUpdate(
 					err = e.injector.Inject(action.Step.Action, failureAfter)
 				}
 			}
-			if err == nil {
+			if err == nil || errors.Is(err, datastore.ErrOwnerFenceClosed) {
 				break
 			}
+		}
+		if errors.Is(err, datastore.ErrOwnerFenceClosed) {
+			// A closed owner fence is a definitive rejection of a new blocking
+			// attachment, not a projection to roll forward: retrying it can
+			// never succeed and would hold the namespace catalog operation
+			// open. The owner index never records the dependent, which is
+			// what the final blocker check reads.
+			fenceRejected = err
+			continue
 		}
 		if err != nil {
 			if firstStep.Action == "" {
@@ -116,7 +126,7 @@ func (e *mutationExecutor) executeUpdate(
 		}
 	}
 	if len(unresolved) == 0 {
-		return authoritativeAfterErr
+		return errors.Join(authoritativeAfterErr, fenceRejected)
 	}
 	primary := errors.Join(unresolved...)
 	if authoritativeAfterErr != nil {
@@ -127,40 +137,6 @@ func (e *mutationExecutor) executeUpdate(
 		primary,
 		fmt.Errorf("authoritative resource version %s committed; projections require roll-forward", committedResourceVersion),
 	)
-}
-
-func (e *mutationExecutor) executeDelete(
-	ctx context.Context,
-	authoritative mutationAction,
-	projections ...mutationAction,
-) error {
-	completed := make([]mutationAction, 0, len(projections))
-	for _, action := range projections {
-		if err := e.injector.Inject(action.Step.Action, failureBefore); err != nil {
-			return e.compensate(ctx, completed, action.Step, err)
-		}
-		if action.Apply == nil {
-			return e.compensate(ctx, completed, action.Step, errors.New("mutation action has no apply function"))
-		}
-		if err := action.Apply(ctx); err != nil {
-			return e.compensate(ctx, completed, action.Step, err)
-		}
-		completed = append(completed, action)
-		if err := e.injector.Inject(action.Step.Action, failureAfter); err != nil {
-			return e.compensate(ctx, completed, action.Step, err)
-		}
-	}
-
-	if err := e.injector.Inject(authoritative.Step.Action, failureBefore); err != nil {
-		return e.compensate(ctx, completed, authoritative.Step, err)
-	}
-	if authoritative.Apply == nil {
-		return e.compensate(ctx, completed, authoritative.Step, errors.New("authoritative mutation action has no apply function"))
-	}
-	if err := authoritative.Apply(ctx); err != nil {
-		return e.compensate(ctx, completed, authoritative.Step, err)
-	}
-	return e.injector.Inject(authoritative.Step.Action, failureAfter)
 }
 
 // executeConditionalDelete applies the authoritative CAS before touching any
@@ -335,81 +311,17 @@ func (s *scyllaDatastore) reserveUIDWithMode(
 		if !repairSameOwner {
 			return fmt.Errorf("%w: %s uid %s has stale identity metadata", datastore.ErrConflict, tableName, owner)
 		}
-		applied, err := s.session.Query(
-			fmt.Sprintf("UPDATE %s SET namespace=?,creation_timestamp=? WHERE uid=? IF namespace=? AND creation_timestamp=?", tableName),
-			nil,
-		).WithContext(ctx).Bind(namespace, createdAt, owner, existingNamespace, existingCreated).ExecCASRelease()
+		statement := fmt.Sprintf("UPDATE %s SET namespace=?,creation_timestamp=? WHERE uid=? IF namespace=? AND creation_timestamp=?", tableName)
+		if tableName == "product_variants_by_uid" {
+			statement += productVariantUnownedIdentityCondition
+		}
+		applied, err := s.session.Query(statement, nil).
+			WithContext(ctx).Bind(namespace, createdAt, owner, existingNamespace, existingCreated).ExecCASRelease()
 		if err != nil {
 			return err
 		}
 		if !applied {
 			return fmt.Errorf("%w: %s uid %s changed during repair", datastore.ErrConflict, tableName, owner)
-		}
-		return nil
-	})
-}
-
-func (s *scyllaDatastore) reserveSKU(
-	ctx context.Context,
-	namespace, sku string,
-	owner gocql.UUID,
-	createdAt time.Time,
-) error {
-	_, err := s.reserveSKUWithMode(ctx, namespace, sku, owner, createdAt, true)
-	return err
-}
-
-func (s *scyllaDatastore) reserveSKUOwned(
-	ctx context.Context,
-	namespace, sku string,
-	owner gocql.UUID,
-	createdAt time.Time,
-) (bool, error) {
-	return s.reserveSKUWithMode(ctx, namespace, sku, owner, createdAt, false)
-}
-
-func (s *scyllaDatastore) reserveSKUWithMode(
-	ctx context.Context,
-	namespace, sku string,
-	owner gocql.UUID,
-	createdAt time.Time,
-	repairSameOwner bool,
-) (bool, error) {
-	const tableName = "product_variants_by_sku"
-	statement := "INSERT INTO product_variants_by_sku (namespace,sku,uid,creation_timestamp) VALUES (?,?,?,?) IF NOT EXISTS"
-	return s.reserveOwned(ctx, datastore.MutationStep{
-		Operation:    "reserve",
-		ResourceKind: "ProductVariant",
-		ResourceUID:  owner.String(),
-		Projection:   tableName,
-		LookupKey:    namespace + "/" + sku,
-		Action:       "reserve-sku",
-	}, statement, []any{namespace, sku, owner, createdAt}, owner, func(existing map[string]any) error {
-		existingCreated, _ := existing["creation_timestamp"].(time.Time)
-		if scyllaTimestampEqual(existingCreated, createdAt) {
-			return nil
-		}
-
-		s.reportFinding(ctx, datastore.ProjectionFinding{
-			ResourceKind: "ProductVariant",
-			ResourceUID:  owner.String(),
-			Projection:   tableName,
-			LookupKey:    namespace + "/" + sku,
-			Operation:    "reserve",
-			Type:         datastore.FindingStale,
-		})
-		if !repairSameOwner {
-			return fmt.Errorf("%w: sku %s/%s has stale identity metadata", datastore.ErrConflict, namespace, sku)
-		}
-		applied, err := s.session.Query(
-			"UPDATE product_variants_by_sku SET creation_timestamp=? WHERE namespace=? AND sku=? IF uid=?",
-			nil,
-		).WithContext(ctx).Bind(createdAt, namespace, sku, owner).ExecCASRelease()
-		if err != nil {
-			return err
-		}
-		if !applied {
-			return fmt.Errorf("%w: sku %s/%s changed owner during repair", datastore.ErrAlreadyExists, namespace, sku)
 		}
 		return nil
 	})
@@ -486,27 +398,16 @@ func (s *scyllaDatastore) releaseUID(
 	owner gocql.UUID,
 	createdAt time.Time,
 ) error {
+	statement := fmt.Sprintf("DELETE FROM %s WHERE uid=? IF namespace=? AND creation_timestamp=?", tableName)
+	if tableName == "product_variants_by_uid" {
+		statement += productVariantUnownedIdentityCondition
+	}
 	return s.releaseOwned(ctx,
-		fmt.Sprintf("DELETE FROM %s WHERE uid=? IF namespace=? AND creation_timestamp=?", tableName),
+		statement,
 		[]any{owner, namespace, createdAt},
 		datastore.ProjectionFinding{
 			ResourceKind: resourceKindForProjection(tableName), ResourceUID: owner.String(), Projection: tableName, LookupKey: owner.String(),
 			Operation: "release", Type: datastore.FindingStale,
-		},
-	)
-}
-
-func (s *scyllaDatastore) releaseSKU(
-	ctx context.Context,
-	namespace, sku string,
-	owner gocql.UUID,
-) error {
-	return s.releaseOwned(ctx,
-		"DELETE FROM product_variants_by_sku WHERE namespace=? AND sku=? IF uid=?",
-		[]any{namespace, sku, owner},
-		datastore.ProjectionFinding{
-			ResourceKind: "ProductVariant", ResourceUID: owner.String(), Projection: "product_variants_by_sku",
-			LookupKey: namespace + "/" + sku, Operation: "release", Type: datastore.FindingStale,
 		},
 	)
 }
@@ -536,8 +437,7 @@ func resourceKindForProjection(tableName string) string {
 		return "CategoryTaxonomy"
 	case "collections_by_name", "collections_by_uid", "collections_by_namespace":
 		return "Collection"
-	case "product_variants_by_name", "product_variants_by_uid", "product_variants_by_sku",
-		"product_variants_by_product_ref", "product_variants_by_namespace":
+	case "product_variants_by_uid":
 		return "ProductVariant"
 	case "namespace_mappings":
 		return "Repository"
@@ -564,4 +464,38 @@ func asUUID(value any) (gocql.UUID, bool) {
 		return parsed, err == nil
 	}
 	return gocql.UUID{}, false
+}
+
+func (e *mutationExecutor) executeDelete(
+	ctx context.Context,
+	authoritative mutationAction,
+	projections ...mutationAction,
+) error {
+	completed := make([]mutationAction, 0, len(projections))
+	for _, action := range projections {
+		if err := e.injector.Inject(action.Step.Action, failureBefore); err != nil {
+			return e.compensate(ctx, completed, action.Step, err)
+		}
+		if action.Apply == nil {
+			return e.compensate(ctx, completed, action.Step, errors.New("mutation action has no apply function"))
+		}
+		if err := action.Apply(ctx); err != nil {
+			return e.compensate(ctx, completed, action.Step, err)
+		}
+		completed = append(completed, action)
+		if err := e.injector.Inject(action.Step.Action, failureAfter); err != nil {
+			return e.compensate(ctx, completed, action.Step, err)
+		}
+	}
+
+	if err := e.injector.Inject(authoritative.Step.Action, failureBefore); err != nil {
+		return e.compensate(ctx, completed, authoritative.Step, err)
+	}
+	if authoritative.Apply == nil {
+		return e.compensate(ctx, completed, authoritative.Step, errors.New("authoritative mutation action has no apply function"))
+	}
+	if err := authoritative.Apply(ctx); err != nil {
+		return e.compensate(ctx, completed, authoritative.Step, err)
+	}
+	return e.injector.Inject(authoritative.Step.Action, failureAfter)
 }

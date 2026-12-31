@@ -27,7 +27,7 @@ func RepositoryJournalEventToGraphQL(event datastore.ResourceWatchEvent, reposit
 		}
 	}
 	out := &model.RepositoryWatchEvent{
-		Type:            model.WatchEventType(event.Type),
+		Type:            watchEventType(event),
 		Namespace:       event.Namespace,
 		Name:            event.Name,
 		ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence),
@@ -137,6 +137,11 @@ func addRepositoryWatchSubscriptionError(ctx context.Context, err error) {
 	if !errors.As(err, &gqlErr) {
 		gqlErr = gqlerror.Errorf("repository watch failed")
 	}
+	// gqlgen dereferences the websocket's error holder without a nil check and
+	// exposes no way to test for it. Outside a websocket subscription (a stream
+	// whose client already left, or an in-process caller) there is nowhere to
+	// report the error, and the stream closing is the signal.
+	defer func() { _ = recover() }()
 	transport.AddSubscriptionError(ctx, gqlErr)
 }
 

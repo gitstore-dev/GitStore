@@ -607,7 +607,7 @@ valid v1beta1 document that the API loads and enforces.
 - Existing Git history and audit fields keep the old
   `serviceaccount:<label>:<name>` actor string; it is not rewritten. New
   actions are recorded under `system:serviceaccount:<name>`.
-- The existing domain verbs (workflow, publication, `iam.manage`) are not
+- The existing domain verbs (workflow, publication) are not
   emitted by shipped code today; the vocabulary reserves them but this
   feature adds no new protected operations.
 - `make add-role` keeps its `ROLE`/`ALLOW` interface and drops `DENY` (no

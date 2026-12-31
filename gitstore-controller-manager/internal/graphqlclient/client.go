@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -172,6 +173,29 @@ func IsConflictCode(code any) bool {
 	return c == "RESOURCE_VERSION_CONFLICT" || c == "CONFLICT"
 }
 
+// IsImmutableInputError identifies structured GraphQL rejections caused by
+// invalid or unsupported input. Permission and admission-policy denials are
+// deliberately left recoverable because their backing state can change.
+func IsImmutableInputError(err error) bool {
+	var graphErr *Error
+	if !errors.As(err, &graphErr) || graphErr == nil {
+		return false
+	}
+	code, _ := graphErr.Extensions["code"].(string)
+	if retryable, ok := graphErr.Extensions["retryable"].(bool); ok {
+		if retryable {
+			return false
+		}
+	}
+	switch {
+	case code == "BAD_USER_INPUT", code == "UNSUPPORTED_KIND",
+		strings.HasPrefix(code, "INVALID_"):
+		return true
+	default:
+		return false
+	}
+}
+
 type gqlRequest struct {
 	Query     string         `json:"query"`
 	Variables map[string]any `json:"variables,omitempty"`
@@ -284,8 +308,13 @@ func (c *Client) doAttempt(ctx context.Context, doc string, vars map[string]any,
 		}
 		if gr.Errors[0] != nil && gr.Errors[0].Extensions["retryable"] == true {
 			switch gr.Errors[0].Extensions["code"] {
-			case "AUTHORIZATION_UNAVAILABLE", "TRANSLATION_UNAVAILABLE":
+			case "AUTHORIZATION_UNAVAILABLE":
+				// A shared dependency is down: pause every kind.
 				c.recordThrottle()
+				return fmt.Errorf("%w: %w", types.ErrAPIUnavailable, gr.Errors[0])
+			case "TRANSLATION_UNAVAILABLE":
+				// One target is not readable yet. The caller retries that key;
+				// pausing the shared client would stall unrelated kinds.
 				return fmt.Errorf("%w: %w", types.ErrAPIUnavailable, gr.Errors[0])
 			}
 		}
@@ -360,6 +389,15 @@ type subscribePayload struct {
 // streams "next" payloads until Stop is called or the server closes the
 // stream (via "complete" or "error").
 func (c *Client) Subscribe(ctx context.Context, subscriptionDoc string, vars map[string]any) (Subscription, error) {
+	return c.subscribe(ctx, subscriptionDoc, vars, false)
+}
+
+// SubscribeResourceWatch requests an explicit initial replay completion marker.
+func (c *Client) SubscribeResourceWatch(ctx context.Context, subscriptionDoc string, vars map[string]any) (Subscription, error) {
+	return c.subscribe(ctx, subscriptionDoc, vars, true)
+}
+
+func (c *Client) subscribe(ctx context.Context, subscriptionDoc string, vars map[string]any, replayBookmark bool) (Subscription, error) {
 	token, err := c.requestToken(ctx)
 	if err != nil {
 		return nil, err
@@ -397,6 +435,9 @@ func (c *Client) Subscribe(ctx context.Context, subscriptionDoc string, vars map
 	initPayload := map[string]any{}
 	if token != "" {
 		initPayload["Authorization"] = "Bearer " + token
+	}
+	if replayBookmark {
+		initPayload["replayBookmark"] = true
 	}
 	initPayloadJSON, err := json.Marshal(initPayload)
 	if err != nil {

@@ -4,7 +4,6 @@
 package rbac
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,18 +13,23 @@ import (
 
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/graphqlclient"
 	namespacecontroller "github.com/gitstore-dev/gitstore/controller-manager/internal/namespace"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
+// The API owns Relay ID decoding: the controller only ever holds the opaque
+// Namespace ID and must compare it verbatim, whatever it encodes.
+const opaqueNamespaceID = "opaque-namespace-id"
+const opaqueRoleID = "opaque-role-id"
+const opaqueRoleBindingID = "opaque-role-binding-id"
+
 func TestOwnerAccessRecoversCommittedResponseLossWithoutAnotherCreate(t *testing.T) {
-	namespace := namespacecontroller.Namespace{UID: uuid.NewString(), Name: "shop", Tier: "USER",
+	namespace := namespacecontroller.Namespace{UID: opaqueNamespaceID, Name: "shop", Tier: "USER",
 		OwnerKind: "USER", OwnerSubject: "staff-subject"}
 	binding := ownerBinding(namespace)
 	binding.Spec.RoleRef.Kind = "CLUSTER_ROLE"
 	binding.Spec.Subjects[0].Kind = "USER"
-	binding.ID = "binding-node"
-	binding.Metadata.UID = ownerBindingUID(namespace.UID)
+	binding.ID = opaqueRoleBindingID
+	binding.Metadata.UID = opaqueRoleBindingID
 	binding.Metadata.ResourceVersion, binding.Metadata.Revision = "uid-bound-version", "main@sha1:"+strings.Repeat("a", 40)
 	var mu sync.Mutex
 	created, creates := false, 0
@@ -62,24 +66,20 @@ func TestOwnerAccessRecoversCommittedResponseLossWithoutAnotherCreate(t *testing
 }
 
 func TestOwnerAccessUsesSubjectAndRefusesOrdinaryOrOldNamespaceCollisions(t *testing.T) {
-	for _, scenario := range []string{"create", "existing", "relay create", "relay existing", "wrong relay kind", "ordinary collision", "old namespace", "wrong subject", "terminating"} {
+	for _, scenario := range []string{"create", "existing", "ordinary collision", "old namespace", "wrong subject", "terminating"} {
 		t.Run(scenario, func(t *testing.T) {
-			namespace := namespacecontroller.Namespace{UID: uuid.NewString(), Name: "shop", Tier: "USER", OwnerKind: "USER", OwnerSubject: "staff-subject"}
+			namespace := namespacecontroller.Namespace{UID: opaqueNamespaceID, Name: "shop", Tier: "USER", OwnerKind: "USER", OwnerSubject: "staff-subject"}
 			binding := ownerBinding(namespace)
 			binding.Spec.RoleRef.Kind = "CLUSTER_ROLE"
 			binding.Spec.Subjects[0].Kind = "USER"
-			binding.ID = "binding-node"
-			binding.Metadata.UID = ownerBindingUID(namespace.UID)
+			binding.ID = opaqueRoleBindingID
+			binding.Metadata.UID = opaqueRoleBindingID
 			binding.Metadata.ResourceVersion, binding.Metadata.Revision = "uid-bound-version", "main@sha1:"+strings.Repeat("a", 40)
 			switch scenario {
-			case "relay create", "relay existing":
-				namespace.UID = base64.StdEncoding.EncodeToString([]byte("gid://GitStore/Namespace/" + namespace.UID))
-			case "wrong relay kind":
-				namespace.UID = base64.StdEncoding.EncodeToString([]byte("gid://GitStore/Repository/" + namespace.UID))
 			case "ordinary collision":
 				binding.Metadata.Annotations = nil
 			case "old namespace":
-				binding.Metadata.Annotations[provenancePrefix+"namespace-uid"] = uuid.NewString()
+				binding.Metadata.Annotations[provenancePrefix+"namespace-uid"] = "other-namespace-id"
 			case "wrong subject":
 				binding.Spec.Subjects[0].Name = "shop"
 			case "terminating":
@@ -105,7 +105,7 @@ func TestOwnerAccessUsesSubjectAndRefusesOrdinaryOrOldNamespaceCollisions(t *tes
 					return
 				}
 				var result any = binding
-				if scenario == "create" || scenario == "relay create" {
+				if scenario == "create" {
 					result = nil
 				}
 				require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"result": result}}))
@@ -114,10 +114,10 @@ func TestOwnerAccessUsesSubjectAndRefusesOrdinaryOrOldNamespaceCollisions(t *tes
 			client := NewGraphQLClient(graphqlclient.New(server.URL, graphqlclient.NewStaticToken("enrolled")))
 			revision, err := client.EnsureOwnerAccess(t.Context(), namespace)
 			switch scenario {
-			case "create", "existing", "relay create", "relay existing":
+			case "create", "existing":
 				require.NoError(t, err)
 				require.Equal(t, binding.Metadata.Revision, revision)
-				require.Equal(t, map[string]int{"create": 1, "existing": 0, "relay create": 1, "relay existing": 0}[scenario], creates)
+				require.Equal(t, map[string]int{"create": 1, "existing": 0}[scenario], creates)
 			default:
 				require.Error(t, err)
 				require.Empty(t, revision)

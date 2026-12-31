@@ -11,10 +11,12 @@ import (
 	"strings"
 
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
+	"github.com/gitstore-dev/gitstore/api/internal/nodeid"
 	"github.com/vektah/gqlparser/v2/gqlerror"
 )
 
 const (
+	nodeKindAdmissionReport    = "AdmissionReport"
 	nodeKindProduct            = "Product"
 	nodeKindCategory           = "Category"
 	nodeKindCollection         = "Collection"
@@ -36,6 +38,7 @@ const (
 )
 
 var supportedNodeKinds = map[string]struct{}{
+	nodeKindAdmissionReport:    {},
 	nodeKindProduct:            {},
 	nodeKindCategory:           {},
 	nodeKindCollection:         {},
@@ -61,7 +64,7 @@ func EncodeNodeID(kind, rawID string) (string, error) {
 	if rawID == "" {
 		return "", fmt.Errorf("raw ID is required")
 	}
-	return base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("gid://GitStore/%s/%s", kind, rawID))), nil
+	return nodeid.Encode(kind, rawID), nil
 }
 
 // DecodeNodeID decodes and validates a GraphQL Node global ID.
@@ -129,6 +132,17 @@ func decodeNodeIDAs(kind, id string) (string, error) {
 		return "", invalidGlobalIDError(fmt.Errorf("expected %s, got %s", kind, actualKind))
 	}
 	return rawID, nil
+}
+
+func decodeNodeIDsAs(kind string, ids []string) ([]string, error) {
+	raw := make([]string, len(ids))
+	for i, id := range ids {
+		var err error
+		if raw[i], err = decodeNodeIDAs(kind, id); err != nil {
+			return nil, err
+		}
+	}
+	return raw, nil
 }
 
 func invalidGlobalIDError(err error) error {

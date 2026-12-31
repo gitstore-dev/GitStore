@@ -24,6 +24,7 @@ valid target/profile combinations:
   repository/lifecycle
   product/lifecycle
   category/hierarchy
+  collection/lifecycle
   scylla/soak
 
 valid modes: diagnostic, alpha, production
@@ -122,6 +123,11 @@ case "${target}/${profile}" in
     runner_kind=k6
     command=(make --no-print-directory _capacity-k6 CAPACITY_PROFILE=category-hierarchy "MODE=${mode}")
     ;;
+  collection/lifecycle)
+    # Spec 068 membership-storage evidence workload and independent verifier.
+    runner_kind=k6
+    command=(make --no-print-directory _capacity-k6 CAPACITY_PROFILE=collection-lifecycle "MODE=${mode}")
+    ;;
   scylla/soak)
     runner_kind=go-test
     command=(make --no-print-directory _capacity-scylla-soak "MODE=${mode}")
@@ -148,6 +154,21 @@ case "${REPOSITORY_CAPACITY_SECRET_SCENARIO:-0}" in
     ;;
   *)
     echo "REPOSITORY_CAPACITY_SECRET_SCENARIO must be 0 or 1" >&2
+    exit 2
+    ;;
+esac
+
+case "${REPOSITORY_CAPACITY_VARIANT_SCENARIO:-0}" in
+  0) ;;
+  1)
+    if [[ "${target}/${profile}" != "repository/lifecycle" ]]; then
+      echo "REPOSITORY_CAPACITY_VARIANT_SCENARIO is only valid for repository/lifecycle" >&2
+      exit 2
+    fi
+    command+=("REPOSITORY_CAPACITY_VARIANT_SCENARIO=1")
+    ;;
+  *)
+    echo "REPOSITORY_CAPACITY_VARIANT_SCENARIO must be 0 or 1" >&2
     exit 2
     ;;
 esac

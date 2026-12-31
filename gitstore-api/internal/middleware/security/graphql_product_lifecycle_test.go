@@ -96,6 +96,29 @@ func TestProductReadAlternativesUseOneServingPublication(t *testing.T) {
 	}
 }
 
+func TestVariantCompletionRequiresScopedPurgeBeforeResolver(t *testing.T) {
+	authz := testutil.NewDenyAllAuthZ(t)
+	mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, authz, nil), &testutil.StubStore{}, zap.NewNop())
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "denied", AuthMethod: "bearer"})
+	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{Object: "Mutation",
+		Field: graphql.CollectedField{Field: &ast.Field{Name: "completeProductVariantDeletion"}},
+		Args: map[string]any{"input": model.CompleteProductVariantDeletionInput{
+			ID: "opaque-variant-id", Namespace: "shop", Name: "blue", ResourceVersion: "8",
+		}}})
+	called := false
+	_, err := mw.GraphQLFieldAuthorizer(ctx, func(context.Context) (any, error) {
+		called = true
+		return nil, nil
+	})
+	require.Error(t, err)
+	require.False(t, called)
+	require.Len(t, authz.Calls, 1, "purge must not use read/management/status alternatives")
+	require.Equal(t, auth.ActionProductVariantPurge, authz.Action)
+	require.Equal(t, "productVariant", authz.Resource.Kind)
+	require.Equal(t, "blue", authz.Resource.Name)
+	require.Equal(t, "shop", authz.Resource.Attrs["namespace"])
+}
+
 func TestProductWatchAuthorizationRunsBeforeCursorHandling(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

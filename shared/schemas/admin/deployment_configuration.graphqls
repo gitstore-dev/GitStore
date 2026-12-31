@@ -1,0 +1,34 @@
+"""A bounded, redacted view of deployment configuration state."""
+type DeploymentConfiguration {
+  apiVersion: String!
+  kind: String!
+  metadata: ObjectMeta
+  status: DeploymentConfigurationStatus!
+}
+
+type DeploymentConfigurationStatus {
+  observedGeneration: Int
+  lastAppliedRevision: String
+  conditions: [Condition!]!
+  resolved: DeploymentConfigurationResolved!
+}
+
+type DeploymentConfigurationResolved {
+  entries: [DeploymentConfigurationEntry!]!
+}
+
+type DeploymentConfigurationEntry {
+  key: String!
+  state: DeploymentConfigurationState!
+  missingFields: [String!]!
+}
+
+enum DeploymentConfigurationState {
+  CONFIGURED
+  MISSING
+  DISABLED
+}
+
+extend type Query {
+  deploymentConfiguration: DeploymentConfiguration
+}

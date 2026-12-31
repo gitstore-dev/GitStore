@@ -8,7 +8,7 @@ services:
   api:
     profiles: [local]
     # The API issuer key is intentionally read from this API-only mount. The
-    # shared gitstore.toml must never contain api.auth.serviceaccount.signing_key.
+    # shared gitstore.toml must never contain api.authentication.serviceaccount.signing_key.
     command:
       - /app/api
       - --config-file
@@ -20,87 +20,77 @@ services:
       - ./config/policy.yaml:/etc/gitstore/policy.yaml:ro
       - ./config/users.yaml:/etc/gitstore/users.yaml:ro
       - api-serviceaccount-issuer-key:/run/secrets:ro
+      - controller-serviceaccount-public-keys:/etc/.gitstore/public-keys:ro
     depends_on:
       credential-bootstrap:
+        condition: service_completed_successfully
+      controller-credential-bootstrap:
         condition: service_completed_successfully
 
   controller-manager:
     profiles: [local]
     command:
-      - /bin/sh
-      - -ec
-      - |
-        serviceaccount_uid="$$(sed -n 's/^GITSTORE_CONTROLLER__SERVICEACCOUNT__UID=//p' /run/controller-bootstrap/serviceaccount.env)"
-        test -n "$$serviceaccount_uid"
-        export GITSTORE_CONTROLLER__SERVICEACCOUNT__UID="$$serviceaccount_uid"
-        exec /app/controller-manager --config-file /etc/gitstore/gitstore.toml
+      - /app/controller-manager
+      - --config-file
+      - /etc/gitstore/gitstore.toml
     volumes:
       - ${CONFIG_FILE:-./config/config.toml}:/etc/gitstore/gitstore.toml:ro
       - controller-checkpoints:/var/lib/gitstore/checkpoints
       - controller-serviceaccount-secrets:/run/secrets:ro
-      - controller-serviceaccount-identity:/run/controller-bootstrap:ro
     depends_on:
-      serviceaccount-enrollment:
+      controller-credential-bootstrap:
         condition: service_completed_successfully
 
   credential-bootstrap:
     profiles: [local]
-    image: gitstore-api-debug:local
+    image: ghcr.io/gitstore-dev/api
     build:
       context: .
       dockerfile: docker/api.Dockerfile
-      target: debug
     # Only initialization needs root to prepare the named credential volumes.
     user: "0:0"
     command:
-      - /bin/sh
-      - -ec
-      - |
-        rm -f /run/controller-bootstrap/serviceaccount.env
-        /app/api gitctl generate-signing-key --private-key-path /run/api-issuer/serviceaccount-signing-key
-        chown 65532:65532 /run/api-issuer/serviceaccount-signing-key
-        /app/api gitctl generate-signing-key --private-key-path /run/controller-secrets/.controller-enrollment-key
-        private_key=$$(base64 < /run/controller-secrets/.controller-enrollment-key | tr -d '\n')
-        printf '{"format":"serviceaccount-signing-key/v1","values":{"privateKey":"%s","keyID":"Y29udHJvbGxlci1rZXk="}}\n' "$$private_key" > /run/controller-secrets/gitstore-controller-manager-signing-key.json
+      - /app/api
+      - gitctl
+      - bootstrap
+      - api
+      - --private-key-path
+      - /run/api-issuer/serviceaccount-signing-key
+      - --owner-uid
+      - "65532"
+      - --owner-gid
+      - "65532"
     volumes:
       - api-serviceaccount-issuer-key:/run/api-issuer
-      - controller-serviceaccount-secrets:/run/controller-secrets
-      - controller-serviceaccount-identity:/run/controller-bootstrap
+    network_mode: none
 
-  serviceaccount-enrollment:
+  controller-credential-bootstrap:
     profiles: [local]
     image: ghcr.io/gitstore-dev/api
     build:
       context: .
       dockerfile: docker/api.Dockerfile
     user: "0:0"
-    environment:
-      GITSTORE_BOOTSTRAP_ADMIN_USERNAME: ${GITSTORE_BOOTSTRAP_ADMIN_USERNAME:-admin}
-      GITSTORE_BOOTSTRAP_ADMIN_PASSWORD: ${GITSTORE_BOOTSTRAP_ADMIN_PASSWORD:-admin123}
     command:
       - /app/api
       - gitctl
-      - enroll-serviceaccount
-      - --api-url
-      - http://api:4000/admin/graphql
-      - --name
-      - gitstore-controller-manager
-      - --key-id
-      - controller-key
-      - --replace-existing-key
+      - bootstrap
+      - controller
       - --private-key-path
       - /run/controller-secrets/.controller-enrollment-key
-      - --identity-output-path
-      - /run/controller-bootstrap/serviceaccount.env
-    depends_on:
-      api:
-        condition: service_healthy
-    networks:
-      - gitstore-network
+      - --record-output-path
+      - /run/controller-secrets/gitstore-controller-manager-signing-key.json
+      - --key-id
+      - controller-key
+      - --public-key-path
+      - /run/controller-public-keys/controller.pem
     volumes:
       - controller-serviceaccount-secrets:/run/controller-secrets
-      - controller-serviceaccount-identity:/run/controller-bootstrap
+      - controller-serviceaccount-public-keys:/run/controller-public-keys
+    network_mode: none
 
 volumes:
   controller-checkpoints:
+    driver: local
+  controller-serviceaccount-public-keys:
     driver: local

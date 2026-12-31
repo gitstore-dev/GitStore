@@ -28,7 +28,7 @@ func (m *memdbDatastore) recordCommittedCollection(eventType datastore.ResourceW
 
 // Callers hold targetWatchMutationMu through source commit and publication.
 func (m *memdbDatastore) recordCommittedTarget(resource any, uid string, event datastore.ResourceWatchEvent) {
-	if event.Type == datastore.ResourceWatchAdded || event.Type == datastore.ResourceWatchModified {
+	if event.Kind == "AdmissionReport" || event.Type == datastore.ResourceWatchAdded || event.Type == datastore.ResourceWatchModified {
 		event.Payload, _ = json.Marshal(resource)
 	}
 	now := time.Now().UTC()

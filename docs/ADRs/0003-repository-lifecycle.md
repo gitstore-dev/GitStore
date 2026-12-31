@@ -222,7 +222,7 @@ re-queues with exponential backoff if `StorageProvisioned=False`.
 
 Renaming a repository means updating `metadata.name` of `Repository` manifest and `ownerReferences[*].name` of dependent respurces 
 which is currently not supported in this phase.
-When we decide to support this in the future, [the repository storage identity](../implementation/010-repo-storage-identity.md)
+When we decide to support this in the future, [the repository storage identity](../design/010-repo-storage-identity.md)
 should be considered when designing this feature.
 
 #### Namespace entering Terminating while repository exists

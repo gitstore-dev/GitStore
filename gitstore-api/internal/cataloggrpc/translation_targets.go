@@ -62,6 +62,15 @@ func (s *Server) lookupTranslationManifestTarget(ctx context.Context, source *ca
 			owner = scope.OwnerSub
 			key = datastore.TranslationTargetKey{NamespaceUID: scope.UID, APIVersion: ref.APIVersion, Kind: ref.Kind, Name: ref.Name}
 			facts, proofErr = s.translationManifestTargetFacts(ctx, key)
+			if proofErr != nil && createdByThisPush(operations[identity.key()]) && targetAbsenceUnproven(proofErr) {
+				// The target is created by this same push, so the push's own target
+				// admission rejects a name that already exists. A missing absence
+				// proof (no audit coverage yet, or a backend without target fences)
+				// must not reject a push that carries its own target: admit it as
+				// absent and let the Translation controller bind the exact
+				// incarnation once the target is accepted.
+				facts, proofErr = nil, nil
+			}
 			if facts != nil && facts.Evidence.Namespace != namespace {
 				proofErr = datastore.ErrRepairRequired
 			}
@@ -176,6 +185,18 @@ func (s *Server) lookupTranslationManifestTarget(ctx context.Context, source *ca
 		return nil, err
 	}
 	return snapshot, nil
+}
+
+// createdByThisPush reports whether the push itself creates the target.
+func createdByThisPush(operation resourceAdmissionOperation) bool {
+	return operation.operation == admission.OperationCreate && operation.newEntry != nil &&
+		operation.newEntry.identity == operation.identity
+}
+
+// targetAbsenceUnproven matches only "no proof exists yet" outcomes. Corrupt,
+// conflicting or racing proofs still fail closed.
+func targetAbsenceUnproven(err error) bool {
+	return errors.Is(err, datastore.ErrNotFound) || errors.Is(err, datastore.ErrProjectionNotReady)
 }
 
 func (s *Server) translationManifestTargetFacts(ctx context.Context, key datastore.TranslationTargetKey) (*datastore.TranslationTargetMetadata, error) {

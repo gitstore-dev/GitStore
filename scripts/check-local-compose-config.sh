@@ -12,10 +12,10 @@ fail() {
 config_file=${CONFIG_FILE:-./config/config.toml}
 policy_file=${POLICY_FILE:-./config/policy.yaml}
 command -v jq >/dev/null 2>&1 || fail "jq is required to validate rendered mounts"
-grep -q '"serviceaccount-assertion"' "$config_file" || fail "enable serviceaccount-assertion"
-grep -q '"serviceaccount-jwt"' "$config_file" || fail "enable serviceaccount-jwt"
+grep -q '"serviceaccount"' "$config_file" || fail "enable the serviceaccount authentication provider"
 grep -q '^\[controller.serviceaccount\]' "$config_file" || fail "use controller.serviceaccount settings"
 grep -q '^key_ref = ' "$config_file" || fail "configure controller.serviceaccount.key_ref"
+grep -q '^uid = "Z2lkOi8vR2l0U3RvcmUvU2VydmljZUFjY291bnQvZjU2YWQyODgtZTVjOC00ZTUxLTliYTktNjYxZGQ2MDAzYmJh"$' "$config_file" || fail "configure the local controller opaque ID"
 # The strict parser/effective-grant tests validate policy semantics. Do not
 # grow a second YAML parser from grep expressions here.
 grep -q '^apiVersion: rbac.authorization.gitstore.dev/v1beta1$' "$policy_file" || fail "use a v1beta1 policy (v1 is rejected)"
@@ -56,10 +56,18 @@ check '
   .services.api.command == ["/app/api", "--config-file", "/etc/gitstore/gitstore.toml",
     "--serviceaccount-signing-key-file", "/run/secrets/serviceaccount-signing-key"] and
   .services.api.healthcheck.test == ["CMD", "/app/api", "gitctl", "healthcheck"] and
-  .services["credential-bootstrap"].build.target == "debug" and
+  (.services["credential-bootstrap"].build.target // "runtime") == "runtime" and
+  (.services["controller-credential-bootstrap"].build.target // "runtime") == "runtime" and
   .services["credential-bootstrap"].user == "0:0" and
-  (.services["serviceaccount-enrollment"].command[:2] == ["/app/api", "gitctl"])
-' "shell-less API startup, native probe and debug-only shell initialization must be wired"
+  .services["controller-credential-bootstrap"].user == "0:0" and
+  .services["credential-bootstrap"].image == .services.api.image and
+  .services["controller-credential-bootstrap"].image == .services.api.image and
+  .services["credential-bootstrap"].command[:4] == ["/app/api", "gitctl", "bootstrap", "api"] and
+  .services["controller-credential-bootstrap"].command[:4] == ["/app/api", "gitctl", "bootstrap", "controller"] and
+  .services["credential-bootstrap"].network_mode == "none" and
+  .services["controller-credential-bootstrap"].network_mode == "none" and
+  (.services | has("serviceaccount-enrollment") | not)
+' "API startup, probing and independent preparation must use the shell-less API image"
 check '
   [.services[].volumes[]? | select(.target == "/etc/gitstore/policy.yaml")] |
   length == 1 and all(.[]; .read_only == true)
@@ -71,41 +79,37 @@ check '
   . as $root |
   mounts("api"; "/run/secrets") as $api |
   mounts("controller-manager"; "/run/secrets") as $controller |
+  mounts("api"; "/etc/.gitstore/public-keys") as $public |
   ($api | length == 1) and ($controller | length == 1) and
   ($api[0].read_only == true) and ($controller[0].read_only == true) and
   ($api[0].source | type == "string" and length > 0) and
   ($controller[0].source | type == "string" and length > 0) and
   ($api[0].source != $controller[0].source) and
+  ($public | length == 1 and .[0].read_only == true) and
+  ($public[0].source != $controller[0].source and $public[0].source != $api[0].source) and
   (mounts("credential-bootstrap"; "/run/api-issuer") | length == 1 and .[0].source == $api[0].source) and
-  (mounts("credential-bootstrap"; "/run/controller-secrets") | length == 1 and .[0].source == $controller[0].source) and
-  (mounts("serviceaccount-enrollment"; "/run/controller-secrets") |
-    length == 1 and .[0].source == $controller[0].source) and
+  (mounts("controller-credential-bootstrap"; "/run/controller-secrets") | length == 1 and .[0].source == $controller[0].source) and
+  (.services["credential-bootstrap"].volumes | length == 1) and
+  (mounts("controller-credential-bootstrap"; "/run/controller-public-keys") | length == 1 and .[0].source == $public[0].source) and
+  (.services["controller-credential-bootstrap"].volumes | length == 2) and
   ([$root.services[].volumes[]? | select(.source == $api[0].source)] | length == 2) and
-  ([$root.services[].volumes[]? | select(.source == $controller[0].source)] | length == 3)
+  ([$root.services[].volumes[]? | select(.source == $controller[0].source)] | length == 2) and
+  ([$root.services[].volumes[]? | select(.source == $public[0].source)] | length == 2)
 ' "API/controller key mounts must be distinct, read-only for consumers and restricted to their provisioning services"
 
 check '
-  [.services["credential-bootstrap"].volumes[]? | select(.target == "/run/controller-bootstrap")] as $bootstrap |
-  [.services["serviceaccount-enrollment"].volumes[]? | select(.target == "/run/controller-bootstrap")] as $enrollment |
-  ($bootstrap | length == 1) and ($enrollment | length == 1) and
-  ($bootstrap[0].source | type == "string" and length > 0) and
-  ($bootstrap[0].source == $enrollment[0].source)
-' "bootstrap and enrollment must share the identity-output mount"
+  .services.api.depends_on["credential-bootstrap"].condition == "service_completed_successfully" and
+  .services.api.depends_on["controller-credential-bootstrap"].condition == "service_completed_successfully" and
+  .services["controller-manager"].depends_on["controller-credential-bootstrap"].condition == "service_completed_successfully" and
+  .services["controller-manager"].depends_on.api.condition == "service_healthy" and
+  .services["controller-manager"].command == ["/app/controller-manager", "--config-file", "/etc/gitstore/gitstore.toml"] and
+  (.services["controller-credential-bootstrap"].command | index("--public-key-path") != null and index("/run/controller-public-keys/controller.pem") != null) and
+  ([.services[].volumes[]? | select(.target == "/run/controller-bootstrap")] | length == 0)
+' "offline preparation and API health must gate startup without an identity overlay"
 
 check '
-  .services.api.depends_on["credential-bootstrap"] != null and
-  .services["controller-manager"].depends_on["serviceaccount-enrollment"] != null and
-  .services["serviceaccount-enrollment"].depends_on.api != null and
-  (.services["serviceaccount-enrollment"].networks | has("gitstore-network")) and
-  (.services["credential-bootstrap"].command | tostring | contains("rm -f /run/controller-bootstrap/serviceaccount.env")) and
-  (.services["serviceaccount-enrollment"].command | tostring | contains("--replace-existing-key"))
-' "bootstrap/enrollment dependencies, network and identity replacement must be wired"
-
-check '
-  (.services["serviceaccount-enrollment"].command | index("--namespace") == null) and
-  (.services["serviceaccount-enrollment"].command | index("--name") != null) and
   ([.services[].environment // {} | keys[] | select(contains("SERVICEACCOUNT__NAMESPACE"))] | length == 0)
-' "enrollment and controller configuration must use cluster-scoped ServiceAccounts"
+' "controller configuration must use cluster-scoped ServiceAccounts"
 
 if [ "${OBSERVABILITY:-none}" = otel ]; then
   check '

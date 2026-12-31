@@ -125,7 +125,7 @@ specs/071-translation-contract/
 ```
 
 `tasks.md` tracks implementation and acceptance separately.
-The [implementation boundaries](../../docs/development/translation-contract.md)
+The [developer guide](../../docs/developer-guide.md#translation-development)
 and [operator safety guide](../../docs/runbooks/translations.md) describe the
 delivered components and disabled-runtime restrictions; neither certifies an
 enabled deployment.

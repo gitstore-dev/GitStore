@@ -346,10 +346,10 @@ func TestTranslationReadDoesNotGrantTargetNodeReads(t *testing.T) {
 			case "Product":
 				require.NoError(t, store.CreateProduct(t.Context(), &datastore.Product{UID: uid, Name: name, Namespace: ns.Name}))
 			case "ProductVariant":
-				require.NoError(t, store.CreateProductVariant(t.Context(), &datastore.ProductVariant{
+				require.NoError(t, store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(&datastore.ProductVariant{
 					UID: uid, Name: name, Namespace: ns.Name, ProductRefName: name, SKU: "fixture-target",
 					Spec: json.RawMessage(`{"sku":"fixture-target","productRef":{"name":"private-target"}}`),
-				}))
+				})))
 			case "CategoryTaxonomy":
 				require.NoError(t, store.CreateCategoryTaxonomy(t.Context(), &datastore.CategoryTaxonomy{UID: uid, Name: name, Namespace: ns.Name}))
 			case "Collection":

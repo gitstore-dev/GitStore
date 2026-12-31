@@ -55,6 +55,13 @@ assert_dev_health_url http://localhost:4400/health API_URL=http://localhost:4400
 assert_dev_health_url https://api.example.test/prefix/health API_URL=https://api.example.test/prefix/admin/graphql
 assert_dev_health_url https://ops.example.test/health \
   API_URL=https://api.example.test/catalog/graphql API_HEALTH_URL=https://ops.example.test/health
+dev_output="$(make --no-print-directory -C "${repo_root}" -n dev)"
+[[ "${dev_output}" == *"gitctl bootstrap controller"* && "${dev_output}" == *"--public-key-path"* ]]
+[[ "${dev_output}" == *"gitctl bootstrap api"* && "${dev_output}" == *"cmp -s"* ]]
+[[ "${dev_output}" == *"GITSTORE_API__AUTHORIZATION__SIMPLE__POLICY_FILE="* ]]
+[[ "${dev_output}" == *"Z2lkOi8vR2l0U3RvcmUvU2VydmljZUFjY291bnQvZjU2YWQyODgtZTVjOC00ZTUxLTliYTktNjYxZGQ2MDAzYmJh"* ]]
+[[ "${dev_output}" != *"enroll-serviceaccount"* && "${dev_output}" != *"--admin-password"* &&
+   "${dev_output}" != *"--identity-output-path"* ]]
 
 for target in compose ps logs stop down; do
   output="$(make --no-print-directory -C "${repo_root}" -n "${target}" OBSERVABILITY=otel)"
@@ -154,17 +161,25 @@ rg -q '^  workflow_dispatch:' "${core_ci}"
 for check_name in 'API Tests' 'Controller Manager Tests' 'Git Service Tests'; do
   rg -q "^    name: ${check_name}$" "${core_ci}"
 done
-for module in observability secretmaterial scylla-cdc-go translation; do
+for module in observability secretmaterial scylla-cdc-go translation lifecycle; do
   rg -Fq "go-version-file: shared/${module}/go.mod" "${core_ci}"
-  rg -Fq "cache-dependency-path: shared/${module}/go.sum" "${core_ci}"
   rg -Fq "working-directory: ./shared/${module}" "${core_ci}"
 done
+for module in observability secretmaterial scylla-cdc-go translation; do
+  rg -Fq "cache-dependency-path: shared/${module}/go.sum" "${core_ci}"
+done
+rg -Fq 'cache-dependency-path: shared/lifecycle/go.mod' "${core_ci}"
 rg -q "^      GOWORK: 'off'$" "${core_ci}"
-for setup in go_observability go_secretmaterial go_scylla_cdc go_translation; do
+for setup in go_observability go_secretmaterial go_scylla_cdc go_translation go_lifecycle; do
   rg -Fq "if: \${{ !cancelled() && steps.${setup}.outcome == 'success' }}" "${core_ci}"
 done
-[[ "$(rg -Fc "if: \${{ !cancelled() && steps.checkout.outcome == 'success' }}" "${core_ci}")" -eq 3 ]]
+[[ "$(rg -Fc "if: \${{ !cancelled() && steps.checkout.outcome == 'success' }}" "${core_ci}")" -eq 4 ]]
 [[ "$(rg -Fc "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" "${core_ci}")" -eq 2 ]]
+
+for target in build test lint; do
+  output="$(make --no-print-directory -C "${repo_root}" -n "${target}")"
+  [[ "${output}" == *"/shared/lifecycle"* ]]
+done
 
 for target in controller dev enroll-controller-serviceaccount; do
   output="$(make --no-print-directory -C "${repo_root}" -n "${target}")"
@@ -233,11 +248,13 @@ cat >"${test_dir}/bin/go" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$*" in
+  "run ./cmd/server gitctl bootstrap "*)
+    ;;
   "run ./cmd/server gitctl enroll-serviceaccount "*)
     printf '%s\n' "$@" >"${MOCK_GO_LOG}"
     ;;
   "run ./cmd/controller")
-    [[ "${GITSTORE_CONTROLLER__SERVICEACCOUNT__UID}" == fixture-uid ]]
+    [[ "${GITSTORE_CONTROLLER__SERVICEACCOUNT__UID}" == "${MOCK_EXPECTED_UID}" ]]
     [[ "${GITSTORE_CONTROLLER__SERVICEACCOUNT__KEY_REF__NAME}" == test-controller ]]
     [[ "${GITSTORE_CONTROLLER__SECRET_PROVIDERS__BOOTSTRAP__BASE_PATH}" == "${MOCK_SECRET_DIR}" ]]
     printf 'controller\n' >"${MOCK_GO_LOG}"
@@ -256,13 +273,41 @@ for attempt in 1 2; do
   rg -q -F -x "${signing_key}" "${test_dir}/enrollment.args"
 done
 printf 'GITSTORE_CONTROLLER__SERVICEACCOUNT__UID=fixture-uid\n' >"${signing_root}/test-controller/serviceaccount.env"
-PATH="${test_dir}/bin:${PATH}" MOCK_GO_LOG="${test_dir}/controller.args" MOCK_SECRET_DIR="${signing_root}" \
+PATH="${test_dir}/bin:${PATH}" MOCK_GO_LOG="${test_dir}/controller.args" MOCK_SECRET_DIR="${signing_root}" MOCK_EXPECTED_UID=fixture-uid \
   make --no-print-directory -C "${repo_root}" controller CONTROLLER_SERVICEACCOUNT_UID= \
   CONTROLLER_SECRET_DIR="${signing_root}" CONTROLLER_SECRET_NAME=test-controller \
   CONTROLLER_CHECKPOINT_DIR="${test_dir}/mock-checkpoints"
 [[ "$(cat "${test_dir}/controller.args")" == controller ]]
+PATH="${test_dir}/bin:${PATH}" MOCK_GO_LOG="${test_dir}/controller.args" MOCK_SECRET_DIR="${signing_root}" MOCK_EXPECTED_UID=fixture-uid \
+  make --no-print-directory -C "${repo_root}" controller CONTROLLER_SERVICEACCOUNT_UID=fixture-uid \
+  CONTROLLER_SECRET_DIR="${signing_root}" CONTROLLER_SECRET_NAME=test-controller \
+  CONTROLLER_CHECKPOINT_DIR="${test_dir}/mock-checkpoints"
+PATH="${test_dir}/bin:${PATH}" MOCK_GO_LOG="${test_dir}/controller.args" MOCK_SECRET_DIR="${signing_root}" \
+  MOCK_EXPECTED_UID=Z2lkOi8vR2l0U3RvcmUvU2VydmljZUFjY291bnQvZjU2YWQyODgtZTVjOC00ZTUxLTliYTktNjYxZGQ2MDAzYmJh \
+  make --no-print-directory -C "${repo_root}" controller \
+  CONTROLLER_SECRET_DIR="${signing_root}" CONTROLLER_SECRET_NAME=test-controller \
+  CONTROLLER_CHECKPOINT_DIR="${test_dir}/mock-checkpoints"
 cmp "${signing_key}" "${test_dir}/original-key"
 cmp "${signing_record}" "${test_dir}/original-record"
+
+# An early Git service failure must stop native startup before the health timeout.
+printf '#!/bin/sh\nexit 7\n' >"${test_dir}/bin/cargo"
+printf '#!/bin/sh\nexit 1\n' >"${test_dir}/bin/curl"
+chmod +x "${test_dir}/bin/cargo" "${test_dir}/bin/curl"
+if PATH="${test_dir}/bin:${PATH}" make --no-print-directory -C "${repo_root}" dev \
+  ROOT="${test_dir}/dev-root" API_DIR="${repo_root}/gitstore-api" \
+  GIT_SERVICE_DIR="${repo_root}/gitstore-git-service" \
+  CONTROLLER_MANAGER_DIR="${repo_root}/gitstore-controller-manager" \
+  GIT_DATA_DIR="${test_dir}/dev-git" CONTROLLER_CHECKPOINT_DIR="${test_dir}/dev-checkpoints" \
+  CONTROLLER_SECRET_DIR="${signing_root}" CONTROLLER_SECRET_NAME=test-controller \
+  API_SERVICEACCOUNT_SIGNING_KEY_PATH="${test_dir}/issuer/private.pem" \
+  CONTROLLER_PUBLIC_KEY_PATH="${test_dir}/public/controller.pem" \
+  >"${test_dir}/dev-failure.log" 2>&1; then
+  echo "native startup ignored a failed Git service" >&2; exit 1
+fi
+rg -q 'git-service 7 exited before API readiness' "${test_dir}/dev-failure.log" || {
+  cat "${test_dir}/dev-failure.log" >&2; exit 1;
+}
 
 # The parent test target exports its bootstrap namespace; this case tests an
 # invocation without an operator-supplied namespace.
@@ -311,15 +356,26 @@ done
 
 all_tests="$(env -u TARGET -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES make --no-print-directory -C "${repo_root}" -n test)"
 [[ "${all_tests}" == *"cargo test"* && "${all_tests}" == *"test-secret-config.sh"* &&
-   "${all_tests}" == *"test-repository-capacity-stack.sh"* && "${all_tests}" == *"TestSecretCapacity"* &&
-   "${all_tests}" == *"CapacityPush"* && "${all_tests}" == *"EndpointSplit"* &&
-   "${all_tests}" == *"RepositoryController"* ]]
-for selector in TranslationCapacity TranslationAuthoring TranslationIntegration; do
-  if [[ "${all_tests}" != *"${selector}"* ]]; then
-    echo "default test suite omits local ${selector} regressions" >&2
-    exit 1
+   "${all_tests}" == *"test-repository-capacity-stack.sh"* ]]
+assert_integration_selection() {
+  local output="$1" selector test_name
+  selector="$(printf '%s\n' "${output}" | sed -n "s/.*go test -count=1 -race -run '\\([^']*\\)' \\.$/\\1/p")"
+  [[ -n "${selector}" && "${selector}" != *$'\n'* ]] || {
+    echo "expected one default integration test selector" >&2; exit 1
+  }
+  for test_name in TestSecretCapacityProductionEvidence TestCapacityPushScheduleAbsorbsJitterAndChargesWaiting \
+    TestEndpointSplitConnectedEvidenceGate TestRepositoryControllerAdvanceAcrossReplacement \
+    TestTranslationCapacityCorpusPreservesSourcesAndConcentratedFanout \
+    TestTranslationAuthoringExamplesMatchIngestedCorpus TestTranslationIntegrationGitTransportPreservesCanonicalCorpus; do
+    if ! printf '%s\n' "${test_name}" | grep -Eq -- "${selector}"; then
+      echo "default integration selector omits ${test_name}" >&2; exit 1
+    fi
+  done
+  if printf '%s\n' TestSecretBootstrapRotationDeployed | grep -Eq -- "${selector}"; then
+    echo "default integration selector includes deployed secret integration" >&2; exit 1
   fi
-done
+}
+assert_integration_selection "${all_tests}"
 [[ "${all_tests}" != *"SECRET_TEST_RUN=1"* && "${all_tests}" != *"TRANSLATION_TEST_RUN=1"* &&
    "${all_tests}" != *"-tags scylla"* ]]
 explicit_all="$(env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES make --no-print-directory -C "${repo_root}" -n test TARGET=all)"
@@ -328,14 +384,41 @@ datastore_tests="$(make --no-print-directory -C "${repo_root}" -n test TARGET=da
 [[ "${datastore_tests}" == *"-tags memdb"* && "${datastore_tests}" != *"-tags scylla"* ]]
 scylla_tests="$(make --no-print-directory -C "${repo_root}" -n test TARGET=datastore DATASTORE=scylla SCYLLA_TEST_ADDR=127.0.0.1:9142)"
 [[ "${scylla_tests}" == *"-tags scylla"* && "${scylla_tests}" == *"127.0.0.1:9142"* ]]
-[[ "${scylla_tests}" == *"go test -p 1 "* && "${scylla_tests}" == *"-count=1 -timeout 10m"* ]]
+[[ "${scylla_tests}" == *"go test -p 1 "* && "${scylla_tests}" == *"-count=1 -failfast -timeout 15m -skip '^TestProductVariantNative'"* ]]
+scylla_full_tests="$(make --no-print-directory -C "${repo_root}" -n test TARGET=datastore DATASTORE=scylla SCYLLA_TEST_TIER=full)"
+[[ "${scylla_full_tests}" == *"go test -p 1 "* && "${scylla_full_tests}" == *"-count=1 -timeout 60m"* &&
+   "${scylla_full_tests}" != *"-skip"* && "${scylla_full_tests}" != *"-failfast"* ]]
+! make --no-print-directory -C "${repo_root}" -n test TARGET=datastore DATASTORE=scylla SCYLLA_TEST_TIER=other >/dev/null 2>&1
 [[ "${scylla_tests}" == *"./internal/datastore/scylla/... ./tests/contract/datastore/..."* ]]
+[[ "${scylla_tests}" == *"-run '^TestConfiguredServiceAccountDeletionAndReplacementScylla\$' ./internal/app"* ]]
+[[ "${scylla_full_tests}" == *"-run '^TestConfiguredServiceAccountDeletionAndReplacementScylla\$' ./internal/app"* ]]
 [[ "${datastore_tests}" != *"-p 1"* ]]
+mkdir -p "${test_dir}/scylla-bin"
+cat >"${test_dir}/scylla-bin/go" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'address=%s %s\n' "${GITSTORE_TEST_SCYLLA_ADDR}" "$*" >>"${SCYLLA_DISPATCH_LOG}"
+MOCK
+chmod +x "${test_dir}/scylla-bin/go"
+for tier in fast full; do
+  log="${test_dir}/scylla-dispatch-${tier}.log"
+  PATH="${test_dir}/scylla-bin:${PATH}" SCYLLA_DISPATCH_LOG="${log}" \
+    make --no-print-directory -C "${repo_root}" test TARGET=datastore DATASTORE=scylla \
+    SCYLLA_TEST_ADDR=127.0.0.1:9142 SCYLLA_TEST_TIER="${tier}" >/dev/null
+  [[ "$(wc -l <"${log}" | tr -d ' ')" == 2 ]]
+  first="$(sed -n '1p' "${log}")"
+  second="$(sed -n '2p' "${log}")"
+  [[ "${first}" == *"address=127.0.0.1:9142 test -p 1 -tags scylla"* &&
+     "${first}" == *"./internal/datastore/scylla/... ./tests/contract/datastore/..."* ]]
+  [[ "${second}" == *"address=127.0.0.1:9142 test -p 1 -tags scylla"* &&
+     "${second}" == *"-run ^TestConfiguredServiceAccountDeletionAndReplacementScylla\$ ./internal/app"* ]]
+done
 secret_tests="$(make --no-print-directory -C "${repo_root}" -n test TARGET=secret-integration)"
 [[ "${secret_tests}" == *"SECRET_TEST_OWNED_DEPLOYMENT=1 is required"* &&
    "${secret_tests}" == *"TestSecretBootstrapRotationDeployed"* ]]
 pr_ready="$(make --no-print-directory -C "${repo_root}" -n pr-ready TARGET=datastore)"
 [[ "${pr_ready}" == *"cargo test"* && "${pr_ready}" == *"test-secret-config.sh"* ]]
+assert_integration_selection "${pr_ready}"
 for invalid in unknown api capacity ""; do
   if make --no-print-directory -C "${repo_root}" test TARGET="${invalid}" >"${test_dir}/invalid-test.log" 2>&1; then
     echo "test accepted an invalid TARGET=${invalid}" >&2

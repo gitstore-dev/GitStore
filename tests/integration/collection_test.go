@@ -6,6 +6,7 @@ package integration
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/gitstore-dev/gitstore/tests/integration/internal/await"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -126,8 +127,14 @@ metadata:
 spec:
   title: %s
   options:
-  - name: size
-    values: [S, M, L]
+  - key: size
+    inline:
+      title: Size
+      dataType: Choice
+      values:
+      - {key: s, title: S}
+      - {key: m, title: M}
+      - {key: l, title: L}
 ---
 
 Product with label %s=%s.
@@ -189,17 +196,19 @@ func queryCollection(t *testing.T, namespace, name string) *collectionQueryResul
 		if len(errs) == 0 {
 			return collection
 		}
-		throttled := true
+		// THROTTLED is transient, and NOT_FOUND is expected until the pushed
+		// collection has been admitted and published.
+		retryable := true
 		for _, raw := range errs {
 			var problem struct {
 				Extensions struct{ Code string }
 			}
-			if json.Unmarshal(raw, &problem) != nil || problem.Extensions.Code != "THROTTLED" {
-				throttled = false
+			if json.Unmarshal(raw, &problem) != nil || (problem.Extensions.Code != "THROTTLED" && problem.Extensions.Code != "NOT_FOUND") {
+				retryable = false
 				break
 			}
 		}
-		if !throttled || !time.Now().Before(deadline) {
+		if !retryable || !time.Now().Before(deadline) {
 			t.Fatalf("graphql errors querying collection %q: %s", name, errs)
 		}
 		time.Sleep(min(200*time.Millisecond, time.Until(deadline)))
@@ -298,26 +307,17 @@ func findCondition(conditions []collectionCondition, condType string) *collectio
 // categorytaxonomy_reconciler_test.go for the same pattern.
 func waitForCollectionStatus(t *testing.T, namespace, name string, timeout time.Duration, want func(*collectionQueryResult) bool) *collectionQueryResult {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	var last *collectionQueryResult
-	var lastErrs []json.RawMessage
-	for time.Now().Before(deadline) {
+	type observation struct {
+		Collection *collectionQueryResult
+		Errors     []json.RawMessage
+	}
+	return await.Until(t, fmt.Sprintf("collection %s/%s status", namespace, name), func() (observation, bool, error) {
 		coll, errs := tryQueryCollection(t, namespace, name)
-		if len(errs) == 0 {
-			last, lastErrs = coll, nil
-			if last != nil && last.Status != nil && want(last) {
-				return last
-			}
-		} else {
-			lastErrs = errs
+		if len(errs) != 0 {
+			return observation{Errors: errs}, false, nil
 		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if len(lastErrs) > 0 {
-		t.Fatalf("timed out after %s waiting for collection %q to become queryable; last graphql errors: %s", timeout, name, lastErrs)
-	}
-	t.Fatalf("timed out after %s waiting for collection %q's status to satisfy the expected condition; last observed: %+v", timeout, name, last)
-	return nil
+		return observation{Collection: coll}, coll != nil && coll.Status != nil && want(coll), nil
+	}, await.AtMost(timeout)).Collection
 }
 
 // ── US1: Valid Collection Accepted ───────────────────────────────────────────
@@ -376,12 +376,11 @@ func TestCollection_WithSelectorMatchesProducts(t *testing.T) {
 	if out, err := h2.push(); err != nil {
 		t.Fatalf("expected push to succeed for collection with selector, got error:\n%s", out)
 	}
-	time.Sleep(500 * time.Millisecond)
 
-	coll := queryCollection(t, ns, collName)
-	if coll == nil {
-		t.Fatalf("collection %q not found after push", collName)
-	}
+	// The controller publishes membership asynchronously after admission.
+	coll := waitForCollectionStatus(t, ns, collName, 15*time.Second, func(c *collectionQueryResult) bool {
+		return c.Products != nil && len(c.Products.Edges) >= 3
+	})
 	if coll.Status == nil {
 		t.Fatal("status is nil")
 	}
@@ -424,9 +423,9 @@ Collection with optional media.
 	if err != nil {
 		t.Fatalf("expected push to succeed with optional missing media, got error:\n%s", out)
 	}
-	time.Sleep(500 * time.Millisecond)
-
-	coll := queryCollection(t, ns, name)
+	coll := waitForCollectionStatus(t, ns, name, 10*time.Second, func(c *collectionQueryResult) bool {
+		return findCondition(c.Status.Conditions, "AdmissionAccepted") != nil
+	})
 	if coll == nil {
 		t.Fatalf("collection %q not found after push", name)
 	}
@@ -592,10 +591,11 @@ func TestCollection_DeterministicMembership(t *testing.T) {
 	if out, err := h2.push(); err != nil {
 		t.Fatalf("collection push failed:\n%s", out)
 	}
-	time.Sleep(500 * time.Millisecond)
 
-	// Resolve twice and compare.
-	coll1 := queryCollection(t, ns, collName)
+	// Resolve twice (once the controller has published) and compare.
+	coll1 := waitForCollectionStatus(t, ns, collName, 15*time.Second, func(c *collectionQueryResult) bool {
+		return hasMembers(c, productNames...)
+	})
 	coll2 := queryCollection(t, ns, collName)
 	if coll1 == nil || coll2 == nil {
 		t.Fatal("collection not found")
@@ -680,12 +680,10 @@ func TestCollection_SelectorExists(t *testing.T) {
 	if out, err := hColl.push(); err != nil {
 		t.Fatalf("collection push failed:\n%s", out)
 	}
-	time.Sleep(500 * time.Millisecond)
 
-	coll := queryCollection(t, ns, collName)
-	if coll == nil {
-		t.Fatal("collection not found")
-	}
+	coll := waitForCollectionStatus(t, ns, collName, 15*time.Second, func(c *collectionQueryResult) bool {
+		return hasMembers(c, featuredProduct)
+	})
 	names := productNamesFromEdges(coll)
 	found := false
 	for _, n := range names {
@@ -768,14 +766,11 @@ func TestCollection_NewProductAppearsAfterPush(t *testing.T) {
 	}
 	time.Sleep(500 * time.Millisecond)
 
-	coll1 := queryCollection(t, ns, collName)
-	if coll1 == nil {
-		t.Fatal("collection not found")
-	}
-	initialCount := 0
-	if coll1.Status != nil && coll1.Status.Resolved != nil {
-		initialCount = coll1.Status.Resolved.MemberCount
-	}
+	// The controller publishes the two seeded members first.
+	coll1 := waitForCollectionStatus(t, ns, collName, 15*time.Second, func(c *collectionQueryResult) bool {
+		return c.Products != nil && len(c.Products.Edges) == 2
+	})
+	initialCount := len(coll1.Products.Edges)
 
 	// Add a third matching product.
 	newProductName := fmt.Sprintf("grow-prod-%d-new", ts)
@@ -784,22 +779,29 @@ func TestCollection_NewProductAppearsAfterPush(t *testing.T) {
 	if out, err := hNew.push(); err != nil {
 		t.Fatalf("new product push failed:\n%s", out)
 	}
-	time.Sleep(500 * time.Millisecond)
 
-	// Re-query the collection; live products count should increase.
-	coll2 := queryCollection(t, ns, collName)
-	if coll2 == nil {
-		t.Fatal("collection not found after adding new product")
-	}
-	// The live products connection should reflect the new product.
-	liveCount := 0
-	if coll2.Products != nil {
-		liveCount = len(coll2.Products.Edges)
-	}
-	if liveCount <= initialCount {
+	// The Product change wakes the Collection, which publishes a new evaluation.
+	coll2 := waitForCollectionStatus(t, ns, collName, 15*time.Second, func(c *collectionQueryResult) bool {
+		return hasMembers(c, newProductName)
+	})
+	if liveCount := len(coll2.Products.Edges); liveCount <= initialCount {
 		t.Errorf("expected collection to include new product: initial products=%d, current products=%d",
 			initialCount, liveCount)
 	}
+}
+
+// hasMembers reports whether the published membership page lists every name.
+func hasMembers(c *collectionQueryResult, want ...string) bool {
+	have := map[string]bool{}
+	for _, n := range productNamesFromEdges(c) {
+		have[n] = true
+	}
+	for _, n := range want {
+		if !have[n] {
+			return false
+		}
+	}
+	return true
 }
 
 // productNamesFromEdges extracts product metadata.name from collection.products edges.

@@ -42,6 +42,77 @@ func diskFixture(kind, name, version, group string) checkpoint.DiskItem {
 	}
 }
 
+func TestDiskStoreBaselineSchemaAndPath(t *testing.T) {
+	dir := t.TempDir()
+	s, err := checkpoint.OpenDiskStore(dir, "Product")
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+
+	db, err := leveldb.OpenFile(filepath.Join(dir, "Product.disk"), nil)
+	require.NoError(t, err)
+	schema, err := db.Get([]byte("schema"), nil)
+	require.NoError(t, err)
+	require.Equal(t, "gitstore-checkpoint", string(schema))
+	require.NoError(t, db.Close())
+
+	s, err = checkpoint.OpenDiskStore(dir, "Product")
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+}
+
+func TestDiskStoreRejectsUnrecognizedData(t *testing.T) {
+	for _, schema := range []string{"", "2"} {
+		t.Run(fmt.Sprintf("schema-%q", schema), func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "Product.disk")
+			db, err := leveldb.OpenFile(path, nil)
+			require.NoError(t, err)
+			require.NoError(t, db.Put([]byte("retained"), []byte("work"), nil))
+			if schema != "" {
+				require.NoError(t, db.Put([]byte("schema"), []byte(schema), nil))
+			}
+			require.NoError(t, db.Close())
+
+			_, err = checkpoint.OpenDiskStore(dir, "Product")
+			require.ErrorContains(t, err, "disk schema")
+
+			db, err = leveldb.OpenFile(path, nil)
+			require.NoError(t, err)
+			value, err := db.Get([]byte("retained"), nil)
+			require.NoError(t, err)
+			require.Equal(t, "work", string(value))
+			require.NoError(t, db.Close())
+		})
+	}
+}
+
+func TestDiskStoreDoesNotIgnorePreviousStore(t *testing.T) {
+	for _, currentExists := range []bool{false, true} {
+		t.Run(fmt.Sprintf("current-exists-%t", currentExists), func(t *testing.T) {
+			dir := t.TempDir()
+			if currentExists {
+				s, err := checkpoint.OpenDiskStore(dir, "Product")
+				require.NoError(t, err)
+				require.NoError(t, s.Close())
+			}
+			previous := filepath.Join(dir, "Product.disk-v2")
+			require.NoError(t, os.Mkdir(previous, 0700))
+			retained := filepath.Join(previous, "retained")
+			require.NoError(t, os.WriteFile(retained, []byte("work"), 0600))
+
+			_, err := checkpoint.OpenDiskStore(dir, "Product")
+			require.ErrorContains(t, err, previous)
+			value, err := os.ReadFile(retained)
+			require.NoError(t, err)
+			require.Equal(t, "work", string(value))
+			if !currentExists {
+				_, err = os.Stat(filepath.Join(dir, "Product.disk"))
+				require.ErrorIs(t, err, os.ErrNotExist)
+			}
+		})
+	}
+}
+
 func TestDiskStoreGenerationsPreservePendingWorkForEveryKind(t *testing.T) {
 	for _, kind := range []string{"Product", "CategoryTaxonomy", "Namespace", "Repository"} {
 		t.Run(kind, func(t *testing.T) {
@@ -578,7 +649,7 @@ func TestDiskStoreRejectsMetadataThatCouldDeleteActiveDataOrReuseWorkTokens(t *t
 			staging, err := s.BeginSnapshot(t.Context())
 			require.NoError(t, err)
 			require.NoError(t, s.Close())
-			raw, err := leveldb.OpenFile(filepath.Join(dir, "Product.disk-v2"), nil)
+			raw, err := leveldb.OpenFile(filepath.Join(dir, "Product.disk"), nil)
 			require.NoError(t, err)
 			value := active
 			if metadata == "sequence" {

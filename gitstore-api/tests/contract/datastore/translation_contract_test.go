@@ -294,9 +294,10 @@ func firstTranslationSourcePage(t *testing.T, store datastore.TranslationStore, 
 func startTranslationContractCDC(t *testing.T, backend datastore.Datastore, journal datastore.ResourceWatchJournal) {
 	t.Helper()
 	runner, ok := backend.(interface {
+		CatalogCDCKinds() []string
 		RunCatalogCDC(context.Context, string, *watchjournal.Materializer, datastore.ResourceWatchLease, time.Duration, time.Duration, func()) error
 	})
-	if !ok {
+	if !ok || !slices.Contains(runner.CatalogCDCKinds(), "Translation") {
 		return
 	}
 	lease, acquired, err := journal.AcquireLease(t.Context(), "translation-contract-"+newID(), time.Now().UTC(), 5*time.Minute)

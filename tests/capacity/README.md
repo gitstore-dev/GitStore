@@ -112,8 +112,8 @@ make capacity TARGET=api PROFILE=readiness MODE=diagnostic \
 Valid target/profile pairs are `api/readiness`, `api/endpoint-split`,
 `api/authorization`, `namespace/admission`,
 `namespace/validation`, `namespace/watch`, `namespace/recovery`,
-`repository/lifecycle`, `product/lifecycle`, `category/hierarchy` and
-`scylla/soak`. `api/authorization` is diagnostic-only until policy reload-soak
+`repository/lifecycle`, `product/lifecycle`, `category/hierarchy`,
+`collection/lifecycle` and `scylla/soak`. `api/authorization` is diagnostic-only until policy reload-soak
 and zero-I/O acceptance evidence are complete. Admission is deployed k6 load;
 validation is a two-helper-process soak, not a released API deployment.
 `CAPACITY_PROFILE` is now only an internal k6 dispatch detail.
@@ -619,8 +619,8 @@ replays every k6 receipt. Native seeding errors, unavailability, mismatched sour
 joins, missing receipts and drops fail the command.
 
 Source production is now part of the runtime composition, selected by
-`api.auth.opa.evidence_directory` (or
-`GITSTORE_API__AUTH__OPA__EVIDENCE_DIRECTORY`) on each owned API. Precreate a
+`api.authorization.opa.evidence_directory` (or
+`GITSTORE_API__AUTHORIZATION__OPA__EVIDENCE_DIRECTORY`) on each owned API. Precreate a
 separate private directory per API/process epoch; the runtime exclusively opens
 `source-models.jsonl` (1-GiB bound) and `decisions.jsonl` (8-GiB bound).
 Declare those exact private paths as the seed's source/decision streams.
@@ -958,7 +958,10 @@ once, so retries cannot disguise failed offered work; response capture is
 bounded and failure evidence omits response bodies.
 
 The managed alpha topology contains two APIs, one singleton Git service, two
-active-active controllers, and three Scylla nodes. The shared Git volume is not
+active-active controllers, and one Scylla node by default (RF=1, one rack; this
+checks GitStore correctness, not Scylla clustering). Set
+`REPOSITORY_CAPACITY_SCYLLA_NODES=3` for the three-node, RF=3, three-rack
+cluster; evidence for production modes always requires three nodes. The shared Git volume is not
 sharded or replicated, so this is not a Git-service HA test. Controllers do
 not acquire an API lease or fencing token; their concurrency contract is
 level-triggered idempotency plus optimistic resource-version checks. The
@@ -974,6 +977,25 @@ interface rather than assembling those variables manually:
 ```bash
 make capacity TARGET=repository PROFILE=lifecycle MODE=alpha
 ```
+
+`REPOSITORY_CAPACITY_VARIANT_SCENARIO=1` adds the ProductVariant workload to the
+same run: it seeds a Product/Variant dataset (including one option-grid family),
+then offers Git pushes of one Product plus up to nine Variants and Admin
+mutations (create with and without a SKU, a deliberate duplicate-SKU conflict
+and deletion) on absolute schedules, followed by a 2x-load window. After the
+load an independent oracle reads every Variant through both APIs and fails on a
+substituted price, a rebound parent or UID, a duplicate or missing SKU, a
+deleted Variant that is still readable or an unresolved parent. The run writes
+`product-variant/receipt.json` (dataset counts, topology, offered/missed/
+backpressured accounting, outcomes). `certifiesQ067` is true only for
+`MODE=production` at or above the Q-067 floor (5,000,000 Products and
+Variants, a 10,000-Variant family, 1,000 observers, 32 authors, 5 pushes/s of
+up to 10 documents, 10 mutations/s, 60 minutes plus five minutes at 2x);
+diagnostic and alpha scales exercise the driver and never certify. The flag is
+valid only for `repository/lifecycle`, and the stack then waits for the
+`ProductVariant` controller kind to be registered. Per-dimension overrides use
+`REPOSITORY_CAPACITY_VARIANT_{PRODUCTS,VARIANTS,FAMILY,AUTHORS,
+PUSHES_PER_SECOND,DOCUMENTS_PER_PUSH,MUTATIONS_PER_SECOND,DOUBLE_LOAD}`.
 
 The command manages stack startup, readiness, token bootstrap, API-B
 replacement, evidence capture, and cleanup. Production mode does not create a
@@ -1133,6 +1155,56 @@ that meets the envelope with documented headroom and safe overload behavior.
 Record the chosen evidence run IDs beside the config change. Never promote a
 diagnostic run, a debug build, or a fault run without successful rollback into
 a default.
+
+## Translation native correctness fixtures
+
+These opt-in fixtures exercise an explicitly owned deployment; they do not enable
+Translation or certify production capacity. Keep production disabled until the
+[activation and recovery requirements](../../docs/runbooks/translations.md) pass.
+Development-only providers have no distributed-replica qualification requirement.
+
+The common fixture requires `TRANSLATION_TEST_RUN=1`,
+`TRANSLATION_TEST_OWNED_DEPLOYMENT=1`, distinct Admin base URLs in
+`TRANSLATION_TEST_API_A`/`TRANSLATION_TEST_API_B`, distinct Smart HTTP base URLs in
+`TRANSLATION_TEST_GIT_URL_A`/`TRANSLATION_TEST_GIT_URL_B`, an owned `translation-`
+namespace in `TRANSLATION_TEST_NAMESPACE`, and private credential files in
+`TRANSLATION_TEST_TOKEN_FILE` and `TRANSLATION_TEST_CONTROLLER_TOKEN_FILE`.
+Prepare the namespace, Ready system repository and target coverage first.
+Run from the repository root, selecting one fixture and its opt-in flags:
+
+```sh
+GOWORK=off go -C tests/integration test -count=1 -run '^TestTranslationNativeGitIngestion$' .
+```
+
+| Fixture | Additional selection and prerequisites |
+| --- | --- |
+| `TestTranslationNativeGitIngestion` | Common fixture; retains accepted data. |
+| `TestTranslationNativeQuickstartLifecycle` | `TRANSLATION_TEST_QUICKSTART_LIFECYCLE=1`; separate fresh namespace with an empty system repository. |
+| `TestTranslationNativeReplicaStatusAndBinding` | Retained accepted namespace and independently issued `TRANSLATION_TEST_CONTROLLER_TOKEN_FILE_B`. |
+| `TestTranslationNativeDuplicateAndOutOfOrderCallbacks` | `TRANSLATION_TEST_CALLBACK_DRIVER` is the compiled Catalog test binary; supply actual `TRANSLATION_TEST_CATALOG_A`/`TRANSLATION_TEST_CATALOG_B` and private `TRANSLATION_TEST_RPC_SECRET_FILE`. |
+| `TestTranslationNativeCallbackTransportRecovery` | Owned loopback proxy with fresh `TRANSLATION_TEST_CALLBACK_RUN_ID` and `TRANSLATION_TEST_CALLBACK_EVIDENCE_DIR`; see the transport helper below. |
+| `TestTranslationNativeCapableRollback` | A completed owned capable-only rollback, `TRANSLATION_TEST_ROLLOUT_DIR`, `TRANSLATION_TEST_OWNER`, optionally `TRANSLATION_TEST_DOCKER_CONTEXT`; this verifier does not replace processes. |
+| `TestTranslationNativeCapacityDataset` | `TRANSLATION_TEST_CAPACITY_DATASET=1` and ten fresh prepared `TRANSLATION_TEST_CAPACITY_NAMESPACES`; retains the seeded corpus. |
+| `TestTranslationNativeCapacityPushSchedule` | `TRANSLATION_TEST_CAPACITY_DRIVER=1` in a separate fresh prepared namespace. |
+| `TestTranslationNativeCapacityRetainedSource` | `TRANSLATION_TEST_CAPACITY_RETAINED_SOURCE=1`, original namespace names and recorded source UID/revision; never resubmit the retained corpus. |
+
+The [native fixture](../integration/translation_native_test.go),
+[recovery fixtures](../integration/translation_recovery_test.go) and
+[capacity fixtures](../integration/translation_capacity_test.go) define remaining
+per-fixture settings and validate private receipt formats. The rollback verifier
+requires its original fixture, preactivation/rollback proofs and before/after
+authority captures; driver success alone does not establish recovery.
+
+The Catalog package's `TestTranslationNativeCallbackTransportProxy` is a bounded
+signed-request-preserving injector selected with
+`TRANSLATION_TEST_CALLBACK_PROXY=1`. Keep its listen/upstream addresses loopback
+only and preserve matching run IDs and private evidence. Callback loss and reply
+loss are distinct. Restore direct Catalog routing through a non-overlapping
+singleton Git replacement before stopping the proxy; its expiry is not a recovery
+mechanism. Physical restart/chaos options require explicit ownership and retained
+storage. Preserve accepted resources, refs, independent checkpoints and private
+receipts; clean up only fixture-owned keys and processes. See the connected
+read/push profiles below for full workload and attribution requirements.
 
 ## Included profiles
 
@@ -1491,6 +1563,70 @@ admission enforces two shards per node in alpha and production, while Namespace
 watch/recovery and Repository lifecycle enforce one in alpha and two in
 production. Use `MODE=diagnostic` only for short bottleneck discovery; diagnostic
 results can never be cited as a capacity pass.
+
+## Collection lifecycle membership-storage evidence
+
+Select it with `make capacity TARGET=collection PROFILE=lifecycle MODE=diagnostic|alpha|production`,
+the same `TARGET`/`PROFILE`/`MODE` selectors as every other capacity profile.
+`collection/lifecycle` is the same-dataset workload that compared the candidate
+membership storages before the controller-owned, versioned membership table was
+chosen (derived rows the controller maintains automatically; no repair
+tables or operator steps). It stays in the family so a storage or
+evaluation change can be re-measured on identical data. One k6 iteration
+seeds `COLLECTION_CAPACITY_PRODUCTS` labelled Products (default 24, diagnostic
+only; alpha and production runs must set it) and six Collections covering
+positive, hot-label, negative, `NOT_IN`, mixed and empty-result selectors in
+`COLLECTION_CAPACITY_NAMESPACE` (default `default`). Expected membership is
+computed in the profile from the seeded labels, independently of every server
+implementation, and each candidate is measured against it:
+
+| Candidate | Measurement |
+| --- | --- |
+| live selector scan | full paged `collection.products` evaluation: correctness and latency |
+| controller projection | time until `status.resolved.memberCount` equals the expected count, up to `COLLECTION_CAPACITY_CONVERGENCE_SECONDS` (default 60) |
+| inverted/secondary index | diagnostic in-memory `(label key, value)` posting-list prototype (`tests/integration/cmd/collection-index-candidate`), enabled by `COLLECTION_CAPACITY_INDEX_URL`: correctness, match latency, load time and heap |
+| external search | Meilisearch driven over REST (`COLLECTION_CAPACITY_SEARCH_URL`, optional `COLLECTION_CAPACITY_SEARCH_KEY`): correctness, query latency and load time |
+
+`verifiers/collection-lifecycle.sh` fails on any count mismatch or unconverged
+projection and writes each candidate's `measured`/`correct` state to
+`domain-verifier.json`. Unmeasured candidates (endpoint not configured) are visible in the evidence,
+are tolerated in diagnostic and alpha runs, and fail a production run; a
+partially evaluated or mismatching prototype always fails. A diagnostic
+run on the default dataset is a wiring check, not qualification: it does not
+cover cardinality percentiles, mutation rate, write amplification, storage or
+resource cost, which the evidence review must still obtain on a representative
+dataset.
+
+```bash
+make capacity TARGET=collection PROFILE=lifecycle MODE=diagnostic
+```
+
+Run `MODE=production` only against a deployment you own, and only for a
+dataset sized for the claim (set `COLLECTION_CAPACITY_PRODUCTS` explicitly;
+the default is a wiring check). The profile measures selector evaluation,
+count convergence and the diagnostic candidates; it does not cover
+replica safety, multi-user authorization or fault recovery, which need their
+own runs (`make chaos` for fault recovery).
+Do not commit run identifiers or evidence paths to documentation.
+
+To measure the two prototypes, start them next to the stack (both are
+test-owned and diagnostic only; the index is a capacity-bounded in-memory
+structure that is not a production design and never touches Scylla):
+
+```bash
+(cd tests/integration && go run ./cmd/collection-index-candidate -listen 127.0.0.1:18080) &
+docker run -d --name gitstore-collection-capacity-search -p 127.0.0.1:7700:7700 \
+  -e MEILI_NO_ANALYTICS=true getmeili/meilisearch:v1.12
+COLLECTION_CAPACITY_INDEX_URL=http://127.0.0.1:18080 \
+COLLECTION_CAPACITY_SEARCH_URL=http://127.0.0.1:7700 \
+  make capacity TARGET=collection PROFILE=lifecycle MODE=diagnostic
+docker rm -f gitstore-collection-capacity-search
+```
+
+The Meilisearch index is created per run and deleted afterwards. These
+prototypes answer correctness, latency and load cost only; the evidence review
+must still judge consistency lag, operational cost and fit with the
+controller-owned, no-repair-table constraint.
 
 ## Namespace staged progression
 

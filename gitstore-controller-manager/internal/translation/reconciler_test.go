@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gitstore-dev/gitstore/controller-manager/internal/graphqlclient"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/status"
 	"github.com/gitstore-dev/gitstore/controller-manager/internal/types"
+	contract "github.com/gitstore-dev/gitstore/translation"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,6 +23,7 @@ type reconciliationFixture struct {
 	snapshot    *ValidationSnapshot
 	snapshotErr error
 	bindErr     error
+	bindResult  *BindingState
 	writeErr    error
 	patches     []*status.StatusPatch
 	binds       int
@@ -54,6 +57,9 @@ func (f *reconciliationFixture) BindTarget(_ context.Context, _, _ string, obser
 	f.binds++
 	if f.bindErr != nil {
 		return nil, f.bindErr
+	}
+	if f.bindResult != nil {
+		return f.bindResult, nil
 	}
 	bound := *observed
 	bound.BoundUID = &uid
@@ -99,6 +105,80 @@ func TestReconcilerMaterializesValidationWithoutChangingTarget(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before, after, "validation must not translate or otherwise mutate target content")
 	require.Contains(t, string(fixture.source.Spec), `"locale":"iw-IL"`)
+}
+
+func TestInvalidSourceProjectionIsTerminal(t *testing.T) {
+	fixture := newReconciliationFixture()
+	fixture.source.Metadata.Namespace = "other"
+
+	result := fixture.reconciler().Reconcile(t.Context(), reconciliationKey())
+	failure, ok := result.(types.TerminalFailure)
+	require.True(t, ok)
+	require.ErrorContains(t, failure.Err, "invalid source projection")
+}
+
+func TestReconciliationFailureClassifiesStructuredAPIRejections(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		extensions map[string]any
+		terminal   bool
+	}{
+		{"bad input", map[string]any{"code": "BAD_USER_INPUT"}, true},
+		{"invalid projection input", map[string]any{"code": "INVALID_SOURCE_UID"}, true},
+		{"permission denial can be granted later", map[string]any{"code": "FORBIDDEN"}, false},
+		{"admission policy can change", map[string]any{"code": "ADMISSION_REJECTED"}, false},
+		{"retryable dependency", map[string]any{"code": "TRANSLATION_UNAVAILABLE", "retryable": true}, false},
+		{"unknown server error", map[string]any{"code": "INTERNAL"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			result := reconciliationFailure(&graphqlclient.Error{Extensions: tt.extensions})
+			if tt.terminal {
+				require.IsType(t, types.TerminalFailure{}, result)
+			} else {
+				require.IsType(t, types.TransientFailure{}, result)
+			}
+		})
+	}
+}
+
+func TestRecoverableSnapshotInconsistenciesDoNotBecomeQuarantinableFailures(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*reconciliationFixture)
+	}{
+		{
+			name: "incomplete snapshot",
+			mutate: func(f *reconciliationFixture) {
+				f.snapshot.Binding = nil
+			},
+		},
+		{
+			name: "contradictory target snapshot",
+			mutate: func(f *reconciliationFixture) {
+				f.snapshot.Target.Observation.Generation = 0
+			},
+		},
+		{
+			name: "changed binding acknowledgement",
+			mutate: func(f *reconciliationFixture) {
+				ack := *f.snapshot.Binding
+				ack.TranslationID = "different-source"
+				uid := "target-uid"
+				ack.BoundUID = &uid
+				f.bindResult = &ack
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fixture := newReconciliationFixture()
+			tt.mutate(fixture)
+			result, ok := fixture.reconciler().Reconcile(t.Context(), reconciliationKey()).(types.TransientFailure)
+			require.True(t, ok)
+			require.ErrorIs(t, result.Err, types.ErrInconsistentSnapshot)
+			require.Empty(t, fixture.patches, "inconsistent snapshots must not be published")
+		})
+	}
 }
 
 func TestReconcilerUsesSharedDescriptorsForEveryDeliveredKind(t *testing.T) {
@@ -150,6 +230,63 @@ func TestReconcilerUsesAuthorizedObservationWhenPublicStatusIsMasked(t *testing.
 			reconciler.Reconcile(t.Context(), reconciliationKey())
 			require.Len(t, fixture.patches, 1, "a read-time mask must not cause another status write")
 			require.Empty(t, fixture.source.Status.Conditions, "reading the snapshot must not rewrite the cache")
+		})
+	}
+}
+
+func TestReconcilerRevalidatesKeyedDescriptorAgainstRetainedReadyObservation(t *testing.T) {
+	for _, field := range []string{"spec.options{size}.inline.title", "spec.options{size}.title"} {
+		t.Run(field, func(t *testing.T) {
+			fixture := newReconciliationFixture()
+			reconciler := fixture.reconciler()
+			require.IsType(t, types.Success{}, reconciler.Reconcile(t.Context(), reconciliationKey()))
+			prior := fixture.patches[0]
+			var resolved map[string]any
+			require.NoError(t, json.Unmarshal(prior.Resolved, &resolved))
+			resolved["descriptorDigest"] = "retained-flat-product-descriptor"
+			resolved["validatedFieldPaths"] = []string{field}
+			oldResolved, err := json.Marshal(resolved)
+			require.NoError(t, err)
+			fixture.snapshot.Observation = &status.ResourceStatus{
+				ResourceVersion: fixture.source.Metadata.ResourceVersion, ObservedGeneration: *prior.ObservedGeneration,
+				LastAppliedRevision: *prior.LastAppliedRevision, Conditions: prior.Conditions, Resolved: oldResolved,
+			}
+			var spec contract.Spec
+			require.NoError(t, json.Unmarshal(fixture.source.Spec, &spec))
+			spec.Patches = []contract.Patch{{FieldPath: field, Translation: "Taille"}}
+			fixture.source.Spec, err = json.Marshal(spec)
+			require.NoError(t, err)
+			uid := "target-uid"
+			fixture.snapshot.Binding.BoundUID = &uid
+			fixture.snapshot.Target.Fields["options"] = []any{
+				map[string]any{"key": "size", "inline": map[string]any{
+					"title": "Size", "dataType": "Choice", "values": []any{map[string]any{"key": "m", "title": "Medium"}},
+				}},
+			}
+			before, err := json.Marshal(fixture.snapshot.Target)
+			require.NoError(t, err)
+			result := reconciler.Reconcile(t.Context(), reconciliationKey())
+			require.Len(t, fixture.patches, 2, "retained Ready and unchanged source metadata must not skip the new descriptor")
+			patch := fixture.patches[1]
+			var current validationResolved
+			require.NoError(t, json.Unmarshal(patch.Resolved, &current))
+			descriptor, err := contract.DescriptorFor("catalog.gitstore.dev/v1beta1", "Product")
+			require.NoError(t, err)
+			require.Equal(t, descriptor.Digest, current.DescriptorDigest)
+			if field == "spec.options{size}.inline.title" {
+				require.IsType(t, types.Success{}, result)
+				require.Equal(t, "TRUE", patch.Conditions[len(patch.Conditions)-1].Status)
+				require.Equal(t, []string{field}, current.ValidatedFieldPaths)
+			} else {
+				require.IsType(t, types.RequeueAfter{}, result)
+				require.Equal(t, "FALSE", patch.Conditions[len(patch.Conditions)-1].Status)
+				require.Empty(t, current.ValidatedFieldPaths, "old paths must not be silently retargeted")
+				require.Nil(t, current.Target)
+			}
+			after, err := json.Marshal(fixture.snapshot.Target)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+			require.Equal(t, 1, fixture.binds, "descriptor activation must not change the retained target binding")
 		})
 	}
 }

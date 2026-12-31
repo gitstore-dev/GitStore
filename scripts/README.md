@@ -6,6 +6,22 @@ The default `make test` and `make pr-ready` suites run the local Translation
 authoring, read/watch and evidence-oracle regressions alongside existing checks.
 They do not enable native deployment, capacity or fault workloads.
 
+`make test TARGET=datastore DATASTORE=scylla` runs tagged datastore contracts
+and the API's configured ServiceAccount lifecycle test against a reachable
+Scylla instance, serializing the test packages.
+
+`make build`, `make test` and `make lint` include all shared Go modules,
+including the dependency-free lifecycle evaluator. CI also builds, vets and
+race-tests each shared module independently with `GOWORK=off`, using its own
+declared Go toolchain.
+
+`make dev` prepares the controller signing record and public key offline before
+starting the native services. The local actor configuration fixes the controller
+UID; startup does not enroll an administrator or generate an identity overlay.
+Existing credential mismatches stop startup rather than replacing material.
+`make controller` uses the local UID by default; set
+`CONTROLLER_SERVICEACCOUNT_UID=` to consume a separately enrolled identity file.
+
 ## run-infrastructure.sh
 
 Runs the DigitalOcean OpenTofu configuration through the root command interface:
@@ -191,6 +207,6 @@ Updates a `KEY='value'` entry in one or more `.env` files. If the key exists, th
 ### Usage
 
 ```bash
-./scripts/update-env-secret.sh GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET "new-secret" gitstore-api/.env
+./scripts/update-env-secret.sh GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET "new-secret" gitstore-api/.env
 ./scripts/update-env-secret.sh GITSTORE_GRPC_AUTH__HMAC_SECRET "shared-secret" gitstore-api/.env gitstore-git-service/.env
 ```

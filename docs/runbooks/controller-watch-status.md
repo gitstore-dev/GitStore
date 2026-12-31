@@ -4,6 +4,23 @@
 
 A controller's `watchCategories`/`watchResources` subscription disconnects and reconnects (a normal occurrence), or its `updateCategoryStatus`/`updateResourceStatus` writes are being rejected. This runbook helps distinguish a transient, self-healing disconnect from a cursor that has actually expired (requiring a re-list), and helps interpret a sustained status-write-conflict rate.
 
+## Start with these checks
+
+Check the watch and status-write signals for the affected controller:
+
+```promql
+sum by (reason) (rate(gitstore_resource_watch_expired_total[5m]))
+rate(gitstore_resource_watch_overflow_total[5m])
+rate(gitstore_status_write_conflicts_total{kind="<Kind>"}[5m])
+```
+
+For `WATCH_UNAVAILABLE`, check the API's `GET /ready` response and materializer
+logs. Keep the cursor for unavailable or discontinuous journals; an expired
+cursor is handled by the controller's automatic re-list. For sustained
+conflicts, inspect the matching resource entries in `gitstore-api` logs and
+restore watch progress before requeueing or changing controller settings.
+Confirm recovery using the checks in [Verification](#verification).
+
 Every watched kind (Namespace, Repository, CategoryTaxonomy, Product and File) is
 served from the same durable, replica-safe watch journal, so one set of signals
 covers all of them. A cursor issued by one API replica can be resumed on any
@@ -153,10 +170,13 @@ When tracing is disabled or an attempt is not recording, this event is absent.
 Initial checkpoint restoration and expired-cursor re-listing close per-kind
 dispatch admission. Recovery drains in-flight reconciliation (including its
 completion callbacks), keeps pending replay work, and atomically replaces the
-cache before dispatch resumes. Every runner waits
-for a bookmark on the resumed watch, not merely a successful asynchronous
-WebSocket open. Cancellation does not reopen admission or discard the old
-checkpoint cursor while listing is incomplete.
+cache before dispatch resumes. Recovery saves cursor progress from ordinary
+bookmarks, but dispatch waits for `REPLAY_COMPLETE`, which confirms replay
+through the journal position captured at subscription time. An idle watch
+does not wait for a periodic bookmark. The marker does not certify CDC health.
+Upgrade all API replicas before the controller: older APIs do not send this
+marker, so a recovering controller connected to one cannot resume dispatch.
+Cancellation does not reopen dispatch or discard the old cursor during listing.
 
 Product enumeration streams 250-row pages without a controller exemption:
 five million rows require 20,000 Product requests.
@@ -274,11 +294,18 @@ lookups. A storage failure is not treated as a missing resource.
 Cross-kind readers yield during long generation operations rather than holding
 another controller's dispatch slot behind a multi-million-row merge.
 
-Each kind uses a locked `<Kind>.disk-v2` directory on the existing checkpoint
+Each kind uses a locked `<Kind>.disk` directory on the existing checkpoint
 volume. Separate replicas must retain separate directories; this is local
 recovery state, not a shared coordination database. Replacement of a replica
 must be non-overlapping on its volume: stop its old process before starting
 another writer. The other replica keeps its own independent store.
+If an older `<Kind>.disk-v2` directory exists, startup fails instead of
+silently leaving retained work behind. With the previous controller version,
+resolve its pending and quarantined work, then stop it and retain the old
+directory outside the checkpoint root. The new controller resumes a compatible
+`<Kind>.disk` store if present; otherwise it starts a fresh paged list.
+An incompatible or unmarked nonempty store is rejected. Preserve and resolve
+unrecognized or unresolved state rather than removing it.
 The engine uses a 4 MiB write buffer, an 8 MiB block cache and a 32-file cache.
 Application pages are limited to 256 entries and 4 MiB, and projections to 1 MiB.
 These are component bounds, not a claim that a whole controller fits in their sum.
@@ -290,12 +317,17 @@ unpublished category membership cannot be dispatched. Synchronous transactions
 couple watch changes with their cursor and work obligations; acknowledgements
 must match the captured work token. A stale completion cannot erase newer work.
 Interrupted staging is discarded before resuming the last published cursor.
-Expired cursors trigger a streamed replacement. Retired generations are removed
-in bounded batches before recovered work is released; LevelDB compaction may
-reclaim their physical table space later. Budget storage for simultaneous
-generations and compaction, not just one steady-state catalog. Cleanup advances
-an exclusive key cursor instead of repeatedly scanning already-deleted keys;
-interrupted cleanup resumes safely from the remaining persisted rows.
+Expired cursors trigger a streamed replacement. A persisted projection-version
+change also triggers one bounded, staged relist for every disk-backed controller
+kind, even when its watch cursor is still valid. This refreshes stored GraphQL
+identities and derived indexes; it is automatic and does not require checkpoint
+deletion. Expect temporary list and reconciliation load during that upgrade.
+Retired generations are removed in bounded batches before recovered work is
+released; LevelDB compaction may reclaim their physical table space later.
+Budget storage for simultaneous generations and compaction, not just one
+steady-state catalog. Cleanup advances an exclusive key cursor instead of
+repeatedly scanning already-deleted keys; interrupted cleanup resumes safely
+from the remaining persisted rows.
 
 The manager reserves at most its configured worker count. Ready-work indexes
 prioritize live changes over snapshot replay; absolute retry deadlines and
@@ -369,11 +401,13 @@ watched kind's authoritative table, plus the shared `resource_watch_events`
 and `resource_watch_clock` tables. All of it is created by the baseline schema
 migrations; there is no per-kind migration to apply.
 
-**Upgrading from a release before the per-resource schema baseline requires a
-fresh Scylla keyspace.** The migration history was consolidated and tables were
-renamed, so an existing keyspace is refused at startup. Rolling back across that
-release is not supported. Controllers re-list from a fresh bootstrap bookmark;
-checkpoint cursors from the older release are rejected with `WATCH_EXPIRED`.
+**The consolidated Scylla baseline rejects the previous migration history.**
+Rolling across the rebaseline is unsupported. Preserve the old keyspace and
+its data; there is no automatic transfer to a new keyspace. See
+[Scylla schemas and projections](upgrades.md#scylla-schemas-and-projections)
+before deploying against an existing store. Controllers re-list from a fresh
+bootstrap bookmark when their checkpoint cursors are rejected with
+`WATCH_EXPIRED`.
 
 Roll out in this order:
 

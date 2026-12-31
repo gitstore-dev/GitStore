@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/99designs/gqlgen/graphql/handler/transport"
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/resolver"
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/allowall"
@@ -20,6 +22,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
 	apiruntime "github.com/gitstore-dev/gitstore/api/internal/runtime"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
 	"github.com/gitstore-dev/gitstore/api/internal/wsregistry"
 	"github.com/gorilla/websocket"
@@ -38,6 +41,38 @@ const (
 type webSocketAuthProvider struct {
 	store     datastore.Datastore
 	expiresAt time.Time
+}
+
+type blockedWebSocketAuthentication struct {
+	*webSocketAuthProvider
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p *blockedWebSocketAuthentication) Authenticate(context.Context, auth.AuthRequest) (*auth.Principal, auth.Decision, error) {
+	close(p.entered)
+	<-p.release
+	return &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, auth.Allow(p.Name(), "valid"), nil
+}
+
+func TestWebSocketRejectsAuthenticationStartedBeforeRegistryInvalidation(t *testing.T) {
+	provider := &blockedWebSocketAuthentication{
+		webSocketAuthProvider: &webSocketAuthProvider{}, entered: make(chan struct{}), release: make(chan struct{}),
+	}
+	registry := auth.NewProviderRegistry(auth.NewChainedAuthN(provider), allowall.New(zap.NewNop()), nil)
+	connections := wsregistry.New()
+	init := webSocketInitFunc(registry, connections, nil)
+	result := make(chan error, 1)
+	go func() {
+		_, _, err := init(t.Context(), transport.InitPayload{"Authorization": "Bearer valid"})
+		result <- err
+	}()
+	<-provider.entered
+	registry.Swap(auth.NewChainedAuthN(&webSocketAuthProvider{}), registry.AuthZ(), nil)
+	connections.Invalidate()
+	close(provider.release)
+	require.ErrorContains(t, <-result, "unauthorized")
+	require.Zero(t, connections.Count())
 }
 
 func (p *webSocketAuthProvider) Name() string { return "serviceaccount-jwt" }
@@ -91,6 +126,10 @@ type webSocketTestEnvironment struct {
 }
 
 func newWebSocketTestEnvironment(t *testing.T, expiresAt time.Time, configure ...func(*config.EndpointConfig)) *webSocketTestEnvironment {
+	return newWebSocketTestEnvironmentWithAuth(t, expiresAt, &webSocketAuthProvider{}, configure...)
+}
+
+func newWebSocketTestEnvironmentWithAuth(t *testing.T, expiresAt time.Time, authProvider auth.AuthNProvider, configure ...func(*config.EndpointConfig)) *webSocketTestEnvironment {
 	t.Helper()
 	store, err := memdb.New()
 	require.NoError(t, err)
@@ -105,9 +144,12 @@ func newWebSocketTestEnvironment(t *testing.T, expiresAt time.Time, configure ..
 	}))
 
 	connections := wsregistry.New()
-	provider := &webSocketAuthProvider{store: store, expiresAt: expiresAt}
+	if provider, ok := authProvider.(*webSocketAuthProvider); ok {
+		provider.store = store
+		provider.expiresAt = expiresAt
+	}
 	registry := auth.NewProviderRegistry(
-		auth.NewChainedAuthN(provider),
+		auth.NewChainedAuthN(authProvider),
 		allowall.New(zap.NewNop()),
 		nil,
 	)
@@ -135,6 +177,162 @@ func newWebSocketTestEnvironment(t *testing.T, expiresAt time.Time, configure ..
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	return &webSocketTestEnvironment{server: server, store: store, connections: connections}
+}
+
+func TestGraphQLHTTPAndWebSocketAuthenticateOIDCTokens(t *testing.T) {
+	issuer := testutil.NewOIDCIssuer(t)
+	provider := issuer.Provider(t, "gitstore-admin")
+	env := newWebSocketTestEnvironmentWithAuth(t, time.Now().Add(time.Minute), provider)
+	good := issuer.Token(t, "gitstore-admin")
+	upgradeToken := issuer.TokenForSubject(t, "gitstore-admin", "upgrade-user")
+	wrongAudience := issuer.Token(t, "wrong-audience")
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("oidc-user:"+good))
+
+	requireSubject := func(t *testing.T, conn *websocket.Conn) {
+		t.Helper()
+		require.NoError(t, conn.WriteJSON(map[string]any{
+			"id": "identity", "type": "subscribe", "payload": map[string]any{"query": "{ me { subject } }"},
+		}))
+		var message map[string]any
+		require.NoError(t, conn.ReadJSON(&message))
+		require.Equal(t, "next", message["type"])
+		payload := message["payload"].(map[string]any)
+		require.NotContains(t, payload, "errors")
+		require.Equal(t, "oidc-user", payload["data"].(map[string]any)["me"].(map[string]any)["subject"])
+	}
+	requireInitRejected := func(t *testing.T, err error) {
+		t.Helper()
+		// gqlgen v0.17.90 wsConnection.init closes InitFunc failures this way;
+		// graphql-transport-ws suppresses the preceding connection_error message.
+		var closeErr *websocket.CloseError
+		require.ErrorAs(t, err, &closeErr)
+		require.Equal(t, websocket.CloseNormalClosure, closeErr.Code)
+		require.Equal(t, "terminated", closeErr.Text)
+	}
+	post := func(t *testing.T, authorization string) map[string]any {
+		t.Helper()
+		body := strings.NewReader(`{"query":"{ me { subject } }"}`)
+		req, err := http.NewRequest(http.MethodPost, env.server.URL+"/admin/graphql", body)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", authorization)
+		response, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer response.Body.Close()
+		require.Equal(t, http.StatusOK, response.StatusCode)
+		var payload map[string]any
+		require.NoError(t, json.NewDecoder(response.Body).Decode(&payload))
+		return payload
+	}
+	t.Run("http", func(t *testing.T) {
+		response := post(t, "Bearer "+good)
+		require.NotContains(t, response, "errors")
+		require.Equal(t, "oidc-user", response["data"].(map[string]any)["me"].(map[string]any)["subject"])
+		for name, authorization := range map[string]string{
+			"wrong audience":     "Bearer " + wrongAudience,
+			"basic password":     basic,
+			"unsupported scheme": "Digest " + good,
+		} {
+			t.Run(name, func(t *testing.T) {
+				rejected := post(t, authorization)
+				require.NotEmpty(t, rejected["errors"])
+				require.Nil(t, rejected["data"])
+				errors := rejected["errors"].([]any)
+				first := errors[0].(map[string]any)
+				require.Equal(t, "UNAUTHENTICATED", first["extensions"].(map[string]any)["code"])
+			})
+		}
+	})
+	t.Run("websocket connection init", func(t *testing.T) {
+		conn := env.dial(t)
+		response := initWebSocket(t, conn, map[string]any{"Authorization": "Bearer " + good})
+		require.Equal(t, "connection_ack", response["type"])
+		requireSubject(t, conn)
+		require.NoError(t, conn.Close())
+		for name, authorization := range map[string]string{
+			"wrong audience":     "Bearer " + wrongAudience,
+			"basic password":     basic,
+			"unsupported scheme": "Digest " + good,
+		} {
+			t.Run(name, func(t *testing.T) {
+				_, err := startWebSocketInit(t, env.dial(t), map[string]any{"Authorization": authorization})
+				requireInitRejected(t, err)
+			})
+		}
+	})
+	t.Run("websocket upgrade", func(t *testing.T) {
+		endpoint := "ws" + strings.TrimPrefix(env.server.URL, "http") + "/admin/graphql"
+		dialer := websocket.Dialer{Subprotocols: []string{"graphql-transport-ws"}}
+		for name, authorization := range map[string]string{
+			"wrong audience":     "Bearer " + wrongAudience,
+			"basic password":     basic,
+			"unsupported scheme": "Digest " + good,
+		} {
+			t.Run(name, func(t *testing.T) {
+				conn, response, err := dialer.Dial(endpoint, http.Header{"Authorization": []string{authorization}})
+				if conn != nil {
+					_ = conn.Close()
+				}
+				require.Error(t, err)
+				require.NotNil(t, response)
+				defer response.Body.Close()
+				require.Equal(t, http.StatusUnauthorized, response.StatusCode)
+			})
+		}
+		for _, test := range []struct {
+			name    string
+			payload any
+			allow   bool
+		}{
+			{"valid init", map[string]any{"Authorization": "Bearer " + good}, true},
+			{"missing init credential", nil, false},
+			{"wrong init audience", map[string]any{"Authorization": "Bearer " + wrongAudience}, false},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				conn, response, err := dialer.Dial(endpoint, http.Header{"Authorization": []string{"Bearer " + upgradeToken}})
+				require.NoError(t, err)
+				require.Equal(t, http.StatusSwitchingProtocols, response.StatusCode)
+				defer conn.Close()
+				require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+				message, err := startWebSocketInit(t, conn, test.payload)
+				if test.allow {
+					require.NoError(t, err)
+					require.Equal(t, "connection_ack", message["type"])
+					requireSubject(t, conn)
+				} else {
+					requireInitRejected(t, err)
+				}
+			})
+		}
+	})
+	t.Run("legacy websocket reports init authentication errors", func(t *testing.T) {
+		endpoint := "ws" + strings.TrimPrefix(env.server.URL, "http") + "/admin/graphql"
+		dialer := websocket.Dialer{Subprotocols: []string{"graphql-ws"}}
+		for _, test := range []struct {
+			name          string
+			upgradeHeader http.Header
+			payload       any
+		}{
+			{"wrong audience", nil, map[string]any{"Authorization": "Bearer " + wrongAudience}},
+			{"basic password", nil, map[string]any{"Authorization": basic}},
+			{"unsupported scheme", nil, map[string]any{"Authorization": "Digest " + good}},
+			{"missing init after upgrade", http.Header{"Authorization": []string{"Bearer " + upgradeToken}}, nil},
+			{"wrong init audience after upgrade", http.Header{"Authorization": []string{"Bearer " + upgradeToken}}, map[string]any{"Authorization": "Bearer " + wrongAudience}},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				conn, response, err := dialer.Dial(endpoint, test.upgradeHeader)
+				require.NoError(t, err)
+				require.Equal(t, http.StatusSwitchingProtocols, response.StatusCode)
+				defer conn.Close()
+				require.Equal(t, "graphql-ws", conn.Subprotocol())
+				require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+				message, err := startWebSocketInit(t, conn, test.payload)
+				require.NoError(t, err)
+				require.Equal(t, "connection_error", message["type"])
+				require.Equal(t, "unauthorized", message["payload"].(map[string]any)["message"])
+			})
+		}
+	})
 }
 
 func TestAdminWebSocketOriginAndConnectionCapacity(t *testing.T) {
@@ -188,7 +386,8 @@ func startWebSocketInit(t *testing.T, conn *websocket.Conn, payload any) (map[st
 	}
 	require.NoError(t, conn.WriteJSON(message))
 	var response map[string]any
-	return response, conn.ReadJSON(&response)
+	err := conn.ReadJSON(&response)
+	return response, err
 }
 
 func initWebSocket(t *testing.T, conn *websocket.Conn, payload any) map[string]any {
@@ -420,6 +619,73 @@ func TestGraphQLWebSocketConnectionInitPrincipalAuthorizesSubscription(t *testin
 	var response map[string]any
 	require.NoError(t, conn.ReadJSON(&response))
 	assert.Equal(t, "next", response["type"])
+}
+
+func TestGraphQLWebSocketReplayCompletionPreservesHistoricalBookmarks(t *testing.T) {
+	env := newWebSocketTestEnvironment(t, time.Now().Add(time.Minute))
+	ctx := t.Context()
+	journal := env.store.(datastore.ResourceWatchCapable).ResourceWatchJournal()
+	original, err := journal.Bounds(ctx)
+	require.NoError(t, err)
+	lease, acquired, err := journal.AcquireLease(ctx, "replay-fixture", time.Now(), time.Minute)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	bookmark, err := journal.Append(ctx, lease, datastore.ResourceWatchEvent{Type: datastore.ResourceWatchBookmark}, time.Hour)
+	require.NoError(t, err)
+	require.NoError(t, env.store.CreateFile(ctx, &datastore.File{
+		UID: "00000000-0000-0000-0000-000000000102", Namespace: webSocketTestNamespace, Name: "watched-file",
+	}))
+	head, err := journal.Bounds(ctx)
+	require.NoError(t, err)
+	require.Greater(t, head.HighWater, bookmark.Sequence)
+	headCursor := watchjournal.EncodeCursor(head.Epoch, head.HighWater)
+	type watchEvent struct {
+		Type            string `json:"type"`
+		ResourceVersion string `json:"resourceVersion"`
+	}
+	for _, test := range []struct {
+		name, query string
+		wantData    bool
+	}{
+		{"typed-file", `watchFiles(namespace: "controllers", resourceVersion: $cursor)`, true},
+		{"generic-rbac", `watchResources(kind: "Role", resourceVersion: $cursor)`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			conn := env.dial(t)
+			require.Equal(t, "connection_ack", initWebSocket(t, conn, map[string]any{
+				"Authorization": "Bearer valid", "replayBookmark": true,
+			})["type"])
+			require.NoError(t, conn.WriteJSON(map[string]any{
+				"id": "replay", "type": "subscribe",
+				"payload": map[string]any{
+					"query":     `subscription($cursor:String!) { event: ` + test.query + ` { type resourceVersion } }`,
+					"variables": map[string]any{"cursor": watchjournal.EncodeCursor(original.Epoch, original.HighWater)},
+				},
+			}))
+			read := func() watchEvent {
+				t.Helper()
+				var response struct {
+					Type    string `json:"type"`
+					Payload struct {
+						Data struct {
+							Event watchEvent
+						}
+					}
+				}
+				require.NoError(t, conn.ReadJSON(&response))
+				require.Equal(t, "next", response.Type)
+				return response.Payload.Data.Event
+			}
+			require.Equal(t, watchEvent{"BOOKMARK", watchjournal.EncodeCursor(bookmark.Epoch, bookmark.Sequence)}, read())
+			if test.wantData {
+				require.Equal(t, watchEvent{"ADDED", headCursor}, read())
+			}
+			require.Equal(t, watchEvent{"REPLAY_COMPLETE", headCursor}, read())
+		})
+	}
+	after, err := journal.Bounds(ctx)
+	require.NoError(t, err)
+	require.Equal(t, head, after, "the acknowledgment must not advance journal progress")
 }
 
 func TestAdminWebSocketOperationCapacityAcrossConnections(t *testing.T) {

@@ -4,7 +4,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -13,7 +15,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,9 +31,8 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/gitclient"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
-	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gitstore-dev/gitstore/observability"
-	"github.com/gocql/gocql"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -51,21 +51,20 @@ func TestRBACNativeProcess(t *testing.T) {
 	require.Equal(t, "1", os.Getenv("GITSTORE_RBAC_NATIVE_TEST_OWNED"), "explicit ownership acknowledgement is required")
 	cfg, err := config.LoadFrom(path)
 	require.NoError(t, err)
-	require.Equal(t, "scylla", cfg.Api.Datastore.Backend)
-	allowRBAC, err := rbacNativeProcessAllowsRBAC(cfg.Api.Auth.AuthZ.Provider,
+	require.Equal(t, "scylla", cfg.Api.Datastore.Provider)
+	_, err = rbacNativeProcessAllowsRBAC(cfg.Api.Auth.AuthZ.Provider,
 		os.Getenv("GITSTORE_RBAC_NATIVE_TEST_STATIC"))
 	require.NoError(t, err)
-	if os.Getenv("GITSTORE_RBAC_NATIVE_TEST_SCYLLA_NAT") == "1" {
+	if os.Getenv("GITSTORE_RBAC_NATIVE_TEST_SCYLLA_NAT") == "1" && len(cfg.Api.Datastore.Scylla.AddressTranslations) == 0 {
 		require.Len(t, cfg.Api.Datastore.Scylla.Hosts, 1)
-		host, portText, err := net.SplitHostPort(cfg.Api.Datastore.Scylla.Hosts[0])
+		addr := cfg.Api.Datastore.Scylla.Hosts[0]
+		raw, err := testutil.ScyllaFixtureCluster(addr).CreateSession()
 		require.NoError(t, err)
-		ip := net.ParseIP(host)
-		require.NotNil(t, ip)
-		port, err := strconv.Atoi(portText)
+		translations, err := testutil.ScyllaFixtureTranslations(raw, addr)
+		raw.Close()
 		require.NoError(t, err)
-		cfg.Api.Datastore.Scylla.AddressTranslator = gocql.AddressTranslatorFunc(func(net.IP, int) (net.IP, int) {
-			return ip, port
-		})
+		cfg.Api.Datastore.Scylla.AddressTranslations = translations
+		cfg.Api.Datastore.Scylla.DisableShardAwarePort = true
 	}
 	ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -97,7 +96,7 @@ func TestRBACNativeProcess(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, capture.close()) })
 		option.observeSnapshot = capture.observe
 	}
-	server, err := newServer(cfg, log, allowRBAC, option)
+	server, err := newServer(cfg, log, option)
 	require.NoError(t, err)
 	defer server.Close()
 	server.Start()
@@ -115,8 +114,8 @@ func rbacNativeProcessAllowsRBAC(provider, staticFlag string) (bool, error) {
 		}
 		return true, nil
 	case "1":
-		if provider != "rbac-local" {
-			return false, fmt.Errorf("explicit native static mode requires rbac-local provider")
+		if provider != "simple" {
+			return false, fmt.Errorf("explicit native static mode requires simple provider")
 		}
 		return false, nil
 	default:
@@ -124,17 +123,16 @@ func rbacNativeProcessAllowsRBAC(provider, staticFlag string) (bool, error) {
 	}
 }
 
-func TestRBACNativeProcessProviderSelectionPreservesProductionGate(t *testing.T) {
+func TestRBACNativeProcessProviderSelection(t *testing.T) {
 	for _, test := range []struct {
 		name, provider, flag string
 		allowRBAC            bool
 		wantError            string
 	}{
 		{name: "default-opa", provider: "opa", allowRBAC: true},
-		{name: "explicit-static", provider: "rbac-local", flag: "1"},
-		{name: "unselected-static", provider: "rbac-local", wantError: "requires opa"},
-		{name: "static-cannot-enable-opa", provider: "opa", flag: "1", wantError: "requires rbac-local"},
-		{name: "static-cannot-select-allow-all", provider: "allow-all", flag: "1", wantError: "requires rbac-local"},
+		{name: "explicit-static", provider: "simple", flag: "1"},
+		{name: "unselected-static", provider: "simple", wantError: "requires opa"},
+		{name: "static-cannot-enable-opa", provider: "opa", flag: "1", wantError: "requires simple"},
 		{name: "unknown-selection", provider: "opa", flag: "true", wantError: "explicit"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -304,12 +302,13 @@ func (s *bootstrapRPCServer) CommitFileAtRevision(ctx context.Context, request *
 }
 
 func TestRBACProviderReloadRefusesHotEntryIntoOPA(t *testing.T) {
-	for _, provider := range []string{"rbac-local", "allow-all"} {
+	for _, provider := range []string{"simple"} {
 		t.Run(provider, func(t *testing.T) {
 			cfg := &config.Config{}
 			cfg.Api.Auth.AuthN.Chain = []string{"anonymous"}
-			cfg.Api.Auth.AuthZ.Provider, cfg.Api.Auth.UserDir.Provider = provider, "none"
+			cfg.Api.Auth.AuthZ.Provider, cfg.Api.Auth.UserDir.Provider = provider, "simple"
 			cfg.Api.Auth.RBACLocal.PolicyFile = filepath.Join("..", "..", "..", "config", "policy.yaml")
+			configureTestSimpleUserDir(t, cfg)
 			registry, shutdowns, err := constructProviderRegistryWithOPA(cfg, nil, zap.NewNop(), nil, nil)
 			require.NoError(t, err)
 			runtime := &providerRegistryRuntime{cfg: cfg, registry: registry, shutdowns: shutdowns, log: zap.NewNop()}
@@ -364,17 +363,23 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	for _, reservation := range reservations {
 		require.NoError(t, reservation.Close())
 	}
-	cfg := &config.Config{}
+	configPath := filepath.Join(t.TempDir(), "opa-default.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte(fmt.Sprintf(
+		"[grpc_auth]\nhmac_secret = %q\n[api.authentication.provider]\nchain = [\"anonymous\"]\n[api.authorization]\nprovider = \"opa\"\n", secret)), 0600))
+	cfg, err := config.LoadFrom(configPath)
+	require.NoError(t, err)
+	require.True(t, cfg.Api.Auth.OPA.WritesEnabled)
 	cfg.Api.AdminPort, cfg.Api.StorefrontPort, cfg.Api.GitPort, cfg.Api.GrpcPort = ports[0], ports[1], ports[2], ports[3]
 	cfg.Api.Admin, cfg.Api.Storefront = config.DefaultEndpoint("admin"), config.DefaultEndpoint("storefront")
 	cfg.Api.SmartHTTP = config.RoleBudget{InFlight: 32, Deadline: 2 * time.Minute}
 	cfg.Api.Catalog = config.RoleBudget{InFlight: 32, Deadline: 30 * time.Second}
-	cfg.Api.Datastore.Backend = "memdb"
+	cfg.Api.Datastore.Provider = "simple"
 	cfg.Api.GitService.Uri = listener.Addr().String()
 	cfg.GrpcAuth.HmacSecret = secret
-	cfg.Api.Auth.AuthN.Chain = []string{"anonymous"}
-	cfg.Api.Auth.AuthZ.Provider, cfg.Api.Auth.UserDir.Provider = "opa", "none"
-	cfg.Api.Auth.OPA = config.OPAConfig{WritesEnabled: true, InitialAdminSubject: "first-admin", MaxStaleness: 5 * time.Second,
+	usersPath := filepath.Join(t.TempDir(), "users.yaml")
+	require.NoError(t, os.WriteFile(usersPath, []byte("apiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers:\n  fixture:\n    id: 11111111-1111-4111-8111-111111111111\n    kind: Staff\n    passwordHash: \"$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy\"\n    fullName: Fixture\n    primaryEmail: fixture@example.test\n    groups: []\n"), 0600))
+	cfg.Api.Auth.StaticUsers.UsersFile = usersPath
+	cfg.Api.Auth.OPA = config.OPAConfig{WritesEnabled: cfg.Api.Auth.OPA.WritesEnabled, InitialAdminSubject: "first-admin", MaxStaleness: 5 * time.Second,
 		ValidationTimeout: 30 * time.Second, RebuildWorkers: 1, DirtyQueueCapacity: 8, SnapshotRetries: 1,
 		SnapshotMemorySize: "16MiB", RebuildMemorySize: "1MiB"}
 	cfg.Api.Watch.Journal = config.WatchJournalConfig{Retention: time.Hour, BookmarkInterval: time.Second,
@@ -385,12 +390,14 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	evidenceDirectory := t.TempDir()
 	require.NoError(t, os.Chmod(evidenceDirectory, 0700))
 	cfg.Api.Auth.OPA.EvidenceDirectory = evidenceDirectory
-	_, err = NewServer(cfg, zap.NewNop())
-	require.ErrorContains(t, err, "production acceptance is pending")
+	invalid := *cfg
+	invalid.Api.Auth.OPA.MaxStaleness = 0
+	_, err = NewServer(&invalid, zap.NewNop())
+	require.ErrorContains(t, err, "api.authorization.opa.max_staleness")
 	entries, err := os.ReadDir(evidenceDirectory)
 	require.NoError(t, err)
-	require.Empty(t, entries, "evidence selection must not open the production activation gate")
-	server, err := newServer(cfg, zap.NewNop(), true)
+	require.Empty(t, entries, "invalid configuration must not create evidence")
+	server, err := NewServer(cfg, zap.NewNop())
 	require.NoError(t, err)
 	t.Cleanup(server.Close)
 	require.NotNil(t, server.rbacEvidence)
@@ -423,32 +430,36 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	validator := &admission.RBACValidator{Capture: runtime.validationCapture(registry), Builtins: builtins, Ready: runtime.Ready}
 	_, err = validator.Validate(t.Context(), principal, admission.RBACCandidate{})
 	require.ErrorIs(t, err, rbac.ErrUnavailable, "authoritative pinning must not become an external bootstrap bypass")
-	journal := server.namespaceWatch.journal
-	bounds, err := journal.Bounds(t.Context())
-	require.NoError(t, err)
-	lease, acquired, err := journal.AcquireLease(t.Context(), "owned-server-composition", time.Now(), time.Minute)
-	require.NoError(t, err)
-	require.True(t, acquired)
-	t.Cleanup(func() { _ = journal.ReleaseLease(context.Background(), lease) })
-	refresh := func() {
-		t.Helper()
-		for _, source := range []string{"Namespace", "Repository", "RBAC", "ServiceAccount"} {
-			require.NoError(t, journal.SaveProgress(t.Context(), lease, datastore.ResourceCDCProgress{
-				Source: source, StreamID: watchjournal.SourceReadFrontier, Position: []byte(bounds.Epoch), UpdatedAt: time.Now(),
-			}))
-		}
-	}
+	server.Start()
 	native.unavailable.Store(false)
-	refreshed := time.Now().Add(-time.Second)
 	require.Eventually(t, func() bool {
-		if time.Since(refreshed) >= time.Second {
-			refresh()
-			refreshed = time.Now()
-		}
 		return runtime.Ready(t.Context()) == nil
 	}, 8*time.Second, 10*time.Millisecond)
 	require.Positive(t, verified.Load())
 	require.Equal(t, http.StatusOK, status("admin", "/ready"))
+	for _, probe := range []struct{ query, rejected string }{
+		{`query { accessReview(review: {spec: {principal: {subject: "ordinary", groups: []}, action: "namespace.read", resourceRef: {id: "%s"}}}) {status {allowed}} }`, `"FORBIDDEN"`},
+		{`mutation { createClusterRole(input: {metadata: {name: "unauthorized"}, spec: {rules: [{resources: ["product"], verbs: ["read"]}]}}) {clusterRole {id}} }`, `"authentication required"`},
+	} {
+		query := probe.query
+		id, err := resolver.EncodeNodeID("Namespace", uuid.NewString())
+		require.NoError(t, err)
+		if strings.Contains(query, "%s") {
+			query = fmt.Sprintf(query, id)
+		}
+		for _, endpoint := range server.httpServers {
+			if endpoint.name != "admin" {
+				continue
+			}
+			body, err := json.Marshal(map[string]string{"query": query})
+			require.NoError(t, err)
+			request := httptest.NewRequest(http.MethodPost, "/admin/graphql", bytes.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			endpoint.server.Handler.ServeHTTP(response, request)
+			require.Contains(t, response.Body.String(), probe.rejected, "default activation must preserve authentication and authorization without granting anonymous access")
+		}
+	}
 	decision, err := registry.AuthZ().Authorize(t.Context(), &auth.Principal{Subject: "first-admin", AuthMethod: "static-users"},
 		"namespace.create", auth.ResourceContext{Kind: "namespace"})
 	require.NoError(t, err)
@@ -494,7 +505,7 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	require.Equal(t, before, after, "same-provider reload must preserve the prepared engine and live publication")
 	require.NoError(t, runtime.Ready(t.Context()))
 	prepared := registry.AuthZ()
-	for _, provider := range []string{"rbac-local", "allow-all"} {
+	for _, provider := range []string{"simple"} {
 		t.Run("refuse-hot-switch-to-"+provider, func(t *testing.T) {
 			cfg.Api.Auth.AuthZ.Provider = provider
 			defer func() { cfg.Api.Auth.AuthZ.Provider = "opa" }()

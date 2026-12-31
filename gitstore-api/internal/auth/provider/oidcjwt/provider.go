@@ -2,8 +2,8 @@
 // Copyright (c) 2026 GitStore contributors
 
 // Package oidcjwt implements the Phase 7 `oidc-jwt` AuthN provider
-// (docs/implementation/020-pluggable_auth_architecture.md §7): a generic,
-// issuer-agnostic OIDC Relying Party that verifies bearer JWTs via OIDC
+// (docs/design/020-pluggable_auth_architecture.md §7): a generic,
+// issuer-agnostic OIDC resource server that verifies bearer JWTs via OIDC
 // Discovery + JWKS against whatever issuer_uri an operator configures —
 // including the optional first-party Hydra+Kratos reference stack
 // (specs/059-optional-oidc-provider).
@@ -30,7 +30,6 @@ type OIDCJWTProvider struct {
 	provider      *oidc.Provider
 	verifier      *oidc.IDTokenVerifier
 	issuerURI     string
-	clientID      string
 	audience      string
 	usernameClaim string
 	logger        *zap.Logger
@@ -87,18 +86,14 @@ func discover(ctx context.Context, issuerURI string) (*oidc.Provider, string, er
 }
 
 // New runs OIDC Discovery against cfg.IssuerURI and returns a provider whose
-// verifier enforces issuer, audience (cfg.Audience, defaulting to
-// cfg.ClientID), and expiry (with cfg.ClockSkew leeway).
+// verifier enforces issuer, cfg.Audience, and expiry (with cfg.ClockSkew leeway).
 func New(ctx context.Context, cfg config.OIDCConfig, logger *zap.Logger) (*OIDCJWTProvider, error) {
 	if strings.TrimSpace(cfg.IssuerURI) == "" {
 		return nil, errors.New("oidcjwt: issuer_uri is required")
 	}
 	audience := cfg.Audience
-	if audience == "" {
-		audience = cfg.ClientID
-	}
 	if strings.TrimSpace(audience) == "" {
-		return nil, errors.New("oidcjwt: audience or client_id is required")
+		return nil, errors.New("oidcjwt: audience is required")
 	}
 	// config.Load defaults ClockSkew to 2m; a caller constructing OIDCConfig
 	// directly (e.g. tests) that leaves it zero means zero tolerance, not
@@ -123,7 +118,6 @@ func New(ctx context.Context, cfg config.OIDCConfig, logger *zap.Logger) (*OIDCJ
 		provider:      provider,
 		verifier:      verifier,
 		issuerURI:     strings.TrimSuffix(canonicalIssuer, "/"),
-		clientID:      cfg.ClientID,
 		audience:      audience,
 		usernameClaim: usernameClaim,
 		logger:        logger,
@@ -148,7 +142,7 @@ func (p *OIDCJWTProvider) Authenticate(ctx context.Context, req auth.AuthRequest
 	}
 
 	// Cheap issuer pre-filter (parse, no verify): tokens minted by another
-	// provider in the chain (e.g. static-users' HS256 sessions) must fall
+	// provider in the chain (e.g. simple's HS256 sessions) must fall
 	// through to it instead of failing JWKS verification here.
 	var unverified jwt.RegisteredClaims
 	if _, _, err := jwt.NewParser().ParseUnverified(raw, &unverified); err != nil {
@@ -265,7 +259,7 @@ func rawString(claims map[string]any, key string) string {
 }
 
 // RevokeSession is not supported: OIDC tokens are stateless; revocation
-// requires the IdP's own (RFC 7009) endpoint, which this Relying Party does
+// requires the IdP's own (RFC 7009) endpoint, which this resource server does
 // not call in Phase 7 (see 020 §2b).
 func (p *OIDCJWTProvider) RevokeSession(context.Context, string, time.Time) error {
 	return auth.ErrNotSupported
@@ -277,7 +271,7 @@ func (p *OIDCJWTProvider) RefreshSession(context.Context, string) (string, time.
 	return "", time.Time{}, auth.ErrNotSupported
 }
 
-// IssueSession is not supported: this provider is a Relying Party only; it
+// IssueSession is not supported: this provider is a resource server only; it
 // verifies foreign-issued tokens and never mints its own.
 func (p *OIDCJWTProvider) IssueSession(context.Context, string) (string, time.Time, error) {
 	return "", time.Time{}, auth.ErrNotSupported

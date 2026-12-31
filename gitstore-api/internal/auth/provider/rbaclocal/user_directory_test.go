@@ -89,7 +89,7 @@ func (linkedHumanDirectory) ListGroups(context.Context, string) ([]string, error
 func TestStaffNamespaceCreationAgreesWithAuthenticatedIdentity(t *testing.T) {
 	provider := namespaceCreator(t)
 	usersFile := filepath.Join(t.TempDir(), "users.yaml")
-	require.NoError(t, os.WriteFile(usersFile, []byte("version: v1\nusers:\n  - username: authenticated-name\n    password_hash: unused\n"), 0600))
+	require.NoError(t, os.WriteFile(usersFile, []byte("apiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers:\n  authenticated-name:\n    id: 11111111-1111-4111-8111-111111111111\n    kind: Customer\n    passwordHash: \"$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy\"\n    fullName: Authenticated Name\n    primaryEmail: authenticated-name@example.test\n    groups: []\n"), 0600))
 	staticDirectory, err := staticusers.NewDirectory(config.StaticUsersConfig{UsersFile: usersFile}, zap.NewNop())
 	require.NoError(t, err)
 

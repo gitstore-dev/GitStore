@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,7 @@ import (
 )
 
 var errRoleUnavailable = errors.New("role dependencies unavailable")
+var errDiscoveryInvalid = errors.New("discovery configuration or required feature unavailable")
 
 // Only idempotent bootstrap repair is retried. Authoring and admission requests
 // are never replayed here, including when their response is lost.
@@ -99,12 +101,19 @@ type roleReadiness struct {
 	bootstrap     *bootstrapRuntime
 	journal       func(context.Context) error
 	authorization func(context.Context) error
+	discovery     func() error
 	probeOnce     sync.Once
 	probeSlots    chan struct{}
 }
 
 func (r *roleReadiness) check(ctx context.Context, role string) error {
-	if !r.cfg.HasRole(role) || role == config.RoleStorefront {
+	if !r.cfg.HasRole(role) {
+		return errRoleUnavailable
+	}
+	if r.discovery != nil && r.discovery() != nil {
+		return errDiscoveryInvalid
+	}
+	if role == config.RoleStorefront {
 		return errRoleUnavailable
 	}
 	r.probeOnce.Do(func() { r.probeSlots = make(chan struct{}, 4) })
@@ -154,8 +163,12 @@ func registerRoleRoutes(router *gin.Engine, readiness *roleReadiness) {
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
 		defer cancel()
-		if readiness.check(ctx, role) != nil {
-			writeRuntimeHealth(c, http.StatusServiceUnavailable, map[string]health.Check{role: {Status: health.StatusUnhealthy}})
+		if err := readiness.check(ctx, role); err != nil {
+			check := health.Check{Status: health.StatusUnhealthy}
+			if errors.Is(err, errDiscoveryInvalid) {
+				check.Message = errDiscoveryInvalid.Error()
+			}
+			writeRuntimeHealth(c, http.StatusServiceUnavailable, map[string]health.Check{role: check})
 			return
 		}
 		writeRuntimeHealth(c, http.StatusOK, map[string]health.Check{role: {Status: health.StatusHealthy}})
@@ -174,8 +187,11 @@ func registerRuntimeRoutes(router *gin.Engine, readiness *roleReadiness) {
 				continue
 			}
 			check := health.Check{Status: health.StatusHealthy}
-			if readiness.check(ctx, role) != nil {
+			if err := readiness.check(ctx, role); err != nil {
 				check.Status, code = health.StatusUnhealthy, http.StatusServiceUnavailable
+				if errors.Is(err, errDiscoveryInvalid) {
+					check.Message = errDiscoveryInvalid.Error()
+				}
 			}
 			checks[role] = check
 		}
@@ -217,7 +233,13 @@ func newStorefrontServer(cfg *config.Config, log *zap.Logger) (*Server, error) {
 		}
 		return nil, err
 	}
-	readiness := &roleReadiness{cfg: cfg.Api}
+	discoveryRuntime, discoveryErr := newDiscoveryRuntimeForRoles(
+		cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, cfg.Api.Roles,
+		registeredDiscoveryCapabilities(), nil, cfg.Api.Auth.OIDC)
+	if discoveryErr != nil {
+		log.Warn("Discovery publication invalid", zap.Error(discoveryErr))
+	}
+	readiness := &roleReadiness{cfg: cfg.Api, discovery: discoveryRuntime.Ready}
 	endpoints, err := bindHTTPServers([]httpEndpoint{{name: "storefront", server: &http.Server{
 		Addr: cfg.Api.BindAddress(config.RoleStorefront), Handler: runtimeHTTPHandler(router, readiness),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
@@ -228,7 +250,8 @@ func newStorefrontServer(cfg *config.Config, log *zap.Logger) (*Server, error) {
 		}
 		return nil, err
 	}
-	return &Server{cfg: cfg, log: log, httpServers: endpoints, endpointCleanup: cleanup, roleReady: readiness}, nil
+	return &Server{cfg: cfg, log: log, httpServers: endpoints, endpointCleanup: cleanup, roleReady: readiness,
+		discovery: discoveryRuntime, discoveryLoader: discoveryConfigLoader(os.Args[1:], cfg)}, nil
 }
 
 func runtimeHTTPHandler(next http.Handler, readiness *roleReadiness) http.Handler {

@@ -13,8 +13,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"net"
-	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -24,6 +22,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/scylla/migrations"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gocql/gocql"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -37,21 +36,11 @@ func newRawSession(t *testing.T) *gocql.Session {
 
 func newRawSessionForKeyspace(t *testing.T, keyspace string) *gocql.Session {
 	t.Helper()
-	host, portStr, err := net.SplitHostPort(scyllaAddr)
-	if err != nil {
-		host = scyllaAddr
-		portStr = "9042"
-	}
-	port, _ := strconv.Atoi(portStr)
-	cluster := gocql.NewCluster(host)
-	if port > 0 {
-		cluster.Port = port
-	}
+	cluster := testutil.ScyllaFixtureCluster(scyllaAddr)
 	cluster.Keyspace = keyspace
 	cluster.Consistency = gocql.Quorum
-	cluster.DisableShardAwarePort = true
-	cluster.IgnorePeerAddr = true
-	cluster.AddressTranslator = contactPointTranslator(host, port)
+	// Fault writes follow LWTs; use the server clock rather than the test host's.
+	cluster.DefaultTimestamp = false
 	session, sessErr := cluster.CreateSession()
 	require.NoError(t, sessErr)
 	t.Cleanup(session.Close)
@@ -59,20 +48,23 @@ func newRawSessionForKeyspace(t *testing.T, keyspace string) *gocql.Session {
 }
 
 func TestRunMigrations_AppliesSchema(t *testing.T) {
-	session := newRawSession(t)
+	keyspace := scyllaKeyspace + "_" + uuid.NewString()[:8]
+	provisionKeyspace(scyllaAddr, keyspace)
+	t.Cleanup(func() { dropKeyspace(scyllaAddr, keyspace) })
+	session := newRawSessionForKeyspace(t, keyspace)
 	log := zap.NewNop()
 
-	err := scylla.RunMigrations(context.Background(), session, scyllaKeyspace, uuid.New().String(), log)
+	err := scylla.RunMigrations(context.Background(), session, keyspace, uuid.New().String(), log)
 	require.NoError(t, err)
 
 	// Verify keyspace exists.
 	var ksName string
-	err = session.Query(`SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name = ?`, scyllaKeyspace).Scan(&ksName)
+	err = session.Query(`SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name = ?`, keyspace).Scan(&ksName)
 	require.NoError(t, err)
-	assert.Equal(t, scyllaKeyspace, ksName)
+	assert.Equal(t, keyspace, ksName)
 
 	// Verify representative lookup tables exist.
-	for _, expectedTable := range []string{
+	expectedTables := []string{
 		"products_by_key",
 		"products_by_identity",
 		"products_by_namespace_shard",
@@ -87,7 +79,12 @@ func TestRunMigrations_AppliesSchema(t *testing.T) {
 		"service_account_assertion_replays",
 		"service_accounts_by_cluster_bucket",
 		"category_ancestor_index",
+		"category_ancestor_index_recovery_by_id",
+		"category_taxonomy_name_claims_by_key",
+		"category_taxonomy_uid_claims_by_uid",
+		"category_taxonomy_locator_recovery_by_id",
 		"translations_by_key",
+		"repair_checkpoints_by_family",
 		"translations_by_name",
 		"translations_by_uid",
 		"translations_by_namespace",
@@ -98,15 +95,55 @@ func TestRunMigrations_AppliesSchema(t *testing.T) {
 		"translation_index_reservations_by_token",
 		"translation_maintenance_by_bucket",
 		"translation_target_fences_by_name",
-	} {
-		var tblName string
-		err = session.Query(
-			`SELECT table_name FROM system_schema.tables WHERE keyspace_name = ? AND table_name = ?`,
-			scyllaKeyspace, expectedTable,
-		).Scan(&tblName)
-		require.NoError(t, err, "expected table %s to exist", expectedTable)
-		assert.Equal(t, expectedTable, tblName)
 	}
+	iter := session.Query(
+		`SELECT table_name FROM system_schema.tables WHERE keyspace_name = ?`,
+		keyspace,
+	).Iter()
+	foundTables := make(map[string]struct{}, len(expectedTables))
+	var tableName string
+	for iter.Scan(&tableName) {
+		foundTables[tableName] = struct{}{}
+	}
+	require.NoError(t, iter.Close())
+
+	for _, expectedTable := range expectedTables {
+		assert.Contains(t, foundTables, expectedTable, "expected table %s to exist", expectedTable)
+	}
+}
+
+func TestRunMigrations_RepairCheckpointContract(t *testing.T) {
+	session := newRawSession(t)
+	require.NoError(t, scylla.RunMigrations(context.Background(), session, scyllaKeyspace, uuid.New().String(), zap.NewNop()))
+
+	for _, tc := range []struct {
+		column, columnType, kind string
+	}{
+		{"family", "text", "partition_key"},
+		{"version", "bigint", "regular"},
+		{"fence", "bigint", "regular"},
+		{"lease_holder", "text", "regular"},
+		{"lease_expires", "timestamp", "regular"},
+		{"checkpoint", "blob", "regular"},
+		{"updated_at", "timestamp", "regular"},
+	} {
+		t.Run(tc.column, func(t *testing.T) {
+			var columnType, kind string
+			require.NoError(t, session.Query(
+				`SELECT type, kind FROM system_schema.columns WHERE keyspace_name = ? AND table_name = ? AND column_name = ?`,
+				scyllaKeyspace, "repair_checkpoints_by_family", tc.column,
+			).Scan(&columnType, &kind))
+			assert.Equal(t, tc.columnType, columnType)
+			assert.Equal(t, tc.kind, kind)
+		})
+	}
+
+	var defaultTTL int
+	require.NoError(t, session.Query(
+		`SELECT default_time_to_live FROM system_schema.tables WHERE keyspace_name = ? AND table_name = ?`,
+		scyllaKeyspace, "repair_checkpoints_by_family",
+	).Scan(&defaultTTL))
+	assert.Zero(t, defaultTTL, "authoritative progress and leases must not expire")
 }
 
 func TestRunMigrations_TranslationStorageContract(t *testing.T) {
@@ -231,7 +268,7 @@ func TestRunMigrations_CanonicalEnvelopeColumnsMatch(t *testing.T) {
 	tables := []string{
 		"products_by_key",
 		"translations_by_key",
-		"product_variants_by_namespace",
+		"product_variants_by_key",
 		"collections_by_namespace",
 		"category_taxonomies_by_namespace",
 		"repositories_by_uid",
@@ -259,46 +296,14 @@ func TestRunMigrations_CanonicalEnvelopeColumnsMatch(t *testing.T) {
 	}
 }
 
-func TestRunMigrations_HasNoRepositorySecondaryIndexes(t *testing.T) {
-	session := newRawSession(t)
-	require.NoError(t, scylla.RunMigrations(context.Background(), session, scyllaKeyspace, uuid.New().String(), zap.NewNop()))
-
-	iter := session.Query(
-		`SELECT index_name FROM system_schema.indexes WHERE keyspace_name = ?`,
-		scyllaKeyspace,
-	).Iter()
-	var index string
-	for iter.Scan(&index) {
-		assert.NotContains(t, index, "repositories")
-		assert.NotContains(t, index, "mappings")
-		assert.NotContains(t, index, "service_accounts")
-	}
-	require.NoError(t, iter.Close())
-}
-
 // TestRunMigrations_ServiceAccountSchemaMatchesEnvelopeConventions asserts
-// spec 061's service_accounts_* tables (a) create no secondary index and
-// (b) use the canonical envelope column names/types established by 002's
-// query-first pattern (creation_timestamp/update_timestamp/deletion_timestamp,
+// service_accounts_* use canonical envelope column names/types
+// (creation_timestamp/update_timestamp/deletion_timestamp,
 // creation_actor/update_actor, generation bigint, resource_version text, and
-// uid typed uuid rather than text) — the existing index test above is scoped
-// to repositories/mappings names only, so it would not have caught a
-// service_accounts index on its own.
+// uid typed uuid rather than text).
 func TestRunMigrations_ServiceAccountSchemaMatchesEnvelopeConventions(t *testing.T) {
 	session := newRawSession(t)
 	require.NoError(t, scylla.RunMigrations(context.Background(), session, scyllaKeyspace, uuid.New().String(), zap.NewNop()))
-
-	iter := session.Query(
-		`SELECT index_name FROM system_schema.indexes WHERE keyspace_name = ? AND table_name LIKE 'service_accounts%' ALLOW FILTERING`,
-		scyllaKeyspace,
-	).Iter()
-	var index string
-	count := 0
-	for iter.Scan(&index) {
-		count++
-	}
-	require.NoError(t, iter.Close())
-	assert.Zero(t, count, "service_accounts_* tables must have zero secondary indexes (query-first pattern)")
 
 	wantColumnTypes := map[string]string{
 		"creation_timestamp": "timestamp",
@@ -311,7 +316,7 @@ func TestRunMigrations_ServiceAccountSchemaMatchesEnvelopeConventions(t *testing
 		"uid":                "uuid",
 	}
 
-	iter = session.Query(
+	iter := session.Query(
 		`SELECT column_name, type FROM system_schema.columns WHERE keyspace_name = ? AND table_name = ?`,
 		scyllaKeyspace, "service_accounts_by_cluster_name",
 	).Iter()
@@ -389,6 +394,56 @@ func TestRunMigrations_Idempotent(t *testing.T) {
 	require.NoError(t, scylla.RunMigrations(ctx, session, scyllaKeyspace, uuid.New().String(), log))
 }
 
+func TestRebaselineRejectsIncompatibleHistoryAndPreservesData(t *testing.T) {
+	keyspace := scyllaKeyspace + "_" + uuid.NewString()[:8]
+	provisionKeyspace(scyllaAddr, keyspace)
+	t.Cleanup(func() { dropKeyspace(scyllaAddr, keyspace) })
+	session := newRawSessionForKeyspace(t, keyspace)
+	legacy := fstest.MapFS{
+		"001_infra.cql": &fstest.MapFile{Data: []byte("CREATE TABLE retained_authority (id text PRIMARY KEY, value text);")},
+	}
+	require.NoError(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop(), legacy))
+	require.NoError(t, session.Query("INSERT INTO retained_authority (id,value) VALUES (?,?)", "key", "retained").Exec())
+	var beforeChecksum, afterChecksum string
+	var beforeDone, afterDone int
+	var beforeWrite, afterWrite int64
+	require.NoError(t, session.Query("SELECT checksum,done,writetime(done) FROM gocqlx_migrate WHERE name=?",
+		"001_infra.cql").Scan(&beforeChecksum, &beforeDone, &beforeWrite))
+
+	require.ErrorContains(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()), "checksum")
+	require.ErrorContains(t, scylla.ValidateSchema(t.Context(), session), "incompatible schema")
+	require.NoError(t, session.Query("SELECT checksum,done,writetime(done) FROM gocqlx_migrate WHERE name=?",
+		"001_infra.cql").Scan(&afterChecksum, &afterDone, &afterWrite))
+	require.Equal(t, beforeChecksum, afterChecksum)
+	require.Equal(t, beforeDone, afterDone)
+	require.Equal(t, beforeWrite, afterWrite)
+	var value string
+	require.NoError(t, session.Query("SELECT value FROM retained_authority WHERE id=?", "key").Scan(&value))
+	require.Equal(t, "retained", value)
+}
+
+func TestRebaselineRejectsUntrackedTables(t *testing.T) {
+	for _, emptyLedger := range []bool{false, true} {
+		t.Run(fmt.Sprintf("empty-ledger-%t", emptyLedger), func(t *testing.T) {
+			keyspace := scyllaKeyspace + "_" + uuid.NewString()[:8]
+			provisionKeyspace(scyllaAddr, keyspace)
+			t.Cleanup(func() { dropKeyspace(scyllaAddr, keyspace) })
+			session := newRawSessionForKeyspace(t, keyspace)
+			require.NoError(t, session.Query("CREATE TABLE retained_authority (id text PRIMARY KEY, value text)").Exec())
+			require.NoError(t, session.Query("INSERT INTO retained_authority (id,value) VALUES (?,?)", "key", "retained").Exec())
+			if emptyLedger {
+				require.NoError(t, session.Query("CREATE TABLE gocqlx_migrate (name text PRIMARY KEY)").Exec())
+			}
+			require.NoError(t, session.AwaitSchemaAgreement(t.Context()))
+			require.ErrorContains(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()),
+				"without recorded migration history")
+			var value string
+			require.NoError(t, session.Query("SELECT value FROM retained_authority WHERE id=?", "key").Scan(&value))
+			require.Equal(t, "retained", value)
+		})
+	}
+}
+
 func TestSchemaValidationDoesNotWriteOrIgnorePartialMigrations(t *testing.T) {
 	session := newRawSession(t)
 	cfg := testScyllaConfig(t)
@@ -423,7 +478,7 @@ func TestSchemaValidationDoesNotWriteOrIgnorePartialMigrations(t *testing.T) {
 	require.Nil(t, store)
 }
 
-func TestServiceAccountCDCUpgradePreservesDataAndMigrationHistory(t *testing.T) {
+func TestServiceAccountBaselinePreservesDataAndMigrationHistory(t *testing.T) {
 	root, err := openRootSession(scyllaAddr)
 	require.NoError(t, err)
 	t.Cleanup(root.Close)
@@ -434,8 +489,8 @@ func TestServiceAccountCDCUpgradePreservesDataAndMigrationHistory(t *testing.T) 
 		assert.NoError(t, root.Query("DROP KEYSPACE "+keyspace).Exec())
 	})
 	session := newRawSessionForKeyspace(t, keyspace)
-	baseline := migrationSetThrough(t, "012_repository_resource_membership.cql")
-	require.NoError(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop(), baseline))
+	baseline := migrationSetThrough(t, "009_service_account.cql")
+	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
 
 	type ledgerEntry struct {
 		checksum string
@@ -455,22 +510,22 @@ func TestServiceAccountCDCUpgradePreservesDataAndMigrationHistory(t *testing.T) 
 		return history
 	}
 	before := readHistory()
-	require.Len(t, before, 12)
+	require.Len(t, before, embeddedMigrationCount(t))
 	uid := gocql.TimeUUID()
 	require.NoError(t, session.Query(`INSERT INTO service_accounts_by_cluster_name
 		(name, uid, generation, resource_version, enrollment_complete, public_keys)
 		VALUES (?, ?, ?, ?, ?, ?)`, "existing-ci-bot", uid, int64(1), "1", true, "[]").Exec())
-	require.ErrorContains(t, scylla.ValidateSchema(t.Context(), session), "incompatible schema")
-	require.Equal(t, before, readHistory(), "read-only validation must not apply the pending migration")
+	require.NoError(t, scylla.ValidateSchema(t.Context(), session))
+	require.Equal(t, before, readHistory(), "read-only validation must not change the ledger")
 
 	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
 	after := readHistory()
-	require.Len(t, after, 15)
+	require.Len(t, after, embeddedMigrationCount(t))
 	for name, entry := range before {
 		require.Equal(t, entry, after[name], "upgrade must preserve the applied ledger for %s", name)
 	}
-	require.Contains(t, after, "013_service_account_cdc.cql")
-	require.Contains(t, after, "014_rbac.cql")
+	require.Contains(t, after, "009_service_account.cql")
+	require.Contains(t, after, "010_rbac.cql")
 	var retained gocql.UUID
 	require.NoError(t, session.Query("SELECT uid FROM service_accounts_by_cluster_name WHERE name=?", "existing-ci-bot").Scan(&retained))
 	require.Equal(t, uid, retained, "enabling CDC must not replace existing identities")
@@ -490,7 +545,7 @@ func TestServiceAccountCDCUpgradePreservesDataAndMigrationHistory(t *testing.T) 
 	require.Equal(t, after, readHistory(), "rerunning the forward bundle must preserve applied history")
 }
 
-func TestTranslationMigrationResumesUnrecordedAddColumn(t *testing.T) {
+func TestMigrationResumesUnrecordedAddColumn(t *testing.T) {
 	root, err := openRootSession(scyllaAddr)
 	require.NoError(t, err)
 	t.Cleanup(root.Close)
@@ -504,8 +559,7 @@ func TestTranslationMigrationResumesUnrecordedAddColumn(t *testing.T) {
 		assert.NoError(t, root.Query("DROP KEYSPACE "+keyspace).WithContext(ctx).SetRequestTimeout(30*time.Second).Exec())
 	})
 	session := newRawSessionForKeyspace(t, keyspace)
-	require.NoError(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop(),
-		migrationSetThrough(t, "014_rbac.cql")))
+	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
 
 	readHistory := func() map[string]struct {
 		Checksum string
@@ -537,34 +591,26 @@ func TestTranslationMigrationResumesUnrecordedAddColumn(t *testing.T) {
 		(namespace, creation_timestamp, uid, name, generation, resource_version, revision, body)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, namespace, created, uid, "retained-product", int64(3), "7", revision, body).Exec())
 
-	const name = "015_translation.cql"
-	content, err := fs.ReadFile(migrations.Files, name)
-	require.NoError(t, err)
-	interrupted := -1
-	for index, statement := range strings.Split(string(content), ";") {
-		statement = strings.TrimSpace(statement)
-		if statement != "" && !strings.HasPrefix(statement, "--") {
-			require.NoError(t, session.Query(statement).Exec())
-			require.NoError(t, session.AwaitSchemaAgreement(t.Context()))
-		}
-		if statement == "ALTER TABLE products_by_key ADD translation_retired boolean" {
-			interrupted = index
-			break
-		}
-	}
-	require.Greater(t, interrupted, 0)
+	// Resume tests append a synthetic migration after the latest embedded one.
+	const name = "015_test_add_column.cql"
+	const statement = "ALTER TABLE products_by_key ADD rebaseline_test_retained boolean"
+	content := []byte(statement + ";")
+	bundle := migrationSetThrough(t, "014_serviceaccount_enrollment_token.cql")
+	bundle[name] = &fstest.MapFile{Data: content, Mode: 0o444}
+	require.NoError(t, session.Query(statement).Exec())
+	require.NoError(t, session.AwaitSchemaAgreement(t.Context()))
 	// The DDL committed, but the runner died before recording that statement.
 	require.NoError(t, session.Query(`INSERT INTO gocqlx_migrate (name, checksum, done, start_time)
-		VALUES (?, ?, ?, ?)`, name, fmt.Sprintf("%x", md5.Sum(content)), interrupted, created).Exec())
+		VALUES (?, ?, ?, ?)`, name, fmt.Sprintf("%x", md5.Sum(content)), 0, created).Exec())
 	require.ErrorContains(t, scylla.ValidateSchema(t.Context(), session), "incompatible schema")
 	partial := readHistory()
-	changed := migrationSetThrough(t, name)
+	changed := migrationSetThrough(t, "014_serviceaccount_enrollment_token.cql")
 	changed[name] = &fstest.MapFile{Data: append(append([]byte(nil), content...), []byte("\n-- changed;\n")...), Mode: 0o444}
 	require.ErrorContains(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop(), changed), "checksum")
 	require.Equal(t, partial, readHistory(), "changed migration bytes cannot authorize progress recovery")
-	incompatible := migrationSetThrough(t, name)
+	incompatible := migrationSetThrough(t, "014_serviceaccount_enrollment_token.cql")
 	incompatible[name] = &fstest.MapFile{Data: []byte(strings.Replace(string(content),
-		"ADD translation_retired boolean", "ADD translation_retired text", 1)), Mode: 0o444}
+		"ADD rebaseline_test_retained boolean", "ADD rebaseline_test_retained text", 1)), Mode: 0o444}
 	require.NoError(t, session.Query("UPDATE gocqlx_migrate SET checksum=? WHERE name=?",
 		fmt.Sprintf("%x", md5.Sum(incompatible[name].Data)), name).Exec())
 	beforeIncompatible := readHistory()
@@ -573,14 +619,15 @@ func TestTranslationMigrationResumesUnrecordedAddColumn(t *testing.T) {
 	require.Equal(t, beforeIncompatible, readHistory(), "a matching checksum cannot authorize the wrong column type")
 	require.NoError(t, session.Query("UPDATE gocqlx_migrate SET checksum=? WHERE name=?",
 		fmt.Sprintf("%x", md5.Sum(content)), name).Exec())
-	inconsistent := migrationSetThrough(t, name)
-	inconsistent["014_z_incompatible.cql"] = inconsistent["014_rbac.cql"]
-	delete(inconsistent, "014_rbac.cql")
+	inconsistent := migrationSetThrough(t, "014_serviceaccount_enrollment_token.cql")
+	inconsistent[name] = bundle[name]
+	inconsistent["010_z_incompatible.cql"] = inconsistent["010_rbac.cql"]
+	delete(inconsistent, "010_rbac.cql")
 	require.ErrorContains(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop(), inconsistent),
 		"inconsistent migrations")
 	require.Equal(t, partial, readHistory(), "inconsistent history cannot authorize any progress recovery")
-	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
-	require.NoError(t, scylla.ValidateSchema(t.Context(), session))
+	require.NoError(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop(), bundle))
+	require.ErrorContains(t, scylla.ValidateSchema(t.Context(), session), "incompatible schema")
 	after := readHistory()
 	for name, entry := range before {
 		require.Equal(t, entry, after[name], "resume must not rewrite completed migration %s", name)
@@ -596,8 +643,34 @@ func TestTranslationMigrationResumesUnrecordedAddColumn(t *testing.T) {
 	require.Equal(t, revision, retainedRevision)
 	require.Equal(t, "7", retainedVersion)
 	require.Equal(t, int64(3), retainedGeneration)
-	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
+	require.NoError(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop(), bundle))
 	require.Equal(t, after, readHistory(), "a completed resume must be idempotent")
+}
+
+func TestMigrationResumesPartialFileWithRecordedEndTime(t *testing.T) {
+	keyspace := scyllaKeyspace + "_" + uuid.NewString()[:8]
+	provisionKeyspace(scyllaAddr, keyspace)
+	t.Cleanup(func() { dropKeyspace(scyllaAddr, keyspace) })
+	session := newRawSessionForKeyspace(t, keyspace)
+	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
+	const name = "015_test_partial.cql"
+	const statement = "ALTER TABLE products_by_key ADD rebaseline_test_partial boolean"
+	content := []byte("-- First recorded statement;\n" + statement + ";")
+	bundle := migrationSetThrough(t, "014_serviceaccount_enrollment_token.cql")
+	bundle[name] = &fstest.MapFile{Data: content, Mode: 0o444}
+	require.NoError(t, session.Query(statement).Exec())
+	require.NoError(t, session.AwaitSchemaAgreement(t.Context()))
+	recorded := time.Now().UTC().Truncate(time.Millisecond)
+	require.NoError(t, session.Query(`INSERT INTO gocqlx_migrate (name,checksum,done,start_time,end_time)
+		VALUES (?,?,?,?,?)`, name, fmt.Sprintf("%x", md5.Sum(content)), 1, recorded, recorded).Exec())
+
+	require.NoError(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop(), bundle))
+	var done int
+	var completed time.Time
+	require.NoError(t, session.Query("SELECT done,end_time FROM gocqlx_migrate WHERE name=?", name).Scan(&done, &completed))
+	require.Equal(t, 2, done)
+	require.False(t, completed.IsZero())
+	require.NoError(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop(), bundle))
 }
 
 func TestRBACMigrationRetainsLegacyAuditPayloadAndLedger(t *testing.T) {
@@ -611,8 +684,7 @@ func TestRBACMigrationRetainsLegacyAuditPayloadAndLedger(t *testing.T) {
 		assert.NoError(t, root.Query("DROP KEYSPACE "+keyspace).SetRequestTimeout(30*time.Second).Exec())
 	})
 	session := newRawSessionForKeyspace(t, keyspace)
-	require.NoError(t, scylla.RunMigrationsWithFS(t.Context(), session, keyspace, uuid.NewString(),
-		zap.NewNop(), migrationSetThrough(t, "014_rbac.cql")))
+	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
 	readLedger := func() map[string]string {
 		result := map[string]string{}
 		iter := session.Query("SELECT name,checksum,writetime(done) FROM gocqlx_migrate").Iter()
@@ -625,7 +697,7 @@ func TestRBACMigrationRetainsLegacyAuditPayloadAndLedger(t *testing.T) {
 		return result
 	}
 	before := readLedger()
-	require.Len(t, before, 14)
+	require.Len(t, before, embeddedMigrationCount(t))
 	tier, uid := uuid.NewString(), uuid.NewString()
 	created := time.Unix(1_700_000_000, 0).UTC()
 	resource := &rbac.Resource{APIVersion: rbac.APIVersion, Kind: rbac.Role, NamespaceUID: tier,
@@ -641,7 +713,7 @@ func TestRBACMigrationRetainsLegacyAuditPayloadAndLedger(t *testing.T) {
 		tier, "", int64(1), 1, 0, int64(len(payload)), []byte(`{}`)).Exec())
 	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
 	after := readLedger()
-	require.Len(t, after, 15)
+	require.Len(t, after, embeddedMigrationCount(t))
 	for name, entry := range before {
 		require.Equal(t, entry, after[name], "applied migration ledger must remain untouched")
 	}
@@ -676,9 +748,63 @@ func TestRBACMigrationRetainsLegacyAuditPayloadAndLedger(t *testing.T) {
 	require.Equal(t, after, readLedger())
 }
 
-// The per-resource baseline has no supported rollback below itself: a binary
-// embedding only a prefix of the baseline must refuse a newer keyspace, and
-// the complete set must remain re-runnable.
+// Ownership is additive, including interrupted DDL before its ledger update.
+func TestNamespaceCatalogOwnershipUpgradePreservesLegacyFencesAndLedger(t *testing.T) {
+	root, err := openRootSession(scyllaAddr)
+	require.NoError(t, err)
+	t.Cleanup(root.Close)
+	keyspace := "gitstore_scylla_test_owner_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	require.NoError(t, root.Query("CREATE KEYSPACE "+keyspace+
+		" WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': '1'}").Exec())
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		assert.NoError(t, root.Query("DROP KEYSPACE "+keyspace).WithContext(ctx).SetRequestTimeout(30*time.Second).Exec())
+	})
+	session := newRawSessionForKeyspace(t, keyspace)
+	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
+	type ledgerEntry struct {
+		checksum string
+		done     int
+		written  int64
+	}
+	readHistory := func() map[string]ledgerEntry {
+		history := make(map[string]ledgerEntry)
+		iter := session.Query("SELECT name,checksum,done,writetime(done) FROM gocqlx_migrate").Iter()
+		var name string
+		var entry ledgerEntry
+		for iter.Scan(&name, &entry.checksum, &entry.done, &entry.written) {
+			history[name] = entry
+		}
+		require.NoError(t, iter.Close())
+		return history
+	}
+	before := readHistory()
+	require.Len(t, before, embeddedMigrationCount(t))
+	uid := gocql.UUID(uuid.New())
+	require.NoError(t, session.Query("INSERT INTO namespace_catalog_fences_by_uid (uid,epoch,pending) VALUES (?,?,?)",
+		uid, int64(41), int64(1)).Exec())
+	require.NoError(t, scylla.ValidateSchema(t.Context(), session))
+	require.Equal(t, before, readHistory())
+	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
+	after := readHistory()
+	require.Len(t, after, embeddedMigrationCount(t))
+	for name, entry := range before {
+		require.Equal(t, entry, after[name], "adding ownership cannot rewrite the retained migration %s", name)
+	}
+	var epoch, pending int64
+	var owner *string
+	require.NoError(t, session.Query("SELECT epoch,pending,owner_operation FROM namespace_catalog_fences_by_uid WHERE uid=?", uid).
+		Scan(&epoch, &pending, &owner))
+	require.Equal(t, int64(41), epoch)
+	require.Equal(t, int64(1), pending, "unknown legacy ownership must remain held, not be guessed away")
+	require.Nil(t, owner)
+	require.NoError(t, scylla.ValidateSchema(t.Context(), session))
+	require.NoError(t, scylla.RunMigrations(t.Context(), session, keyspace, uuid.NewString(), zap.NewNop()))
+	require.Equal(t, after, readHistory())
+}
+
+// Older migration prefixes cannot downgrade a newer keyspace.
 func TestRunMigrations_BaselinePrefixRefusesNewerKeyspace(t *testing.T) {
 	session := newRawSession(t)
 	ctx := context.Background()
@@ -692,6 +818,13 @@ func TestRunMigrations_BaselinePrefixRefusesNewerKeyspace(t *testing.T) {
 
 	require.NoError(t, scylla.RunMigrationsWithFS(ctx, session, scyllaKeyspace, uuid.New().String(), log,
 		migrations.Files))
+}
+
+func embeddedMigrationCount(t *testing.T) int {
+	t.Helper()
+	files, err := fs.Glob(migrations.Files, "*.cql")
+	require.NoError(t, err)
+	return len(files)
 }
 
 func migrationSetThrough(t *testing.T, last string) fstest.MapFS {

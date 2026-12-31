@@ -1,5 +1,11 @@
 # Tasks: Git-Backed RBAC and Embedded OPA
 
+**Current alpha defaults (2026-12-07, follow-up after merged PR #657):** Selecting OPA starts the public
+runtime and enables dynamic writes and AccessReview unless explicitly opted out.
+The initial disabled-by-default tasks/evidence below describe their original
+increment, not current defaults. Readiness, authorization and resource bounds
+remain required; replica/cutover/performance qualification does not gate alpha review.
+
 **Input**: Design documents in `specs/066-git-backed-rbac/`.
 **Prerequisites**: [plan.md](plan.md), [spec.md](spec.md),
 [research.md](research.md), [data-model.md](data-model.md),

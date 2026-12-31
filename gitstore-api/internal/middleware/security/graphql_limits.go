@@ -56,7 +56,7 @@ type OperationBounds struct{ Limits config.GraphQLLimits }
 func (OperationBounds) ExtensionName() string                   { return "GitStoreOperationBounds" }
 func (OperationBounds) Validate(graphql.ExecutableSchema) error { return nil }
 func (b OperationBounds) MutateOperationParameters(_ context.Context, p *graphql.RawParams) *gqlerror.Error {
-	if len(p.Query) > b.Limits.DocumentBytes {
+	if int64(len(p.Query)) > b.Limits.DocumentBytes {
 		return boundError("MAX_DOCUMENT_SIZE_EXCEEDED")
 	}
 	return nil
@@ -94,7 +94,7 @@ func listSize(value any) int {
 // ValidateOperation bounds expanded selections before complexity calculation or
 // execution. Fragment spreads count per use, with a hard visit budget for cycles.
 func ValidateOperation(op *graphql.OperationContext, limit config.GraphQLLimits) *gqlerror.Error {
-	if len(op.RawQuery) > limit.DocumentBytes {
+	if int64(len(op.RawQuery)) > limit.DocumentBytes {
 		return boundError("MAX_DOCUMENT_SIZE_EXCEEDED")
 	}
 	if op.Operation == nil {
@@ -205,6 +205,11 @@ func LimitSchema(schema graphql.ExecutableSchema, limit config.GraphQLLimits) gr
 	return limitedSchema{schema, limit}
 }
 func (s limitedSchema) Complexity(ctx context.Context, typeName, fieldName string, child int, args map[string]any) (int, bool) {
+	// This scalar reads a whole bounded snapshot. Keep it outside the free
+	// metadata/spec/status envelopes and charge aliases/node selections too.
+	if typeName == "AdmissionReport" && fieldName == "sarif" {
+		return 500, true
+	}
 	if typeName == "Query" && (fieldName == "__schema" || fieldName == "__type") {
 		return 100, true
 	}
@@ -242,5 +247,11 @@ func (s limitedSchema) Complexity(ctx context.Context, typeName, fieldName strin
 	if factor > 0 && cost > s.limit.Complexity/factor {
 		return s.limit.Complexity + 1, true
 	}
-	return cost * factor, true
+	cost *= factor
+	// Even an empty or first:1 discovery page may examine the fixed candidate
+	// budget. Add it after cardinality charging so nested SARIF isn't discounted.
+	if typeName == "Query" && fieldName == "admissionReports" {
+		cost += datastore.AdmissionDiscoveryShards * datastore.AdmissionDiscoveryShardRows
+	}
+	return cost, true
 }

@@ -22,7 +22,7 @@ unspecified.
 **Second**, a GitStore *process* needs to prove its own identity to another
 GitStore process — `gitstore-controller-manager` calling `gitstore-api`'s
 GraphQL API, `gitstore-git-service` calling `gitstore-api` over gRPC.
-`docs/implementation/021-controller_service_account_auth.md`, formalized as spec
+`docs/design/021-controller_service_account_auth.md`, formalized as spec
 `061-controller-serviceaccount-auth`, designs a `ServiceAccount` identity plane
 and a controller-side `CredentialSource` for this.
 
@@ -268,10 +268,10 @@ Negative consequences:
   "Relationship To CredentialsRef" section is specified here; its open question
   "Should future `CredentialsRef` be an inline object only, a datastore-only
   resource, or both?" is answered: inline object only, in v1.
-- `docs/implementation/021-controller_service_account_auth.md` — the process
+- `docs/design/021-controller_service_account_auth.md` — the process
   identity design this ADR bounds.
 - `specs/061-controller-serviceaccount-auth/` — derives from this ADR.
-- `docs/implementation/020-pluggable_auth_architecture.md` — the AuthN provider
+- `docs/design/020-pluggable_auth_architecture.md` — the AuthN provider
   chain that consumes the identity credential this ADR governs the acquisition of.
 
 ## Dependency graph position

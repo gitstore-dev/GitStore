@@ -19,6 +19,13 @@ import (
 	"github.com/vektah/gqlparser/v2/gqlerror"
 )
 
+func watchEventType(event datastore.ResourceWatchEvent) model.WatchEventType {
+	if event.ReplayComplete {
+		return model.WatchEventTypeReplayComplete
+	}
+	return model.WatchEventType(event.Type)
+}
+
 const (
 	namespaceWatchBootstrapCursor  = "__namespace_watch_bootstrap__"
 	repositoryWatchBootstrapCursor = "__repository_watch_bootstrap__"
@@ -71,7 +78,7 @@ func (r *Resolver) watchRBACResources(ctx context.Context, kind rbac.Kind, names
 		if err != nil {
 			return nil, err
 		}
-		out := &model.WatchEvent{Type: model.WatchEventType(event.Type), Kind: string(kind),
+		out := &model.WatchEvent{Type: watchEventType(event), Kind: string(kind),
 			Namespace: rbacJournalNamespace(event), Name: event.Name,
 			ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence)}
 		if node != nil {
@@ -119,7 +126,7 @@ func fileJournalEventToGraphQL(event datastore.ResourceWatchEvent) (*model.FileW
 		return nil, err
 	}
 	return &model.FileWatchEvent{
-		Type: model.WatchEventType(event.Type), Namespace: &event.Namespace, Name: event.Name,
+		Type: watchEventType(event), Namespace: &event.Namespace, Name: event.Name,
 		ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence),
 		File:            DatastoreFileToGraphQL(file),
 	}, nil
@@ -131,7 +138,7 @@ func fileJournalEventToGeneric(event datastore.ResourceWatchEvent) (*model.Watch
 		return nil, err
 	}
 	out := &model.WatchEvent{
-		Type: model.WatchEventType(event.Type), Kind: "File", Namespace: &event.Namespace,
+		Type: watchEventType(event), Kind: "File", Namespace: &event.Namespace,
 		Name: event.Name, ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence),
 	}
 	if file != nil {
@@ -167,9 +174,9 @@ func productVariantJournalEventToGraphQL(event datastore.ResourceWatchEvent) (*m
 		return nil, gqlerror.Errorf("ProductVariant journal resource identity mismatch")
 	}
 	return &model.ProductVariantWatchEvent{
-		Type: model.WatchEventType(event.Type), Namespace: &event.Namespace, Name: event.Name,
+		Type: watchEventType(event), Namespace: &event.Namespace, Name: event.Name,
 		ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence),
-		ProductVariant:  DatastoreVariantToGraphQL(resource),
+		ProductVariant:  datastoreVariantToGraphQL(resource, true),
 	}, nil
 }
 
@@ -183,7 +190,7 @@ func collectionJournalEventToGraphQL(event datastore.ResourceWatchEvent) (*model
 		return nil, gqlerror.Errorf("Collection journal resource identity mismatch")
 	}
 	return &model.CollectionWatchEvent{
-		Type: model.WatchEventType(event.Type), Namespace: &event.Namespace, Name: event.Name,
+		Type: watchEventType(event), Namespace: &event.Namespace, Name: event.Name,
 		ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence),
 		Collection:      DatastoreCollectionToGraphQL(resource),
 	}, nil
@@ -191,6 +198,7 @@ func collectionJournalEventToGraphQL(event datastore.ResourceWatchEvent) (*model
 
 func catalogTargetJournalEventToGeneric(kind string, event datastore.ResourceWatchEvent) (*model.WatchEvent, error) {
 	var object any
+	var variantSpec *json.RawMessage
 	switch kind {
 	case "ProductVariant":
 		resource, err := productVariantJournalEventToGraphQL(event)
@@ -198,6 +206,10 @@ func catalogTargetJournalEventToGeneric(kind string, event datastore.ResourceWat
 			return nil, err
 		}
 		object = resource.ProductVariant
+		if resource.ProductVariant != nil {
+			raw := resource.ProductVariant.RawSpec
+			variantSpec = &raw
+		}
 	case "Collection":
 		resource, err := collectionJournalEventToGraphQL(event)
 		if err != nil {
@@ -206,8 +218,9 @@ func catalogTargetJournalEventToGeneric(kind string, event datastore.ResourceWat
 		object = resource.Collection
 	}
 	out := &model.WatchEvent{
-		Type: model.WatchEventType(event.Type), Kind: kind, Namespace: &event.Namespace,
+		Type: watchEventType(event), Kind: kind, Namespace: &event.Namespace,
 		Name: event.Name, ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence),
+		RawVariantSpec: variantSpec,
 	}
 	if event.Type != datastore.ResourceWatchDeleted && event.Type != datastore.ResourceWatchBookmark {
 		raw, err := json.Marshal(object)
@@ -241,7 +254,7 @@ func categoryJournalEventToGraphQL(event datastore.ResourceWatchEvent) (*model.C
 		return nil, err
 	}
 	return &model.CategoryWatchEvent{
-		Type: model.WatchEventType(event.Type), Namespace: &event.Namespace, Name: event.Name,
+		Type: watchEventType(event), Namespace: &event.Namespace, Name: event.Name,
 		ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence),
 		Category:        DatastoreCategoryTaxonomyToGraphQL(category),
 	}, nil
@@ -253,7 +266,7 @@ func categoryJournalEventToGeneric(event datastore.ResourceWatchEvent) (*model.W
 		return nil, err
 	}
 	out := &model.WatchEvent{
-		Type: model.WatchEventType(event.Type), Kind: "CategoryTaxonomy", Namespace: &event.Namespace,
+		Type: watchEventType(event), Kind: "CategoryTaxonomy", Namespace: &event.Namespace,
 		Name: event.Name, ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence),
 	}
 	if category != nil {
@@ -346,7 +359,7 @@ func (r *Resolver) watchTranslationResources(ctx context.Context, namespace *str
 	return watchTranslationJournal(ctx, r, namespace, selector, resourceVersion, "generic",
 		func(event datastore.ResourceWatchEvent, value *model.Translation, historical bool) (*model.WatchEvent, error) {
 			out := &model.WatchEvent{
-				Type: model.WatchEventType(event.Type), Kind: "Translation", Namespace: &event.Namespace, Name: event.Name,
+				Type: watchEventType(event), Kind: "Translation", Namespace: &event.Namespace, Name: event.Name,
 				ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence),
 			}
 			if value != nil {
@@ -443,7 +456,7 @@ func NamespaceJournalEventToGraphQL(event datastore.ResourceWatchEvent, namespac
 		}
 	}
 	out := &model.NamespaceWatchEvent{
-		Type:            model.WatchEventType(event.Type),
+		Type:            watchEventType(event),
 		Name:            event.Name,
 		ResourceVersion: watchjournal.EncodeCursor(event.Epoch, event.Sequence),
 	}

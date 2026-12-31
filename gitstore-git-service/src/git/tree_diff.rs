@@ -15,25 +15,25 @@ pub fn get_tree_id(repo: &gix::Repository, commit_id: gix::ObjectId) -> Option<g
 
 /// Decode a tree object into its entries.  Returns an empty vec on any error.
 pub fn decode_tree(repo: &gix::Repository, tree_id: gix::ObjectId) -> Vec<gix::objs::tree::Entry> {
-    let Some(obj) = repo.find_object(tree_id).ok() else {
-        return vec![];
-    };
-    let Some(tree) = obj.try_into_tree().ok() else {
-        return vec![];
-    };
-    tree.decode()
-        .ok()
-        .map(|d| {
-            d.entries
-                .iter()
-                .map(|e| gix::objs::tree::Entry {
-                    mode: e.mode,
-                    filename: e.filename.to_owned(),
-                    oid: e.oid.to_owned(),
-                })
-                .collect()
+    try_decode_tree(repo, tree_id).unwrap_or_default()
+}
+
+/// Decode without treating unavailable or malformed retained objects as empty trees.
+pub fn try_decode_tree(
+    repo: &gix::Repository,
+    tree_id: gix::ObjectId,
+) -> anyhow::Result<Vec<gix::objs::tree::Entry>> {
+    let tree = repo.find_object(tree_id)?.try_into_tree()?;
+    Ok(tree
+        .decode()?
+        .entries
+        .iter()
+        .map(|entry| gix::objs::tree::Entry {
+            mode: entry.mode,
+            filename: entry.filename.to_owned(),
+            oid: entry.oid.to_owned(),
         })
-        .unwrap_or_default()
+        .collect())
 }
 
 /// Walk `tree_id` recursively and push every file path under `prefix` into `out`.
@@ -42,13 +42,13 @@ pub fn collect_paths_from_tree(
     tree_id: gix::ObjectId,
     prefix: &str,
     out: &mut Vec<String>,
-) {
-    for entry in decode_tree(repo, tree_id) {
+) -> anyhow::Result<()> {
+    for entry in try_decode_tree(repo, tree_id)? {
         let name = entry.filename.to_string();
         let path = make_path(prefix, &name);
         match entry.mode.kind() {
             gix::object::tree::EntryKind::Tree => {
-                collect_paths_from_tree(repo, entry.oid, &path, out);
+                collect_paths_from_tree(repo, entry.oid, &path, out)?;
             }
             gix::object::tree::EntryKind::Blob | gix::object::tree::EntryKind::BlobExecutable => {
                 out.push(path);
@@ -56,6 +56,7 @@ pub fn collect_paths_from_tree(
             _ => {}
         }
     }
+    Ok(())
 }
 
 /// Walk two trees and push every path that was added, modified, or deleted into
@@ -71,9 +72,9 @@ pub fn collect_diff_paths_from_trees(
     new_tree_id: gix::ObjectId,
     prefix: &str,
     out: &mut Vec<String>,
-) {
-    let old_entries = decode_tree(repo, old_tree_id);
-    let new_entries = decode_tree(repo, new_tree_id);
+) -> anyhow::Result<()> {
+    let old_entries = try_decode_tree(repo, old_tree_id)?;
+    let new_entries = try_decode_tree(repo, new_tree_id)?;
 
     let old_map: std::collections::HashMap<String, (gix::ObjectId, gix::object::tree::EntryKind)> =
         old_entries
@@ -94,8 +95,8 @@ pub fn collect_diff_paths_from_trees(
                     .map(|(id, _)| *id);
                 match old_sub {
                     Some(o) if o == new_sub => {} // unchanged subtree
-                    Some(o) => collect_diff_paths_from_trees(repo, o, new_sub, &path, out),
-                    None => collect_paths_from_tree(repo, new_sub, &path, out),
+                    Some(o) => collect_diff_paths_from_trees(repo, o, new_sub, &path, out)?,
+                    None => collect_paths_from_tree(repo, new_sub, &path, out)?,
                 }
             }
             gix::object::tree::EntryKind::Blob | gix::object::tree::EntryKind::BlobExecutable => {
@@ -130,7 +131,7 @@ pub fn collect_diff_paths_from_trees(
             let path = make_path(prefix, &name);
             match entry.mode.kind() {
                 gix::object::tree::EntryKind::Tree => {
-                    collect_paths_from_tree(repo, entry.oid, &path, out);
+                    collect_paths_from_tree(repo, entry.oid, &path, out)?;
                 }
                 gix::object::tree::EntryKind::Blob
                 | gix::object::tree::EntryKind::BlobExecutable => {
@@ -140,6 +141,7 @@ pub fn collect_diff_paths_from_trees(
             }
         }
     }
+    Ok(())
 }
 
 /// Walk two trees and append only file paths removed from `old_tree_id`.
@@ -152,9 +154,9 @@ pub fn collect_deleted_paths_from_trees(
     new_tree_id: gix::ObjectId,
     prefix: &str,
     out: &mut Vec<String>,
-) {
-    let old_entries = decode_tree(repo, old_tree_id);
-    let new_entries = decode_tree(repo, new_tree_id);
+) -> anyhow::Result<()> {
+    let old_entries = try_decode_tree(repo, old_tree_id)?;
+    let new_entries = try_decode_tree(repo, new_tree_id)?;
     let new_map: std::collections::HashMap<String, (gix::ObjectId, gix::object::tree::EntryKind)> =
         new_entries
             .iter()
@@ -169,12 +171,12 @@ pub fn collect_deleted_paths_from_trees(
                 if old_entry.mode.kind() == gix::object::tree::EntryKind::Tree
                     && *new_kind == gix::object::tree::EntryKind::Tree =>
             {
-                collect_deleted_paths_from_trees(repo, old_entry.oid, *new_oid, &path, out);
+                collect_deleted_paths_from_trees(repo, old_entry.oid, *new_oid, &path, out)?;
             }
             Some((_, new_kind)) if *new_kind == old_entry.mode.kind() => {}
             _ => match old_entry.mode.kind() {
                 gix::object::tree::EntryKind::Tree => {
-                    collect_paths_from_tree(repo, old_entry.oid, &path, out);
+                    collect_paths_from_tree(repo, old_entry.oid, &path, out)?;
                 }
                 gix::object::tree::EntryKind::Blob
                 | gix::object::tree::EntryKind::BlobExecutable => out.push(path),
@@ -182,6 +184,7 @@ pub fn collect_deleted_paths_from_trees(
             },
         }
     }
+    Ok(())
 }
 
 #[inline]

@@ -9,7 +9,7 @@ independently selected Smart HTTP, catalog, Admin and Storefront roles.
 `api.graphql_layout` selects dedicated (default) or shared GraphQL listeners,
 without changing schema paths, provider boundaries or execution budgets.
 The pre-GA removal of `/graphql` is unchanged; no legacy alias is introduced.
-See the [runtime operations contract](../runbooks/api-runtime-roles.md).
+See [API runtime roles and deployment endpoints](../api-runtime-roles.md).
 
 **Revision (2026-11-04)**: Use one pre-GA endpoint cutover with matching clients.
 Use separate named Admin/Storefront listeners with invariant prefixed paths, explicit
@@ -33,12 +33,12 @@ doc 038 were written assuming this single endpoint would also serve storefronts 
 
 Under that assumption, the public/management distinction has to be decided **per field, at runtime**:
 
-- [Doc 022](../implementation/022-opa-data-authorization.md) has the authorizer emit a `PUBLIC` or
+- [Doc 022](../design/022-opa-data-authorization.md) has the authorizer emit a `PUBLIC` or
   `MANAGEMENT` decision scope for each request.
 - [ADR 0011 §9](0011-graphql-authorization-directive.md#9-mode-scope-is-declared-per-field-never-at-objectinterfaceunion-level)
   confines `mode: SCOPE` to explicit field declarations, so mutation payloads don't deny a caller
   their own unpublished resource.
-- [Proposed Publication Lifecycle](../implementation/proposed-publication-lifecycle.md) requires the scope-specific query
+- [Proposed Publication Lifecycle](../design/042-publication-lifecycle.md) requires the scope-specific query
   plan on *every* Product/ProductVariant access path: direct lookup, Relay list, `node`, variants,
   Category/Collection relationships, counts and watches. "It is not sufficient to protect a new root
   alone."
@@ -53,7 +53,7 @@ Saleor runs dashboard and storefront on one endpoint successfully. It can do tha
 visibility is a predicate on the same Postgres rows. Shopify separates the Admin API from the
 Storefront API, with different types, tokens and limits. The Storefront API doesn't rate-limit buyer
 traffic, but it does limit per-query complexity, bots and checkout creation.
-[Doc 038](../implementation/038-graphql-cost-and-rate-limits.md) needs per-principal cost buckets for
+[Doc 038](../design/038-graphql-cost-and-rate-limits.md) needs per-principal cost buckets for
 admin callers, and those don't suit buyer traffic.
 
 The storefront and buyer surfaces don't exist yet, so this is the cheapest point to decide.
@@ -322,7 +322,7 @@ union SearchResultItem = StorefrontProduct | StorefrontCollection | StorefrontCa
   isolation across replicas. Publication prerequisites determine Storefront availability;
   there is no additional enablement switch or release dedicated to removing an alias.
 - **Required amendments** (follow-up edits that reference this ADR):
-  - **[Doc 022](../implementation/022-opa-data-authorization.md):**
+  - **[Doc 022](../design/022-opa-data-authorization.md):**
     - The `PUBLIC`/`MANAGEMENT` decision scope is fixed by the endpoint, not emitted per request.
     - The dual query plan for each catalog field is removed.
     - The `Authorized*Query` types keep their "unavailable by construction" role, split per endpoint.
@@ -338,11 +338,11 @@ union SearchResultItem = StorefrontProduct | StorefrontCollection | StorefrontCa
       declared with zero fields using it. List-level visibility-band filtering (§7 of ADR 0011) stays
       deferred; reintroducing a scope-output mechanism for it is a future amendment against a concrete
       field, not a standing feature of `@authorize` today.
-  - **[Doc 037](../implementation/037-custom-commerce-workflows.md):** the seller plane is the Admin
+  - **[Doc 037](../design/037-custom-commerce-workflows.md):** the seller plane is the Admin
     API and the buyer plane is the Storefront API.
-  - **[Doc 038](../implementation/038-graphql-cost-and-rate-limits.md):** limits become per-endpoint
+  - **[Doc 038](../design/038-graphql-cost-and-rate-limits.md):** limits become per-endpoint
     profiles (§6). The current design is the admin profile, and the storefront profile is added.
-  - **[Proposed Publication Lifecycle](../implementation/proposed-publication-lifecycle.md):** the Storefront API roots are
+  - **[Proposed Publication Lifecycle](../design/042-publication-lifecycle.md):** the Storefront API roots are
     `products(query:)` and `search(query:)` (§2), replacing `storefrontCatalog(target:)`. The
     "every access path" requirement applies within each endpoint's single plan.
 - **Not addressed here (deferred):**
@@ -358,10 +358,10 @@ union SearchResultItem = StorefrontProduct | StorefrontCollection | StorefrontCa
 
 - [ADR 0010 — Authorization Model](0010-authorization-model.md)
 - [ADR 0011 — Declarative GraphQL Authorization via `@authorize`](0011-graphql-authorization-directive.md)
-- [Doc 022 — OPA Data-Aware Authorization](../implementation/022-opa-data-authorization.md)
-- [Doc 037 — Custom Seller and Buyer Workflows](../implementation/037-custom-commerce-workflows.md)
-- [Doc 038 — GraphQL Cost Analysis, Rate Limiting, and Request Limits](../implementation/038-graphql-cost-and-rate-limits.md)
-- [Proposed Publication Lifecycle](../implementation/proposed-publication-lifecycle.md)
+- [Doc 022 — OPA Data-Aware Authorization](../design/022-opa-data-authorization.md)
+- [Doc 037 — Custom Seller and Buyer Workflows](../design/037-custom-commerce-workflows.md)
+- [Doc 038 — GraphQL Cost Analysis, Rate Limiting, and Request Limits](../design/038-graphql-cost-and-rate-limits.md)
+- [Proposed Publication Lifecycle](../design/042-publication-lifecycle.md)
 - Shopify, [Storefront API rate limits](https://shopify.dev/docs/api/storefront#rate_limits) and
   [API limits](https://shopify.dev/docs/api/usage/limits)
 - Saleor, single GraphQL API for dashboard and storefront (permission- and channel-filtered querysets)

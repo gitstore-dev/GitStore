@@ -657,12 +657,30 @@ func runCategoryAncestorIndexPagination(t *testing.T, ds datastore.Datastore) {
 	ctx := context.Background()
 	index := categoryIndex(t, ds)
 	ns := "idx-" + newID()[:8]
+	require.NoError(t, ds.CreateNamespace(ctx, &datastore.Namespace{
+		UID: newID(), Name: ns, ResourceVersion: "1", CreationTimestamp: time.Now().UTC(),
+	}))
 	seedCategory(t, ds, ns, "root", "root")
 	for _, name := range []string{"a", "b", "c"} {
 		seedCategory(t, ds, ns, name, "root", name)
 	}
 	for _, name := range []string{"a1", "a2"} {
 		seedCategory(t, ds, ns, name, "root", "a", name)
+	}
+	if readiness, ok := ds.(datastore.CategoryAncestorIndexReadiness); ok {
+		maintenance, supported := ds.(datastore.CategoryAncestorProjectionMaintenanceCapable)
+		require.True(t, supported, "readiness requires bounded recovery maintenance")
+		for range 1000 {
+			_, err := readiness.BeginCategoryAncestorRead(ctx, ns)
+			if err == nil {
+				break
+			}
+			require.ErrorIs(t, err, datastore.ErrProjectionNotReady)
+			_, err = maintenance.CategoryAncestorProjectionMaintenanceStore().MaintainCategoryAncestorIndex(ctx, 1)
+			require.NoError(t, err)
+		}
+		_, err := readiness.BeginCategoryAncestorRead(ctx, ns)
+		require.NoError(t, err, "CategoryTaxonomy ancestor projection should be ready before pagination")
 	}
 	query := func(page datastore.PageParams) *datastore.PageResult[datastore.CategoryDescendant] {
 		t.Helper()

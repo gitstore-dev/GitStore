@@ -13,7 +13,7 @@ container wiring and configuration.
   binary's optional `serve --roles` / `serve --all` flags. The default omits
   Storefront; endpoint-boundary fixtures must explicitly select `storefront`.
   GraphQL layout and deployment advertisements are independent settings;
-  see `../docs/runbooks/api-runtime-roles.md`. Do not infer public URLs from
+  see `../docs/api-runtime-roles.md`. Do not infer public URLs from
   local ports or add role-specific binaries/Makefile targets.
 
 - Use the root Makefile as the public interface and `make help` for current
@@ -31,19 +31,23 @@ container wiring and configuration.
   synchronized with supported behavior. Do not describe a proposed command
   as implemented.
 - Existing `make build`, `make test`, `make lint` and `make pr-ready` include
-  the pinned `shared/scylla-cdc-go` reader patch alongside the other Go modules.
+  `shared/lifecycle` and the pinned `shared/scylla-cdc-go` reader patch alongside
+  the other Go modules. Shared modules retain standalone `GOWORK=off` CI checks.
 - Default `make test` and `make pr-ready` include local Translation authoring,
   read/watch and evidence-oracle regressions. Native deployment, capacity and
   fault acceptance remain opt-in; those unit checks do not certify them.
 - `make test TARGET=datastore DATASTORE=scylla` serializes tagged packages
-  sharing one Scylla fixture, not the concurrent writers within each test.
+  sharing one Scylla fixture, then runs the tagged API ServiceAccount lifecycle
+  test; it does not serialize concurrent writers within each test.
   Preserve that scheduling in the command-dispatch regression.
+  `SCYLLA_TEST_TIER=fast` (default, used by PR CI) skips the slow
+  `TestProductVariantNative*` suites and stops at the first failure;
+  `SCYLLA_TEST_TIER=full` runs everything and is the nightly CI tier.
 - Go formatting checks use each module's selected `go env GOROOT` formatter,
   not an unrelated `gofmt` on `PATH`; formatter errors must fail lint.
 - `make git`, `make api` and `make controller` run native services in the
-  foreground. `make dev` uses the existing native startup helper and shutdown
-  trapping. Follow its current credential prerequisites rather than
-  generating, replacing or enrolling keys implicitly.
+  foreground. `make dev` prepares controller credentials offline before startup,
+  retaining existing material and rejecting conflicts.
 - `make compose` uses the `local` profile and shared `CONFIG_FILE`
   (default `./config/config.toml`), with memdb by default. `DATASTORE=scylla`
   selects Scylla; `PROFILE=cluster` selects the existing three-node overlay.
@@ -67,9 +71,13 @@ container wiring and configuration.
   command does not transfer data. Read
   [../.claude/rules/scylla-migrations.md](../.claude/rules/scylla-migrations.md).
 - The default API image is shell-less and runs as UID/GID `65532:65532`.
-  Use its native `gitctl healthcheck`; shell-based credential initialization
-  explicitly selects `docker/api.Dockerfile`'s `debug` target as root. Keep
-  issuer key mounts API-only and readable only by the API identity.
+  Use its native `gitctl healthcheck` and separate offline `gitctl bootstrap
+  api|controller` commands. Compose preparation jobs use the same runtime image;
+  only API preparation mounts the issuer key. Local preparation publishes the
+  controller public key in a separate API-readable volume; the configured UID
+  needs no online enrollment or identity overlay. Native/remote installations
+  can prepare and enroll each component on its own host. Keep
+  existing keys and component-private mounts; add no bootstrap/debug image jobs.
 - `make clean TARGET=<git-data|controller-checkpoints> CONFIRM=1` removes
   selected local runtime state, never Docker volumes.
 - For capacity, profiling, chaos and owned-deployment helpers, read
@@ -142,7 +150,7 @@ container wiring and configuration.
   opt-in because it needs OpenTofu and the pinned provider download; `TOFU_BIN`
   overrides the executable.
 - Provisioning prepares hosts and storage, not running application containers.
-  Follow `../docs/runbooks/digitalocean-provisioning.md` for runtime handoff,
+  Follow `../docs/digitalocean-provisioning.md` for runtime handoff,
   state protection, singleton Git fencing and retained-volume recovery.
 
 ## Signing and enrollment commands
@@ -155,10 +163,10 @@ container wiring and configuration.
 - `make enroll-controller-serviceaccount` explicitly enrolls the existing
   public key and saves the API-assigned UID. It does not generate private
   material or JSON. Development fixture credentials are for local APIs only.
-- `make controller` consumes the existing record and enrolled UID; it must
-  not regenerate credentials. Keep `CONTROLLER_*` overrides consistent across
-  generation, enrollment and startup.
-- `make dev` automates local generation/enrollment and starts all three native
+- `make controller` consumes the existing record and local configured UID; set
+  `CONTROLLER_SERVICEACCOUNT_UID=` to use an explicitly enrolled identity file.
+  It must not regenerate credentials. Keep `CONTROLLER_*` overrides consistent.
+- `make dev` prepares local credentials offline and starts all three native
   core services with shutdown trapping. See `../docs/developer-guide.md`.
 - Extend the existing Makefile selector families; do not add feature-specific
   public targets.

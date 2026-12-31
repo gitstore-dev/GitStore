@@ -4,19 +4,128 @@
 package validate_test
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/validate"
+	"github.com/santhosh-tekuri/jsonschema/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
+
+func TestKeyedProductOptionsFrontmatterContract(t *testing.T) {
+	schemas := make(map[string]*jsonschema.Schema)
+	for kind, filename := range map[string]string{"Product": "product", "ProductVariant": "variant"} {
+		location := "https://schemas.gitstore.dev/catalog.gitstore.dev/v1beta1/" + filename + ".schema.json"
+		data, err := os.ReadFile("../../../schemas/catalog.gitstore.dev/v1beta1/" + filename + ".schema.json")
+		require.NoError(t, err)
+		compiler := jsonschema.NewCompiler()
+		require.NoError(t, compiler.AddResource(location, bytes.NewReader(data)))
+		schemas[kind], err = compiler.Compile(location)
+		require.NoError(t, err)
+	}
+	binding := `{"key":"size","inline":{"title":"Size","dataType":"Choice","values":[{"key":"m","title":"Medium"}]}}`
+	for _, test := range []struct {
+		name, kind, spec   string
+		valid, schemaValid bool
+	}{
+		{"Product keyed", "Product", `{"title":"Tee","options":[` + binding + `]}`, true, true},
+		{"Variant keyed without parent lookup", "ProductVariant", `{"title":"Tee","productRef":{"name":"absent"},"selectedOptions":[{"optionKey":"size","valueKey":"m"}]}`, true, true},
+		{"Product legacy", "Product", `{"title":"Tee","options":[{"name":"size","title":"Size","values":["M"]}]}`, false, false},
+		{"Product mixed", "Product", `{"title":"Tee","options":[{"key":"size","name":"size","inline":{"title":"Size","dataType":"Choice","values":[]}}]}`, false, false},
+		{"Product duplicate", "Product", `{"title":"Tee","options":[` + binding + `,` + binding + `]}`, false, true},
+		{"Product null options", "Product", `{"title":"Tee","options":null}`, false, false},
+		{"Product discriminator alias", "Product", `{"title":"Tee","options":[{"key":"size","inline":{"title":"Size","dataType":"CHOICE","values":[]}}]}`, false, false},
+		{"Product nonblank title", "Product", `{"title":"Tee","options":[{"key":"size","inline":{"title":" \u00a0","dataType":"Choice","values":[]}}]}`, false, false},
+		{"Product nonblank choice title", "Product", `{"title":"Tee","options":[` + strings.Replace(binding, "Medium", `\u0085\u2003\u3000`, 1) + `]}`, false, false},
+		{"Product Unicode choice bound", "Product", `{"title":"Tee","options":[` + strings.Replace(binding, "Medium", strings.Repeat("界", 200), 1) + `]}`, true, true},
+		{"Product Unicode choice overflow", "Product", `{"title":"Tee","options":[` + strings.Replace(binding, "Medium", strings.Repeat("界", 201), 1) + `]}`, false, false},
+		{"Product deferred reference", "Product", `{"title":"Tee","options":[{"key":"size","definitionRef":{"name":"size"}}]}`, false, false},
+		{"Variant legacy", "ProductVariant", `{"title":"Tee","productRef":{"name":"absent"},"selectedOptions":[{"name":"size","value":"M"}]}`, false, false},
+		{"Variant mixed", "ProductVariant", `{"title":"Tee","productRef":{"name":"absent"},"selectedOptions":[{"optionKey":"size","valueKey":"m","name":"size"}]}`, false, false},
+		{"Variant duplicate", "ProductVariant", `{"title":"Tee","productRef":{"name":"absent"},"selectedOptions":[{"optionKey":"size","valueKey":"m"},{"optionKey":"size","valueKey":"s"}]}`, false, true},
+		{"Variant exact key", "ProductVariant", `{"title":"Tee","productRef":{"name":"absent"},"selectedOptions":[{"optionKey":"Size","valueKey":"m"}]}`, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document := map[string]any{
+				"apiVersion": "catalog.gitstore.dev/v1beta1", "kind": test.kind,
+				"metadata": map[string]any{"name": "keyed", "namespace": "shop"},
+			}
+			var spec map[string]any
+			require.NoError(t, json.Unmarshal([]byte(test.spec), &spec))
+			document["spec"] = spec
+			schemaErr := schemas[test.kind].Validate(document)
+			if test.schemaValid {
+				require.NoError(t, schemaErr)
+			} else {
+				require.Error(t, schemaErr)
+			}
+			manifest := "---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: " + test.kind +
+				"\nmetadata: {name: keyed, namespace: shop}\nspec: " + test.spec + "\n---\nExact body\n"
+			parsed, body, err := validate.NewParser().ParseResource(strings.NewReader(manifest))
+			if !test.valid {
+				require.Error(t, err)
+				require.Nil(t, parsed)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "Exact body\n", string(body))
+			encoded, err := yaml.Marshal(parsedEnumResource(parsed))
+			require.NoError(t, err)
+			reparsed, repeatedBody, err := validate.NewParser().ParseResource(strings.NewReader("---\n" + string(encoded) + "---\n" + string(body)))
+			require.NoError(t, err)
+			if parsed.Product != nil {
+				require.Equal(t, parsed.Product.Spec.Options, reparsed.Product.Spec.Options)
+			} else {
+				require.Equal(t, parsed.ProductVariant.Spec.SelectedOptions, reparsed.ProductVariant.Spec.SelectedOptions)
+				persisted, err := json.Marshal(parsed.ProductVariant.Spec)
+				require.NoError(t, err)
+				pairs, err := catalog.DecodeProductVariantOptionKeyPairs(persisted)
+				require.NoError(t, err)
+				require.Equal(t, []catalog.ProductOptionKeyPair{{OptionKey: "size", ValueKey: "m"}}, pairs)
+			}
+			require.Equal(t, body, repeatedBody)
+			require.Contains(t, string(encoded), map[string]string{"Product": "dataType: Choice", "ProductVariant": "optionKey: size"}[test.kind])
+		})
+	}
+}
+
+func TestProductVariantOptionalSKUFrontmatter(t *testing.T) {
+	for _, test := range []struct {
+		name, field, want string
+		invalid           bool
+	}{
+		{name: "absent"},
+		{name: "null", field: "  sku: null\n"},
+		{name: "empty", field: "  sku: \"\"\n"},
+		{name: "exact", field: "  sku: \" AbC-01 \"\n", want: " AbC-01 "},
+		{name: "whitespace", field: "  sku: \" \\t \"\n", invalid: true},
+		{name: "unicode whitespace", field: "  sku: \"\\u00a0\"\n", invalid: true},
+		{name: "number", field: "  sku: 123\n", invalid: true},
+		{name: "boolean", field: "  sku: true\n", invalid: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			manifest := "---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: ProductVariant\nmetadata:\n  name: optional-sku\n  namespace: acme-store\nspec:\n  title: Variant\n  productRef: {name: parent}\n" + test.field + "---\nVariant body\n"
+			parsed, body, err := validate.NewParser().ParseResource(strings.NewReader(manifest))
+			if test.invalid {
+				require.ErrorContains(t, err, "sku")
+				require.Nil(t, parsed)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, test.want, parsed.ProductVariant.Spec.SKU)
+				require.Equal(t, "Variant body\n", string(body))
+			}
+		})
+	}
+}
 
 func TestManifestEnumCompatibilityAndCanonicalRoundTrip(t *testing.T) {
 	tests := []struct {
@@ -43,7 +152,7 @@ func TestManifestEnumCompatibilityAndCanonicalRoundTrip(t *testing.T) {
 		{"Fixed", "fixed"}, {"FixedUnitPrice", "fixedUnitPrice"}, {"Percentage", "percentage"}, {"Tiered", "tiered"},
 	} {
 		tests = append(tests, struct{ kind, group, spec, canonical, legacy string }{
-			"ProductVariant", "catalog", "title: fixedUnitPrice\n  sku: fixed\n  productRef: {name: parent}\n  pricing:\n    priceSet:\n      name: fixed\n      prices:\n      - currencyCode: USD\n        amount: \"9.99\"\n        strategy: {type: %s}\n        eligibility: {operator: Any, constraints: []}",
+			"ProductVariant", "catalog", "title: fixedUnitPrice\n  sku: fixed\n  productRef: {name: parent}\n  pricing:\n    priceSet:\n      name: fixed\n      prices:\n      - name: base\n        currencyCode: USD\n        amount: \"9.99\"\n        strategy: {type: %s}\n        eligibility: {operator: Any, constraints: []}",
 			strategy.canonical, strategy.legacy,
 		})
 	}
@@ -433,7 +542,7 @@ body
 
 // ── US2: Spec-level validation ────────────────────────────────────────────────
 
-func TestParse_OptionMissingNameRejected(t *testing.T) {
+func TestParse_OptionMissingKeyRejected(t *testing.T) {
 	doc := `---
 apiVersion: catalog.gitstore.dev/v1beta1
 kind: Product
@@ -442,16 +551,16 @@ metadata:
   name: my-product
 spec:
   options:
-  - values: [red, blue]
+  - inline: {title: Color, dataType: Choice, values: []}
 ---
 body
 `
 	_, _, err := parseProduct(strings.NewReader(doc))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "options[0].name")
+	assert.Contains(t, err.Error(), "key")
 }
 
-func TestParse_DuplicateOptionNamesRejected(t *testing.T) {
+func TestParse_DuplicateOptionKeysRejected(t *testing.T) {
 	doc := `---
 apiVersion: catalog.gitstore.dev/v1beta1
 kind: Product
@@ -460,15 +569,14 @@ metadata:
   name: my-product
 spec:
   options:
-  - name: color
-  - name: color
+  - {key: color, inline: {title: Color, dataType: Choice, values: []}}
+  - {key: color, inline: {title: Other Color, dataType: Choice, values: []}}
 ---
 body
 `
 	_, _, err := parseProduct(strings.NewReader(doc))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "duplicate")
-	assert.Contains(t, err.Error(), "color")
+	assert.Contains(t, err.Error(), "repeated binding key")
 }
 
 func TestParse_ReadOnlyMetadataOwnerReferencesRejected(t *testing.T) {
@@ -552,14 +660,14 @@ metadata:
     env: ` + longVal + `
 spec:
   options:
-  - name: color
-  - name: color
+  - {key: color, inline: {title: Color, dataType: Choice, values: []}}
+  - {key: color, inline: {title: Other Color, dataType: Choice, values: []}}
 ---
 body
 `
 	_, _, err := parseProduct(strings.NewReader(doc))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "duplicate")
+	assert.Contains(t, err.Error(), "repeated binding key")
 	assert.Contains(t, err.Error(), "label value")
 }
 

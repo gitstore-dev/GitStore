@@ -8,25 +8,10 @@ FROM rust:1.99.1-alpine AS builder
 # Expose the BuildKit-provided TARGETARCH so we can key per-architecture caches.
 ARG TARGETARCH
 
-# pkgconf   – pkg-config shim for openssl-sys
-# openssl-dev / openssl-libs-static – headers + static .a for OPENSSL_STATIC=1
-# cmake + make – required by libgit2-sys bundled build (no system libgit2)
-# musl-dev  – C headers required by cc/cmake toolchain
-RUN apk add --no-cache \
-    pkgconf \
-    openssl-dev \
-    openssl-libs-static \
-    zlib-dev \
-    zlib-static \
-    cmake \
-    make \
-    musl-dev \
-    protobuf-dev
+# musl-dev – C headers for the cc toolchain that builds aws-lc-sys and ring.
+RUN apk add --no-cache musl-dev
 
 WORKDIR /build
-
-# Tell openssl-sys to link the static Alpine openssl instead of dynamic.
-ENV OPENSSL_STATIC=1
 
 # Copy manifests and build script
 COPY gitstore-git-service/Cargo.toml gitstore-git-service/Cargo.lock* ./
@@ -64,26 +49,25 @@ RUN --mount=type=cache,id=cargo-registry-$TARGETARCH,target=/usr/local/cargo/reg
     cp /build/target/release/git-service /build/git-service && \
     strip /build/git-service
 
+# CA bundle for outbound HTTPS (for example an https OTLP collector).
+FROM alpine:3 AS certs
+RUN apk add --no-cache ca-certificates
+
 # Runtime stage
-# The musl binary produced above is ABI-compatible with Alpine's musl libc.
-# busybox nc (already in Alpine) replaces netcat-openbsd for healthchecks.
-# openssl, zlib, and libssh2 are statically linked into the binary so only
-# libgcc (for Rust/GCC stack unwinding) is needed at runtime.
-# The git binary is NOT required: all git protocol operations are handled
-# in-process via gix (gitoxide).
-FROM alpine:3
+# The binary is a static musl executable: TLS (rustls with aws-lc) and zlib are
+# linked in, so the image needs no shell, package manager or libc. The git
+# binary is NOT required: all git protocol operations are handled in-process
+# via gix (gitoxide). It runs as root like the previous Alpine image because
+# existing repository volumes are root-owned; the service creates its data
+# directory on start.
+FROM scratch AS runtime
 
 ARG GIT_REVISION=unknown
 LABEL org.opencontainers.image.revision=${GIT_REVISION}
 
-RUN apk add --no-cache \
-    ca-certificates \
-    libgcc && \
-    mkdir -p /var/lib/gitstore/repos
-
 WORKDIR /app
-
-# Copy binary from builder
+COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=certs --chmod=1777 /tmp/ /tmp/
 COPY --from=builder /build/git-service /app/git-service
 
 # The Git service exposes only its gRPC API.

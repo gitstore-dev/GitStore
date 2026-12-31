@@ -1,6 +1,13 @@
 # Documentation instructions
 
 - Update the relevant documentation when implementing a feature.
+- Write for people completing a task, not for agents: lead with the outcome and
+  working commands or steps, followed by only essential prerequisites, safety
+  notes and verification. Use short, scannable sections; remove repetition,
+  implementation diaries and prose that does not help the reader act.
+- Document automatic behavior as automatic; do not invent commands or turn
+  routine recovery into operator work. Consolidate the affected content when
+  updating it instead of appending another explanation.
 - User-facing documentation describes supported behavior, not internal
   planning or investigation history. Read
   `../.claude/rules/no-internal-refs-in-user-facing-docs.md` before editing.
@@ -21,5 +28,5 @@
   own date. Superseding an ADR updates both its status and the index.
 - Keep [README.md](README.md) navigation aligned with current user, operator
   and contributor guides. Put unimplemented workflows and roadmap exploration
-  under `implementation/`, clearly marked as proposals; do not present their
+  under `design/`, clearly marked as proposals; do not present their
   example commands or manifests as supported runtime procedures.

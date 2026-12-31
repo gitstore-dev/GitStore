@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -22,6 +23,8 @@ import (
 	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -31,15 +34,16 @@ import (
 
 func roleTestConfig(t *testing.T) *config.Config {
 	t.Helper()
-	t.Setenv("GITSTORE_API__AUTH__AUTHN__CHAIN", "anonymous")
-	t.Setenv("GITSTORE_API__AUTH__AUTHZ__PROVIDER", "allow-all")
-	t.Setenv("GITSTORE_API__AUTH__USERDIR__PROVIDER", "none")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN", "anonymous")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__PROVIDER", "simple")
+	t.Setenv("GITSTORE_API__USERDIR__PROVIDER", "simple")
 	t.Setenv("GITSTORE_GRPC_AUTH__HMAC_SECRET", "test-runtime-role-signing-secret")
 	t.Setenv("GITSTORE_API__GIT_SERVICE__URI", "passthrough:///127.0.0.1:1")
-	t.Setenv("GITSTORE_API__TRANSLATION__ENABLED", "false")
 	t.Setenv("GITSTORE_API__TRANSLATION__DESCRIPTOR_DIGEST", "")
 	cfg, err := config.Load()
 	require.NoError(t, err)
+	cfg.Api.Auth.RBACLocal.PolicyFile = filepath.Join("..", "..", "..", "config", "policy.yaml")
+	cfg.Api.Auth.StaticUsers.UsersFile = testSimpleUsersFile(t)
 	ports := []*int{&cfg.Api.AdminPort, &cfg.Api.StorefrontPort, &cfg.Api.GitPort, &cfg.Api.GrpcPort}
 	var reservations []net.Listener
 	for _, port := range ports {
@@ -54,22 +58,51 @@ func roleTestConfig(t *testing.T) *config.Config {
 	return cfg
 }
 
+func TestNewServerLogsDiscoveryPublicationCause(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Discovery = config.DiscoveryConfig{
+		Enabled: true, ProfileID: "test",
+		RequiredFeatures: []string{"discovery@1", "admin.self-access-review@1"},
+	}
+	core, logs := observer.New(zapcore.WarnLevel)
+	server, err := NewServer(cfg, zap.New(core))
+	require.NoError(t, err)
+	t.Cleanup(func() { server.Close() })
+
+	entries := logs.FilterMessage("Discovery publication invalid").All()
+	require.Len(t, entries, 1)
+	require.Equal(t, errSelfReviewProviderUnsupported.Error(), entries[0].ContextMap()["error"])
+}
+
+func TestNewStorefrontServerLogsDiscoveryPublicationCause(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Roles = []string{config.RoleStorefront}
+	cfg.Api.Discovery = config.DiscoveryConfig{
+		Enabled: true, ProfileID: "test",
+		RequiredFeatures: []string{"discovery@1", "admin.self-access-review@1"},
+	}
+	core, logs := observer.New(zapcore.WarnLevel)
+	server, err := newStorefrontServer(cfg, zap.New(core))
+	require.NoError(t, err)
+	t.Cleanup(func() { server.Close() })
+
+	entries := logs.FilterMessage("Discovery publication invalid").All()
+	require.Len(t, entries, 1)
+	require.Equal(t, errSelfReviewProviderUnsupported.Error(), entries[0].ContextMap()["error"])
+}
+
 func TestTranslationRolloutRejectsUnsupportedConfigurationBeforeRuntime(t *testing.T) {
 	for _, role := range []string{config.RoleCatalog, config.RoleAdmin, config.RoleSmartHTTP, config.RoleStorefront} {
 		for _, invalid := range []struct {
 			name, digest, message string
-			enabled               bool
 		}{
-			{name: "enabled-unpinned", enabled: true, message: "descriptor"},
-			{name: "enabled-mismatched", enabled: true, digest: "unsupported-descriptor", message: "capability mismatch"},
 			{name: "mismatched", digest: "unsupported-descriptor", message: "capability mismatch"},
 		} {
 			t.Run(role+"/"+invalid.name, func(t *testing.T) {
 				cfg := roleTestConfig(t)
 				cfg.Api.Roles = []string{role}
-				cfg.Api.Translation.Enabled = invalid.enabled
 				cfg.Api.Translation.DescriptorDigest = invalid.digest
-				cfg.Api.Datastore.Backend = "must-not-construct"
+				cfg.Api.Datastore.Provider = "must-not-construct"
 				server, err := NewServer(cfg, zap.NewNop())
 				if server != nil {
 					t.Cleanup(server.Close)
@@ -83,11 +116,10 @@ func TestTranslationRolloutRejectsUnsupportedConfigurationBeforeRuntime(t *testi
 
 func TestTranslationPinnedCapabilityIsCompatibleWithEveryRole(t *testing.T) {
 	for _, role := range []string{config.RoleCatalog, config.RoleAdmin, config.RoleSmartHTTP, config.RoleStorefront} {
-		for _, enabled := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/enabled=%t", role, enabled), func(t *testing.T) {
+		for range 1 {
+			t.Run(role, func(t *testing.T) {
 				cfg := roleTestConfig(t)
 				cfg.Api.Roles = []string{role}
-				cfg.Api.Translation.Enabled = enabled
 				cfg.Api.Translation.DescriptorDigest = translation.CapabilityDigest()
 				server, err := NewServer(cfg, zap.NewNop())
 				require.NoError(t, err)
@@ -319,7 +351,7 @@ func TestSmartHTTPDynamicAuthorizationDoesNotOwnBootstrap(t *testing.T) {
 	cfg := roleTestConfig(t)
 	cfg.Api.Roles = []string{config.RoleSmartHTTP}
 	cfg.Api.Auth.AuthZ.Provider = "opa"
-	server, err := newServer(cfg, zap.NewNop(), true)
+	server, err := NewServer(cfg, zap.NewNop())
 	require.NoError(t, err)
 	defer server.Close()
 	require.Nil(t, server.bootstrap)

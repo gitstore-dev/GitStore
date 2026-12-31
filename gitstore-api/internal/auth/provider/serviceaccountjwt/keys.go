@@ -4,6 +4,7 @@
 package serviceaccountjwt
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -145,4 +146,27 @@ func kidFromPublicKey(pub crypto.PublicKey) (string, error) {
 func (ks *keySet) lookup(kid string) (*signingKey, bool) {
 	k, ok := ks.byKID[kid]
 	return k, ok
+}
+
+// IsIssuerPublicKey reports whether a DER SubjectPublicKeyInfo matches any
+// active or verification key in the token issuer's configured key ring.
+func (p *Provider) IsIssuerPublicKey(der []byte) (bool, error) {
+	key, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return false, errors.New("invalid ServiceAccount public key")
+	}
+	canonical, err := x509.MarshalPKIXPublicKey(key)
+	if err != nil {
+		return false, errors.New("cannot encode ServiceAccount public key")
+	}
+	for _, issuer := range p.keys.byKID {
+		issuerDER, err := x509.MarshalPKIXPublicKey(issuer.publicKey)
+		if err != nil {
+			return false, errors.New("cannot encode issuer public key")
+		}
+		if bytes.Equal(canonical, issuerDER) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

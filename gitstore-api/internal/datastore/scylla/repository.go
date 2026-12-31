@@ -8,11 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"math/rand/v2"
 	"strings"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/gocql/gocql"
+	"github.com/google/uuid"
 	"github.com/scylladb/gocqlx/v3/qb"
 )
 
@@ -169,9 +173,9 @@ func (s *scyllaDatastore) completeNamespaceRepositoryRepair(
 	uid := mustParseUUID(repair.UID)
 	if repair.Catalog {
 		applied, err := s.session.Query(
-			"UPDATE "+namespaceCatalogFencesTable+" SET pending=? WHERE uid=? IF epoch=? AND pending=?", nil,
+			"UPDATE "+namespaceCatalogFencesTable+" SET pending=?,owner_operation=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil,
 		).WithContext(ctx).Idempotent(false).RetryPolicy(&gocql.SimpleRetryPolicy{}).
-			Bind(int64(0), uid, repair.RepositoryCreationEpoch, repair.PendingRepositoryCreations).ExecCASRelease()
+			Bind(int64(0), nil, uid, repair.RepositoryCreationEpoch, repair.PendingRepositoryCreations, repair.CatalogOwnerOperation).ExecCASRelease()
 		if err != nil {
 			return fmt.Errorf("scylla: complete namespace catalog repair: %w", err)
 		}
@@ -254,9 +258,7 @@ func (s *scyllaDatastore) reserveNamespaceRepository(ctx context.Context, namesp
 	return datastore.ErrConflict
 }
 
-// Coordination is separate from watched Namespace rows. No expiry can release
-// an in-flight writer: ambiguous outcomes retain the fence for offline repair.
-func (s *scyllaDatastore) reserveNamespaceCatalog(ctx context.Context, namespaceUID string, allowTerminating bool) (int64, error) {
+func (s *scyllaDatastore) reserveNamespaceCatalog(ctx context.Context, namespaceUID string, allowTerminating bool) (int64, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, namespaceCatalogReservationTimeout)
 	defer cancel()
 	uid := mustParseUUID(namespaceUID)
@@ -264,18 +266,28 @@ func (s *scyllaDatastore) reserveNamespaceCatalog(ctx context.Context, namespace
 	for {
 		fence, err := s.loadNamespaceCatalogFence(ctx, uid)
 		if err != nil {
-			return 0, err
+			return 0, "", err
 		}
 		if fence.Pending == 0 {
+			if fence.Epoch == math.MaxInt64 {
+				return 0, "", datastore.ErrRepairRequired
+			}
+			owner := namespaceCatalogOrdinaryOwnerPrefix + uuid.NewString()
 			applied, err := s.session.Query(
-				"UPDATE "+namespaceCatalogFencesTable+" SET epoch=?,pending=? WHERE uid=? IF epoch=? AND pending=?", nil,
+				"UPDATE "+namespaceCatalogFencesTable+" SET epoch=?,pending=?,owner_operation=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil,
 			).WithContext(ctx).Idempotent(false).RetryPolicy(&gocql.SimpleRetryPolicy{}).
-				Bind(fence.Epoch+1, int64(1), uid, fence.Epoch, int64(0)).ExecCASRelease()
+				Bind(fence.Epoch+1, int64(1), owner, uid, fence.Epoch, int64(0), fence.OwnerOperation).ExecCASRelease()
 			if err != nil {
-				return 0, datastore.NewRepairRequiredError(datastore.MutationStep{
+				cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), namespaceRepositoryReleaseTimeout)
+				cleanupErr := s.cancelNamespaceCatalogReservation(cleanupCtx, uid, fence, owner)
+				cleanupCancel()
+				if cleanupErr == nil {
+					return 0, "", err
+				}
+				return 0, "", datastore.NewRepairRequiredError(datastore.MutationStep{
 					Operation: "catalog_lifecycle", ResourceKind: "Namespace", ResourceUID: namespaceUID,
 					Projection: namespaceCatalogFencesTable, Action: "reserve",
-				}, err, nil)
+				}, err, cleanupErr)
 			}
 			if applied {
 				parent, parentErr := s.loadNamespaceRepositoryFence(ctx, namespaceUID)
@@ -286,19 +298,19 @@ func (s *scyllaDatastore) reserveNamespaceCatalog(ctx context.Context, namespace
 					parentErr = datastore.ErrNamespaceNotActive
 				}
 				if parentErr == nil && parent.pending() == 0 {
-					return fence.Epoch + 1, nil
+					return fence.Epoch + 1, owner, nil
 				}
 				releaseCtx, releaseCancel := context.WithTimeout(context.WithoutCancel(ctx), namespaceRepositoryReleaseTimeout)
-				releaseErr := s.releaseNamespaceCatalog(releaseCtx, namespaceUID, fence.Epoch+1)
+				releaseErr := s.releaseOwnedNamespaceCatalog(releaseCtx, namespaceUID, fence.Epoch+1, &owner)
 				releaseCancel()
 				if releaseErr != nil {
-					return 0, datastore.NewRepairRequiredError(datastore.MutationStep{
+					return 0, "", datastore.NewRepairRequiredError(datastore.MutationStep{
 						Operation: "catalog_lifecycle", ResourceKind: "Namespace", ResourceUID: namespaceUID,
 						Projection: namespaceCatalogFencesTable, Action: "release_reservation",
 					}, parentErr, releaseErr)
 				}
 				if parentErr != nil {
-					return 0, parentErr
+					return 0, "", parentErr
 				}
 			}
 		}
@@ -306,7 +318,7 @@ func (s *scyllaDatastore) reserveNamespaceCatalog(ctx context.Context, namespace
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return 0, ctx.Err()
+			return 0, "", ctx.Err()
 		case <-timer.C:
 		}
 		if delay < 100*time.Millisecond {
@@ -315,25 +327,282 @@ func (s *scyllaDatastore) reserveNamespaceCatalog(ctx context.Context, namespace
 	}
 }
 
+// A failed acquisition never enters the mutation. Advancing its old epoch
+// fences a delayed CAS; a matching owner identifies an acquisition that won.
+func (s *scyllaDatastore) cancelNamespaceCatalogReservation(ctx context.Context, uid gocql.UUID, before namespaceCatalogFence, owner string) error {
+	for {
+		applied, err := s.session.Query(
+			"UPDATE "+namespaceCatalogFencesTable+" SET epoch=?,pending=?,owner_operation=? WHERE uid=? IF epoch=? AND pending=? AND owner_operation=?", nil,
+		).WithContext(ctx).Idempotent(false).RetryPolicy(&gocql.SimpleRetryPolicy{}).
+			Bind(before.Epoch+1, int64(0), nil, uid, before.Epoch, int64(0), before.OwnerOperation).ExecCASRelease()
+		if err == nil && applied {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return errors.Join(err, ctx.Err())
+		}
+		current, readErr := s.readNamespaceCatalogFence(ctx, uid)
+		if readErr != nil {
+			return errors.Join(err, fmt.Errorf("scylla: confirm canceled namespace reservation: %w", readErr))
+		}
+		if current.Epoch > before.Epoch {
+			if current.Epoch == before.Epoch+1 && current.Pending == 1 && sameNamespaceCatalogOwner(current.OwnerOperation, &owner) {
+				return s.releaseOwnedNamespaceCatalog(ctx, uid.String(), current.Epoch, &owner)
+			}
+			return nil
+		}
+		if current.Epoch != before.Epoch || current.Pending != 0 || !sameNamespaceCatalogOwner(current.OwnerOperation, before.OwnerOperation) {
+			return errors.Join(err, datastore.ErrConflict)
+		}
+		timer := time.NewTimer(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errors.Join(err, ctx.Err())
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *scyllaDatastore) withExistingNamespaceCatalogFence(ctx context.Context, namespace string, allowTerminating bool, operation func() error) error {
+	if _, err := s.getNamespaceUIDByName(ctx, namespace); err != nil {
+		if errors.Is(err, datastore.ErrNotFound) {
+			return operation()
+		}
+		return err
+	}
+	return s.withNamespaceCatalogFence(ctx, namespace, allowTerminating, operation)
+}
+
 func (s *scyllaDatastore) withNamespaceCatalogFence(ctx context.Context, namespace string, allowTerminating bool, operation func() error) error {
 	uid, err := s.getNamespaceUIDByName(ctx, namespace)
 	if err != nil {
 		return err
 	}
 	var epoch int64
+	var owner string
 	return executeNamespaceRepositoryReservation(ctx,
 		func() error {
 			var err error
-			epoch, err = s.reserveNamespaceCatalog(ctx, uid.String(), allowTerminating)
+			epoch, owner, err = s.reserveNamespaceCatalog(ctx, uid.String(), allowTerminating)
 			return err
 		},
 		func(releaseCtx context.Context) error {
-			return s.releaseNamespaceCatalog(releaseCtx, uid.String(), epoch)
+			return s.releaseOwnedNamespaceCatalog(releaseCtx, uid.String(), epoch, &owner)
 		},
 		operation,
 		datastore.MutationStep{Operation: "catalog_lifecycle", ResourceKind: "Namespace", ResourceUID: uid.String(), Projection: namespaceCatalogFencesTable, LookupKey: namespace},
 		"catalog lifecycle mutation committed",
 	)
+}
+
+// productVariantCreateProgress records how far a create attempt got.
+type productVariantCreateProgress struct{ reserved, published bool }
+
+// createProductVariantWithNamespaceCatalogOperation retries an attempt that
+// lost a race (ErrConflict) before the source was published. Such an attempt
+// is fully compensated, so a concurrent parent status or clock writer only
+// costs a short bounded backoff instead of failing the create.
+func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperation(ctx context.Context, variant *datastore.ProductVariant,
+	verify func(context.Context, datastore.ProductVariantNamespaceOperation) (*datastore.ProductVariant, error)) error {
+	deadline := time.Now().Add(namespaceCatalogFenceRetryWindow)
+	backoff := namespaceCatalogFenceRetryBase
+	for {
+		var progress productVariantCreateProgress
+		err := s.createProductVariantWithNamespaceCatalogOperationOnce(ctx, variant, verify, &progress)
+		// Only a compensated attempt that lost a race after reserving is
+		// retried; a conflict found at reservation (for example a retired UID)
+		// is genuine and must reach the caller.
+		if err == nil || !progress.reserved || progress.published || !errors.Is(err, datastore.ErrConflict) ||
+			errors.Is(err, datastore.ErrRepairRequired) || !time.Now().Add(backoff).Before(deadline) {
+			return err
+		}
+		timer := time.NewTimer(time.Duration(rand.Int64N(int64(backoff)) + 1))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		backoff = min(backoff*2, namespaceCatalogFenceRetryMax)
+		// The aborted attempt sealed its UID, so the next one is a new incarnation.
+		variant.UID = uuid.NewString()
+	}
+}
+
+func (s *scyllaDatastore) createProductVariantWithNamespaceCatalogOperationOnce(ctx context.Context, variant *datastore.ProductVariant,
+	verify func(context.Context, datastore.ProductVariantNamespaceOperation) (*datastore.ProductVariant, error), progress *productVariantCreateProgress) (result error) {
+	if verify == nil {
+		return datastore.ErrProjectionNotReady
+	}
+	if variant == nil {
+		return datastore.ErrInvalidArgument
+	}
+	ctx, cancel := context.WithTimeout(ctx, namespaceCatalogReservationTimeout)
+	defer cancel()
+	owner, err := s.ReserveProductVariantNamespaceOperation(ctx, datastore.ProductVariantNamespaceRequest{
+		Identity: datastore.ProductVariantIdentity{
+			Namespace: variant.Namespace, Name: variant.Name, UID: variant.UID,
+		},
+		CreationTimestamp: variant.CreationTimestamp, ResourceVersion: variant.ResourceVersion,
+		OperationID: uuid.NewString(), Kind: datastore.ProductVariantMutationCreate,
+	})
+	if err != nil {
+		return fmt.Errorf("owned ProductVariant create reserve-operation: %w", err)
+	}
+	progress.reserved = true
+	reserved := *owner
+	var frozen *datastore.ProductVariantNamespaceOperation
+	defer func() {
+		if result == nil {
+			return
+		}
+		recoveryCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), namespaceRepositoryReleaseTimeout)
+		defer stop()
+		if err := s.recoverProductVariantNamespaceOperation(recoveryCtx, reserved.Source.NamespaceUID, reserved.Epoch, reserved.OperationID); err != nil {
+			result = datastore.NewRepairRequiredError(datastore.MutationStep{
+				Operation: "create", ResourceKind: "ProductVariant", ResourceUID: reserved.Source.Identity.UID,
+				Projection: namespaceCatalogFencesTable, Action: "recover_owned_creation",
+			}, result, err)
+			return
+		}
+		// Recovery closed the operation; when it proved the frozen candidate
+		// committed, the interrupted call succeeded and must not report failure.
+		if frozen == nil {
+			return
+		}
+		if verified, err := verify(recoveryCtx, *frozen); err == nil && verified != nil {
+			*variant, result = *verified, nil
+			return
+		}
+		if progress.published && errors.Is(result, datastore.ErrConflict) {
+			if err := s.validateProductVariantNamespaceInitialSeal(recoveryCtx, *frozen); err != nil {
+				result = errors.Join(result, fmt.Errorf("scylla: prove aborted ProductVariant create: %w", err))
+			} else {
+				progress.published = false
+			}
+		}
+	}()
+	owner, err = s.FreezeProductVariantNamespaceInitialClaims(ctx, *owner, variant)
+	if err != nil {
+		return fmt.Errorf("owned ProductVariant create freeze-initial-claims: %w", err)
+	}
+	frozen = owner
+	bound, err := datastore.ProductVariantBoundProductUID(owner.InitialCreate.Candidate.OwnerReferences)
+	if err != nil {
+		return fmt.Errorf("owned ProductVariant create bound-product: %w", err)
+	}
+	if bound != "" {
+		head, err := s.ensureProductVariantRelationHead(ctx, datastore.ProductVariantRelationKey{
+			NamespaceUID: owner.Source.NamespaceUID, ProductUID: bound,
+		})
+		if err != nil {
+			return fmt.Errorf("owned ProductVariant create read-relation-head: %w", err)
+		}
+		if head.OperationID != "" || len(head.Intent) != 0 ||
+			(head.Phase != datastore.ProductVariantRelationStable && head.Phase != datastore.ProductVariantRelationTerminating) {
+			// A parent status or update writer holds the head for milliseconds.
+			return fmt.Errorf("owned ProductVariant create relation-head: parent write in flight: %w", datastore.ErrConflict)
+		}
+		owner, err = s.FreezeProductVariantNamespaceRelation(ctx, *owner, head)
+		if err != nil {
+			return fmt.Errorf("owned ProductVariant create freeze-relation: %w", err)
+		}
+		// Incomplete or unoffered selections bind without a combination claim.
+		resolves, err := s.productVariantSelectionsResolve(ctx, owner.InitialCreate.Candidate, owner.RelationPermission)
+		if err != nil {
+			return fmt.Errorf("owned ProductVariant create resolve-selections: %w", err)
+		}
+		if resolves {
+			owner, err = s.FreezeProductVariantNamespaceCombinationClaim(ctx, *owner)
+			if err != nil {
+				return fmt.Errorf("owned ProductVariant create freeze-combination: %w", err)
+			}
+		}
+	}
+	digest, err := datastore.ProductVariantMutationDigest(owner.InitialCreate.Candidate)
+	if err != nil {
+		return fmt.Errorf("owned ProductVariant create digest: %w", err)
+	}
+	intent := datastore.ProductVariantMutationIntent{
+		OperationID: owner.OperationID, Identity: owner.Source.Identity,
+		Kind: datastore.ProductVariantMutationCreate, NextResourceVersion: owner.Source.ResourceVersion,
+		CandidateDigest: digest,
+	}
+	if bound != "" {
+		intent.ParentUID, intent.ParentEpoch = owner.RelationPermission.Key.ProductUID, owner.RelationPermission.Epoch+1
+		if claim := owner.CombinationClaimPermission; claim != nil {
+			intent.NewClaimKeys = []string{"combination:" + claim.Hash}
+		}
+	}
+	owner, err = s.FreezeProductVariantNamespaceMutation(ctx, *owner, intent)
+	if err != nil {
+		return fmt.Errorf("owned ProductVariant create freeze-mutation: %w", err)
+	}
+	for _, freeze := range []func(context.Context, datastore.ProductVariantNamespaceOperation) (*datastore.ProductVariantNamespaceOperation, error){
+		s.FreezeProductVariantNamespaceSourceClock, s.FreezeProductVariantNamespaceTarget,
+	} {
+		owner, err = freeze(ctx, *owner)
+		if err != nil {
+			return fmt.Errorf("owned ProductVariant create freeze-clock-or-target: %w", err)
+		}
+	}
+	candidate := owner.InitialCreate.Candidate
+	contentDigest, err := translation.TargetContentDigestStringSpec(ctx, candidate.APIVersion, candidate.Kind, string(candidate.Spec), candidate.Body)
+	if err != nil {
+		return fmt.Errorf("owned ProductVariant create content-digest: %w", err)
+	}
+	owner, err = s.FreezeProductVariantNamespaceTargetWrite(ctx, *owner, datastore.TranslationTargetWriteIntent{
+		ID: owner.OperationID, NextUID: owner.Source.Identity.UID,
+		SourceDigest: contentDigest, CreationTimestamp: owner.Source.CreationTimestamp,
+	})
+	if err != nil {
+		return fmt.Errorf("owned ProductVariant create freeze-target-write: %w", err)
+	}
+	owner, err = s.AdvanceProductVariantNamespaceOperation(ctx, *owner)
+	if err != nil {
+		return fmt.Errorf("owned ProductVariant create advance: %w", err)
+	}
+	if bound != "" {
+		_, err = s.ReserveProductVariantNamespaceRelation(ctx, *owner, datastore.ProductVariantRelationIntent{
+			Mutation: *owner.MutationPermission, ParentResourceVersion: owner.RelationPermission.ResourceVersion,
+			BlockingDelta: 1,
+		})
+		if err != nil {
+			return fmt.Errorf("owned ProductVariant create reserve-relation: %w", err)
+		}
+		if owner.CombinationClaimPermission != nil {
+			if err := s.ReserveProductVariantNamespaceCombinationClaim(ctx, *owner); err != nil {
+				return fmt.Errorf("owned ProductVariant create reserve-combination: %w", err)
+			}
+		}
+	}
+	for _, grant := range []func(context.Context, datastore.ProductVariantNamespaceOperation) error{
+		s.ReserveProductVariantNamespaceInitialClaims, s.ReserveProductVariantNamespaceSourceClock,
+	} {
+		if err := grant(ctx, *owner); err != nil {
+			return fmt.Errorf("owned ProductVariant create grant: %w", err)
+		}
+	}
+	if _, err := s.ReserveProductVariantNamespaceTarget(ctx, *owner); err != nil {
+		return fmt.Errorf("owned ProductVariant create reserve-target: %w", err)
+	}
+	progress.published = true
+	if err := s.PublishProductVariantNamespaceInitialSource(ctx, *owner); err != nil {
+		return fmt.Errorf("owned ProductVariant create publish-source product_variants_by_key: %w", err)
+	}
+	if err := s.recoverProductVariantNamespaceOperation(ctx, owner.Source.NamespaceUID, owner.Epoch, owner.OperationID); err != nil {
+		return fmt.Errorf("owned ProductVariant create recover: %w", err)
+	}
+	verified, err := verify(ctx, *owner)
+	if err != nil {
+		return fmt.Errorf("owned ProductVariant create verify: %w", err)
+	}
+	if verified == nil {
+		return datastore.ErrProjectionNotReady
+	}
+	*variant = *verified
+	return nil
 }
 
 func (s *scyllaDatastore) releaseNamespaceRepository(ctx context.Context, namespaceUID string) error {
@@ -413,8 +682,12 @@ func (s *scyllaDatastore) createRepository(ctx context.Context, repository *data
 	}
 
 	insert, names := s.repositoryByUIDTable.Insert()
-	applied, err := s.session.Query(insert+" IF NOT EXISTS", names).WithContext(ctx).
-		BindStruct(row).ExecCASRelease()
+	err = s.mutations.injector.Inject("create-retained-repository-domain", failureBefore)
+	var applied bool
+	if err == nil {
+		applied, err = s.session.Query(insert+" IF NOT EXISTS", names).WithContext(ctx).
+			BindStruct(row).ExecCASRelease()
+	}
 	if err != nil {
 		if pathCreated {
 			if compensationErr := s.releaseRepositoryPath(ctx, path, repository.UID); compensationErr != nil {
@@ -488,7 +761,7 @@ func (s *scyllaDatastore) failRepositoryCreate(
 		compensationErr = errors.Join(compensationErr, fmt.Errorf("authoritative repository changed during compensation"))
 	}
 	if reverseCreated {
-		if err := s.deleteRepositoryReverseMapping(ctx, path, repository.UID); err != nil {
+		if err := s.releaseRepositoryReverseMapping(ctx, path, repository.UID); err != nil {
 			compensationErr = errors.Join(compensationErr, err)
 		}
 	}
@@ -786,13 +1059,13 @@ func (s *scyllaDatastore) syncRepositoryNamespaceProjection(
 	if err := s.session.Query(
 		"INSERT INTO repositories_by_namespace (namespace, bucket, creation_timestamp, uid) VALUES (?, ?, ?, ?)",
 		nil,
-	).WithContext(ctx).Bind(repository.Namespace, bucket, existing.CreationTimestamp, uid).ExecRelease(); err != nil {
+	).WithContext(ctx).DefaultTimestamp(false).Bind(repository.Namespace, bucket, existing.CreationTimestamp, uid).ExecRelease(); err != nil {
 		return fmt.Errorf("scylla: insert repository namespace projection: %w", err)
 	}
 	if err := s.session.Query(
 		"DELETE FROM repositories_by_namespace WHERE namespace=? AND bucket=? AND creation_timestamp=? AND uid=?",
 		nil,
-	).WithContext(ctx).Bind(existing.Namespace, bucket, existing.CreationTimestamp, uid).ExecRelease(); err != nil {
+	).WithContext(ctx).DefaultTimestamp(false).Bind(existing.Namespace, bucket, existing.CreationTimestamp, uid).ExecRelease(); err != nil {
 		return fmt.Errorf("scylla: delete stale repository namespace projection: %w", err)
 	}
 	return nil
@@ -803,12 +1076,36 @@ func (s *scyllaDatastore) DeleteRepository(ctx context.Context, uidString string
 	if err != nil {
 		return err
 	}
+	return s.withNamespaceCatalogFence(ctx, repository.Namespace, true, func() error {
+		return s.deleteRepository(ctx, uidString, repository.Namespace)
+	})
+}
+
+func (s *scyllaDatastore) deleteRepository(ctx context.Context, uidString, namespace string) error {
+	repository, err := s.GetRepository(ctx, uidString)
+	if err != nil {
+		return err
+	}
+	if repository.Namespace != namespace {
+		return datastore.ErrConflict
+	}
+	hasChildren, err := s.HasCatalogResources(ctx, uidString)
+	if err != nil {
+		return err
+	}
+	if hasChildren {
+		return datastore.ErrConflict
+	}
 	uid := mustParseUUID(uidString)
 	bucket := namespaceBucket(repository.CreationTimestamp)
 	if err := s.deleteRepositoryProjections(ctx, repository.Namespace, bucket, repository.CreationTimestamp, uid); err != nil {
 		return err
 	}
-	if err := s.session.Query("DELETE FROM repositories_by_uid WHERE uid=?", nil).WithContext(ctx).Bind(uid).ExecRelease(); err != nil {
+	err = s.mutations.injector.Inject("delete-retained-repository-authority", failureBefore)
+	if err == nil {
+		err = s.session.Query("DELETE FROM repositories_by_uid WHERE uid=?", nil).WithContext(ctx).DefaultTimestamp(false).Bind(uid).ExecRelease()
+	}
+	if err != nil {
 		if restoreErr := s.insertRepositoryProjections(ctx, repository.Namespace, bucket, repository.CreationTimestamp, uid); restoreErr != nil {
 			return datastore.NewRepairRequiredError(
 				datastore.MutationStep{
@@ -955,17 +1252,17 @@ func (s *scyllaDatastore) insertRepositoryProjections(ctx context.Context, names
 	if err := s.session.Query(
 		"INSERT INTO repositories_by_namespace (namespace, bucket, creation_timestamp, uid) VALUES (?, ?, ?, ?)",
 		nil,
-	).WithContext(ctx).Bind(namespace, bucket, createdAt, uid).ExecRelease(); err != nil {
+	).WithContext(ctx).DefaultTimestamp(false).Bind(namespace, bucket, createdAt, uid).ExecRelease(); err != nil {
 		return fmt.Errorf("scylla: insert repository namespace projection: %w", err)
 	}
 	if err := s.session.Query(
 		"INSERT INTO repositories_by_bucket (bucket, creation_timestamp, uid) VALUES (?, ?, ?)",
 		nil,
-	).WithContext(ctx).Bind(bucket, createdAt, uid).ExecRelease(); err != nil {
+	).WithContext(ctx).DefaultTimestamp(false).Bind(bucket, createdAt, uid).ExecRelease(); err != nil {
 		_ = s.session.Query(
 			"DELETE FROM repositories_by_namespace WHERE namespace=? AND bucket=? AND creation_timestamp=? AND uid=?",
 			nil,
-		).WithContext(ctx).Bind(namespace, bucket, createdAt, uid).ExecRelease()
+		).WithContext(ctx).DefaultTimestamp(false).Bind(namespace, bucket, createdAt, uid).ExecRelease()
 		return fmt.Errorf("scylla: insert repository global projection: %w", err)
 	}
 	return nil
@@ -976,13 +1273,13 @@ func (s *scyllaDatastore) deleteRepositoryProjections(ctx context.Context, names
 	if err := s.session.Query(
 		"DELETE FROM repositories_by_namespace WHERE namespace=? AND bucket=? AND creation_timestamp=? AND uid=?",
 		nil,
-	).WithContext(ctx).Bind(namespace, bucket, createdAt, uid).ExecRelease(); err != nil {
+	).WithContext(ctx).DefaultTimestamp(false).Bind(namespace, bucket, createdAt, uid).ExecRelease(); err != nil {
 		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("delete namespace projection: %w", err))
 	}
 	if err := s.session.Query(
 		"DELETE FROM repositories_by_bucket WHERE bucket=? AND creation_timestamp=? AND uid=?",
 		nil,
-	).WithContext(ctx).Bind(bucket, createdAt, uid).ExecRelease(); err != nil {
+	).WithContext(ctx).DefaultTimestamp(false).Bind(bucket, createdAt, uid).ExecRelease(); err != nil {
 		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("delete global projection: %w", err))
 	}
 	if cleanupErr != nil {

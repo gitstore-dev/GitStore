@@ -25,6 +25,7 @@ const LifecycleFinalizer = "rbac.authorization.gitstore.dev/lifecycle"
 
 var Kinds = []string{"Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding"}
 
+// Metadata mirrors the GraphQL resource metadata. UID is an opaque API ID.
 type Metadata struct {
 	UID               string            `json:"uid"`
 	Name              string            `json:"name"`
@@ -53,6 +54,7 @@ type Spec struct {
 }
 
 type ResolvedRole struct {
+	// RoleUID is an opaque GraphQL ID; decoding belongs to the API.
 	RoleUID  string `json:"roleUID"`
 	RoleKind string `json:"roleKind"`
 	RoleName string `json:"roleName"`
@@ -189,7 +191,7 @@ func (l *GraphQLListWatcher) Watch(ctx context.Context, cursor string) (listwatc
 	if !slices.Contains(Kinds, l.kind) {
 		return nil, errors.New("rbac: unsupported watch kind")
 	}
-	subscription, err := l.client.client.Subscribe(ctx, watchSubscription, map[string]any{"kind": l.kind, "resourceVersion": cursor})
+	subscription, err := l.client.client.SubscribeResourceWatch(ctx, watchSubscription, map[string]any{"kind": l.kind, "resourceVersion": cursor})
 	if err != nil {
 		return nil, watchError(err)
 	}
@@ -257,15 +259,18 @@ func (w *resourceWatcher) run(kind string) {
 				w.err = errors.New("rbac: watch crossed its kind or omitted its cursor")
 				return
 			}
-			if event.Type != "BOOKMARK" && namespaced(kind) != (event.Namespace != "") {
+			if event.Type != "BOOKMARK" && event.Type != "REPLAY_COMPLETE" && namespaced(kind) != (event.Namespace != "") {
 				w.err = errors.New("rbac: watch has an invalid resource scope")
 				return
 			}
 			update := listwatch.WatchEvent[Resource]{ResourceVersion: event.ResourceVersion,
 				Object: Resource{Kind: kind, Metadata: Metadata{Name: event.Name, Namespace: event.Namespace}}}
 			switch event.Type {
-			case "BOOKMARK":
+			case "BOOKMARK", "REPLAY_COMPLETE":
 				update.Type = listwatch.Bookmark
+				if event.Type == "REPLAY_COMPLETE" {
+					update.Type = listwatch.ReplayComplete
+				}
 				if event.Object != nil {
 					w.err = errors.New("rbac: bookmark contained a resource")
 					return
@@ -278,7 +283,8 @@ func (w *resourceWatcher) run(kind string) {
 				}
 			case "ADDED", "MODIFIED":
 				if event.Object == nil || event.Object.Kind != kind || event.Object.Metadata.Name != event.Name ||
-					event.Object.Metadata.Namespace != event.Namespace || event.Object.Metadata.UID == "" || event.Object.Metadata.ResourceVersion == "" {
+					event.Object.Metadata.Namespace != event.Namespace || event.Object.ID == "" ||
+					event.Object.ID != event.Object.Metadata.UID || event.Object.Metadata.ResourceVersion == "" {
 					w.err = errors.New("rbac: watch resource identity is inconsistent")
 					return
 				}
@@ -398,7 +404,8 @@ func (c *GraphQLClient) Get(ctx context.Context, key types.WorkItemKey) (Resourc
 	if response.Result == nil {
 		return Resource{}, false, nil
 	}
-	if response.Result.Key() != key || response.Result.ID == "" || response.Result.Metadata.UID == "" || response.Result.Metadata.ResourceVersion == "" {
+	if response.Result.Key() != key || response.Result.ID == "" || response.Result.ID != response.Result.Metadata.UID ||
+		response.Result.Metadata.ResourceVersion == "" {
 		return Resource{}, false, errors.New("rbac: resource response has inconsistent identity")
 	}
 	return *response.Result, true, nil
@@ -432,7 +439,7 @@ func (c *GraphQLClient) ListPages(ctx context.Context, kind, namespace string, v
 		items := make([]Resource, 0, len(response.Result.Edges))
 		for _, edge := range response.Result.Edges {
 			if edge.Node.Kind != kind || edge.Node.Metadata.Namespace != namespace || edge.Node.ID == "" ||
-				edge.Node.Metadata.UID == "" || edge.Node.Metadata.Name == "" || edge.Node.Metadata.ResourceVersion == "" {
+				edge.Node.ID != edge.Node.Metadata.UID || edge.Node.Metadata.Name == "" || edge.Node.Metadata.ResourceVersion == "" {
 				return errors.New("rbac: resource page crossed its declared scope")
 			}
 			items = append(items, edge.Node)
@@ -457,6 +464,9 @@ func (c *GraphQLClient) UpdateStatus(ctx context.Context, resource Resource, upd
 	}
 	input := map[string]any{"kind": resource.Kind, "namespace": resource.Metadata.Namespace, "name": resource.Metadata.Name,
 		"resourceVersion": resource.Metadata.ResourceVersion, "observedGeneration": resource.Metadata.Generation}
+	if resource.Metadata.UID != "" {
+		input["uid"] = resource.Metadata.UID
+	}
 	if update.LastAppliedRevision != "" {
 		input["lastAppliedRevision"] = update.LastAppliedRevision
 	}
@@ -480,7 +490,8 @@ func (c *GraphQLClient) UpdateStatus(ctx context.Context, resource Resource, upd
 }
 
 func (c *GraphQLClient) CompleteDeletion(ctx context.Context, resource Resource) error {
-	if !slices.Contains(Kinds, resource.Kind) || resource.ID == "" || resource.Metadata.ResourceVersion == "" {
+	if !slices.Contains(Kinds, resource.Kind) || resource.ID == "" || resource.ID != resource.Metadata.UID ||
+		resource.Metadata.ResourceVersion == "" {
 		return errors.New("rbac: missing completion identity")
 	}
 	input := map[string]any{"id": resource.ID, "name": resource.Metadata.Name, "resourceVersion": resource.Metadata.ResourceVersion}

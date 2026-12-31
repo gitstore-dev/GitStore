@@ -44,7 +44,7 @@ type ProductSpec struct {
 	CategoryRef *ObjectReference          `yaml:"categoryRef"`
 	Tags        []string                  `yaml:"tags"`
 	Media       []MediaDefinition         `yaml:"media"               validate:"omitempty,dive"`
-	Options     []ProductOptionDefinition `yaml:"options"    validate:"omitempty,dive"`
+	Options     []ProductOptionDefinition `yaml:"options" json:"options,omitempty" validate:"omitempty,max=32,dive"`
 	Lifecycle   ProductLifecycleSpec      `yaml:"lifecycle"`
 }
 
@@ -77,11 +77,19 @@ type FileReference struct {
 	Optional bool   `yaml:"optional"`
 }
 
-// ProductOptionDefinition is a variant dimension (e.g. Colour, Size).
-// Name is validated by validateSpec (not struct tags) so the index appears in
-// the error message.
+// ProductOptionDefinition binds a stable Product-local key to an owned definition.
 type ProductOptionDefinition struct {
-	Name   string   `yaml:"name"`
-	Title  string   `yaml:"title"`
-	Values []string `yaml:"values"`
+	Key    string                 `yaml:"key" json:"key" validate:"required"`
+	Inline InlineChoiceDefinition `yaml:"inline" json:"inline"`
+}
+
+type InlineChoiceDefinition struct {
+	Title    string                  `yaml:"title" json:"title" validate:"required,max=200"`
+	DataType ProductOptionDataType   `yaml:"dataType" json:"dataType" validate:"required,eq=Choice"`
+	Values   []ChoiceValueDefinition `yaml:"values" json:"values" validate:"max=256,dive"`
+}
+
+type ChoiceValueDefinition struct {
+	Key   string `yaml:"key" json:"key" validate:"required"`
+	Title string `yaml:"title" json:"title" validate:"required,max=200"`
 }

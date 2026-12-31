@@ -63,7 +63,7 @@ are proposed datastore records, not implemented resources; see the
 `WorkflowDefinition`, `WorkflowProfile`, `CategoryCluster`, `WorkflowBinding`,
 and `WorkflowBundle` are Git-backed configuration. Their executions, tasks,
 transitions, action attempts, and buyer/order snapshots are datastore-only; see
-[Custom Seller and Buyer Workflows](../implementation/037-custom-commerce-workflows.md).
+[Custom Seller and Buyer Workflows](../design/037-custom-commerce-workflows.md).
 
 Example:
 

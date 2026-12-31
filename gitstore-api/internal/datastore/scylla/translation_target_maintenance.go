@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
@@ -53,6 +55,10 @@ func (s *scyllaDatastore) publishTranslationTargetMaintenanceCell(ctx context.Co
 }
 
 func (s *scyllaDatastore) readTranslationTargetPending(ctx context.Context, id string) (*translationTargetPendingRecord, bool, error) {
+	return s.readTranslationTargetPendingRecord(ctx, id, false)
+}
+
+func (s *scyllaDatastore) readTranslationTargetPendingRecord(ctx context.Context, id string, strict bool) (*translationTargetPendingRecord, bool, error) {
 	parsed, err := gocql.ParseUUID(id)
 	if err != nil {
 		return nil, false, datastore.ErrInvalidArgument
@@ -68,9 +74,17 @@ func (s *scyllaDatastore) readTranslationTargetPending(ctx context.Context, id s
 	if err != nil {
 		return nil, false, err
 	}
+	return decodeTranslationTargetPendingRecord(id, raw, closed, strict)
+}
+
+func decodeTranslationTargetPendingRecord(id, raw string, closed *bool, strict bool) (*translationTargetPendingRecord, bool, error) {
 	var record translationTargetPendingRecord
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	if strict {
+		decoder.DisallowUnknownFields()
+	}
 	if closed == nil || len(raw) > translation.MaxDocumentBytes+(2<<20)+datastore.MaxTranslationTargetIntentBytes+4096 ||
-		json.Unmarshal([]byte(raw), &record) != nil || datastore.ValidateTranslationTargetFence(&record.Fence) != nil ||
+		!json.Valid([]byte(raw)) || decoder.Decode(&record) != nil || datastore.ValidateTranslationTargetFence(&record.Fence) != nil ||
 		record.Fence.Phase != datastore.TranslationTargetUpdating || record.Fence.Intent.ID != id ||
 		record.Fence.Token == record.Expected {
 		return nil, false, datastore.ErrRepairRequired
@@ -84,6 +98,10 @@ func (s *scyllaDatastore) readTranslationTargetPending(ctx context.Context, id s
 }
 
 func (s *scyllaDatastore) prepareTranslationTargetPending(ctx context.Context, next *datastore.TranslationTargetFence, expected string) (*datastore.TranslationTargetFence, error) {
+	return s.prepareTranslationTargetPendingToken(ctx, next, expected, true)
+}
+
+func (s *scyllaDatastore) prepareTranslationTargetPendingToken(ctx context.Context, next *datastore.TranslationTargetFence, expected string, adoptToken bool) (*datastore.TranslationTargetFence, error) {
 	candidate := translationTargetPendingRecord{Fence: *datastore.CloneTranslationTargetFence(next), Expected: expected}
 	raw, err := json.Marshal(candidate)
 	if err != nil {
@@ -95,11 +113,13 @@ func (s *scyllaDatastore) prepareTranslationTargetPending(ctx context.Context, n
 	if err != nil {
 		return nil, err
 	}
-	record, closed, err := s.readTranslationTargetPending(ctx, next.Intent.ID)
+	record, closed, err := s.readTranslationTargetPendingRecord(ctx, next.Intent.ID, !adoptToken)
 	if err != nil {
 		return nil, err
 	}
-	candidate.Fence.Token = record.Fence.Token
+	if adoptToken {
+		candidate.Fence.Token = record.Fence.Token
+	}
 	if closed || !reflect.DeepEqual(candidate, *record) {
 		return nil, datastore.ErrConflict
 	}
@@ -230,6 +250,9 @@ func (s *scyllaDatastore) recoverTranslationTargetPending(ctx context.Context, n
 	if record.Fence.Target.NamespaceUID != namespace {
 		return datastore.ErrRepairRequired
 	}
+	if err := s.holdNamespaceProductVariantTarget(ctx, record.Fence.Target); err != nil {
+		return err
+	}
 	if closed {
 		return s.settleTranslationTargetPending(ctx, &record.Fence)
 	}
@@ -319,6 +342,10 @@ type translationTargetMaintenanceCursor struct {
 }
 
 func (s *scyllaDatastore) readTranslationTargetMaintenanceCursor(ctx context.Context, scope, namespace string) (*string, error) {
+	return s.readTranslationTargetMaintenanceCursorBound(ctx, scope, namespace, 4096)
+}
+
+func (s *scyllaDatastore) readTranslationTargetMaintenanceCursorBound(ctx context.Context, scope, namespace string, limit int) (*string, error) {
 	var cursor string
 	err := s.session.Session.Query(
 		"SELECT cursor FROM translation_target_maintenance_cursors_by_namespace WHERE scope=? AND namespace_uid=?",
@@ -330,8 +357,8 @@ func (s *scyllaDatastore) readTranslationTargetMaintenanceCursor(ctx context.Con
 	if err != nil {
 		return nil, err
 	}
-	if len(cursor) > 4096 {
-		return nil, datastore.ErrRepairRequired
+	if len(cursor) > limit {
+		return &cursor, datastore.ErrRepairRequired
 	}
 	return &cursor, nil
 }
@@ -360,10 +387,52 @@ func (s *scyllaDatastore) advanceTranslationTargetMaintenanceCursor(ctx context.
 	return nil
 }
 
-// Discovery and recovery are separate durable phases: a turn spends at most
+func (s *scyllaDatastore) RecoverTranslationTargetMaintenanceTurn(ctx context.Context) error {
+	ctx, release, err := s.variantOperationBudget.Begin(ctx, 10*time.Second)
+	if err != nil {
+		return err
+	}
+	defer release()
+	owned, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ownedErr := s.recoverProductVariantNamespaceMaintenanceTurn(owned)
+	cancel()
+	if err := ctx.Err(); err != nil {
+		return errors.Join(ownedErr, err)
+	}
+	claims, cancel := context.WithTimeout(ctx, 2*time.Second)
+	claimErr := s.recoverProductVariantInitialClaimMaintenanceTurn(claims)
+	cancel()
+	if claimErr != nil {
+		claimErr = fmt.Errorf("scylla: initial ProductVariant claim recovery: %w", claimErr)
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(ownedErr, claimErr, err)
+	}
+	parents, cancel := context.WithTimeout(ctx, 2*time.Second)
+	parentErr := s.recoverProductVariantParentMaintenanceTurn(parents)
+	cancel()
+	if parentErr != nil {
+		parentErr = fmt.Errorf("scylla: pending ProductVariant parent recovery: %w", parentErr)
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(ownedErr, claimErr, parentErr, err)
+	}
+	projection, cancel := context.WithTimeout(ctx, 2*time.Second)
+	projectionErr := s.recoverProductVariantProjectionMaintenanceTurn(projection)
+	cancel()
+	if projectionErr != nil {
+		projectionErr = fmt.Errorf("scylla: ProductVariant projection generation: %w", projectionErr)
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(ownedErr, claimErr, parentErr, projectionErr, err)
+	}
+	return errors.Join(ownedErr, claimErr, parentErr, projectionErr, s.recoverTranslationTargetMaintenanceTurn(ctx))
+}
+
+// Discovery and recovery are separate durable phases: a target turn spends at most
 // sixteen head/segment probes and processes at most 256 thin cells. Per-namespace
 // cursors provide round-robin progress without an unbounded in-memory map.
-func (s *scyllaDatastore) RecoverTranslationTargetMaintenanceTurn(ctx context.Context) error {
+func (s *scyllaDatastore) recoverTranslationTargetMaintenanceTurn(ctx context.Context) error {
 	previous, err := s.readTranslationTargetMaintenanceCursor(ctx, "Discovery", translationTargetMaintenanceRoot)
 	if err != nil {
 		return err

@@ -17,9 +17,29 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/rbaclocal"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
+	"github.com/vektah/gqlparser/v2/gqlerror"
 )
 
 const accessReviewAPIVersion = "authorization.gitstore.dev/v1beta1"
+const currentUserAPIVersion = "authentication.gitstore.dev/v1beta1"
+
+func (r *Resolver) currentUser(ctx context.Context) (*model.CurrentUser, error) {
+	principal := auth.PrincipalFromContext(ctx)
+	if !authenticatedReviewPrincipal(principal) {
+		return nil, gqlerror.Errorf("authentication required")
+	}
+	return &model.CurrentUser{
+		APIVersion: currentUserAPIVersion,
+		Kind:       "CurrentUser",
+		Subject:    principal.Subject,
+	}, nil
+}
+
+func authenticatedReviewPrincipal(principal *auth.Principal) bool {
+	return auth.ValidTrustedPrincipal(principal) && principal.Subject != "anon" &&
+		principal.AuthMethod != "none" &&
+		(principal.ExpiresAt.IsZero() || principal.ExpiresAt.After(time.Now()))
+}
 
 func invalidAccessReview() error {
 	return admission.NewError(admission.CodeBadUserInput, "INVALID_ACCESS_REVIEW", "invalid SubjectAccessReview input").ToGQLError()

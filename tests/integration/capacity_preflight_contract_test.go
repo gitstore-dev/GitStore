@@ -39,7 +39,7 @@ func runCapacityPreflight(t *testing.T, profile, mode string, overrides map[stri
 }
 
 func TestCapacityPreflightRejectsUnknownMode(t *testing.T) {
-	for _, profile := range []string{"api-readiness", "api-endpoint-split", "namespace-admission", "product-lifecycle", "category-hierarchy"} {
+	for _, profile := range []string{"api-readiness", "api-endpoint-split", "namespace-admission", "product-lifecycle", "category-hierarchy", "collection-lifecycle"} {
 		t.Run(profile, func(t *testing.T) {
 			output, evidence, err := runCapacityPreflight(t, profile, "unsupported", nil)
 			require.Error(t, err)

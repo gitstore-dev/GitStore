@@ -112,10 +112,6 @@ func TestReadNotFoundUsesSharedEnvelopeOverTransport(t *testing.T) {
 				require.Len(t, result.Errors, 1, response.Body.String())
 				require.Equal(t, ast.Path{ast.PathName("detail")}, result.Errors[0].Path)
 				require.Nil(t, result.Data["detail"])
-				if lookup.kind == nodeKindTranslation {
-					require.Equal(t, string(admission.CodeFailedPrecondition), result.Errors[0].Extensions["code"])
-					return
-				}
 				requireReadNotFoundEnvelope(t, result.Errors[0], lookup.kind)
 			}
 		})
@@ -133,12 +129,14 @@ func requireReadNotFoundEnvelope(t *testing.T, err error, kind string) {
 	var diagnostics []map[string]any
 	require.NoError(t, json.Unmarshal(encoded, &diagnostics))
 	reasons := map[string]string{
-		nodeKindProduct: "PRODUCT_NOT_FOUND", nodeKindNamespace: "NAMESPACE_NOT_FOUND",
+		nodeKindAdmissionReport: "ADMISSIONREPORT_NOT_FOUND",
+		nodeKindProduct:         "PRODUCT_NOT_FOUND", nodeKindNamespace: "NAMESPACE_NOT_FOUND",
 		nodeKindCategory: "CATEGORY_NOT_FOUND", nodeKindRepository: "REPOSITORY_NOT_FOUND",
 		nodeKindCollection: "COLLECTION_NOT_FOUND", nodeKindProductVariant: "PRODUCT_VARIANT_NOT_FOUND", nodeKindFile: "FILE_NOT_FOUND",
 		nodeKindStaff: "STAFF_NOT_FOUND", nodeKindCustomer: "CUSTOMER_NOT_FOUND", nodeKindServiceAccount: "SERVICEACCOUNT_NOT_FOUND",
 		nodeKindRole: "ROLE_NOT_FOUND", nodeKindClusterRole: "CLUSTERROLE_NOT_FOUND",
 		nodeKindRoleBinding: "ROLEBINDING_NOT_FOUND", nodeKindClusterRoleBinding: "CLUSTERROLEBINDING_NOT_FOUND",
+		nodeKindTranslation: "TRANSLATION_NOT_FOUND",
 	}
 	require.Equal(t, []map[string]any{{
 		"reason": reasons[kind], "message": graphErr.Message, "level": string(admission.LevelFailure),
@@ -852,15 +850,30 @@ func TestNodeReadsDistinguishAbsenceFromInfrastructureFailure(t *testing.T) {
 				id := mustEncodeNodeID(kind, globalIDTestProductUID)
 				node, err := query.Node(t.Context(), id)
 				require.Nil(t, node)
-				if kind == nodeKindTranslation {
-					var gated *gqlerror.Error
-					require.ErrorAs(t, err, &gated)
-					require.Equal(t, string(admission.CodeFailedPrecondition), gated.Extensions["code"])
+				if kind == nodeKindAdmissionReport {
+					// Report reads require a field-scoped authorization snapshot;
+					// direct resolver calls must never fall back to another lookup.
+					var denied *gqlerror.Error
+					require.ErrorAs(t, err, &denied)
+					require.Equal(t, "FORBIDDEN", denied.Extensions["code"])
 					ctx := graphql.WithResponseContext(t.Context(), graphql.DefaultErrorPresenter, graphql.DefaultRecover)
-					nodes, err := query.Nodes(ctx, []string{id, id})
+					nodes, listErr := query.Nodes(ctx, []string{id, id})
 					require.Nil(t, nodes)
-					require.ErrorAs(t, err, &gated)
-					require.Equal(t, string(admission.CodeFailedPrecondition), gated.Extensions["code"])
+					require.ErrorAs(t, listErr, &denied)
+					require.Equal(t, "FORBIDDEN", denied.Extensions["code"])
+					return
+				}
+				if kind == nodeKindTranslation {
+					// Translation reads depend on supporting records, so any injected store failure is a retryable envelope that hides the cause.
+					var unavailable *gqlerror.Error
+					require.ErrorAs(t, err, &unavailable)
+					require.Equal(t, "TRANSLATION_UNAVAILABLE", unavailable.Extensions["code"])
+					require.NotContains(t, err.Error(), "private storage failure detail")
+					ctx := graphql.WithResponseContext(t.Context(), graphql.DefaultErrorPresenter, graphql.DefaultRecover)
+					nodes, listErr := query.Nodes(ctx, []string{id, id})
+					require.Nil(t, nodes)
+					require.ErrorAs(t, listErr, &unavailable)
+					require.Equal(t, "TRANSLATION_UNAVAILABLE", unavailable.Extensions["code"])
 					return
 				}
 				if errors.Is(failure, datastore.ErrNotFound) {
@@ -1324,7 +1337,7 @@ func seedGlobalIDTestData(t *testing.T, ctx context.Context, store datastore.Dat
 		UpdateTimestamp:   now,
 		UpdateActor:       "tester",
 	}))
-	require.NoError(t, store.CreateProductVariant(ctx, &datastore.ProductVariant{
+	require.NoError(t, store.CreateProductVariant(ctx, testutil.ProductVariantSource(&datastore.ProductVariant{
 		UID:               globalIDTestVariantUID,
 		Namespace:         "test-store",
 		Name:              "variant-1",
@@ -1333,7 +1346,7 @@ func seedGlobalIDTestData(t *testing.T, ctx context.Context, store datastore.Dat
 		CreationTimestamp: now,
 		SKU:               "sku-1",
 		ProductRefName:    "product-1",
-	}))
+	})))
 	require.NoError(t, store.CreateRepository(ctx, &datastore.Repository{
 		UID:               globalIDTestRepositoryID,
 		Namespace:         "namespace-1",

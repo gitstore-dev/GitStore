@@ -4,6 +4,7 @@
 package rbac_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/gitstore-dev/gitstore/api/internal/auth/provider/rbaclocal"
@@ -11,6 +12,40 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPublicReaderReleaseUpgradePreservesBindingIdentityAndProtection(t *testing.T) {
+	builtins, err := rbac.ReleaseBuiltins()
+	require.NoError(t, err)
+	binding, err := builtins.Get(rbac.ClusterRoleBinding, "public-reader")
+	require.NoError(t, err)
+	require.Equal(t, uuid.NewSHA1(uuid.NameSpaceOID, []byte(rbac.APIVersion+"/ClusterRoleBinding/public-reader")).String(), binding.Metadata.UID)
+	spec, err := rbac.DecodeBindingSpec(binding)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []rbac.Subject{
+		{Kind: "Group", Name: "system:unauthenticated"},
+		{Kind: "Group", Name: "system:authenticated"},
+	}, spec.Subjects)
+	previous, err := rbac.CloneResource(binding)
+	require.NoError(t, err)
+	spec.Subjects = []rbac.Subject{{Kind: "Group", Name: "system:unauthenticated"}}
+	previous.Spec, err = json.Marshal(spec)
+	require.NoError(t, err)
+	require.ErrorIs(t, (rbac.Protection{Builtins: builtins}).AuthorChange(previous, binding), rbac.ErrInvalid,
+		"release upgrade is an overlay rebuild, not an author bypass")
+	_, err = builtins.Get(rbac.ClusterRoleBinding, "content-editor")
+	require.ErrorIs(t, err, rbac.ErrNotFound, "preset must remain unbound")
+	_, err = builtins.Get(rbac.ClusterRole, "content-editor")
+	require.ErrorIs(t, err, rbac.ErrNotFound, "new releases must not reserve existing operator role names")
+	operatorRole := &rbac.Resource{APIVersion: rbac.APIVersion, Kind: rbac.ClusterRole,
+		Metadata: rbac.Metadata{Name: "content-editor", UID: uuid.NewString()},
+		Spec:     json.RawMessage(`{"rules":[{"resources":["file"],"verbs":["read"]}]}`)}
+	updated, err := rbac.CloneResource(operatorRole)
+	require.NoError(t, err)
+	updated.Spec = json.RawMessage(`{"rules":[{"resources":["file"],"verbs":["read","list"]}]}`)
+	protection := rbac.Protection{Builtins: builtins}
+	require.NoError(t, protection.AuthorChange(operatorRole, updated), "existing author ownership is retained")
+	require.NoError(t, protection.AuthorChange(operatorRole, nil), "existing deletion is not frozen")
+}
 
 func TestEveryReleaseBuiltinRejectsGitShadowingDeletionAndStatusMutation(t *testing.T) {
 	builtins, err := rbac.ReleaseBuiltins()

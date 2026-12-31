@@ -101,14 +101,13 @@ func (r *Resolver) CreateServiceAccount(ctx context.Context, input *model.Create
 // envelope, so the fields it lacks are populated with safe defaults: nil
 // labels/annotations, no revision, and — importantly — empty (non-nil) slices
 // for the non-null OwnerReferences/Finalizers list fields, without which
-// gqlgen marshaling would fail at runtime. Metadata keeps the raw source UID,
-// while the Relay ID encodes the ServiceAccount kind. ServiceAccount is out of scope for
+// gqlgen marshaling would fail at runtime. ServiceAccount is out of scope for
 // ADR-0010 §14 mutable ownership (audit-only, no Annotations field), so Owner
 // always reflects CreationActor.
 func serviceAccountObjectMeta(sa *datastore.ServiceAccount) *model.ObjectMeta {
 	return &model.ObjectMeta{
 		Name:              sa.Name,
-		UID:               sa.UID,
+		UID:               mustEncodeNodeID(nodeKindServiceAccount, sa.UID),
 		ResourceVersion:   sa.ResourceVersion,
 		Owner:             resourceOwnerFromSub(sa.CreationActor),
 		Generation:        int32(sa.Generation),
@@ -209,7 +208,12 @@ func (r *Resolver) DeleteServiceAccount(ctx context.Context, input *model.Delete
 	}
 
 	// Delete the service account
-	err = r.store.DeleteServiceAccount(ctx, sa.UID)
+	deleteAccount := func() error { return r.store.DeleteServiceAccount(ctx, sa.UID) }
+	if r.serviceAccountDeletionGuard != nil {
+		err = r.serviceAccountDeletionGuard(sa, deleteAccount)
+	} else {
+		err = deleteAccount()
+	}
 	if err != nil {
 		return nil, err
 	}

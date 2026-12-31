@@ -415,6 +415,65 @@ func TestMutationUnavailableIsDeferredWithoutReplaying(t *testing.T) {
 	}
 }
 
+func TestIsImmutableInputError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"bad input", &graphqlclient.Error{Extensions: map[string]any{"code": "BAD_USER_INPUT"}}, true},
+		{"specific invalid input", &graphqlclient.Error{Extensions: map[string]any{"code": "INVALID_STATUS_INPUT"}}, true},
+		{"explicitly nonretryable invalid input", &graphqlclient.Error{Extensions: map[string]any{"code": "INVALID_STATUS_INPUT", "retryable": false}}, true},
+		{"forbidden may be granted later", &graphqlclient.Error{Extensions: map[string]any{"code": "FORBIDDEN"}}, false},
+		{"admission policy may change", &graphqlclient.Error{Extensions: map[string]any{"code": "ADMISSION_REJECTED"}}, false},
+		{"explicitly nonretryable policy rejection", &graphqlclient.Error{Extensions: map[string]any{"code": "AUTHORIZATION_UNAVAILABLE", "retryable": false}}, false},
+		{"explicitly retryable", &graphqlclient.Error{Extensions: map[string]any{"code": "BAD_USER_INPUT", "retryable": true}}, false},
+		{"conflict", &graphqlclient.Error{Extensions: map[string]any{"code": "CONFLICT", "retryable": false}}, false},
+		{"not found may converge", &graphqlclient.Error{Extensions: map[string]any{"code": "NOT_FOUND"}}, false},
+		{"precondition may converge", &graphqlclient.Error{Extensions: map[string]any{"code": "FAILED_PRECONDITION"}}, false},
+		{"unknown GraphQL error", &graphqlclient.Error{Extensions: map[string]any{"code": "INTERNAL"}}, false},
+		{"unstructured error", errors.New("connection reset"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wrapped := fmt.Errorf("translation request: %w", tt.err)
+			require.Equal(t, tt.want, graphqlclient.IsImmutableInputError(wrapped))
+		})
+	}
+}
+
+func TestUnavailableCooldownIsSharedOnlyForSharedDependencies(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		paused     bool
+	}{
+		{"authorization", "AUTHORIZATION_UNAVAILABLE", true},
+		{"one translation target", "TRANSLATION_UNAVAILABLE", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := true
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				if first {
+					first = false
+					_, _ = writer.Write([]byte(`{"errors":[{"message":"unavailable","extensions":{"code":"` + tc.code + `","retryable":true}}]}`))
+					return
+				}
+				_, _ = writer.Write([]byte(`{"data":{}}`))
+			}))
+			defer server.Close()
+			client := graphqlclient.New(server.URL, graphqlclient.NewStaticToken("test-token"))
+			require.ErrorIs(t, client.Query(t.Context(), `query { ok }`, nil, &struct{}{}), types.ErrAPIUnavailable)
+			started := time.Now()
+			require.NoError(t, client.Query(t.Context(), `query { ok }`, nil, &struct{}{}))
+			if tc.paused {
+				require.GreaterOrEqual(t, time.Since(started), 500*time.Millisecond, "a shared outage must pause every kind")
+			} else {
+				require.Less(t, time.Since(started), 500*time.Millisecond, "one unreadable target must not stall unrelated kinds")
+			}
+		})
+	}
+}
+
 func TestQuery_RateLimitStatusReturnsRetryableSentinel(t *testing.T) {
 	var connections atomic.Int32
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

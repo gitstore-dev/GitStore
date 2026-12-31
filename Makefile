@@ -9,7 +9,7 @@ CONTROLLER_MANAGER_DIR := $(ROOT)/gitstore-controller-manager
 GIT_SERVICE_DIR := $(ROOT)/gitstore-git-service
 OIDC_BRIDGE_DIR := $(ROOT)/gitstore-oidc-bridge
 SECRET_MATERIAL_DIR := $(ROOT)/shared/secretmaterial
-GO_MODULE_DIRS := $(API_DIR) $(CONTROLLER_MANAGER_DIR) $(OIDC_BRIDGE_DIR) $(SECRET_MATERIAL_DIR) $(ROOT)/shared/observability $(ROOT)/shared/scylla-cdc-go $(ROOT)/shared/translation
+GO_MODULE_DIRS := $(API_DIR) $(CONTROLLER_MANAGER_DIR) $(OIDC_BRIDGE_DIR) $(SECRET_MATERIAL_DIR) $(ROOT)/shared/observability $(ROOT)/shared/scylla-cdc-go $(ROOT)/shared/translation $(ROOT)/shared/lifecycle
 
 API_ENV_FILE ?= $(API_DIR)/.env
 CONFIG_FILE ?= ./config/config.toml
@@ -26,20 +26,20 @@ CONTROLLER_SECRET_NAME ?= controller-manager
 CONTROLLER_SECRET_KEY ?= privateKey
 # API_SERVICEACCOUNT_SIGNING_KEY_PATH is the API's own ServiceAccount token
 # issuer/verifier key (distinct from the controller-manager's enrollment
-# key above). Required whenever auth.authn.chain includes
-# serviceaccount-jwt/serviceaccount-assertion (see gitstore-api's
-# validateServiceAccountSigningKeySource) — it must be supplied via the
-# GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY env var, never via config.toml.
+# key above). Required whenever [api.authentication.provider].chain includes
+# serviceaccount chain (see gitstore-api's validateServiceAccountSigningKeySource)
+# — it must be supplied via the
+# GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY env var, never via config.toml.
 API_SERVICEACCOUNT_SIGNING_KEY_PATH ?= $(ROOT)/.gitstore/secrets/api-issuer/privateKey
 CONTROLLER_SERVICEACCOUNT_NAME ?= gitstore-controller-manager
 CONTROLLER_SERVICEACCOUNT_KEY_ID ?= controller-key
+CONTROLLER_PUBLIC_KEY_PATH ?= $(ROOT)/.gitstore/public-keys/controller.pem
 # Custom destinations get a sibling record; explicitly empty requests PEM only.
 RECORD_OUTPUT_PATH ?= $(if $(DESTINATION_PATH),$(DESTINATION_PATH).json,$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME).json)
-# CONTROLLER_SERVICEACCOUNT_UID is intentionally left unset by default: the
-# real UID is assigned by the API at enrollment time (`make dev` automates
-# enrollment) and is not a value operators should hardcode.
-CONTROLLER_SERVICEACCOUNT_UID ?=
-# DEV_ADMIN_USERNAME/DEV_ADMIN_PASSWORD are used by enrollment and `make dev`
+# API-generated opaque ID for the shipped local actor. Set an empty value to
+# use the identity file produced by explicit remote enrollment.
+CONTROLLER_SERVICEACCOUNT_UID ?= Z2lkOi8vR2l0U3RvcmUvU2VydmljZUFjY291bnQvZjU2YWQyODgtZTVjOC00ZTUxLTliYTktNjYxZGQ2MDAzYmJh
+# DEV_ADMIN_USERNAME/DEV_ADMIN_PASSWORD are used by explicit enrollment
 # against a locally running API. They default to the admin fixture already
 # checked into config/users.yaml for local development and must not be used
 # against any non-local environment (use ADMIN_USERNAME/ADMIN_PASSWORD with
@@ -82,6 +82,7 @@ NAMESPACE_TIER ?= ORGANIZATION
 REPOSITORY ?= catalog
 DEFAULT_BRANCH ?= main
 SCYLLA_TEST_ADDR ?= 127.0.0.1:9042
+SCYLLA_TEST_TIER ?= fast
 SCYLLA_CAPACITY_PRODUCTS ?= 5000000
 SCYLLA_CAPACITY_CONCURRENCY ?= 32
 SCYLLA_CAPACITY_DURATION ?= 10m
@@ -132,6 +133,8 @@ REPOSITORY_REPLACEMENT_TRIGGER_FILE ?=
 REPOSITORY_TOKEN ?=
 REPOSITORY_TOKEN_FILE ?=
 REPOSITORY_CAPACITY_NAMESPACE ?=repository-capacity
+REPOSITORY_CAPACITY_VARIANT_SCENARIO ?=0
+export REPOSITORY_CAPACITY_VARIANT_SCENARIO
 REPOSITORY_CAPACITY_SECRET_DATASET_MANIFEST ?=
 REPOSITORY_CAPACITY_SECRET_DATASET_NAMESPACE ?=$(REPOSITORY_CAPACITY_NAMESPACE)
 REPOSITORY_CAPACITY_SECRET_DATASET_PAGE_SIZE ?=1000
@@ -173,8 +176,10 @@ REPOSITORY_CAPACITY_PROJECT ?= gitstore-repository-capacity
 REPOSITORY_CAPACITY_STATE_DIR ?= $(ROOT)/.gitstore/repository-capacity
 PRODUCT_CAPACITY_PROJECT ?= gitstore-product-capacity
 PRODUCT_CAPACITY_STATE_DIR ?= $(ROOT)/.gitstore/product-capacity
-REPOSITORY_CAPACITY_SCYLLA_MEMORY_LIMIT ?= 1536m
-REPOSITORY_CAPACITY_SCYLLA_MEMORY_BYTES ?= 1610612736
+REPOSITORY_CAPACITY_SCYLLA_NODES ?= 1
+REPOSITORY_CAPACITY_SCYLLA_MEMORY_LIMIT ?= $(if $(filter 3,$(REPOSITORY_CAPACITY_SCYLLA_NODES)),1536m,4g)
+REPOSITORY_CAPACITY_SCYLLA_MEMORY_BYTES ?= $(if $(filter 3,$(REPOSITORY_CAPACITY_SCYLLA_NODES)),1610612736,4294967296)
+export REPOSITORY_CAPACITY_SCYLLA_NODES
 
 export API_URL ADMIN_USERNAME ADMIN_PASSWORD BOOTSTRAP_TOKEN BOOTSTRAP_TOKEN_CACHE
 export NAMESPACE NAMESPACE_DISPLAY_NAME NAMESPACE_TIER REPOSITORY DEFAULT_BRANCH
@@ -210,6 +215,7 @@ help: ## Show available targets and common variables.
 	@printf "  ADMIN_USERNAME=%s\n" "$(ADMIN_USERNAME)"
 	@printf "  ADMIN_PASSWORD=<password> Required for login unless BOOTSTRAP_TOKEN or cached token is available\n"
 	@printf "  SCYLLA_TEST_ADDR=%s\n" "$(SCYLLA_TEST_ADDR)"
+	@printf "  SCYLLA_TEST_TIER=%s       fast skips the slow native-projection suites; full runs all\n" "$(SCYLLA_TEST_TIER)"
 	@printf "  SCYLLA_CAPACITY_PRODUCTS=%s\n" "$(SCYLLA_CAPACITY_PRODUCTS)"
 	@printf "  SCYLLA_CAPACITY_CONCURRENCY=%s\n" "$(SCYLLA_CAPACITY_CONCURRENCY)"
 	@printf "  SCYLLA_CAPACITY_DURATION=%s\n" "$(SCYLLA_CAPACITY_DURATION)"
@@ -237,6 +243,7 @@ help: ## Show available targets and common variables.
 	@printf "  REPOSITORY_GIT_URL=%s  Git smart-HTTP endpoint used by the deployed raw-push probe\n" "$(REPOSITORY_GIT_URL)"
 	@printf "  REPOSITORY_REPLACEMENT_TRIGGER_FILE=<path> Required for Repository lifecycle rolling-replacement evidence\n"
 	@printf "  REPOSITORY_CAPACITY_PROJECT=%s  Isolated laptop alpha Compose project\n" "$(REPOSITORY_CAPACITY_PROJECT)"
+	@printf "  REPOSITORY_CAPACITY_SCYLLA_NODES=%s  Local alpha Scylla nodes (1, or 3 for the cluster)\n" "$(REPOSITORY_CAPACITY_SCYLLA_NODES)"
 	@printf "  REPOSITORY_CAPACITY_SCYLLA_MEMORY_LIMIT=%s  Per-node laptop alpha Scylla limit\n" "$(REPOSITORY_CAPACITY_SCYLLA_MEMORY_LIMIT)"
 	@printf "  BOOTSTRAP_TOKEN=<token>   Use an existing bearer token for bootstrap\n"
 	@printf "  TARGET=<value>            Required selector for check, clean, bootstrap, secret, and capacity\n"
@@ -250,8 +257,7 @@ git: ## Run gitstore-git-service locally in the foreground.
 
 # enroll-controller-serviceaccount registers the controller-manager's signing
 # key with a running API and resolves the real, API-assigned ServiceAccount
-# UID (there is no valid hardcoded default for this value — it is created by
-# the enrollment mutation). Safe to re-run: --replace-existing-key makes it
+# UID assigned by the enrollment mutation. Safe to re-run: --replace-existing-key makes it
 # idempotent. Requires the API to already be listening on API_URL's host:port.
 CONTROLLER_SERVICEACCOUNT_IDENTITY_FILE ?= $(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME)/serviceaccount.env
 
@@ -291,6 +297,7 @@ controller: ## Run gitstore-controller-manager locally in the foreground.
 		test -n "$$resolved_uid" || { echo "Enrolled ServiceAccount identity file is missing a UID."; exit 2; }; \
 	fi; \
 	cd "$(CONTROLLER_MANAGER_DIR)" && \
+		GITSTORE_CONTROLLER__API_URI="$(API_URL)" \
 		GITSTORE_CONTROLLER__CHECKPOINT__DIR="$(CONTROLLER_CHECKPOINT_DIR)" \
 		GITSTORE_CONTROLLER__SERVICEACCOUNT__NAME="$(CONTROLLER_SERVICEACCOUNT_NAME)" \
 		GITSTORE_CONTROLLER__SERVICEACCOUNT__UID="$$resolved_uid" \
@@ -300,31 +307,33 @@ controller: ## Run gitstore-controller-manager locally in the foreground.
 		go run ./cmd/controller
 
 api: ## Run gitstore-api locally in the foreground.
-	@mkdir -p "$$(dirname "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")"
-	@test -f "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" || \
-		( cd "$(API_DIR)" && go run ./cmd/server gitctl generate-signing-key --private-key-path "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" )
+	@cd "$(API_DIR)" && go run ./cmd/server gitctl bootstrap api --private-key-path "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)"
 	@cd "$(API_DIR)" && \
-		GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY="$$(cat "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")" \
+		GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN="simple,serviceaccount,anonymous" \
+		GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE="$(USERS_FILE)" \
+		GITSTORE_API__AUTHORIZATION__SIMPLE__POLICY_FILE="$(POLICY_FILE)" \
+		GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY="$$(cat "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")" \
 		go run ./cmd/server
 
-dev: ## Generate/enroll local credentials and run all three core services in the foreground.
+dev: ## Prepare local credentials offline and run all three core services in the foreground.
 	@set -u; \
 	mkdir -p "$(GIT_DATA_DIR)"; \
 	mkdir -p "$(CONTROLLER_CHECKPOINT_DIR)"; \
-	tmp=$$(mktemp -d); \
-	fifo="$$tmp/done"; \
-	mkfifo "$$fifo"; \
-	if [ ! -f "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME)/$(CONTROLLER_SECRET_KEY)" ]; then \
-		mkdir -p "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME)"; \
-		( cd "$(API_DIR)" && go run ./cmd/server gitctl generate-signing-key --private-key-path "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME)/$(CONTROLLER_SECRET_KEY)" ); \
-	fi; \
-	( cd "$(API_DIR)" && go run ./cmd/server gitctl generate-signing-key \
+	( cd "$(API_DIR)" && go run ./cmd/server gitctl bootstrap controller \
 		--private-key-path "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME)/$(CONTROLLER_SECRET_KEY)" \
-		--record-output-path "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME).json" --key-id "$(CONTROLLER_SERVICEACCOUNT_KEY_ID)" ) || exit $$?; \
-	if [ ! -f "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" ]; then \
-		mkdir -p "$$(dirname "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")"; \
-		( cd "$(API_DIR)" && go run ./cmd/server gitctl generate-signing-key --private-key-path "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" ); \
+		--record-output-path "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME).json" --key-id "$(CONTROLLER_SERVICEACCOUNT_KEY_ID)" \
+		--public-key-path "$(CONTROLLER_PUBLIC_KEY_PATH)" ) || exit $$?; \
+	( cd "$(API_DIR)" && go run ./cmd/server gitctl bootstrap api \
+		--private-key-path "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" ) || exit $$?; \
+	if cmp -s "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)" "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME)/$(CONTROLLER_SECRET_KEY)"; then \
+		echo "API issuer and controller signing keys must be distinct" >&2; exit 1; \
 	fi; \
+	umask 077; \
+	tmp="$(ROOT)/.gitstore/dev-$$$$"; \
+	mkdir -p "$(ROOT)/.gitstore"; \
+	mkdir "$$tmp" || exit $$?; \
+	fifo="$$tmp/done"; \
+	mkfifo "$$fifo" || { rmdir "$$tmp"; exit 1; }; \
 	cleanup() { \
 		trap - INT TERM EXIT; \
 		[ -n "$${git_pid:-}" ] && kill "$$git_pid" 2>/dev/null || true; \
@@ -339,62 +348,58 @@ dev: ## Generate/enroll local credentials and run all three core services in the
 	trap 'cleanup; exit 143' TERM; \
 	trap 'cleanup' EXIT; \
 	( set +e; \
-		cd "$(GIT_SERVICE_DIR)" || { printf 'git-service 1\n' > "$$fifo"; exit 0; }; \
+		cd "$(GIT_SERVICE_DIR)" || { printf 'git-service 1\n' > "$$tmp/git-service.status"; printf 'git-service 1\n' > "$$fifo"; exit 0; }; \
 		GITSTORE_GIT_SERVICE__DATA_DIR="$(GIT_DATA_DIR)" cargo run --bin git-service & child=$$!; \
 		trap 'kill "$$child" 2>/dev/null; wait "$$child" 2>/dev/null; exit 143' INT TERM; \
 		wait "$$child"; status=$$?; \
+		printf 'git-service %s\n' "$$status" > "$$tmp/git-service.status"; \
 		printf 'git-service %s\n' "$$status" > "$$fifo"; \
 	) & git_pid=$$!; \
 	( set +e; \
-		cd "$(API_DIR)" || { printf 'api 1\n' > "$$fifo"; exit 0; }; \
+		cd "$(API_DIR)" || { printf 'api 1\n' > "$$tmp/api.status"; printf 'api 1\n' > "$$fifo"; exit 0; }; \
 		echo "api: waiting for git-service grpc on 127.0.0.1:$(GIT_GRPC_PORT)..."; \
 		waited=0; \
-		until (exec 3<>/dev/tcp/127.0.0.1/$(GIT_GRPC_PORT)) 2>/dev/null; do \
+		until bash -c 'exec 3<>/dev/tcp/127.0.0.1/$$1' _ "$(GIT_GRPC_PORT)" 2>/dev/null; do \
+			if [ -s "$$tmp/git-service.status" ]; then \
+				printf 'api 1\n' > "$$tmp/api.status"; printf 'api 1\n' > "$$fifo"; exit 0; \
+			fi; \
 			waited=$$((waited + 1)); \
 			if [ "$$waited" -ge 120 ]; then \
 				echo "api: timed out waiting for git-service grpc on 127.0.0.1:$(GIT_GRPC_PORT)" >&2; \
-				break; \
+				printf 'api 1\n' > "$$tmp/api.status"; printf 'api 1\n' > "$$fifo"; exit 0; \
 			fi; \
 			sleep 0.5; \
 		done; \
-		exec 3<&- 2>/dev/null || true; \
-		exec 3>&- 2>/dev/null || true; \
-		GITSTORE_API__AUTH__AUTHN__CHAIN="static-users,serviceaccount-assertion,serviceaccount-jwt,anonymous" \
-		GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY="$$(cat "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")" \
+		GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN="simple,serviceaccount,anonymous" \
+		GITSTORE_API__AUTHENTICATION__SIMPLE__USERS_FILE="$(USERS_FILE)" \
+		GITSTORE_API__AUTHORIZATION__SIMPLE__POLICY_FILE="$(POLICY_FILE)" \
+		GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY="$$(cat "$(API_SERVICEACCOUNT_SIGNING_KEY_PATH)")" \
 		go run ./cmd/server & child=$$!; \
 		trap 'kill "$$child" 2>/dev/null; wait "$$child" 2>/dev/null; exit 143' INT TERM; \
 		wait "$$child"; status=$$?; \
+		printf 'api %s\n' "$$status" > "$$tmp/api.status"; \
 		printf 'api %s\n' "$$status" > "$$fifo"; \
 	) & api_pid=$$!; \
 	echo "controller: waiting for API health at $(API_HEALTH_URL)..."; \
 	waited=0; \
 	until curl --silent --fail --output /dev/null "$(API_HEALTH_URL)" 2>/dev/null; do \
+		for component in git-service api; do \
+			if [ -s "$$tmp/$$component.status" ]; then \
+				echo "$$(cat "$$tmp/$$component.status") exited before API readiness" >&2; exit 1; \
+			fi; \
+		done; \
 		waited=$$((waited + 1)); \
 		if [ "$$waited" -ge 120 ]; then \
 			echo "controller: timed out waiting for API health at $(API_HEALTH_URL)" >&2; \
-			break; \
+			exit 1; \
 		fi; \
 		sleep 0.5; \
 	done; \
 	resolved_uid="$(CONTROLLER_SERVICEACCOUNT_UID)"; \
-	if [ -z "$$resolved_uid" ]; then \
-		echo "controller: enrolling ServiceAccount with the API..."; \
-		if ( cd "$(API_DIR)" && go run ./cmd/server gitctl enroll-serviceaccount \
-			--api-url "$(API_URL)" \
-			--admin-username "$(DEV_ADMIN_USERNAME)" \
-			--admin-password "$(DEV_ADMIN_PASSWORD)" \
-			--name "$(CONTROLLER_SERVICEACCOUNT_NAME)" \
-			--key-id "$(CONTROLLER_SERVICEACCOUNT_KEY_ID)" \
-			--replace-existing-key \
-			--private-key-path "$(CONTROLLER_SECRET_DIR)/$(CONTROLLER_SECRET_NAME)/$(CONTROLLER_SECRET_KEY)" \
-			--identity-output-path "$(CONTROLLER_SERVICEACCOUNT_IDENTITY_FILE)" ); then \
-			resolved_uid=$$(sed -n 's/^GITSTORE_CONTROLLER__SERVICEACCOUNT__UID=//p' "$(CONTROLLER_SERVICEACCOUNT_IDENTITY_FILE)"); \
-		else \
-			echo "controller: enrollment failed; the controller-manager will not be able to authenticate" >&2; \
-		fi; \
-	fi; \
+	[ -n "$$resolved_uid" ] || { echo "controller: local ServiceAccount UID is required" >&2; exit 1; }; \
 	( set +e; \
 		cd "$(CONTROLLER_MANAGER_DIR)" || { printf 'controller 1\n' > "$$fifo"; exit 0; }; \
+		GITSTORE_CONTROLLER__API_URI="$(API_URL)" \
 		GITSTORE_CONTROLLER__CHECKPOINT__DIR="$(CONTROLLER_CHECKPOINT_DIR)" \
 		GITSTORE_CONTROLLER__SERVICEACCOUNT__NAME="$(CONTROLLER_SERVICEACCOUNT_NAME)" \
 		GITSTORE_CONTROLLER__SERVICEACCOUNT__UID="$$resolved_uid" \
@@ -418,7 +423,7 @@ _check-local-config:
 	@test -f "$(POLICY_FILE)" || { echo "Local RBAC policy does not exist: $(POLICY_FILE)"; exit 2; }
 	@test -r "$(POLICY_FILE)" || { echo "Local RBAC policy is not readable: $(POLICY_FILE)"; exit 2; }
 	@cd "$(API_DIR)" && \
-		GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY="$${GITSTORE_API__AUTH__SERVICEACCOUNT__SIGNING_KEY:-config-validation-placeholder}" \
+		GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY="$${GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY:-config-validation-placeholder}" \
 		go run ./cmd/server gitctl validate-local-config \
 			--config-file "$(abspath $(CONFIG_FILE))" --policy-file "$(abspath $(POLICY_FILE))"
 
@@ -451,7 +456,7 @@ stop: ## Stop compose services; optionally pass SERVICE=<name>.
 down: ## Stop and remove compose services and networks.
 	@$(LIFECYCLE_COMPOSE) down --remove-orphans
 
-build: ## Build Rust/Go services and the shared secret-material module.
+build: ## Build Rust/Go services and shared Go modules.
 ifneq ($(strip $(CAPACITY_BUILD_RECEIPT)$(CAPACITY_BUILD_OUTPUT)$(CAPACITY_BUILD_KIND)),)
 	@python3 "$(ROOT)/scripts/capacity-build-receipt.py" build "$(TARGET)" "$(CAPACITY_BUILD_OUTPUT)" "$(CAPACITY_BUILD_RECEIPT)" "$(or $(CAPACITY_BUILD_KIND),release)"
 else
@@ -492,18 +497,25 @@ else ifeq ($(TEST_TARGET),datastore)
 ifeq ($(DATASTORE),memdb)
 	@cd "$(API_DIR)" && go test -tags memdb -count=1 ./internal/datastore/... ./tests/contract/datastore/...
 else ifeq ($(DATASTORE),scylla)
-	# Both packages share one Scylla instance; keep fixture DDL out of the other package's LWT races.
+	# Serialize the Scylla packages and app lifecycle fixture to keep DDL out of other tests' LWT races.
+	# SCYLLA_TEST_TIER=fast (default) skips the slow native-projection suites and stops at the first failure; full runs everything.
+	@case "$(SCYLLA_TEST_TIER)" in fast|full) ;; *) echo "SCYLLA_TEST_TIER must be 'fast' or 'full'"; exit 2;; esac
 	@cd "$(API_DIR)" && GITSTORE_TEST_SCYLLA_ADDR="$(SCYLLA_TEST_ADDR)" \
-		go test -p 1 -tags scylla -count=1 -timeout 10m ./internal/datastore/scylla/... ./tests/contract/datastore/...
+		go test -p 1 -tags scylla -count=1 $(if $(filter full,$(SCYLLA_TEST_TIER)),-timeout 60m,-failfast -timeout 15m -skip '^TestProductVariantNative') ./internal/datastore/scylla/... ./tests/contract/datastore/...
+	@cd "$(API_DIR)" && GITSTORE_TEST_SCYLLA_ADDR="$(SCYLLA_TEST_ADDR)" \
+		go test -p 1 -tags scylla -count=1 $(if $(filter full,$(SCYLLA_TEST_TIER)),-timeout 60m,-failfast -timeout 15m) -run '^TestConfiguredServiceAccountDeletionAndReplacementScylla$$' ./internal/app
 else
 	@echo "test TARGET=datastore requires DATASTORE=memdb or DATASTORE=scylla" >&2; exit 2
 endif
 else ifeq ($(TEST_TARGET),all)
 	@$(MAKE) --no-print-directory _check-generated
 	@bash ./scripts/test-secret-config.sh
+	@bash ./scripts/test-bootstrap-token.sh
 	@bash ./scripts/test-license-headers.sh
+	@bash ./scripts/test-test-duration-summary.sh
+	@cd "$(ROOT)/tests/integration" && GOWORK=off go test -count=1 ./internal/await
 	@bash ./scripts/test-secret-capacity-evidence.sh
-	@cd "$(ROOT)/tests/integration" && GOWORK=off go test -count=1 -race -run '^TestSecretCapacity|^Test(CapacityPush|CapacityPreflight|PushHelper|EndpointSplit|EndpointLoad|RepositoryController|RBACCapacity|TranslationCapacity|TranslationAuthoring|TranslationIntegration)' .
+	@cd "$(ROOT)/tests/integration" && GOWORK=off go test -count=1 -race -run 'Capacity|^Test(PushHelper|EndpointSplit|EndpointLoad|RepositoryController|TranslationAuthoring|TranslationIntegration)' .
 	@./scripts/test-make-workflow-dispatch.sh
 	@./scripts/test-capacity-dispatch.sh
 	@./scripts/test-capacity-prometheus-export.sh
@@ -657,6 +669,7 @@ _capacity-namespace-recovery:
 _capacity-repository-lifecycle:
 	@cd "$(ROOT)/tests/integration" && \
 		REPOSITORY_CAPACITY_SECRET_SCENARIO="$(REPOSITORY_CAPACITY_SECRET_SCENARIO)" \
+		REPOSITORY_CAPACITY_VARIANT_SCENARIO="$(REPOSITORY_CAPACITY_VARIANT_SCENARIO)" \
 		REPOSITORY_API_A="$(REPOSITORY_API_A)" \
 		REPOSITORY_API_B="$(REPOSITORY_API_B)" \
 		REPOSITORY_OVERFLOW_API="$(REPOSITORY_OVERFLOW_API)" \
@@ -703,7 +716,7 @@ _capacity-repository-overflow:
 		MODE="$(MODE)" REPOSITORY_LIFECYCLE_OVERFLOW_RUN=1 \
 		go test -v -count=1 -timeout 0 -run '^TestRepositoryLifecycle_OverflowOnly$$' .
 
-lint: ## Run Rust and Go lint checks, including shared secret material.
+lint: ## Run Rust and Go lint checks, including shared Go modules.
 	@cd "$(GIT_SERVICE_DIR)" && cargo fmt --all -- --check
 	@cd "$(GIT_SERVICE_DIR)" && cargo clippy --all-targets --all-features -- -D warnings
 	@for dir in $(GO_MODULE_DIRS); do \
@@ -792,11 +805,11 @@ secret: ## Generate local security material; TARGET=jwt, grpc-hmac, or signing-k
 	@./scripts/run-make-workflow.sh secret "$(TARGET)"
 
 _secret-jwt:
-	@secret=$$(cd "$(API_DIR)" && go run ./cmd/server gitctl gen-jwt-secret | sed -n 's/^GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET=//p') || { \
+	@secret=$$(cd "$(API_DIR)" && go run ./cmd/server gitctl gen-jwt-secret | sed -n 's/^GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET=//p') || { \
 		echo "Failed to generate JWT secret. Make sure the gitstore-api module builds correctly."; \
 		exit 1; \
 	}; \
-	./scripts/update-env-secret.sh GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET "$$secret" "$(API_DIR)/.env"
+	./scripts/update-env-secret.sh GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET "$$secret" "$(API_DIR)/.env"
 
 _secret-grpc-hmac:
 	@secret=$$(cd "$(API_DIR)" && go run ./cmd/server gitctl gen-hmac-secret | sed -n 's/^GITSTORE_GRPC_AUTH__HMAC_SECRET=//p') || { \
@@ -848,30 +861,7 @@ _bootstrap-token: _bootstrap-tools
 
 _bootstrap-namespace: _bootstrap-tools
 	@set -u; \
-	token="$${BOOTSTRAP_TOKEN:-}"; \
-	if [ -z "$$token" ] && [ -f "$${BOOTSTRAP_TOKEN_CACHE}" ]; then token=$$(cat "$${BOOTSTRAP_TOKEN_CACHE}"); fi; \
-	if [ -z "$$token" ]; then \
-		if [ -z "$${ADMIN_PASSWORD:-}" ]; then \
-			echo "ADMIN_PASSWORD is required unless BOOTSTRAP_TOKEN is provided or $${BOOTSTRAP_TOKEN_CACHE} exists"; \
-			exit 2; \
-		fi; \
-		query='mutation Login($$username: String!, $$password: String!) { login(input: { username: $$username, password: $$password }) { token { accessToken } } }'; \
-		payload=$$(jq -n --arg query "$$query" --arg username "$${ADMIN_USERNAME}" --arg password "$${ADMIN_PASSWORD}" '{query: $$query, variables: {username: $$username, password: $$password}}'); \
-		response=$$(curl --silent --show-error --connect-timeout 5 -H 'Content-Type: application/json' --data "$$payload" "$${API_URL}") || { \
-			echo "Failed to reach GitStore API at $${API_URL}. Start it with make compose or make dev."; \
-			exit 1; \
-		}; \
-		if echo "$$response" | jq -e '(.errors // []) | length > 0' >/dev/null; then \
-			echo "$$response" | jq -r '.errors[]?.message' | sed 's/^/GraphQL error: /'; \
-			echo "Hint: verify ADMIN_USERNAME and ADMIN_PASSWORD match users.yaml (run 'make hash-user-password PASSWORD=<password>' to generate a hash)."; \
-			exit 1; \
-		fi; \
-		token=$$(echo "$$response" | jq -er '.data.login.token.accessToken // empty') || { \
-			echo "Login response did not contain a token."; \
-			echo "Hint: run 'make hash-user-password PASSWORD=<password>' to generate a users.yaml password hash."; \
-			exit 1; \
-		}; \
-	fi; \
+	token=$$(./scripts/bootstrap-token.sh) || exit $$?; \
 	query='mutation CreateNamespace($$input: CreateNamespaceInput!) { createNamespace(input: $$input) { namespace { id metadata { name } spec { tier } } } }'; \
 	payload=$$(jq -n --arg query "$$query" --arg name "$${NAMESPACE}" --arg title "$${NAMESPACE_DISPLAY_NAME}" --arg tier "$${NAMESPACE_TIER}" '{query: $$query, variables: {input: {apiVersion: "gitstore.dev/v1beta1", kind: "Namespace", metadata: {name: $$name}, spec: {title: $$title, tier: $$tier}}}}'); \
 	response=$$(curl --silent --show-error --connect-timeout 5 -H 'Content-Type: application/json' -H "Authorization: Bearer $$token" --data "$$payload" "$${API_URL}") || { \
@@ -886,30 +876,7 @@ _bootstrap-namespace: _bootstrap-tools
 
 _bootstrap-repository: _bootstrap-tools
 	@set -u; \
-	token="$${BOOTSTRAP_TOKEN:-}"; \
-	if [ -z "$$token" ] && [ -f "$${BOOTSTRAP_TOKEN_CACHE}" ]; then token=$$(cat "$${BOOTSTRAP_TOKEN_CACHE}"); fi; \
-	if [ -z "$$token" ]; then \
-		if [ -z "$${ADMIN_PASSWORD:-}" ]; then \
-			echo "ADMIN_PASSWORD is required unless BOOTSTRAP_TOKEN is provided or $${BOOTSTRAP_TOKEN_CACHE} exists"; \
-			exit 2; \
-		fi; \
-		query='mutation Login($$username: String!, $$password: String!) { login(input: { username: $$username, password: $$password }) { token { accessToken } } }'; \
-		payload=$$(jq -n --arg query "$$query" --arg username "$${ADMIN_USERNAME}" --arg password "$${ADMIN_PASSWORD}" '{query: $$query, variables: {username: $$username, password: $$password}}'); \
-		response=$$(curl --silent --show-error --connect-timeout 5 -H 'Content-Type: application/json' --data "$$payload" "$${API_URL}") || { \
-			echo "Failed to reach GitStore API at $${API_URL}. Start it with make compose or make dev."; \
-			exit 1; \
-		}; \
-		if echo "$$response" | jq -e '(.errors // []) | length > 0' >/dev/null; then \
-			echo "$$response" | jq -r '.errors[]?.message' | sed 's/^/GraphQL error: /'; \
-			echo "Hint: verify ADMIN_USERNAME and ADMIN_PASSWORD match users.yaml (run 'make hash-user-password PASSWORD=<password>' to generate a hash)."; \
-			exit 1; \
-		fi; \
-		token=$$(echo "$$response" | jq -er '.data.login.token.accessToken // empty') || { \
-			echo "Login response did not contain a token."; \
-			echo "Hint: run 'make hash-user-password PASSWORD=<password>' to generate a users.yaml password hash."; \
-			exit 1; \
-		}; \
-	fi; \
+	token=$$(./scripts/bootstrap-token.sh) || exit $$?; \
 	query='query Namespace($$name: String!) { namespace(by: { name: $$name }) { id metadata { name } } }'; \
 	payload=$$(jq -n --arg query "$$query" --arg name "$${NAMESPACE}" '{query: $$query, variables: {name: $$name}}'); \
 	response=$$(curl --silent --show-error --connect-timeout 5 -H 'Content-Type: application/json' -H "Authorization: Bearer $$token" --data "$$payload" "$${API_URL}") || { \

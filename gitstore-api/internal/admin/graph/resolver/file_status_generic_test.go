@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"testing"
 	"time"
 
@@ -74,7 +75,7 @@ func TestAdditionalTranslationTargetWatchesReplayAcrossReplicas(t *testing.T) {
 					APIVersion: "catalog.gitstore.dev/v1beta1", Kind: kind, SKU: "sku", ProductRefName: "parent",
 					Spec: json.RawMessage(`{"title":"initial","sku":"sku","productRef":{"name":"parent"}}`),
 				}
-				require.NoError(t, store.CreateProductVariant(t.Context(), resource))
+				require.NoError(t, store.CreateProductVariant(t.Context(), testutil.ProductVariantSource(resource)))
 				update = func() error {
 					resource.ResourceVersion, resource.Generation, resource.Body = "2", 2, "\r\nexact target\r\n"
 					return store.UpdateProductVariant(t.Context(), resource, "1")

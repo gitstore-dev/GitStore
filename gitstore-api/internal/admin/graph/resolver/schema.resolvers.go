@@ -8,6 +8,7 @@ package resolver
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/generated"
 	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/model"
@@ -38,9 +39,6 @@ func (r *mutationResolver) UpdateResourceStatus(ctx context.Context, input model
 	case "File":
 		return r.updateFileStatusGeneric(ctx, input)
 	case "Translation":
-		if !r.translationActivation.Enabled {
-			return nil, translationNotActivated()
-		}
 		return r.updateTranslationStatusGeneric(ctx, input)
 	default:
 		// No generic CRD-kind datastore backend exists yet (research.md
@@ -70,6 +68,9 @@ func (r *queryResolver) Nodes(ctx context.Context, ids []string) ([]model.Node, 
 
 // WatchResources is the resolver for the watchResources field.
 func (r *subscriptionResolver) WatchResources(ctx context.Context, kind string, namespace *string, selector *model.LabelSelectorInput, resourceVersion *string) (<-chan *model.WatchEvent, error) {
+	if kind == "AdmissionReport" {
+		return r.watchAdmissionResources(ctx, namespace, selector, resourceVersion)
+	}
 	switch kind {
 	case "Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding":
 		return r.watchRBACResources(ctx, rbac.Kind(kind), namespace, selector, resourceVersion)
@@ -98,15 +99,26 @@ func (r *subscriptionResolver) WatchResources(ctx context.Context, kind string, 
 		return watchCatalogJournal(ctx, r.Resolver, "CategoryTaxonomy", namespace, selector, resourceVersion, "generic", categoryJournalEventToGeneric)
 	}
 	if kind == "Translation" {
-		if !r.translationActivation.Enabled {
-			return nil, translationNotActivated()
-		}
 		return r.watchTranslationResources(ctx, namespace, selector, resourceVersion)
 	}
 	return nil, &gqlerror.Error{
 		Message:    fmt.Sprintf("watchResources does not support kind %q", kind),
 		Extensions: map[string]any{"code": "UNSUPPORTED_KIND"},
 	}
+}
+
+// Object is the resolver for the object field.
+func (r *watchEventResolver) Object(ctx context.Context, obj *model.WatchEvent) (map[string]interface{}, error) {
+	if obj.RawVariantSpec == nil {
+		return obj.Object, nil
+	}
+	spec, err := variantSpecFromJSON(*obj.RawVariantSpec)
+	if err != nil {
+		return nil, fmt.Errorf("ProductVariant %s/%s: %w", namespaceValue(obj.Namespace), obj.Name, err)
+	}
+	object := maps.Clone(obj.Object)
+	object["spec"] = spec
+	return object, nil
 }
 
 // Mutation returns generated.MutationResolver implementation.
@@ -118,6 +130,10 @@ func (r *Resolver) Query() generated.QueryResolver { return &queryResolver{r} }
 // Subscription returns generated.SubscriptionResolver implementation.
 func (r *Resolver) Subscription() generated.SubscriptionResolver { return &subscriptionResolver{r} }
 
+// WatchEvent returns generated.WatchEventResolver implementation.
+func (r *Resolver) WatchEvent() generated.WatchEventResolver { return &watchEventResolver{r} }
+
 type mutationResolver struct{ *Resolver }
 type queryResolver struct{ *Resolver }
 type subscriptionResolver struct{ *Resolver }
+type watchEventResolver struct{ *Resolver }

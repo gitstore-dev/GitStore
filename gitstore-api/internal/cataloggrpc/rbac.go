@@ -289,11 +289,13 @@ func rbacValidationErrors(err error) []*catalogv1.ValidationError {
 	result := make([]*catalogv1.ValidationError, 0, len(rejected.Diagnostics))
 	for _, diagnostic := range rejected.Diagnostics {
 		message := diagnostic.Message
+		region := admission.DiagnosticRegionToProto(diagnostic)
 		if rejected.Code == admission.CodeForbidden {
 			message = rejected.Error()
+			region = nil
 		}
 		result = append(result, &catalogv1.ValidationError{FilePath: diagnostic.File, Field: diagnostic.Field,
-			Constraint: diagnostic.Reason, Message: message})
+			Constraint: diagnostic.Reason, Message: message, Region: region})
 	}
 	return result
 }

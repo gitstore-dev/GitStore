@@ -12,6 +12,7 @@ import (
 
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/gitstore-dev/gitstore/api/internal/admission"
+	"github.com/gitstore-dev/gitstore/api/internal/admission/diagnostic"
 	"github.com/vektah/gqlparser/v2/ast"
 )
 
@@ -68,7 +69,7 @@ func Report(ctx context.Context, commit string, diagnostics []admission.Diagnost
 	collector.entries = append(collector.entries, Entry{
 		Path:        path,
 		Commit:      commit,
-		Diagnostics: append([]admission.Diagnostic(nil), diagnostics...),
+		Diagnostics: diagnostic.CloneAll(diagnostics),
 	})
 }
 
@@ -85,6 +86,9 @@ func (c *Collector) render() []any {
 			}
 			if d.Field != "" {
 				item["field"] = d.Field
+			}
+			if region := d.RegionFields(); region != nil {
+				item["region"] = region
 			}
 			diagnostics = append(diagnostics, item)
 		}

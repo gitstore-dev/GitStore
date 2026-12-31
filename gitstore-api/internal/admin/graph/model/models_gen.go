@@ -4,11 +4,15 @@ package model
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strconv"
 	"time"
 
+	"github.com/99designs/gqlgen/graphql"
+	"github.com/gitstore-dev/gitstore/api/internal/admin/graph/scalar"
+	"github.com/gitstore-dev/gitstore/api/internal/datastore"
 	"github.com/shopspring/decimal"
 )
 
@@ -89,6 +93,150 @@ type ActorLifecycle struct {
 type AdmissionControlDefaults struct {
 	Phase         *string `json:"phase,omitempty"`
 	BranchPattern *string `json:"branchPattern,omitempty"`
+}
+
+// A diagnostic value, not a globally addressable resource.
+type AdmissionDiagnostic struct {
+	Reason  string                     `json:"reason"`
+	Message string                     `json:"message"`
+	Level   AdmissionDiagnosticLevel   `json:"level"`
+	File    *string                    `json:"file,omitempty"`
+	Field   *string                    `json:"field,omitempty"`
+	Region  *AdmissionDiagnosticRegion `json:"region,omitempty"`
+}
+
+type AdmissionDiagnosticConnection struct {
+	Edges    []*AdmissionDiagnosticEdge `json:"edges"`
+	PageInfo *PageInfo                  `json:"pageInfo"`
+}
+
+type AdmissionDiagnosticEdge struct {
+	Cursor string               `json:"cursor"`
+	Node   *AdmissionDiagnostic `json:"node"`
+}
+
+// Producer-supplied 1-based lines and Unicode-code-point columns; endColumn is exclusive. Unknown coordinates are omitted.
+type AdmissionDiagnosticRegion struct {
+	StartLine   int32  `json:"startLine"`
+	StartColumn *int32 `json:"startColumn,omitempty"`
+	EndLine     *int32 `json:"endLine,omitempty"`
+	EndColumn   *int32 `json:"endColumn,omitempty"`
+}
+
+// A retained observation of one admission attempt. Completion describes admission,
+// not Git ref acceptance or controller readiness. Reports are datastore-only and
+// cannot be authored through Git. Producers are not activated by this read API.
+type AdmissionReport struct {
+	ID         string                 `json:"id"`
+	APIVersion string                 `json:"apiVersion"`
+	Kind       string                 `json:"kind"`
+	Metadata   *ObjectMeta            `json:"metadata"`
+	Spec       *AdmissionReportSpec   `json:"spec"`
+	Status     *AdmissionReportStatus `json:"status"`
+	Body       *string                `json:"body,omitempty"`
+	// One complete SARIF 2.1.0 document for a retained terminal snapshot. Requires current report/repository read access; unavailable snapshots fail explicitly.
+	Sarif map[string]any `json:"sarif,omitempty"`
+}
+
+func (AdmissionReport) IsNode() {}
+
+// Opaque identifier encoding a resource kind and stable resource UID.
+func (this AdmissionReport) GetID() string { return this.ID }
+
+// Selector for one AdmissionReport. Exactly one field must be set.
+type AdmissionReportBy struct {
+	// Look up by globally unique Relay ID.
+	ID *string `json:"id,omitempty"`
+	// Look up by namespace identifier and metadata.name.
+	NamespacePath *AdmissionReportNamespacePath `json:"namespacePath,omitempty"`
+}
+
+type AdmissionReportConnection struct {
+	Edges    []*AdmissionReportEdge `json:"edges"`
+	PageInfo *PageInfo              `json:"pageInfo"`
+}
+
+type AdmissionReportCounts struct {
+	Planned               int64 `json:"planned"`
+	Accepted              int64 `json:"accepted"`
+	NoOp                  int64 `json:"noOp"`
+	Denied                int64 `json:"denied"`
+	Failed                int64 `json:"failed"`
+	Skipped               int64 `json:"skipped"`
+	Unresolved            int64 `json:"unresolved"`
+	DiagnosticsKnown      int64 `json:"diagnosticsKnown"`
+	DiagnosticsRetained   int32 `json:"diagnosticsRetained"`
+	DiagnosticsOmitted    int64 `json:"diagnosticsOmitted"`
+	DiagnosticsIncomplete bool  `json:"diagnosticsIncomplete"`
+}
+
+type AdmissionReportEdge struct {
+	Cursor string           `json:"cursor"`
+	Node   *AdmissionReport `json:"node"`
+}
+
+type AdmissionReportNamespacePath struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+}
+
+type AdmissionReportProducer struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+type AdmissionReportSpec struct {
+	RepositoryRef      *CatalogObjectReference  `json:"repositoryRef"`
+	ExecutionID        string                   `json:"executionId"`
+	BatchID            string                   `json:"batchId"`
+	Attempt            int32                    `json:"attempt"`
+	PreviousAttemptRef *CatalogObjectReference  `json:"previousAttemptRef,omitempty"`
+	Phase              AdmissionReportPhase     `json:"phase"`
+	Producer           *AdmissionReportProducer `json:"producer"`
+	Target             *AdmissionReportTarget   `json:"target"`
+}
+
+type AdmissionReportStatus struct {
+	ObservedGeneration  *int32                   `json:"observedGeneration,omitempty"`
+	LastAppliedRevision *string                  `json:"lastAppliedRevision,omitempty"`
+	Conditions          []*Condition             `json:"conditions"`
+	Resolved            *ResolvedAdmissionReport `json:"resolved"`
+}
+
+type AdmissionReportTarget struct {
+	Origin         AdmissionReportTargetOrigin `json:"origin"`
+	Ref            string                      `json:"ref"`
+	Commit         *string                     `json:"commit,omitempty"`
+	PreviousCommit *string                     `json:"previousCommit,omitempty"`
+	SourceCursor   *string                     `json:"sourceCursor,omitempty"`
+	InputDigest    string                      `json:"inputDigest"`
+	ScopeDigest    string                      `json:"scopeDigest"`
+}
+
+type AdmissionReportWatchEvent struct {
+	Type            WatchEventType   `json:"type"`
+	Namespace       *string          `json:"namespace,omitempty"`
+	Name            string           `json:"name"`
+	ResourceVersion string           `json:"resourceVersion"`
+	Report          *AdmissionReport `json:"report,omitempty"`
+}
+
+type ApplyCollectionMembershipInput struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	// Relay Node ID of the Collection the controller derived membership for.
+	UID string `json:"uid"`
+	// Must equal the attempt allocated in the Collection's status.
+	Evaluation int32 `json:"evaluation"`
+	// Relay Node IDs of the Products that are members from this evaluation on.
+	Add []string `json:"add"`
+	// Relay Node IDs of the Products whose membership ends at this evaluation.
+	Remove []string `json:"remove"`
+}
+
+type ApplyCollectionMembershipPayload struct {
+	// Rows written; 0 for a replayed batch.
+	RowsWritten int32 `json:"rowsWritten"`
 }
 
 type AssignUserGroupInput struct {
@@ -248,6 +396,16 @@ type CategoryWatchEvent struct {
 	Category *Category `json:"category,omitempty"`
 }
 
+type ChoiceValueDefinition struct {
+	Key   string `json:"key"`
+	Title string `json:"title"`
+}
+
+type ChoiceValueDefinitionInput struct {
+	Key   string `json:"key"`
+	Title string `json:"title"`
+}
+
 // A cluster-scoped role, including immutable release-owned built-ins.
 type ClusterRole struct {
 	ID         string           `json:"id"`
@@ -341,7 +499,7 @@ type ClusterRoleWatchEvent struct {
 }
 
 // A Collection is a namespace-scoped catalog resource that groups products via
-// a declarative label selector. Defined by git push; mutations are not supported.
+// a declarative label selector. Authored through git push or the create/update mutations.
 type Collection struct {
 	// Globally unique Relay ID (encodes the collection UID).
 	ID string `json:"id"`
@@ -357,8 +515,15 @@ type Collection struct {
 	Status *CollectionStatus `json:"status,omitempty"`
 	// Markdown body content (collection description).
 	Body *string `json:"body,omitempty"`
-	// Paginated connection of products matched by this collection's label selector.
-	Products *ProductConnection `json:"products"`
+	// Paginated members of this collection, read from the membership the
+	// controller published for `status.resolved.evaluation` (never a live selector
+	// scan). A traversal started without a cursor reads the newest published
+	// evaluation; every cursor pins its pages to that evaluation, so one traversal
+	// is never mixed across evaluations. Pages are at most 250, ordered by Product
+	// UID. Cursors expire 15 minutes after the traversal started.
+	// Requires `product.list` in the Collection's namespace.
+	// Errors: INVALID_CURSOR, CURSOR_EXPIRED, CURSOR_INVALIDATED.
+	Products *CollectionProductsConnection `json:"products"`
 }
 
 func (Collection) IsNode() {}
@@ -392,6 +557,25 @@ type CollectionNamespacePath struct {
 	Name      string `json:"name"`
 }
 
+// Paginated membership of a Collection (Relay pattern) with the evaluation it
+// was read at.
+type CollectionProductsConnection struct {
+	Edges    []*ProductEdge `json:"edges"`
+	PageInfo *PageInfo      `json:"pageInfo"`
+	// Whether the published membership is complete, stale, failed or not yet
+	// evaluated.
+	State CollectionMembershipState `json:"state"`
+	// The evaluation every page of this traversal reads. Null while PENDING.
+	// A continuation keeps the evaluation its traversal started on, which can be
+	// older than `status.resolved.evaluation` once a newer one is published.
+	Evaluation *int32 `json:"evaluation,omitempty"`
+	// The Collection spec generation the published evaluation covers.
+	EvaluatedGeneration *int32 `json:"evaluatedGeneration,omitempty"`
+	// Members at `evaluation`. Null unless `evaluation` is the newest published
+	// evaluation (a pinned older evaluation has no published count).
+	TotalCount *int32 `json:"totalCount,omitempty"`
+}
+
 // Author-controlled specification for a Collection resource.
 type CollectionSpec struct {
 	// Human-readable display title for the collection.
@@ -399,8 +583,19 @@ type CollectionSpec struct {
 	// Label selector that determines collection membership.
 	// An absent or empty selector yields zero members.
 	Selector *LabelSelector `json:"selector,omitempty"`
+	// The resource type the selector applies to. Product is the only supported
+	// type and is implied when this is absent. It identifies no individual
+	// resource and never creates explicit membership.
+	TargetRef *CollectionTargetType `json:"targetRef,omitempty"`
 	// Media slots referencing File resources.
 	Media []*MediaDefinition `json:"media"`
+}
+
+type CollectionSpecInput struct {
+	Title     string                     `json:"title"`
+	Selector  *LabelSelectorInput        `json:"selector,omitempty"`
+	TargetRef *CollectionTargetTypeInput `json:"targetRef,omitempty"`
+	Media     []*MediaDefinitionInput    `json:"media,omitempty"`
 }
 
 // System-computed status for a Collection resource.
@@ -411,8 +606,25 @@ type CollectionStatus struct {
 	LastAppliedRevision *string `json:"lastAppliedRevision,omitempty"`
 	// Condition set written at admission time.
 	Conditions []*Condition `json:"conditions"`
-	// Resolved membership snapshot (cached hint; collection.products is authoritative).
+	// Resolved membership snapshot: the count and evaluation the controller published.
 	Resolved *ResolvedCollectionDefinition `json:"resolved,omitempty"`
+	// The highest membership evaluation number allocated so far, published or not.
+	// A controller allocates the next evaluation above it. Null before the first
+	// allocation.
+	MembershipAttempt *int32 `json:"membershipAttempt,omitempty"`
+}
+
+// A resource type descriptor: an API version and kind, never an object reference.
+type CollectionTargetType struct {
+	// Optional. When present, must be catalog.gitstore.dev/v1beta1.
+	APIVersion *string `json:"apiVersion,omitempty"`
+	// Required. Only Product is supported.
+	Kind string `json:"kind"`
+}
+
+type CollectionTargetTypeInput struct {
+	APIVersion *string `json:"apiVersion,omitempty"`
+	Kind       string  `json:"kind"`
 }
 
 type CollectionWatchEvent struct {
@@ -457,6 +669,20 @@ type CompleteClusterRoleDeletionPayload struct {
 	ID string `json:"id"`
 }
 
+type CompleteCollectionDeletionInput struct {
+	// Relay Node ID of the exact Collection incarnation being finalized.
+	ID        string `json:"id"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	// Must equal the Collection's current metadata.resourceVersion.
+	ResourceVersion string `json:"resourceVersion"`
+}
+
+type CompleteCollectionDeletionPayload struct {
+	// ID of the removed Collection, absent when it was already removed.
+	ID *string `json:"id,omitempty"`
+}
+
 // Controller-only finalizer completion for a terminating namespace.
 type CompleteNamespaceDeletionInput struct {
 	// Relay Node ID of the exact namespace incarnation being finalized.
@@ -480,6 +706,18 @@ type CompleteProductDeletionInput struct {
 
 type CompleteProductDeletionPayload struct {
 	ID *string `json:"id,omitempty"`
+}
+
+type CompleteProductVariantDeletionInput struct {
+	// Opaque Admin ProductVariant ID identifying the exact incarnation.
+	ID              string `json:"id"`
+	Namespace       string `json:"namespace"`
+	Name            string `json:"name"`
+	ResourceVersion string `json:"resourceVersion"`
+}
+
+type CompleteProductVariantDeletionPayload struct {
+	ID string `json:"id"`
 }
 
 type CompleteRepositoryDeletionInput struct {
@@ -578,6 +816,18 @@ type CreateClusterRolePayload struct {
 	ClusterRole *ClusterRole `json:"clusterRole,omitempty"`
 }
 
+type CreateCollectionInput struct {
+	APIVersion string               `json:"apiVersion"`
+	Kind       string               `json:"kind"`
+	Metadata   *ObjectMetaInput     `json:"metadata"`
+	Spec       *CollectionSpecInput `json:"spec"`
+	Body       *string              `json:"body,omitempty"`
+}
+
+type CreateCollectionPayload struct {
+	Collection *Collection `json:"collection,omitempty"`
+}
+
 // Declarative resource envelope for creating a namespace.
 type CreateNamespaceInput struct {
 	APIVersion string              `json:"apiVersion"`
@@ -602,6 +852,19 @@ type CreateProductInput struct {
 
 type CreateProductPayload struct {
 	Product *Product `json:"product,omitempty"`
+}
+
+type CreateProductVariantInput struct {
+	APIVersion string                   `json:"apiVersion"`
+	Kind       string                   `json:"kind"`
+	Metadata   *ObjectMetaInput         `json:"metadata"`
+	Spec       *ProductVariantSpecInput `json:"spec"`
+	// Null or empty creates an empty Markdown body.
+	Body graphql.Omittable[*string] `json:"body,omitempty"`
+}
+
+type CreateProductVariantPayload struct {
+	ProductVariant *ProductVariant `json:"productVariant,omitempty"`
 }
 
 type CreateRepositoryInput struct {
@@ -672,6 +935,15 @@ type CredentialsRef struct {
 	Kind      string     `json:"kind"`
 	Type      string     `json:"type"`
 	SecretRef *SecretRef `json:"secretRef"`
+}
+
+// The authenticated caller. Identity comes from the trusted request context.
+type CurrentUser struct {
+	APIVersion        string                     `json:"apiVersion"`
+	Kind              string                     `json:"kind"`
+	Metadata          *ObjectMeta                `json:"metadata,omitempty"`
+	Subject           string                     `json:"subject"`
+	SelfAccessReviews []*SelfSubjectAccessReview `json:"selfAccessReviews"`
 }
 
 // An externally managed Customer identity.
@@ -771,6 +1043,17 @@ type DeleteClusterRolePayload struct {
 	Outcome     ResourceDeletionOutcome `json:"outcome"`
 }
 
+type DeleteCollectionInput struct {
+	// Relay Node ID of the Collection to delete.
+	ID string `json:"id"`
+}
+
+type DeleteCollectionPayload struct {
+	// The Collection, now terminating.
+	Collection *Collection             `json:"collection,omitempty"`
+	Outcome    ResourceDeletionOutcome `json:"outcome"`
+}
+
 // Input for deleting a namespace.
 type DeleteNamespaceInput struct {
 	// The identifier of the namespace to delete.
@@ -798,6 +1081,16 @@ type DeleteProductPayload struct {
 	Product *Product `json:"product,omitempty"`
 	// Whether this request started termination or observed existing termination.
 	Outcome ResourceDeletionOutcome `json:"outcome"`
+}
+
+type DeleteProductVariantInput struct {
+	// Opaque Admin ProductVariant ID; never a raw UID or source selector.
+	ID string `json:"id"`
+}
+
+type DeleteProductVariantPayload struct {
+	ProductVariant *ProductVariant         `json:"productVariant,omitempty"`
+	Outcome        ResourceDeletionOutcome `json:"outcome"`
 }
 
 type DeleteRepositoryInput struct {
@@ -851,6 +1144,84 @@ type DeleteUserPayload struct {
 	Actor Actor `json:"actor,omitempty"`
 }
 
+type DeploymentComponentHealth struct {
+	ID         string       `json:"id"`
+	Conditions []*Condition `json:"conditions"`
+}
+
+// A bounded, redacted view of deployment configuration state.
+type DeploymentConfiguration struct {
+	APIVersion string                         `json:"apiVersion"`
+	Kind       string                         `json:"kind"`
+	Metadata   *ObjectMeta                    `json:"metadata,omitempty"`
+	Status     *DeploymentConfigurationStatus `json:"status"`
+}
+
+type DeploymentConfigurationEntry struct {
+	Key           string                       `json:"key"`
+	State         DeploymentConfigurationState `json:"state"`
+	MissingFields []string                     `json:"missingFields"`
+}
+
+type DeploymentConfigurationResolved struct {
+	Entries []*DeploymentConfigurationEntry `json:"entries"`
+}
+
+type DeploymentConfigurationStatus struct {
+	ObservedGeneration  *int32                           `json:"observedGeneration,omitempty"`
+	LastAppliedRevision *string                          `json:"lastAppliedRevision,omitempty"`
+	Conditions          []*Condition                     `json:"conditions"`
+	Resolved            *DeploymentConfigurationResolved `json:"resolved"`
+}
+
+// Read a bounded, redacted view of deployment health and provider identifiers.
+type DeploymentDiagnostics struct {
+	APIVersion string                       `json:"apiVersion"`
+	Kind       string                       `json:"kind"`
+	Metadata   *ObjectMeta                  `json:"metadata,omitempty"`
+	Status     *DeploymentDiagnosticsStatus `json:"status"`
+}
+
+type DeploymentDiagnosticsResolved struct {
+	SoftwareVersion     string  `json:"softwareVersion"`
+	BuildRevision       string  `json:"buildRevision"`
+	AdminSchemaDigest   string  `json:"adminSchemaDigest"`
+	PublicationRevision *string `json:"publicationRevision,omitempty"`
+	// Local refresh observations, or null when unavailable, including invalid discovery profile or required feature floor.
+	MetadataRefresh *DeploymentMetadataRefresh   `json:"metadataRefresh,omitempty"`
+	Components      []*DeploymentComponentHealth `json:"components"`
+	Providers       *DeploymentProviderSummary   `json:"providers"`
+}
+
+type DeploymentDiagnosticsStatus struct {
+	ObservedGeneration  *int32                         `json:"observedGeneration,omitempty"`
+	LastAppliedRevision *string                        `json:"lastAppliedRevision,omitempty"`
+	Conditions          []*Condition                   `json:"conditions"`
+	Resolved            *DeploymentDiagnosticsResolved `json:"resolved"`
+}
+
+// Local, redacted metadata refresh counts; reading them does not contact providers.
+type DeploymentMetadataRefresh struct {
+	// Configured refresh sources. Fresh, expired, and pending sum to this count.
+	Configured int32 `json:"configured"`
+	// Sources with validated metadata whose freshness period has not expired.
+	Fresh int32 `json:"fresh"`
+	// Sources with previously validated metadata whose freshness period has expired.
+	Expired int32 `json:"expired"`
+	// Sources without a successful metadata observation, including during startup.
+	Pending int32 `json:"pending"`
+	// Sources whose latest refresh failed, excluding shutdown cancellation; may overlap fresh, expired, or pending.
+	Failed int32 `json:"failed"`
+	// True if any source is pending, expired, or failed, including startup pending. This is not deployment readiness.
+	Degraded bool `json:"degraded"`
+}
+
+type DeploymentProviderSummary struct {
+	Authn   []string `json:"authn"`
+	Authz   string   `json:"authz"`
+	Userdir string   `json:"userdir"`
+}
+
 // Gate that controls when a price template is eligible.
 // Multiple constraints are combined with the specified operator.
 type EligibilityDefinition struct {
@@ -858,6 +1229,11 @@ type EligibilityDefinition struct {
 	Operator EligibilityOperator `json:"operator"`
 	// Individual constraint rules.
 	Constraints []*PriceRuleConstraint `json:"constraints"`
+}
+
+type EligibilityDefinitionInput struct {
+	Operator    EligibilityOperator         `json:"operator"`
+	Constraints []*PriceRuleConstraintInput `json:"constraints,omitempty"`
 }
 
 type File struct {
@@ -961,6 +1337,18 @@ type HookToggle struct {
 	Enabled bool `json:"enabled"`
 }
 
+type InlineChoiceDefinition struct {
+	Title    string                   `json:"title"`
+	DataType ProductOptionDataType    `json:"dataType"`
+	Values   []*ChoiceValueDefinition `json:"values"`
+}
+
+type InlineChoiceDefinitionInput struct {
+	Title    string                        `json:"title"`
+	DataType ProductOptionDataType         `json:"dataType"`
+	Values   []*ChoiceValueDefinitionInput `json:"values"`
+}
+
 // Inventory management configuration for a ProductVariant.
 type InventoryDefinition struct {
 	// Whether inventory levels are tracked. When false, the variant is always
@@ -972,6 +1360,12 @@ type InventoryDefinition struct {
 	// References to stock location resources. Stored as-is when managed is false;
 	// actively evaluated when managed is true.
 	StockLocationRefs []*CatalogObjectReference `json:"stockLocationRefs"`
+}
+
+type InventoryDefinitionInput struct {
+	Managed           bool                           `json:"managed"`
+	Policy            *InventoryPolicy               `json:"policy,omitempty"`
+	StockLocationRefs []*CatalogObjectReferenceInput `json:"stockLocationRefs,omitempty"`
 }
 
 // issueServiceAccountToken mutation input.
@@ -1216,22 +1610,33 @@ type PriceRangeDefinition struct {
 	Max          decimal.Decimal `json:"max"`
 }
 
-// A single eligibility constraint expressed as a CEL expression.
-// Syntax is validated at admission; runtime evaluation is performed by the pricing engine.
+// A single Boolean CEL constraint checked against the supported static profile
+// at admission. This does not evaluate pricing applicability.
 type PriceRuleConstraint struct {
 	// Optional human-readable name for documentation purposes.
 	Name *string `json:"name,omitempty"`
-	// CEL expression evaluated against runtime cart context.
-	// Must be syntactically valid CEL; validated at admission.
+	// Boolean CEL expression checked statically at admission.
+	// Only the supported region.code path is available; cart/customer context is not.
 	Expression string `json:"expression"`
+}
+
+type PriceRuleConstraintInput struct {
+	Name       *string `json:"name,omitempty"`
+	Expression string  `json:"expression"`
 }
 
 // A named collection of price templates for a variant.
 type PriceSet struct {
 	// Identifier for this price set, unique within the variant spec.
 	Name string `json:"name"`
-	// Ordered list of price templates. Evaluation order is determined by priority.
+	// Authored list of price templates. Priority is retained as data; runtime pricing
+	// evaluation is not provided.
 	Prices []*PriceTemplate `json:"prices"`
+}
+
+type PriceSetInput struct {
+	Name   string                `json:"name"`
+	Prices []*PriceTemplateInput `json:"prices,omitempty"`
 }
 
 // A single price rule within a PriceSet. Carries amount, currency, validity
@@ -1258,10 +1663,27 @@ type PriceTemplate struct {
 	Eligibility *EligibilityDefinition `json:"eligibility,omitempty"`
 }
 
+type PriceTemplateInput struct {
+	Name           string                   `json:"name"`
+	ValidFromTime  *time.Time               `json:"validFromTime,omitempty"`
+	ValidUntilTime *time.Time               `json:"validUntilTime,omitempty"`
+	Quantity       *QuantityDefinitionInput `json:"quantity,omitempty"`
+	CurrencyCode   string                   `json:"currencyCode"`
+	// Exact authored decimal text, never a floating-point value.
+	Amount      scalar.AuthoredAmount       `json:"amount"`
+	Strategy    *StrategyDefinitionInput    `json:"strategy"`
+	Priority    *int32                      `json:"priority,omitempty"`
+	Eligibility *EligibilityDefinitionInput `json:"eligibility,omitempty"`
+}
+
 // Top-level pricing configuration for a ProductVariant.
 type PricingDefinition struct {
 	// Named price set containing one or more price templates.
 	PriceSet *PriceSet `json:"priceSet,omitempty"`
+}
+
+type PricingDefinitionInput struct {
+	PriceSet *PriceSetInput `json:"priceSet,omitempty"`
 }
 
 // Kubernetes-style product resource. All fields are read from the datastore,
@@ -1319,15 +1741,13 @@ type ProductNamespacePath struct {
 }
 
 type ProductOptionDefinition struct {
-	Name   string   `json:"name"`
-	Title  *string  `json:"title,omitempty"`
-	Values []string `json:"values"`
+	Key    string                  `json:"key"`
+	Inline *InlineChoiceDefinition `json:"inline"`
 }
 
 type ProductOptionDefinitionInput struct {
-	Name   string   `json:"name"`
-	Title  *string  `json:"title,omitempty"`
-	Values []string `json:"values"`
+	Key    string                       `json:"key"`
+	Inline *InlineChoiceDefinitionInput `json:"inline"`
 }
 
 type ProductSpec struct {
@@ -1373,7 +1793,11 @@ type ProductVariant struct {
 	// System-computed status written at admission and updated by the controller.
 	Status *ProductVariantStatus `json:"status,omitempty"`
 	// Variant-specific descriptive copy authored in the Markdown body.
-	Body *string `json:"body,omitempty"`
+	Body            *string                        `json:"body,omitempty"`
+	Historical      bool                           `json:"-"`
+	ParentPageProof *ProductVariantParentPageProof `json:"-"`
+	RawSpec         json.RawMessage                `json:"-"`
+	RawStatus       json.RawMessage                `json:"-"`
 }
 
 func (ProductVariant) IsNode() {}
@@ -1411,8 +1835,9 @@ type ProductVariantNamespacePath struct {
 type ProductVariantSpec struct {
 	// Human-readable display title for this variant.
 	Title string `json:"title"`
-	// Stock-keeping unit: globally unique identifier for the variant within the namespace.
-	Sku string `json:"sku"`
+	// Optional exact namespace-scoped stock-keeping unit. Unassigned values expose
+	// null; a non-empty assignment is unique and immutable.
+	Sku *string `json:"sku,omitempty"`
 	// Reference to the parent Product this variant belongs to.
 	ProductRef *CatalogObjectReference `json:"productRef"`
 	// Inventory management settings.
@@ -1424,6 +1849,17 @@ type ProductVariantSpec struct {
 	SelectedOptions []*SelectedOptionDefinition `json:"selectedOptions"`
 	// Media slots referencing File resources.
 	Media []*MediaDefinition `json:"media"`
+}
+
+type ProductVariantSpecInput struct {
+	Title string `json:"title"`
+	// Omission preserves an assigned SKU on update; null requests removal.
+	Sku             graphql.Omittable[*string]       `json:"sku,omitempty"`
+	ProductRef      *CatalogObjectReferenceInput     `json:"productRef"`
+	Inventory       *InventoryDefinitionInput        `json:"inventory,omitempty"`
+	Pricing         *PricingDefinitionInput          `json:"pricing,omitempty"`
+	SelectedOptions []*SelectedOptionDefinitionInput `json:"selectedOptions,omitempty"`
+	Media           []*MediaDefinitionInput          `json:"media,omitempty"`
 }
 
 // System-computed status for a ProductVariant resource.
@@ -1485,6 +1921,11 @@ type QuantityDefinition struct {
 	// Minimum order quantity (inclusive).
 	Min int32 `json:"min"`
 	// Maximum order quantity (inclusive). Null means unbounded.
+	Max *int32 `json:"max,omitempty"`
+}
+
+type QuantityDefinitionInput struct {
+	Min int32  `json:"min"`
 	Max *int32 `json:"max,omitempty"`
 }
 
@@ -1731,6 +2172,24 @@ type ResendStaffInvitationPayload struct {
 	Staff *Staff `json:"staff,omitempty"`
 }
 
+type ResolvedAdmissionReport struct {
+	State       AdmissionReportState       `json:"state"`
+	Conclusion  *AdmissionReportConclusion `json:"conclusion,omitempty"`
+	AcceptedAt  time.Time                  `json:"acceptedAt"`
+	StartedAt   *time.Time                 `json:"startedAt,omitempty"`
+	CompletedAt *time.Time                 `json:"completedAt,omitempty"`
+	ObservedAt  time.Time                  `json:"observedAt"`
+	ExpiresAt   *time.Time                 `json:"expiresAt,omitempty"`
+	Summary     string                     `json:"summary"`
+	Counts      *AdmissionReportCounts     `json:"counts"`
+	// Immutable terminal snapshot, or null when no snapshot was published.
+	DiagnosticsSnapshot *string `json:"diagnosticsSnapshot,omitempty"`
+	// Snapshot-pinned findings. Cursors are not permissions; reads recheck current access.
+	Diagnostics *AdmissionDiagnosticConnection `json:"diagnostics"`
+	// Authorized report snapshot for nested reads; never serialized.
+	ReportSource *datastore.AdmissionReport `json:"-"`
+}
+
 type ResolvedCategoryDefinition struct {
 	Name string   `json:"name"`
 	Path []string `json:"path"`
@@ -1774,8 +2233,19 @@ type ResolvedCategoryTaxonomyInput struct {
 
 // Resolved membership information cached at last admission.
 type ResolvedCollectionDefinition struct {
-	// Cached count of matching products at last admission.
+	// Count of matching products at `evaluation`.
 	MemberCount int32 `json:"memberCount"`
+	// The membership evaluation memberCount and `Collection.products` traversals
+	// started now refer to. Null until the first evaluation is published.
+	Evaluation *int32 `json:"evaluation,omitempty"`
+}
+
+// Controller-only resolved-status payload accepted by updateCollectionStatus.
+type ResolvedCollectionStatusInput struct {
+	MemberCount int32 `json:"memberCount"`
+	// The evaluation number memberCount and traversals refer to; it must be an
+	// allocated membership attempt and never regresses.
+	Evaluation *int32 `json:"evaluation,omitempty"`
 }
 
 type ResolvedFileDefinition struct {
@@ -1843,7 +2313,7 @@ type ResolvedProductStatusInput struct {
 type ResolvedProductVariantDefinition struct {
 	// Resolved parent product identity.
 	Product *ResolvedProductRef `json:"product,omitempty"`
-	// Stable fingerprint of the selectedOptions combination (sorted name:value pairs).
+	// Stable fingerprint of the canonical option-key and value-key pairs.
 	SelectedOptionsHash *string `json:"selectedOptionsHash,omitempty"`
 	// Resolved pricing summary.
 	PriceSet *ResolvedPriceSetDefinition `json:"priceSet,omitempty"`
@@ -1851,6 +2321,10 @@ type ResolvedProductVariantDefinition struct {
 	Inventory *ResolvedInventoryDefinition `json:"inventory,omitempty"`
 	// Resolved media files.
 	Media []*ResolvedFileDefinition `json:"media"`
+}
+
+type ResolvedProductVariantStatusInput struct {
+	Product *ResolvedVariantProductInput `json:"product,omitempty"`
 }
 
 // System-computed Repository values that authors cannot set directly.
@@ -1871,6 +2345,19 @@ type ResolvedTranslationInput struct {
 	SourceDigest        string                          `json:"sourceDigest"`
 	Target              *TranslationTargetEvidenceInput `json:"target,omitempty"`
 	ValidatedFieldPaths []string                        `json:"validatedFieldPaths"`
+}
+
+type ResolvedVariantProductInput struct {
+	Name string `json:"name"`
+	// Opaque Admin Product ID, not a raw internal UID.
+	UID             string `json:"uid"`
+	ResourceVersion string `json:"resourceVersion"`
+}
+
+// A namespaced resource selected by its namespace and name.
+type ResourceNamespacePath struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
 }
 
 // The resource's current authorization owner subject. This is distinct from
@@ -2015,10 +2502,57 @@ type SecretRef struct {
 
 // A resolved name/value pair representing one product option selection.
 type SelectedOptionDefinition struct {
-	// Option name, must match a name declared on the parent Product's options list.
-	Name string `json:"name"`
-	// Selected value for the named option.
-	Value string `json:"value"`
+	// Exact stable key of an option declared on the parent Product.
+	OptionKey string `json:"optionKey"`
+	// Exact stable key of an offered choice under that option.
+	ValueKey string `json:"valueKey"`
+}
+
+type SelectedOptionDefinitionInput struct {
+	OptionKey string `json:"optionKey"`
+	ValueKey  string `json:"valueKey"`
+}
+
+// Select one target; the canonical action determines its resource kind.
+type SelfAccessReviewTargetInput struct {
+	ID            *string                `json:"id,omitempty"`
+	NamespacePath *ResourceNamespacePath `json:"namespacePath,omitempty"`
+	InNamespace   *NamespaceBy           `json:"inNamespace,omitempty"`
+}
+
+// An access review for the authenticated caller.
+type SelfSubjectAccessReview struct {
+	APIVersion string                         `json:"apiVersion"`
+	Kind       string                         `json:"kind"`
+	Metadata   *ObjectMeta                    `json:"metadata,omitempty"`
+	Spec       *SelfSubjectAccessReviewSpec   `json:"spec"`
+	Status     *SelfSubjectAccessReviewStatus `json:"status"`
+}
+
+// A selector-only access check evaluated for the authenticated caller.
+type SelfSubjectAccessReviewInput struct {
+	APIVersion string                            `json:"apiVersion"`
+	Kind       string                            `json:"kind"`
+	Metadata   *ObjectMetaInput                  `json:"metadata,omitempty"`
+	Spec       *SelfSubjectAccessReviewSpecInput `json:"spec"`
+}
+
+type SelfSubjectAccessReviewSpec struct {
+	Principal *SubjectAccessReviewPrincipal `json:"principal"`
+	Action    string                        `json:"action"`
+	TargetRef *CatalogObjectReference       `json:"targetRef,omitempty"`
+}
+
+type SelfSubjectAccessReviewSpecInput struct {
+	Action string                       `json:"action"`
+	Target *SelfAccessReviewTargetInput `json:"target,omitempty"`
+}
+
+type SelfSubjectAccessReviewStatus struct {
+	ObservedGeneration  *int32                     `json:"observedGeneration,omitempty"`
+	LastAppliedRevision *string                    `json:"lastAppliedRevision,omitempty"`
+	Conditions          []*Condition               `json:"conditions"`
+	Resolved            *SubjectAccessReviewStatus `json:"resolved"`
 }
 
 // A cluster-scoped GitStore-issued non-human identity. Its global metadata.name
@@ -2134,6 +2668,10 @@ func (Staff) IsNode() {}
 // Pricing strategy applied when this price template is selected.
 type StrategyDefinition struct {
 	// Strategy identifier (e.g. fixed, percentage_discount, cost_plus).
+	Type string `json:"type"`
+}
+
+type StrategyDefinitionInput struct {
 	Type string `json:"type"`
 }
 
@@ -2482,6 +3020,40 @@ type UpdateClusterRolePayload struct {
 	ClusterRole *ClusterRole `json:"clusterRole,omitempty"`
 }
 
+type UpdateCollectionInput struct {
+	APIVersion string               `json:"apiVersion"`
+	Kind       string               `json:"kind"`
+	Metadata   *ObjectMetaInput     `json:"metadata"`
+	Spec       *CollectionSpecInput `json:"spec"`
+	Body       *string              `json:"body,omitempty"`
+}
+
+type UpdateCollectionPayload struct {
+	Collection *Collection `json:"collection,omitempty"`
+}
+
+type UpdateCollectionStatusInput struct {
+	Name            string `json:"name"`
+	Namespace       string `json:"namespace"`
+	ResourceVersion string `json:"resourceVersion"`
+	// Null = unchanged. Set on every successful reconcile.
+	ObservedGeneration *int32 `json:"observedGeneration,omitempty"`
+	// Null = unchanged, e.g. "main@sha1:a1b2c3d".
+	LastAppliedRevision *string `json:"lastAppliedRevision,omitempty"`
+	// Only the controller-owned MembersResolved and Ready conditions are accepted.
+	Conditions []*ConditionInput `json:"conditions,omitempty"`
+	// Null = unchanged.
+	Resolved *ResolvedCollectionStatusInput `json:"resolved,omitempty"`
+	// Allocates the next membership evaluation number. It must exceed the number
+	// allocated before; the resourceVersion precondition makes the allocation
+	// exclusive. Null = unchanged.
+	MembershipAttempt *int32 `json:"membershipAttempt,omitempty"`
+}
+
+type UpdateCollectionStatusPayload struct {
+	Collection *Collection `json:"collection,omitempty"`
+}
+
 // Declarative resource envelope for updating a namespace.
 type UpdateNamespaceInput struct {
 	APIVersion string              `json:"apiVersion"`
@@ -2505,7 +3077,7 @@ type UpdateNamespaceStatusInput struct {
 }
 
 type UpdateNamespaceStatusPayload struct {
-	Namespace *Namespace `json:"namespace"`
+	Namespace *Namespace `json:"namespace,omitempty"`
 }
 
 type UpdateProductInput struct {
@@ -2538,6 +3110,38 @@ type UpdateProductStatusPayload struct {
 	Product *Product `json:"product,omitempty"`
 }
 
+type UpdateProductVariantInput struct {
+	APIVersion string                   `json:"apiVersion"`
+	Kind       string                   `json:"kind"`
+	Metadata   *ObjectMetaInput         `json:"metadata"`
+	Spec       *ProductVariantSpecInput `json:"spec"`
+	// Omission preserves exact Markdown bytes; null or empty clears the body.
+	Body graphql.Omittable[*string] `json:"body,omitempty"`
+}
+
+type UpdateProductVariantPayload struct {
+	ProductVariant *ProductVariant `json:"productVariant,omitempty"`
+}
+
+type UpdateProductVariantStatusInput struct {
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	// Opaque Admin ProductVariant ID identifying the exact incarnation.
+	ID                  string  `json:"id"`
+	ResourceVersion     string  `json:"resourceVersion"`
+	ObservedGeneration  *int32  `json:"observedGeneration,omitempty"`
+	LastAppliedRevision *string `json:"lastAppliedRevision,omitempty"`
+	// Only ProductResolved, OptionsAccepted and Ready are caller-owned.
+	Conditions []*ConditionInput `json:"conditions,omitempty"`
+	// Omitted or null preserves resolution. Within a supplied object, a null product
+	// clears lifecycle-owned resolution without removing unrelated summaries.
+	Resolved *ResolvedProductVariantStatusInput `json:"resolved,omitempty"`
+}
+
+type UpdateProductVariantStatusPayload struct {
+	ProductVariant *ProductVariant `json:"productVariant,omitempty"`
+}
+
 type UpdateRepositoryInput struct {
 	APIVersion string               `json:"apiVersion"`
 	Kind       string               `json:"kind"`
@@ -2560,7 +3164,7 @@ type UpdateRepositoryStatusInput struct {
 }
 
 type UpdateRepositoryStatusPayload struct {
-	Repository *Repository `json:"repository"`
+	Repository *Repository `json:"repository,omitempty"`
 }
 
 type UpdateResourceStatusInput struct {
@@ -2654,12 +3258,14 @@ type WatchEvent struct {
 	Kind      string         `json:"kind"`
 	Namespace *string        `json:"namespace,omitempty"`
 	Name      string         `json:"name"`
-	// Opaque resume cursor. Present on every event, including BOOKMARK.
+	// Opaque resume cursor. Present on every event. REPLAY_COMPLETE may repeat
+	// the latest cursor, including the requested cursor when no replay was needed.
 	ResourceVersion string `json:"resourceVersion"`
-	// Full resource payload for ADDED/MODIFIED. Null for DELETED/BOOKMARK.
+	// Full resource payload for ADDED/MODIFIED. Null for cursor-only and deletion events.
 	// JSON-boxed because the generic watchResources path has no
 	// compile-time-known shape for CRD kinds.
-	Object map[string]any `json:"object,omitempty"`
+	Object         map[string]any   `json:"object,omitempty"`
+	RawVariantSpec *json.RawMessage `json:"-"`
 }
 
 type ActorLifecycleState string
@@ -2723,6 +3329,355 @@ func (e ActorLifecycleState) MarshalJSON() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+type AdmissionDiagnosticLevel string
+
+const (
+	AdmissionDiagnosticLevelFailure AdmissionDiagnosticLevel = "FAILURE"
+	AdmissionDiagnosticLevelWarning AdmissionDiagnosticLevel = "WARNING"
+	AdmissionDiagnosticLevelNotice  AdmissionDiagnosticLevel = "NOTICE"
+)
+
+var AllAdmissionDiagnosticLevel = []AdmissionDiagnosticLevel{
+	AdmissionDiagnosticLevelFailure,
+	AdmissionDiagnosticLevelWarning,
+	AdmissionDiagnosticLevelNotice,
+}
+
+func (e AdmissionDiagnosticLevel) IsValid() bool {
+	switch e {
+	case AdmissionDiagnosticLevelFailure, AdmissionDiagnosticLevelWarning, AdmissionDiagnosticLevelNotice:
+		return true
+	}
+	return false
+}
+
+func (e AdmissionDiagnosticLevel) String() string {
+	return string(e)
+}
+
+func (e *AdmissionDiagnosticLevel) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = AdmissionDiagnosticLevel(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid AdmissionDiagnosticLevel", str)
+	}
+	return nil
+}
+
+func (e AdmissionDiagnosticLevel) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *AdmissionDiagnosticLevel) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e AdmissionDiagnosticLevel) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type AdmissionReportConclusion string
+
+const (
+	AdmissionReportConclusionSuccess  AdmissionReportConclusion = "SUCCESS"
+	AdmissionReportConclusionFailure  AdmissionReportConclusion = "FAILURE"
+	AdmissionReportConclusionNeutral  AdmissionReportConclusion = "NEUTRAL"
+	AdmissionReportConclusionSkipped  AdmissionReportConclusion = "SKIPPED"
+	AdmissionReportConclusionTimedOut AdmissionReportConclusion = "TIMED_OUT"
+)
+
+var AllAdmissionReportConclusion = []AdmissionReportConclusion{
+	AdmissionReportConclusionSuccess,
+	AdmissionReportConclusionFailure,
+	AdmissionReportConclusionNeutral,
+	AdmissionReportConclusionSkipped,
+	AdmissionReportConclusionTimedOut,
+}
+
+func (e AdmissionReportConclusion) IsValid() bool {
+	switch e {
+	case AdmissionReportConclusionSuccess, AdmissionReportConclusionFailure, AdmissionReportConclusionNeutral, AdmissionReportConclusionSkipped, AdmissionReportConclusionTimedOut:
+		return true
+	}
+	return false
+}
+
+func (e AdmissionReportConclusion) String() string {
+	return string(e)
+}
+
+func (e *AdmissionReportConclusion) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = AdmissionReportConclusion(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid AdmissionReportConclusion", str)
+	}
+	return nil
+}
+
+func (e AdmissionReportConclusion) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *AdmissionReportConclusion) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e AdmissionReportConclusion) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type AdmissionReportPhase string
+
+const (
+	AdmissionReportPhasePostReceive AdmissionReportPhase = "POST_RECEIVE"
+)
+
+var AllAdmissionReportPhase = []AdmissionReportPhase{
+	AdmissionReportPhasePostReceive,
+}
+
+func (e AdmissionReportPhase) IsValid() bool {
+	switch e {
+	case AdmissionReportPhasePostReceive:
+		return true
+	}
+	return false
+}
+
+func (e AdmissionReportPhase) String() string {
+	return string(e)
+}
+
+func (e *AdmissionReportPhase) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = AdmissionReportPhase(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid AdmissionReportPhase", str)
+	}
+	return nil
+}
+
+func (e AdmissionReportPhase) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *AdmissionReportPhase) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e AdmissionReportPhase) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type AdmissionReportState string
+
+const (
+	AdmissionReportStateQueued     AdmissionReportState = "QUEUED"
+	AdmissionReportStateInProgress AdmissionReportState = "IN_PROGRESS"
+	AdmissionReportStateCompleted  AdmissionReportState = "COMPLETED"
+)
+
+var AllAdmissionReportState = []AdmissionReportState{
+	AdmissionReportStateQueued,
+	AdmissionReportStateInProgress,
+	AdmissionReportStateCompleted,
+}
+
+func (e AdmissionReportState) IsValid() bool {
+	switch e {
+	case AdmissionReportStateQueued, AdmissionReportStateInProgress, AdmissionReportStateCompleted:
+		return true
+	}
+	return false
+}
+
+func (e AdmissionReportState) String() string {
+	return string(e)
+}
+
+func (e *AdmissionReportState) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = AdmissionReportState(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid AdmissionReportState", str)
+	}
+	return nil
+}
+
+func (e AdmissionReportState) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *AdmissionReportState) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e AdmissionReportState) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type AdmissionReportTargetOrigin string
+
+const (
+	AdmissionReportTargetOriginCommittedTransition AdmissionReportTargetOrigin = "COMMITTED_TRANSITION"
+	AdmissionReportTargetOriginReconciliation      AdmissionReportTargetOrigin = "RECONCILIATION"
+)
+
+var AllAdmissionReportTargetOrigin = []AdmissionReportTargetOrigin{
+	AdmissionReportTargetOriginCommittedTransition,
+	AdmissionReportTargetOriginReconciliation,
+}
+
+func (e AdmissionReportTargetOrigin) IsValid() bool {
+	switch e {
+	case AdmissionReportTargetOriginCommittedTransition, AdmissionReportTargetOriginReconciliation:
+		return true
+	}
+	return false
+}
+
+func (e AdmissionReportTargetOrigin) String() string {
+	return string(e)
+}
+
+func (e *AdmissionReportTargetOrigin) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = AdmissionReportTargetOrigin(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid AdmissionReportTargetOrigin", str)
+	}
+	return nil
+}
+
+func (e AdmissionReportTargetOrigin) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *AdmissionReportTargetOrigin) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e AdmissionReportTargetOrigin) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+// How far a Collection's published membership can be trusted.
+type CollectionMembershipState string
+
+const (
+	// No evaluation has been published yet; no members are served.
+	CollectionMembershipStatePending CollectionMembershipState = "PENDING"
+	// The published evaluation covers the Collection's current generation.
+	CollectionMembershipStateComplete CollectionMembershipState = "COMPLETE"
+	// The selector changed after the published evaluation. Its members are served,
+	// marked stale, until a newer evaluation is published.
+	CollectionMembershipStateStale CollectionMembershipState = "STALE"
+	// The controller reported MembersResolved false. The last published
+	// evaluation, if any, is served.
+	CollectionMembershipStateFailed CollectionMembershipState = "FAILED"
+)
+
+var AllCollectionMembershipState = []CollectionMembershipState{
+	CollectionMembershipStatePending,
+	CollectionMembershipStateComplete,
+	CollectionMembershipStateStale,
+	CollectionMembershipStateFailed,
+}
+
+func (e CollectionMembershipState) IsValid() bool {
+	switch e {
+	case CollectionMembershipStatePending, CollectionMembershipStateComplete, CollectionMembershipStateStale, CollectionMembershipStateFailed:
+		return true
+	}
+	return false
+}
+
+func (e CollectionMembershipState) String() string {
+	return string(e)
+}
+
+func (e *CollectionMembershipState) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = CollectionMembershipState(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid CollectionMembershipState", str)
+	}
+	return nil
+}
+
+func (e CollectionMembershipState) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *CollectionMembershipState) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e CollectionMembershipState) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
 type ConditionStatus string
 
 const (
@@ -2775,6 +3730,63 @@ func (e *ConditionStatus) UnmarshalJSON(b []byte) error {
 }
 
 func (e ConditionStatus) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type DeploymentConfigurationState string
+
+const (
+	DeploymentConfigurationStateConfigured DeploymentConfigurationState = "CONFIGURED"
+	DeploymentConfigurationStateMissing    DeploymentConfigurationState = "MISSING"
+	DeploymentConfigurationStateDisabled   DeploymentConfigurationState = "DISABLED"
+)
+
+var AllDeploymentConfigurationState = []DeploymentConfigurationState{
+	DeploymentConfigurationStateConfigured,
+	DeploymentConfigurationStateMissing,
+	DeploymentConfigurationStateDisabled,
+}
+
+func (e DeploymentConfigurationState) IsValid() bool {
+	switch e {
+	case DeploymentConfigurationStateConfigured, DeploymentConfigurationStateMissing, DeploymentConfigurationStateDisabled:
+		return true
+	}
+	return false
+}
+
+func (e DeploymentConfigurationState) String() string {
+	return string(e)
+}
+
+func (e *DeploymentConfigurationState) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = DeploymentConfigurationState(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid DeploymentConfigurationState", str)
+	}
+	return nil
+}
+
+func (e DeploymentConfigurationState) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *DeploymentConfigurationState) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e DeploymentConfigurationState) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer
 	e.MarshalGQL(&buf)
 	return buf.Bytes(), nil
@@ -3129,6 +4141,59 @@ func (e ProductLifecycleState) MarshalJSON() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+type ProductOptionDataType string
+
+const (
+	ProductOptionDataTypeChoice ProductOptionDataType = "CHOICE"
+)
+
+var AllProductOptionDataType = []ProductOptionDataType{
+	ProductOptionDataTypeChoice,
+}
+
+func (e ProductOptionDataType) IsValid() bool {
+	switch e {
+	case ProductOptionDataTypeChoice:
+		return true
+	}
+	return false
+}
+
+func (e ProductOptionDataType) String() string {
+	return string(e)
+}
+
+func (e *ProductOptionDataType) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = ProductOptionDataType(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid ProductOptionDataType", str)
+	}
+	return nil
+}
+
+func (e ProductOptionDataType) MarshalGQL(w io.Writer) {
+	fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *ProductOptionDataType) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e ProductOptionDataType) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
 type RBACRoleKind string
 
 const (
@@ -3366,6 +4431,10 @@ const (
 	// to let a long-idle subscription periodically refresh its cursor
 	// without a corresponding resource change. object is always null.
 	WatchEventTypeBookmark WatchEventType = "BOOKMARK"
+	// Cursor-only marker sent after initial replay on a resumed WebSocket
+	// subscription that requested replayBookmark in connection_init.
+	// Earlier BOOKMARK events may advance the cursor during replay.
+	WatchEventTypeReplayComplete WatchEventType = "REPLAY_COMPLETE"
 )
 
 var AllWatchEventType = []WatchEventType{
@@ -3373,11 +4442,12 @@ var AllWatchEventType = []WatchEventType{
 	WatchEventTypeModified,
 	WatchEventTypeDeleted,
 	WatchEventTypeBookmark,
+	WatchEventTypeReplayComplete,
 }
 
 func (e WatchEventType) IsValid() bool {
 	switch e {
-	case WatchEventTypeAdded, WatchEventTypeModified, WatchEventTypeDeleted, WatchEventTypeBookmark:
+	case WatchEventTypeAdded, WatchEventTypeModified, WatchEventTypeDeleted, WatchEventTypeBookmark, WatchEventTypeReplayComplete:
 		return true
 	}
 	return false

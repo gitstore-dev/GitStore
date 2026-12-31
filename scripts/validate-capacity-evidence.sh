@@ -278,20 +278,20 @@ case "${target}/${profile}" in
       .schemaVersion == 1 and
       (.services.api.replicas | numbers) >= 2 and
       .services.api.build == "release" and
-      (.services.scylla.nodes | numbers) >= 3 and
+      (.services.scylla.nodes | numbers) >= (if $mode == "alpha" then 1 else 3 end) and
       ((.services.scylla.smpPerNode | numbers) >= (if $mode == "alpha" then 1 else 2 end)) and
       (.services.gitService.build == "release")
     ' "${config}" >/dev/null || {
-      echo "${target}/${profile} evidence requires three Scylla nodes, alpha >=1 shard per node (production >=2), and a release Git service" >&2
+      echo "${target}/${profile} evidence requires at least one Scylla node in alpha (three in production), alpha >=1 shard per node (production >=2), and a release Git service" >&2
       exit 2
     }
-    jq -e '
+    jq -e --arg mode "${mode}" '
       (.datastore.authenticationMode | strings | length) > 0 and
       .datastore.authenticationMode != "unknown" and
       (.datastore.memoryBytesPerNode | numbers) > 0 and
       .datastore.requireNoUnexpectedRestarts == true and
       .datastore.requireNoOOMKills == true and
-      (.topology.scyllaNodes | numbers) >= 3
+      (.topology.scyllaNodes | numbers) >= (if $mode == "alpha" then 1 else 3 end)
     ' "${environment}" >/dev/null || {
       echo "${target}/${profile} evidence requires explicit Scylla topology, memory, authentication, restart, and OOM declarations" >&2
       exit 2

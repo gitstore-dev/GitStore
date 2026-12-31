@@ -5,7 +5,6 @@ package integration
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -20,6 +19,15 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
+)
+
+const (
+	translationIntegrationNamespaceID    = "Z2lkOi8vR2l0U3RvcmUvTmFtZXNwYWNlLzEyM2U0NTY3LWU4OWItMTJkMy1hNDU2LTQyNjYxNDE3NDAwMQ=="
+	translationIntegrationSourceID       = "Z2lkOi8vR2l0U3RvcmUvVHJhbnNsYXRpb24vMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDAw"
+	translationIntegrationProductID      = "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdC8xMjNlNDU2Ny1lODliLTEyZDMtYTQ1Ni00MjY2MTQxNzQwMDI="
+	translationIntegrationCategoryID     = "Z2lkOi8vR2l0U3RvcmUvQ2F0ZWdvcnkvMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDAz"
+	translationIntegrationVariantID      = "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdFZhcmlhbnQvMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDA0"
+	translationIntegrationPriorVariantID = "Z2lkOi8vR2l0U3RvcmUvUHJvZHVjdFZhcmlhbnQvMTIzZTQ1NjctZTg5Yi0xMmQzLWE0NTYtNDI2NjE0MTc0MDA1"
 )
 
 func TestTranslationAuthoringExamplesMatchIngestedCorpus(t *testing.T) {
@@ -103,7 +111,7 @@ func TestTranslationIntegrationEmptyNamespaceFollowsBoundedRelayProgress(t *test
 						more, cursor = false, nil
 					}
 				case "authored-source":
-					edges = []any{map[string]any{"node": map[string]any{"metadata": map[string]string{"uid": "existing"}}}}
+					edges = []any{map[string]any{"node": map[string]any{"metadata": map[string]string{"uid": translationIntegrationSourceID}}}}
 				case "missing-cursor":
 					cursor = nil
 				case "unending-progress":
@@ -130,7 +138,7 @@ func TestTranslationIntegrationEmptyNamespaceFollowsBoundedRelayProgress(t *test
 }
 
 func TestTranslationIntegrationTargetSnapshotJoinsPublicIdentityAndCurrentSource(t *testing.T) {
-	const uid = "11111111-1111-4111-8111-111111111111"
+	const uid = translationIntegrationCategoryID
 	const revision = "main@sha1:accepted-target"
 	source := []byte("---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: CategoryTaxonomy\nmetadata:\n  name: computers\n  namespace: translation-owned\nspec:\n  title: Computers\n---\n\nOriginal category body.\n")
 	for _, current := range []bool{false, true} {
@@ -148,14 +156,14 @@ func TestTranslationIntegrationTargetSnapshotJoinsPublicIdentityAndCurrentSource
 				var data any
 				if strings.Contains(request.Query, "translationTargetObservation") {
 					data = map[string]any{"translationTargetObservation": map[string]any{
-						"namespaceUID": "namespace", "evidence": map[string]any{
+						"namespaceUID": translationIntegrationNamespaceID, "evidence": map[string]any{
 							"uid": uid, "generation": 1, "revision": revision, "contentDigest": "content-digest",
 						},
 					}}
 				} else {
 					data = map[string]any{"target": map[string]any{
 						"metadata": map[string]any{
-							"uid":        base64.StdEncoding.EncodeToString([]byte("gid://GitStore/Category/" + uid)),
+							"uid":        uid,
 							"generation": 1, "revision": revision,
 						},
 						"body": "\nOriginal category body.\n",
@@ -555,4 +563,111 @@ func TestTranslationIntegrationWatchResumesLastDurableCursor(t *testing.T) {
 	require.EqualValues(t, 2, connections.Load())
 	require.NoError(t, <-failures)
 	require.NoError(t, <-failures)
+}
+
+// translationOrderingSources renders the Product, ProductVariant and keyed
+// Translation sources shared by the ordering tests. Translations address owned
+// option and choice titles by key, never by position.
+func translationOrderingSources(t *testing.T, namespace string) (product, variant, optionTranslation, variantTranslation []byte) {
+	t.Helper()
+	render := func(source string) []byte {
+		rendered, err := translationIntegrationSource([]byte(source), "acme-store", namespace)
+		require.NoError(t, err)
+		return rendered
+	}
+	product = render("---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: Product\nmetadata:\n  name: laptop\n  namespace: acme-store\nspec:\n  title: Portable computer\n  lifecycle:\n    state: Active\n  options:\n  - key: color\n    inline:\n      title: Color\n      dataType: Choice\n      values:\n      - {key: silver, title: Silver}\n      - {key: black, title: Black}\n---\n\nOriginal Product body.\n")
+	variant = render("---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: ProductVariant\nmetadata:\n  name: laptop-silver\n  namespace: acme-store\nspec:\n  title: Silver laptop\n  sku: LAPTOP-SILVER\n  productRef:\n    apiVersion: catalog.gitstore.dev/v1beta1\n    kind: Product\n    name: laptop\n  inventory:\n    managed: false\n    policy: Deny\n  selectedOptions:\n  - optionKey: color\n    valueKey: silver\n---\n\nOriginal variant body.\n")
+	optionTranslation = render("---\napiVersion: i18n.gitstore.dev/v1beta1\nkind: Translation\nmetadata:\n  name: laptop-options-de-de\n  namespace: acme-store\nspec:\n  locale: de-DE\n  targetRef:\n    apiVersion: catalog.gitstore.dev/v1beta1\n    kind: Product\n    name: laptop\n    namespace: acme-store\n  patches:\n  - fieldPath: spec.options{color}.inline.title\n    translation: Farbe\n  - fieldPath: spec.options{color}.inline.values{silver}.title\n    translation: Silber\n---\n")
+	variantTranslation = render("---\napiVersion: i18n.gitstore.dev/v1beta1\nkind: Translation\nmetadata:\n  name: laptop-silver-de-de\n  namespace: acme-store\nspec:\n  locale: de-DE\n  targetRef:\n    apiVersion: catalog.gitstore.dev/v1beta1\n    kind: ProductVariant\n    name: laptop-silver\n    namespace: acme-store\n  patches:\n  - fieldPath: spec.title\n    translation: Silberner Laptop\n---\n")
+	return product, variant, optionTranslation, variantTranslation
+}
+
+// Hermetic check of the test oracle only; it runs no GitStore code. Keyed-path
+// resolution is covered by shared/translation tests.
+func TestTranslationIntegrationOracleRejectsRewrittenKeyedSourcesOnly(t *testing.T) {
+	_, _, source, _ := translationOrderingSources(t, "translation-owned")
+	expected, err := translationIntegrationExpected(source)
+	require.NoError(t, err)
+	require.Len(t, expected.Spec.Patches, 2)
+	for _, patch := range expected.Spec.Patches {
+		require.Regexp(t, `^spec\.options\{[a-z]+\}\.inline\.(title|values\{[a-z]+\}\.title)$`, patch.FieldPath,
+			"keyed option and choice titles must be addressed by key")
+	}
+	const revision = "main@sha1:ordering"
+	current := func() translationIntegrationResource {
+		actual := expected
+		actual.Metadata.UID, actual.Metadata.ResourceVersion, actual.Metadata.Revision, actual.Metadata.Generation = "uid", "1", revision, 1
+		actual.Spec.Patches = slices.Clone(expected.Spec.Patches)
+		return actual
+	}
+	require.NoError(t, verifyTranslationIntegrationAuthored(source, revision, current()))
+	for name, mutate := range map[string]func(*translationIntegrationResource){
+		"positional-rewrite": func(r *translationIntegrationResource) { r.Spec.Patches[0].FieldPath = "spec.options[0].inline.title" },
+		"reordered-patches": func(r *translationIntegrationResource) {
+			r.Spec.Patches[0], r.Spec.Patches[1] = r.Spec.Patches[1], r.Spec.Patches[0]
+		},
+		"relabelled-key": func(r *translationIntegrationResource) {
+			r.Spec.Patches[1].FieldPath = "spec.options{color}.inline.values{black}.title"
+		},
+		"merged-localization": func(r *translationIntegrationResource) { r.Spec.Patches[0].Translation = "Color / Farbe" },
+		"rebound-target":      func(r *translationIntegrationResource) { r.Spec.TargetRef.Name = "laptop-replacement" },
+		"merged-body":         func(r *translationIntegrationResource) { body := "Silber"; r.Body = &body },
+		"stale-revision":      func(r *translationIntegrationResource) { r.Metadata.Revision = "main@sha1:previous" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			actual := current()
+			mutate(&actual)
+			require.Error(t, verifyTranslationIntegrationAuthored(source, revision, actual))
+		})
+	}
+}
+
+// Keyed-selector resolution against changing Product options and choices is
+// not tested here: the integration module cannot call the production resolver
+// without a new module dependency. It is covered by shared/translation
+// (paths_test.go and the ValidateFields tests).
+
+// Hermetic check of the test helper against a fake HTTP server; no GitStore
+// code runs.
+func TestTranslationIntegrationHelperRejectsReboundVariantIdentityFromFake(t *testing.T) {
+	const body = "Original variant body.\n"
+	var publicReads atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Query string }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var data any
+		if strings.Contains(request.Query, "translationTargetObservation") {
+			data = map[string]any{"translationTargetObservation": map[string]any{
+				"namespaceUID": translationIntegrationNamespaceID, "evidence": map[string]any{
+					"uid": translationIntegrationVariantID, "generation": 1, "revision": "revision-replacement", "contentDigest": "digest-replacement",
+				},
+			}}
+		} else {
+			uid, revision := translationIntegrationVariantID, "revision-replacement"
+			if publicReads.Add(1) == 1 {
+				uid, revision = translationIntegrationPriorVariantID, "revision-replaced"
+			}
+			data = map[string]any{"target": map[string]any{
+				"metadata": map[string]any{
+					"uid":        uid,
+					"generation": 1, "revision": revision,
+				},
+				"body": "\n" + body,
+			}}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}))
+	defer server.Close()
+	fixture := rbacNativeFixture{namespace: "translation-owned", token: "fixture"}
+	source := []byte("---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: ProductVariant\nmetadata:\n  name: laptop-silver\n---\n\n" + body)
+	_, found := readTranslationIntegrationTarget(t, fixture, fixture, server.URL, source)
+	require.False(t, found, "a read of the replaced Variant must not join the replacement's controller evidence")
+	sample, found := readTranslationIntegrationTarget(t, fixture, fixture, server.URL, source)
+	require.True(t, found)
+	require.Equal(t, translationIntegrationVariantID, sample.UID)
+	require.Equal(t, "revision-replacement", sample.Revision)
 }

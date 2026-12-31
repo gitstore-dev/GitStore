@@ -77,13 +77,15 @@ func TestTranslationStatusPreservesPatchLimitWithAdditionalBodyPath(t *testing.T
 			root, ctx, source, target := newTranslationStatusRouteFixture(t)
 			ctx = auth.ContextWithPrincipal(ctx, translationEnrolledController(t, root))
 			patches := make([]translation.Patch, translation.MaxPatches)
-			options := make([]any, len(patches))
+			values := make([]any, len(patches))
 			for index := range patches {
 				name := fmt.Sprintf("option-%03d", index)
-				options[index] = map[string]any{"name": name, "title": "Option"}
-				patches[index] = translation.Patch{FieldPath: "spec.options{" + name + "}.title", Translation: "Translated"}
+				values[index] = map[string]any{"key": name, "title": "Option"}
+				patches[index] = translation.Patch{FieldPath: "spec.options{size}.inline.values{" + name + "}.title", Translation: "Translated"}
 			}
-			targetSpec := map[string]any{"title": "Laptop", "options": options}
+			targetSpec := map[string]any{"title": "Laptop", "options": []any{
+				map[string]any{"key": "size", "inline": map[string]any{"title": "Size", "dataType": "Choice", "values": values}},
+			}}
 			targetRaw, err := json.Marshal(targetSpec)
 			require.NoError(t, err)
 			nextTarget := *target
@@ -122,6 +124,7 @@ func TestTranslationStatusPreservesPatchLimitWithAdditionalBodyPath(t *testing.T
 			require.NoError(t, err)
 			var resolved map[string]any
 			require.NoError(t, json.Unmarshal(encoded, &resolved))
+			resolved["target"].(map[string]any)["uid"] = mustEncodeNodeID(nodeKindProduct, target.UID)
 			generation := int32(source.Generation)
 			uid := mustEncodeNodeID(nodeKindTranslation, source.UID)
 			value, err := root.writeTranslationStatus(ctx, model.UpdateResourceStatusInput{
@@ -147,6 +150,99 @@ func TestTranslationStatusPreservesPatchLimitWithAdditionalBodyPath(t *testing.T
 			require.Equal(t, paths, status.Resolved.ValidatedFieldPaths)
 		})
 	}
+}
+
+func TestTranslationStatusGraphQLUsesTypedOpaqueUIDs(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		kind string
+	}{
+		{name: "opaque", kind: nodeKindProduct},
+		{name: "wrong-kind", kind: nodeKindFile},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, _, source, target := newTranslationStatusRouteFixture(t)
+			controller := translationEnrolledController(t, root)
+			targetUID := mustEncodeNodeID(nodeKindProduct, target.UID)
+			inputUID := mustEncodeNodeID(test.kind, target.UID)
+			evidence, err := root.store.(datastore.TranslationTargetFenceStore).ReadTargetEvidence(t.Context(), datastore.TranslationTargetKey{
+				NamespaceUID: source.NamespaceID, APIVersion: target.APIVersion, Kind: target.Kind, Name: target.Name,
+			})
+			require.NoError(t, err)
+			descriptor, err := translation.DescriptorFor(target.APIVersion, target.Kind)
+			require.NoError(t, err)
+			query := `mutation($input:UpdateTranslationStatusInput!) {
+				updateTranslationStatus(input:$input) {
+					translation { id metadata { uid } status { resolved { target { uid } } } }
+				}
+			}`
+			input := map[string]any{
+				"namespace": source.Namespace, "name": source.Name,
+				"uid": mustEncodeNodeID(nodeKindTranslation, source.UID), "resourceVersion": source.ResourceVersion,
+				"observedGeneration": source.Generation, "lastAppliedRevision": source.Revision, "conditions": []any{
+					map[string]any{"type": "Ready", "status": "TRUE", "observedGeneration": source.Generation,
+						"lastTransitionTime": source.CreationTimestamp.Format("2006-01-02T15:04:05.000Z07:00")},
+				},
+				"resolved": map[string]any{
+					"descriptorDigest": descriptor.Digest, "sourceDigest": source.SourceDigest,
+					"validatedFieldPaths": []string{"spec.title"},
+					"target": map[string]any{
+						"apiVersion": evidence.APIVersion, "kind": evidence.Kind, "namespace": evidence.Namespace,
+						"name": evidence.Name, "uid": inputUID, "generation": evidence.Generation,
+						"revision": evidence.Revision, "resourceVersion": evidence.ResourceVersion,
+						"contentDigest": evidence.ContentDigest,
+					},
+				},
+			}
+			data, rejected := managedContractRequest(t, root, controller, query, input)
+			if test.name != "opaque" {
+				require.NotEmpty(t, rejected, "wrong-kind target IDs must fail at the API boundary")
+				return
+			}
+			require.Empty(t, rejected)
+			translation := data["updateTranslationStatus"]["translation"].(map[string]any)
+			require.Equal(t, mustEncodeNodeID(nodeKindTranslation, source.UID), translation["id"])
+			require.Equal(t, translation["id"], translation["metadata"].(map[string]any)["uid"])
+			outputEvidence := translation["status"].(map[string]any)["resolved"].(map[string]any)["target"].(map[string]any)
+			require.Equal(t, targetUID, outputEvidence["uid"])
+			require.NotEqual(t, target.UID, outputEvidence["uid"])
+			stored, err := root.store.(datastore.TranslationCapable).TranslationStore().GetTranslation(t.Context(), source.UID)
+			require.NoError(t, err)
+			var storedStatus catalog.TranslationStatus
+			require.NoError(t, json.Unmarshal(stored.Status, &storedStatus))
+			require.Equal(t, target.UID, storedStatus.Resolved.Target.UID, "opaque API target IDs decode to the raw stored UID")
+		})
+	}
+
+	t.Run("raw UID", func(t *testing.T) {
+		root, _, source, target := newTranslationStatusRouteFixture(t)
+		controller := translationEnrolledController(t, root)
+		evidence, err := root.store.(datastore.TranslationTargetFenceStore).ReadTargetEvidence(t.Context(), datastore.TranslationTargetKey{
+			NamespaceUID: source.NamespaceID, APIVersion: target.APIVersion, Kind: target.Kind, Name: target.Name,
+		})
+		require.NoError(t, err)
+		descriptor, err := translation.DescriptorFor(target.APIVersion, target.Kind)
+		require.NoError(t, err)
+		input := map[string]any{
+			"namespace": source.Namespace, "name": source.Name,
+			"uid": mustEncodeNodeID(nodeKindTranslation, source.UID), "resourceVersion": source.ResourceVersion,
+			"observedGeneration": source.Generation, "lastAppliedRevision": source.Revision, "conditions": []any{},
+			"resolved": map[string]any{
+				"descriptorDigest": descriptor.Digest, "sourceDigest": source.SourceDigest,
+				"validatedFieldPaths": []string{"spec.title"},
+				"target": map[string]any{
+					"apiVersion": evidence.APIVersion, "kind": evidence.Kind, "namespace": evidence.Namespace,
+					"name": evidence.Name, "uid": target.UID, "generation": evidence.Generation,
+					"revision": evidence.Revision, "resourceVersion": evidence.ResourceVersion,
+					"contentDigest": evidence.ContentDigest,
+				},
+			},
+		}
+		_, rejected := managedContractRequest(t, root, controller, `mutation($input:UpdateTranslationStatusInput!) {
+			updateTranslationStatus(input:$input) { translation { id } }
+		}`, input)
+		require.NotEmpty(t, rejected, "raw evidence UID input must be rejected at the GraphQL boundary")
+	})
 }
 
 type translationUnavailableProofStore struct {
@@ -336,7 +432,6 @@ func TestTranslationStatusWatchGuardsLiveAndKeepsReplayHistorical(t *testing.T) 
 					deps.Registry = root.registry
 					replica, err := NewResolver(deps)
 					require.NoError(t, err)
-					replica.translationActivation.Enabled = true
 					replica.translationMetrics = readMetrics
 					return replica
 				}

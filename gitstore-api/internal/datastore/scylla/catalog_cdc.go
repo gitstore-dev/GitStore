@@ -35,15 +35,16 @@ type catalogCDCSource struct {
 }
 
 var catalogCDCSources = map[string]catalogCDCSource{
-	"RBAC":        {table: "rbac_resources_by_scope", changes: rbacCDCChanges, maxFrameChanges: rbacCDCMaxFrameChanges},
-	"Translation": {table: "translations_by_key", changes: translationCDCChanges},
+	"AdmissionReport": {table: "admission_reports_by_uid", changes: admissionReportCDCChanges},
+	"RBAC":            {table: "rbac_resources_by_scope", changes: rbacCDCChanges, maxFrameChanges: rbacCDCMaxFrameChanges},
+	"Translation":     {table: "translations_by_key", changes: translationCDCChanges},
 	"ServiceAccount": {table: "service_accounts_by_cluster_name", clusterScoped: true, payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
 		return marshalServiceAccountCDC(serviceAccountCDCRow(rows))
 	}},
 	"Product": {table: "products_by_key", payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
 		return marshalCDCImage(catalogCDCRow(rows), fromProductRow)
 	}},
-	"ProductVariant": {table: "product_variants_by_namespace", payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
+	"ProductVariant": {table: "product_variants_by_key", payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
 		return marshalCDCImage(productVariantCDCRow(rows), fromProductVariantRow)
 	}},
 	"Collection": {table: "collections_by_namespace", payload: func(rows []*scyllacdc.ChangeRow) (json.RawMessage, error) {
@@ -85,9 +86,13 @@ func (s *scyllaDatastore) runCatalogResourceCDC(ctx context.Context, materialize
 	sequencer.persistProgress = func(ctx context.Context, progress map[string]gocql.UUID) error {
 		return s.saveCDCProgressBatch(ctx, lease, kind, progress)
 	}
-	if kind == "RBAC" || kind == "ServiceAccount" || kind == "Translation" {
+	if kind == "RBAC" || kind == "ServiceAccount" || kind == "Translation" || kind == "ProductVariant" {
 		var err error
-		sequencer.persistReadProgress, err = s.sourceReadProgress(runCtx, lease, kind)
+		if kind == "ProductVariant" {
+			sequencer.persistReadProgress, err = s.productVariantTableReadProgress(runCtx, lease, source.table)
+		} else {
+			sequencer.persistReadProgress, err = s.sourceReadProgress(runCtx, lease, kind)
+		}
 		if err != nil {
 			return err
 		}
@@ -128,6 +133,71 @@ func (s *scyllaDatastore) runCatalogResourceCDC(ctx context.Context, materialize
 		return sequenceErr
 	}
 	return readerErr
+}
+
+const productVariantTableReadFrontierStream = "__variant_table_read_frontier__"
+
+type productVariantTableReadFrontier struct {
+	Version                                   int
+	Keyspace, Table, ID, SchemaVersion, Epoch string
+}
+
+func (s *scyllaDatastore) productVariantTableReadProgress(ctx context.Context, lease datastore.ResourceWatchLease,
+	table string) (func(context.Context, time.Time) error, error) {
+	bounds, err := s.Bounds(ctx)
+	if err != nil || bounds.Epoch == "" {
+		return nil, errors.Join(err, datastore.ErrNamespaceWatchDiscontinuity)
+	}
+	id, version, err := s.readProductVariantRetainedTableIdentity(ctx, table)
+	if err != nil {
+		return nil, err
+	}
+	evidence := productVariantTableReadFrontier{
+		Version: 1, Keyspace: s.keyspace, Table: table, ID: id.String(), SchemaVersion: version.String(), Epoch: bounds.Epoch,
+	}
+	raw, err := json.Marshal(evidence)
+	if err != nil {
+		return nil, err
+	}
+	guard := func(ctx context.Context) error {
+		currentID, currentVersion, err := s.readProductVariantRetainedTableIdentity(ctx, table)
+		if err != nil {
+			return err
+		}
+		if currentID != id || currentVersion != version {
+			return datastore.ErrNamespaceWatchDiscontinuity
+		}
+		current, err := s.Bounds(ctx)
+		if err != nil {
+			return err
+		}
+		if current.Epoch != bounds.Epoch {
+			return datastore.ErrNamespaceWatchDiscontinuity
+		}
+		return nil
+	}
+	return func(ctx context.Context, through time.Time) error {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if err := guard(ctx); err != nil {
+			return err
+		}
+		if err := s.SaveProgress(ctx, lease, datastore.ResourceCDCProgress{
+			Source: "ProductVariant", StreamID: watchjournal.SourceReadFrontier,
+			Position: []byte(bounds.Epoch), UpdatedAt: through,
+		}); err != nil {
+			return err
+		}
+		if err := guard(ctx); err != nil {
+			return err
+		}
+		if err := s.SaveProgress(ctx, lease, datastore.ResourceCDCProgress{
+			Source: "ProductVariant", StreamID: productVariantTableReadFrontierStream, Position: raw, UpdatedAt: through,
+		}); err != nil {
+			return err
+		}
+		return guard(ctx)
+	}, nil
 }
 
 type catalogCDCConsumerFactory struct {
@@ -255,7 +325,7 @@ func (c *catalogCDCConsumer) changes(change scyllacdc.Change) ([]watchjournal.Ch
 	for _, uid := range ids {
 		pair := images[uid]
 		var before, after json.RawMessage
-		beforeLive, afterLive, err := catalogCDCLiveImages(pair.beforeEnvelope, pair.afterEnvelope)
+		beforeLive, afterLive, err := catalogCDCLiveImages(pair.beforeEnvelope, pair.afterEnvelope, c.kind == "ProductVariant")
 		if err != nil {
 			return nil, fmt.Errorf("%s CDC retirement: %w", c.kind, err)
 		}
@@ -294,14 +364,18 @@ func (c *catalogCDCConsumer) changes(change scyllacdc.Change) ([]watchjournal.Ch
 	return changes, nil
 }
 
-func catalogCDCLiveImages(before, after *productRow) (bool, bool, error) {
+// catalogCDCLiveImages classifies retirement markers. Live rows carry no
+// marker; owned ProductVariant sources (ownedLive) also mark live as false.
+func catalogCDCLiveImages(before, after *productRow, ownedLive bool) (bool, bool, error) {
 	for _, row := range []*productRow{before, after} {
-		if row != nil && row.TranslationRetired != nil && !*row.TranslationRetired {
+		if row != nil && row.TranslationRetired != nil && !*row.TranslationRetired && !ownedLive {
 			return false, false, fmt.Errorf("%w: invalid retirement marker", datastore.ErrNamespaceWatchDiscontinuity)
 		}
 	}
-	beforeLive := before != nil && before.TranslationRetired == nil
-	afterLive := after != nil && after.TranslationRetired == nil
+	live := func(row *productRow) bool {
+		return row != nil && (row.TranslationRetired == nil || !*row.TranslationRetired)
+	}
+	beforeLive, afterLive := live(before), live(after)
 	if before != nil && !beforeLive && afterLive {
 		return false, false, fmt.Errorf("%w: retirement reversed", datastore.ErrNamespaceWatchDiscontinuity)
 	}

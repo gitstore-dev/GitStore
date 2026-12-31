@@ -4,10 +4,14 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +30,8 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/cataloggrpc"
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/discovery"
+	"github.com/gitstore-dev/gitstore/api/internal/health"
 	"github.com/gitstore-dev/gitstore/api/internal/middleware"
 	"github.com/gitstore-dev/gitstore/api/internal/middleware/security"
 	apiruntime "github.com/gitstore-dev/gitstore/api/internal/runtime"
@@ -35,6 +41,7 @@ import (
 	"github.com/gitstore-dev/gitstore/observability"
 	"github.com/gorilla/websocket"
 	"github.com/vektah/gqlparser/v2/ast"
+	"github.com/vektah/gqlparser/v2/formatter"
 	"github.com/vektah/gqlparser/v2/gqlerror"
 	"go.uber.org/zap"
 )
@@ -55,6 +62,12 @@ type GraphQLHandlerDeps struct {
 	RBACValidator                *admission.RBACValidator
 	TranslationActivation        cataloggrpc.TranslationActivation
 	ResourceJournal              datastore.ResourceWatchJournal
+	ResourceWatchReady           func(context.Context) error
+	AuthorizationReady           func(context.Context) error
+	GitTransportReady            func(context.Context) error
+	ConfigurationObservation     func() resolver.ConfigurationObservation
+	PublicationRevision          func() (string, bool)
+	MetadataRefresh              func() (discovery.MetadataRefreshSummary, bool)
 	NamespaceWatch               config.WatchJournalConfig
 	NamespaceMetrics             *watchjournal.Metrics
 	// PushLimits is the shared static platform push-size ceiling; see
@@ -62,7 +75,8 @@ type GraphQLHandlerDeps struct {
 	PushLimits config.PushLimitsConfig
 	// ServiceAccountAudience is the configured audience value that the server
 	// issues tokens for. Must be provided to the resolver (spec 061).
-	ServiceAccountAudience string
+	ServiceAccountAudience      string
+	ServiceAccountDeletionGuard func(*datastore.ServiceAccount, func() error) error
 	// RateLimitPerSecond/RateLimitBurst configure the per-client-IP token
 	// bucket guarding /admin/graphql. A zero RateLimitPerSecond falls back to
 	// defaultRateLimitPerSecond/defaultRateLimitBurst (the same defaults
@@ -73,6 +87,65 @@ type GraphQLHandlerDeps struct {
 	// ConnectionRegistry tracks authenticated ServiceAccount WebSockets for
 	// immediate local revocation. A fresh registry is created when omitted.
 	ConnectionRegistry *wsregistry.Registry
+}
+
+func deploymentConfigurationObservation(runtime *discoveryRuntime, notification config.NotificationConfig) resolver.ConfigurationObservation {
+	runtime.mu.RLock()
+	defer runtime.mu.RUnlock()
+	settings := runtime.settings
+	advertised := runtime.advertised
+	return resolver.ConfigurationObservation{
+		DiscoveryEnabled: settings.Enabled, DiscoveryProfilePresent: settings.ProfileID != "", DiscoveryValid: runtime.err == nil,
+		AdminDisclosed: advertised.Admin.Disclose, AdminAddressPresent: advertised.Admin.URI != "",
+		GitDisclosed: advertised.GitHTTP.Disclose, GitAddressPresent: advertised.GitHTTP.URI != "",
+		StorefrontDisclosed: advertised.Storefront.Disclose, StorefrontAddressPresent: advertised.Storefront.URI != "",
+		NotificationEnabled:            notification.Provider != "" && notification.Provider != "none",
+		NotificationSenderPresent:      notification.Simple.Sender != "" || notification.Development.Sender != "",
+		NotificationTransportPresent:   notification.Simple.SMTPURI != "" || notification.Development.SMTPURI != "",
+		NotificationCredentialsPresent: notification.APIKey != "" || notification.Simple.APIKey != "",
+		OptionalFeatures:               registeredOptionalFeatures(settings, runtime.registered),
+	}
+}
+
+func registeredOptionalFeatures(settings config.DiscoveryConfig, registered discovery.Registry) []resolver.OptionalFeatureObservation {
+	extensionFeatures := map[string]resolver.ConfigurationFeature{
+		"admin":           resolver.ConfigurationFeatureAdmin,
+		"oidc-bridge":     resolver.ConfigurationFeatureOIDCBridge,
+		"recommendations": resolver.ConfigurationFeatureRecommendations,
+		"hooks":           resolver.ConfigurationFeatureHooks,
+	}
+	features := make([]resolver.OptionalFeatureObservation, 0, len(extensionFeatures)+1)
+	seen := make(map[resolver.ConfigurationFeature]bool, len(extensionFeatures)+1)
+	for _, owner := range registered.Extensions {
+		feature, allowed := extensionFeatures[owner.ID]
+		if !allowed || seen[feature] {
+			continue
+		}
+		seen[feature] = true
+		enabled := false
+		for _, configured := range settings.Extensions {
+			if configured.ID == owner.ID && configured.Version == owner.Version {
+				enabled = owner.Enabled && configured.Enabled
+				break
+			}
+		}
+		features = append(features, resolver.OptionalFeatureObservation{Feature: feature, Enabled: enabled})
+	}
+	slices.SortFunc(features, func(a, b resolver.OptionalFeatureObservation) int {
+		return strings.Compare(string(a.Feature), string(b.Feature))
+	})
+	return features
+}
+
+func (deps GraphQLHandlerDeps) rateLimitConfig() config.RateLimitConfig {
+	limits := config.RateLimitConfig{PerSecond: deps.RateLimitPerSecond, Burst: deps.RateLimitBurst}
+	if limits.PerSecond <= 0 {
+		limits.PerSecond = defaultRateLimitPerSecond
+	}
+	if limits.Burst <= 0 {
+		limits.Burst = defaultRateLimitBurst
+	}
+	return limits
 }
 
 // NewGraphQLHandler builds a GraphQL HTTP handler.
@@ -90,6 +163,16 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 	if deps.Registry == nil || deps.Registry.AuthN() == nil || deps.Registry.AuthZ() == nil {
 		return nil, fmt.Errorf("app: authn and authz provider registry is required")
 	}
+	adminSchema := generated.NewExecutableSchema(generated.Config{}).Schema()
+	diagnosticsHealth := health.NewHandler(health.HandlerDeps{
+		Store:              deps.Store,
+		Logger:             deps.Logger,
+		Version:            version,
+		Clock:              deps.Clock,
+		ResourceWatchReady: deps.ResourceWatchReady,
+		AuthorizationReady: deps.AuthorizationReady,
+		GitTransportReady:  deps.GitTransportReady,
+	})
 	connectionRegistry := deps.ConnectionRegistry
 	if connectionRegistry == nil {
 		connectionRegistry = wsregistry.New()
@@ -111,6 +194,13 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 		NamespaceMetrics:             deps.NamespaceMetrics,
 		PushLimits:                   deps.PushLimits,
 		ServiceAccountAudience:       deps.ServiceAccountAudience,
+		ServiceAccountDeletionGuard:  deps.ServiceAccountDeletionGuard,
+		SoftwareVersion:              version,
+		AdminSchemaDigest:            adminSchemaDigest(adminSchema),
+		DiagnosticsHealth:            diagnosticsHealth.Diagnostics,
+		ConfigurationObservation:     deps.ConfigurationObservation,
+		PublicationRevision:          deps.PublicationRevision,
+		MetadataRefresh:              deps.MetadataRefresh,
 		ConnectionRegistry:           connectionRegistry,
 	})
 	if err != nil {
@@ -192,15 +282,8 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 		operationHandler.ServeHTTP(c.Writer, c.Request)
 	})
 
-	rateLimitPerSecond := deps.RateLimitPerSecond
-	if rateLimitPerSecond <= 0 {
-		rateLimitPerSecond = defaultRateLimitPerSecond
-	}
-	rateLimitBurst := deps.RateLimitBurst
-	if rateLimitBurst <= 0 {
-		rateLimitBurst = defaultRateLimitBurst
-	}
-	rateLimitMiddleware := security.NewBoundedRateLimit(rateLimitPerSecond, rateLimitBurst, limits.LimiterKeys, limits.IdleTTL)
+	rateLimit := deps.rateLimitConfig()
+	rateLimitMiddleware := security.NewBoundedRateLimit(rateLimit.PerSecond, rateLimit.Burst, limits.LimiterKeys, limits.IdleTTL)
 	if deps.RegisterCleanup != nil {
 		deps.RegisterCleanup(rateLimitMiddleware.Close)
 		deps.RegisterCleanup(control.budget.Close)
@@ -217,6 +300,7 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 	if err := r.SetTrustedProxies(deps.TrustedProxies); err != nil {
 		return nil, err
 	}
+	r.Use(adminGraphQLCacheControl)
 	r.Use(gin.Recovery())
 	r.Use(requestIdMiddleware.RequestIdInserter)
 	r.Use(admission.observeIngress())
@@ -233,10 +317,58 @@ func NewGraphQLHandler(deps GraphQLHandlerDeps) (*gin.Engine, error) {
 	return r, nil
 }
 
+// Enforce the policy at emission: ingress and operation admission may replace
+// Cache-Control while rejecting a request, before the GraphQL handler runs.
+func adminGraphQLCacheControl(c *gin.Context) {
+	if c.Request.URL.Path == "/admin/graphql" {
+		c.Writer = &adminGraphQLResponseWriter{ResponseWriter: c.Writer}
+		c.Header("Cache-Control", "private,no-store")
+	}
+	c.Next()
+}
+
+type adminGraphQLResponseWriter struct{ gin.ResponseWriter }
+
+func (w *adminGraphQLResponseWriter) WriteHeader(status int) {
+	w.Header().Set("Cache-Control", "private,no-store")
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *adminGraphQLResponseWriter) WriteHeaderNow() {
+	w.Header().Set("Cache-Control", "private,no-store")
+	w.ResponseWriter.WriteHeaderNow()
+}
+
+func (w *adminGraphQLResponseWriter) Write(body []byte) (int, error) {
+	w.WriteHeaderNow()
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *adminGraphQLResponseWriter) WriteString(body string) (int, error) {
+	w.WriteHeaderNow()
+	return w.ResponseWriter.WriteString(body)
+}
+
+func (w *adminGraphQLResponseWriter) Flush() {
+	w.WriteHeaderNow()
+	w.ResponseWriter.Flush()
+}
+
+func adminSchemaDigest(schema *ast.Schema) string {
+	if schema == nil {
+		return ""
+	}
+	var serialized bytes.Buffer
+	formatter.NewFormatter(&serialized, formatter.WithComments()).FormatSchema(schema)
+	digest := sha256.Sum256(serialized.Bytes())
+	return hex.EncodeToString(digest[:])
+}
+
 type webSocketLifetimeCancelContextKey struct{}
 
 func webSocketInitFunc(registry *auth.ProviderRegistry, connectionRegistry *wsregistry.Registry, store datastore.Datastore) transport.WebsocketInitFunc {
 	return func(ctx context.Context, initPayload transport.InitPayload) (context.Context, *transport.InitPayload, error) {
+		generation := connectionRegistry.Generation()
 		if registry == nil || registry.AuthN() == nil {
 			return nil, nil, errors.New("unauthorized")
 		}
@@ -262,7 +394,6 @@ func webSocketInitFunc(registry *auth.ProviderRegistry, connectionRegistry *wsre
 			return nil, nil, errors.New("unauthorized")
 		}
 
-		generation := connectionRegistry.Generation()
 		principal, err = auth.EnrichPrincipal(authCtx, registry.UserDir(), principal)
 		if err != nil {
 			return nil, nil, errors.New("directory admission failed")
@@ -313,6 +444,9 @@ func webSocketInitFunc(registry *auth.ProviderRegistry, connectionRegistry *wsre
 				connectionRegistry.Unregister(authCtx)
 				return nil, nil, errors.New("unauthorized")
 			}
+		}
+		if replayBookmark, _ := initPayload["replayBookmark"].(bool); replayBookmark {
+			authCtx = watchjournal.WithReplayBookmark(authCtx)
 		}
 		return auth.ContextWithPrincipal(authCtx, principal), nil, nil
 	}

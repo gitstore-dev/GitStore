@@ -67,6 +67,7 @@ func productNodeJSON(uid, name, namespace, rv, categoryRef string) map[string]an
 		spec["categoryRef"] = nil
 	}
 	return map[string]any{
+		"id": "opaque-" + uid,
 		"metadata": map[string]any{
 			"uid":             uid,
 			"name":            name,
@@ -151,6 +152,8 @@ func TestProductList_EnumeratesNamespacesThenPaginatesProducts(t *testing.T) {
 	for i, want := range []string{revision, "", ""} {
 		require.Equal(t, want, resp.Items[i].Revision)
 		require.Equal(t, "stale-status-revision", resp.Items[i].Status.LastAppliedRevision)
+		require.Equal(t, "opaque-uid-1", resp.Items[i].ID)
+		require.Equal(t, "uid-1", resp.Items[i].UID, "root and metadata identity serve different dependency contracts")
 	}
 	if resp.Items[0].Name != "widget" || resp.Items[0].CategoryRefName != "electronics" {
 		t.Errorf("unexpected item: %+v", resp.Items[0])

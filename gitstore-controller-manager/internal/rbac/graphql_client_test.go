@@ -34,17 +34,18 @@ func (s *watchFixture) Stop()                        { s.once.Do(func() { close(
 func TestRBACWatchPreservesResourceVersionsAndRejectsCrossScopeImages(t *testing.T) {
 	for _, invalid := range []bool{false, true} {
 		t.Run(map[bool]string{false: "valid", true: "cross-scope"}[invalid], func(t *testing.T) {
-			sub := &watchFixture{data: make(chan json.RawMessage, 2), stopped: make(chan struct{})}
+			sub := &watchFixture{data: make(chan json.RawMessage, 3), stopped: make(chan struct{})}
 			sub.data <- json.RawMessage(`{"watchResources":{"type":"BOOKMARK","kind":"RoleBinding","resourceVersion":"journal-10"}}`)
 			namespace := "shop"
 			if invalid {
 				namespace = "other"
 			}
 			image := `{"watchResources":{"type":"ADDED","kind":"RoleBinding","namespace":"shop","name":"access","resourceVersion":"journal-11",
-				"object":{"id":"node","kind":"RoleBinding","metadata":{"uid":"binding-uid","namespace":"` + namespace + `","name":"access","resourceVersion":"uid-bound-version"},
+				"object":{"id":"` + opaqueRoleBindingID + `","kind":"RoleBinding","metadata":{"uid":"` + opaqueRoleBindingID + `","namespace":"` + namespace + `","name":"access","resourceVersion":"uid-bound-version"},
 				"spec":{"roleRef":{"kind":"ROLE","name":"reader"},"subjects":[{"kind":"SERVICE_ACCOUNT","name":"ci"}]},
-				"status":{"lastAppliedRevision":"main@sha1:applied","resolved":{"roleUID":"role-uid","roleKind":"ROLE","roleName":"reader"}}}}}`
+				"status":{"lastAppliedRevision":"main@sha1:applied","resolved":{"roleUID":"` + opaqueRoleID + `","roleKind":"ROLE","roleName":"reader"}}}}}`
 			sub.data <- json.RawMessage(image)
+			sub.data <- json.RawMessage(`{"watchResources":{"type":"REPLAY_COMPLETE","kind":"RoleBinding","resourceVersion":"journal-11"}}`)
 			close(sub.data)
 			watch := newResourceWatcher(t.Context(), "RoleBinding", sub)
 			bookmark := <-watch.Events()
@@ -61,7 +62,12 @@ func TestRBACWatchPreservesResourceVersionsAndRejectsCrossScopeImages(t *testing
 				require.Equal(t, "Role", event.Object.Spec.RoleRef.Kind)
 				require.Equal(t, "ServiceAccount", event.Object.Spec.Subjects[0].Kind)
 				require.Equal(t, "Role", event.Object.Status.Resolved.RoleKind)
+				require.Equal(t, opaqueRoleID, event.Object.Status.Resolved.RoleUID)
+				require.Equal(t, event.Object.ID, event.Object.Metadata.UID)
 				require.Equal(t, "main@sha1:applied", event.Object.Status.LastAppliedRevision)
+				complete := <-watch.Events()
+				require.Equal(t, listwatch.ReplayComplete, complete.Type)
+				require.Equal(t, event.ResourceVersion, complete.ResourceVersion)
 				_, open := <-watch.Events()
 				require.False(t, open)
 				require.NoError(t, watch.Err())
@@ -139,7 +145,7 @@ func TestRBACListPagesAppliesBackpressureAndRejectsStalledCursors(t *testing.T) 
 				}
 				more := calls == 1 || mode == "stalled-cursor"
 				_, _ = w.Write([]byte(`{"data":{"result":{"edges":[{"node":{
-					"id":"node","kind":"Role","metadata":{"uid":"uid","name":"read","namespace":"shop","resourceVersion":"version"}
+					"id":"` + opaqueRoleID + `","kind":"Role","metadata":{"uid":"` + opaqueRoleID + `","name":"read","namespace":"shop","resourceVersion":"version"}
 				}}],"pageInfo":{"hasNextPage":` + map[bool]string{true: "true", false: "false"}[more] + `,"endCursor":"next-page"}}}}`))
 			}))
 			defer server.Close()
@@ -224,12 +230,13 @@ func TestRBACStatusUsesDateTimeContractAndDoesNotReattachResolvedUIDs(t *testing
 				require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
 				input := request.Variables["input"]
 				require.Equal(t, "uid-bound-version", input["resourceVersion"])
+				require.Equal(t, opaqueRoleBindingID, input["uid"])
 				require.Equal(t, "main@sha1:applied", input["lastAppliedRevision"])
 				condition := input["conditions"].([]any)[0].(map[string]any)
 				require.Equal(t, "2026-11-10T12:00:00.123Z", condition["lastTransitionTime"],
 					"the DateTime scalar requires exactly three fractional digits")
 				if state == "unresolved" {
-					require.Equal(t, "role-uid", input["resolved"].(map[string]any)["roleUID"])
+					require.Equal(t, opaqueRoleID, input["resolved"].(map[string]any)["roleUID"])
 				} else {
 					require.NotContains(t, input, "resolved", "conditions must not attempt UID re-resolution")
 				}
@@ -237,7 +244,7 @@ func TestRBACStatusUsesDateTimeContractAndDoesNotReattachResolvedUIDs(t *testing
 			}))
 			defer server.Close()
 			client := NewGraphQLClient(graphqlclient.New(server.URL, graphqlclient.NewStaticToken("enrolled")))
-			item := Resource{Kind: "RoleBinding", Metadata: Metadata{Name: "access", Namespace: "shop",
+			item := Resource{Kind: "RoleBinding", Metadata: Metadata{UID: opaqueRoleBindingID, Name: "access", Namespace: "shop",
 				ResourceVersion: "uid-bound-version", Generation: 1}}
 			if state == "resolved" {
 				item.Status.Resolved = &ResolvedRole{RoleUID: "original-role"}
@@ -247,7 +254,7 @@ func TestRBACStatusUsesDateTimeContractAndDoesNotReattachResolvedUIDs(t *testing
 			}
 			require.NoError(t, client.UpdateStatus(t.Context(), item, StatusUpdate{
 				LastAppliedRevision: "main@sha1:applied",
-				Resolved:            &ResolvedRole{RoleUID: "role-uid", RoleKind: "Role", RoleName: "reader"},
+				Resolved:            &ResolvedRole{RoleUID: opaqueRoleID, RoleKind: "Role", RoleName: "reader"},
 				Conditions: []*status.Condition{{Type: "RoleResolved", Status: "TRUE", ObservedGeneration: 1,
 					LastTransitionTime: observed, Reason: "RoleReady", Message: "ready"}},
 			}))
@@ -271,12 +278,12 @@ func TestGraphQLStatusAndCompletionPreserveUIDCASAndErrors(t *testing.T) {
 						"message": "failure", "extensions": map[string]any{"code": code}}}}))
 					return
 				}
-				_, _ = w.Write([]byte(`{"data":{"result":{"id":"binding-node"}}}`))
+				_, _ = w.Write([]byte(`{"data":{"result":{"id":"` + opaqueRoleBindingID + `"}}}`))
 			}))
 			defer server.Close()
 			client := NewGraphQLClient(graphqlclient.New(server.URL, graphqlclient.NewStaticToken("enrolled")))
-			item := Resource{ID: "binding-node", Kind: "RoleBinding", Metadata: Metadata{
-				UID: "binding-uid", Name: "access", Namespace: "shop", ResourceVersion: "uid-bound-version",
+			item := Resource{ID: opaqueRoleBindingID, Kind: "RoleBinding", Metadata: Metadata{
+				UID: opaqueRoleBindingID, Name: "access", Namespace: "shop", ResourceVersion: "uid-bound-version",
 			}}
 			err := client.CompleteDeletion(t.Context(), item)
 			switch code {
@@ -287,7 +294,7 @@ func TestGraphQLStatusAndCompletionPreserveUIDCASAndErrors(t *testing.T) {
 			default:
 				require.Error(t, err, "permission and infrastructure failures are not absence")
 			}
-			require.Equal(t, "binding-node", input["id"])
+			require.Equal(t, opaqueRoleBindingID, input["id"])
 			require.Equal(t, "uid-bound-version", input["resourceVersion"])
 			require.Equal(t, "shop", input["namespace"])
 		})

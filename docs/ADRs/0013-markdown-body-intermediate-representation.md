@@ -111,7 +111,7 @@ read     ─▶ Storefront returns the snapshot's resolved IR; per-request work 
   oversized documents are rejected at push time with source positions. Nothing new is persisted
   for the admitted row. The source remains the only stored form.
 - **Publication** evaluates interpolation against the same immutable dependency closure the
-  snapshot already captures ([Proposed Publication Lifecycle](../implementation/proposed-publication-lifecycle.md)). It
+  snapshot already captures ([Proposed Publication Lifecycle](../design/042-publication-lifecycle.md)). It
   drops raw-HTML nodes (§5) and strips source positions. It also collects the references, stores
   the resolved IR in the snapshot and includes it in the snapshot digest. A published body can't
   change without a new release.
@@ -163,7 +163,7 @@ union StorefrontMarkdownReference = StorefrontMedia | StorefrontProduct | Storef
   global ID ([ADR 0012 §5](0012-admin-storefront-graphql-endpoints.md#5-global-ids-are-endpoint-specific)),
   and clients join on it.
 - **Why references are a connection.** Linked entities stay subject to the storefront's own
-  types, authorization and [doc 038](../implementation/038-graphql-cost-and-rate-limits.md) cost
+  types, authorization and [doc 038](../design/038-graphql-cost-and-rate-limits.md) cost
   analysis. Embedding them in `ast` would hide them from all three. A reference to an entity that
   isn't in the active snapshot is absent from `references`, with the same `NOT_FOUND`
   indistinguishability as a direct lookup.
@@ -233,7 +233,7 @@ This ADR fixes where interpolation runs, not its syntax:
 - **Follow-up edits:**
   - [ADR 0012 §2](0012-admin-storefront-graphql-endpoints.md#2-the-schemas-are-disjoint-types-are-not-shared-across-the-boundary):
     `Markdown` and `MarkdownDocument` are `common/` types.
-  - [Proposed Publication Lifecycle](../implementation/proposed-publication-lifecycle.md): the snapshot includes each
+  - [Proposed Publication Lifecycle](../design/042-publication-lifecycle.md): the snapshot includes each
     body's resolved IR, and the snapshot digest covers it.
   - `docs/products/*-spec.md`: the body is CommonMark + GFM per §2, and raw HTML isn't published.
 - **Deferred:**
@@ -246,8 +246,8 @@ This ADR fixes where interpolation runs, not its syntax:
 ## References
 
 - [ADR 0012 — Separate Admin and Storefront GraphQL Endpoints](0012-admin-storefront-graphql-endpoints.md)
-- [Doc 038 — GraphQL Cost Analysis, Rate Limiting, and Request Limits](../implementation/038-graphql-cost-and-rate-limits.md)
-- [Proposed Publication Lifecycle](../implementation/proposed-publication-lifecycle.md)
+- [Doc 038 — GraphQL Cost Analysis, Rate Limiting, and Request Limits](../design/038-graphql-cost-and-rate-limits.md)
+- [Proposed Publication Lifecycle](../design/042-publication-lifecycle.md)
 - [Product spec](../products/product-spec.md)
 - [CommonMark 0.31.2](https://spec.commonmark.org/0.31.2/), [GitHub Flavored Markdown](https://github.github.com/gfm/)
 - [mdast](https://github.com/syntax-tree/mdast) and [mdast-util-directive](https://github.com/syntax-tree/mdast-util-directive)

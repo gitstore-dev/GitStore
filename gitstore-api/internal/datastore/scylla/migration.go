@@ -102,26 +102,37 @@ func validateMigrationHistory(history []migrate.Info, bundle fs.FS) error {
 }
 
 // RunMigrations ensures the migration lock table exists, acquires a distributed
-// LWT lock, applies all pending CQL migrations via gocqlx/migrate, then
-// releases the lock. The session must already be scoped to the target keyspace.
+// LWT lock, applies all pending CQL migrations via gocqlx/migrate, and prepares
+// the conditional tables before releasing the lock. The session must
+// already be scoped to the target keyspace.
 //
 // ScyllaDB schema changes are distributed metadata updates. The runner keeps
 // migration authoring delegated to gocqlx/migrate, while enabling the library's
 // per-statement schema-agreement wait for Scylla's distributed schema metadata.
 // instanceID should be a unique string per process (e.g. a UUID).
 func RunMigrations(ctx context.Context, rawSession *gocql.Session, keyspace, instanceID string, log *zap.Logger) error {
-	return RunMigrationsWithFS(ctx, rawSession, keyspace, instanceID, log, migrations.Files)
+	return runMigrations(ctx, rawSession, keyspace, instanceID, log, migrations.Files, true)
 }
 
-// RunMigrationsWithFS runs the normal startup migration path with an explicit
-// embedded migration bundle. Release tooling and tests use it to verify that a
-// behavior rollback artifact retained every already-applied forward migration.
+// RunMigrationsWithFS runs the migration path with an explicit bundle.
+// Historical bundles need not contain the current application's Paxos tables.
 func RunMigrationsWithFS(
 	ctx context.Context,
 	rawSession *gocql.Session,
 	keyspace, instanceID string,
 	log *zap.Logger,
 	migrationFiles fs.FS,
+) error {
+	return runMigrations(ctx, rawSession, keyspace, instanceID, log, migrationFiles, false)
+}
+
+func runMigrations(
+	ctx context.Context,
+	rawSession *gocql.Session,
+	keyspace, instanceID string,
+	log *zap.Logger,
+	migrationFiles fs.FS,
+	prepareAppTables bool,
 ) error {
 	if log == nil {
 		log = zap.NewNop()
@@ -142,7 +153,6 @@ func RunMigrationsWithFS(
 	if err := waitForTable(ctx, rawSession, keyspace, lockTable); err != nil {
 		return fmt.Errorf("wait for lock table: %w", err)
 	}
-
 	log.Info("acquiring migration lock", zap.String("instance", instanceID))
 
 	acquired, err := acquireLockWithRetry(ctx, rawSession, instanceID, log)
@@ -161,15 +171,62 @@ func RunMigrationsWithFS(
 	session := gocqlx.NewSession(rawSession)
 
 	log.Info("running CQL migrations")
+	if err := rejectUntrackedSchema(ctx, rawSession, keyspace); err != nil {
+		return fmt.Errorf("check existing schema: %w", err)
+	}
 	if err := recoverUnrecordedAddColumns(ctx, rawSession, keyspace, migrationFiles); err != nil {
 		return fmt.Errorf("recover migration progress: %w", err)
 	}
 	if err := applyGocqlxMigrations(ctx, session, migrationFiles); err != nil {
 		return fmt.Errorf("apply migrations: %w", err)
 	}
+	if prepareAppTables {
+		start := time.Now()
+		if err := preparePaxos(ctx, rawSession, keyspace, paxosTables[:]); err != nil {
+			return err
+		}
+		log.Info("Scylla transaction state prepared", zap.Duration("duration", time.Since(start)))
+	}
 
 	log.Info("migrations complete")
 	return nil
+}
+
+func rejectUntrackedSchema(ctx context.Context, session *gocql.Session, keyspace string) error {
+	if err := session.AwaitSchemaAgreement(ctx); err != nil {
+		return err
+	}
+	iter := session.Query("SELECT table_name FROM system_schema.tables WHERE keyspace_name=? LIMIT 4", keyspace).
+		WithContext(ctx).Iter()
+	var name string
+	var untrackedTable string
+	for iter.Scan(&name) {
+		switch name {
+		case "gocqlx_migrate", lockTable, lockTable + "$paxos":
+		default:
+			untrackedTable = name
+		}
+	}
+	if err := iter.Close(); err != nil {
+		return err
+	}
+	if untrackedTable == "" {
+		return nil
+	}
+	err := session.Query("SELECT table_name FROM system_schema.tables WHERE keyspace_name=? AND table_name=?",
+		keyspace, "gocqlx_migrate").WithContext(ctx).Scan(&name)
+	if err == nil {
+		err := session.Query("SELECT name FROM gocqlx_migrate LIMIT 1").WithContext(ctx).Scan(&name)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, gocql.ErrNotFound) {
+			return err
+		}
+	} else if !errors.Is(err, gocql.ErrNotFound) {
+		return err
+	}
+	return fmt.Errorf("keyspace contains table %q without recorded migration history; preserve its data and use a compatible keyspace", untrackedTable)
 }
 
 var migrationAddColumn = regexp.MustCompile(`(?i)^ALTER\s+TABLE\s+([a-z][a-z0-9_]*)\s+ADD\s+([a-z][a-z0-9_]*)\s+([a-z][a-z0-9_]*)$`)
@@ -221,13 +278,10 @@ func recoverUnrecordedAddColumns(ctx context.Context, session *gocql.Session, ke
 		if entry.Done < 0 || entry.Done > len(statements) {
 			return fmt.Errorf("migration %s has invalid progress", entry.Name)
 		}
-		if !entry.EndTime.IsZero() && entry.Done != len(statements) {
-			return fmt.Errorf("migration %s has inconsistent completed history", entry.Name)
-		}
 		if index < len(history)-1 && (entry.EndTime.IsZero() || entry.Done != len(statements)) {
 			return fmt.Errorf("migration %s is incomplete before a later migration", entry.Name)
 		}
-		if entry.EndTime.IsZero() {
+		if entry.EndTime.IsZero() || entry.Done < len(statements) {
 			remaining[entry.Name] = statements
 		}
 	}
@@ -251,9 +305,15 @@ func recoverUnrecordedAddColumns(ctx context.Context, session *gocql.Session, ke
 			if columnType != strings.ToLower(match[3]) || kind != "regular" {
 				return fmt.Errorf("migration %s has incompatible existing column %s.%s", entry.Name, match[1], match[2])
 			}
-			applied, err := session.Query(`UPDATE gocqlx_migrate SET done=? WHERE name=?
-				IF checksum=? AND done=? AND end_time=null`,
-				entry.Done+1, entry.Name, entry.Checksum, entry.Done).WithContext(ctx).MapScanCAS(make(map[string]interface{}))
+			query := `UPDATE gocqlx_migrate SET done=? WHERE name=?
+				IF checksum=? AND done=? AND end_time=null`
+			args := []any{entry.Done + 1, entry.Name, entry.Checksum, entry.Done}
+			if !entry.EndTime.IsZero() {
+				query = `UPDATE gocqlx_migrate SET done=? WHERE name=?
+					IF checksum=? AND done=? AND end_time=?`
+				args = append(args, entry.EndTime)
+			}
+			applied, err := session.Query(query, args...).WithContext(ctx).MapScanCAS(make(map[string]interface{}))
 			if err != nil {
 				return err
 			}
@@ -261,6 +321,18 @@ func recoverUnrecordedAddColumns(ctx context.Context, session *gocql.Session, ke
 				return fmt.Errorf("migration %s progress changed during recovery", entry.Name)
 			}
 			entry.Done++
+		}
+		if statements != nil && entry.Done == len(statements) && entry.EndTime.IsZero() {
+			// The library skips a fully recorded file without completing its ledger.
+			applied, err := session.Query(`UPDATE gocqlx_migrate SET end_time=? WHERE name=?
+				IF checksum=? AND done=? AND end_time=null`,
+				time.Now().UTC(), entry.Name, entry.Checksum, entry.Done).WithContext(ctx).MapScanCAS(make(map[string]interface{}))
+			if err != nil {
+				return err
+			}
+			if !applied {
+				return fmt.Errorf("migration %s completion changed during recovery", entry.Name)
+			}
 		}
 	}
 	return nil

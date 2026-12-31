@@ -1129,11 +1129,14 @@ func TestCatalogCDCRetirementPublishesDeletionWithoutCompactionReplay(t *testing
 	deleted.TranslationRetired = &retired
 	corrupt := *live
 	corrupt.TranslationRetired = &invalid
+	ownedNext := corrupt
+	ownedNext.ResourceVersion = "2"
 	for _, test := range []struct {
 		name          string
 		before, after *productRow
 		want          datastore.ResourceWatchEventType
 		discontinuity bool
+		ownedLive     bool
 	}{
 		{name: "create", after: live, want: datastore.ResourceWatchAdded},
 		{name: "update", before: live, after: &next, want: datastore.ResourceWatchModified},
@@ -1144,9 +1147,11 @@ func TestCatalogCDCRetirementPublishesDeletionWithoutCompactionReplay(t *testing
 		{name: "reversed", before: &deleted, after: live, discontinuity: true},
 		{name: "corrupt-before", before: &corrupt, discontinuity: true},
 		{name: "corrupt-after", before: live, after: &corrupt, discontinuity: true},
+		{name: "owned-live", before: &corrupt, after: &ownedNext, want: datastore.ResourceWatchModified, ownedLive: true},
+		{name: "owned-retire", before: &corrupt, after: &deleted, want: datastore.ResourceWatchDeleted, ownedLive: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			beforeLive, afterLive, err := catalogCDCLiveImages(test.before, test.after)
+			beforeLive, afterLive, err := catalogCDCLiveImages(test.before, test.after, test.ownedLive)
 			if test.discontinuity {
 				require.ErrorIs(t, err, datastore.ErrNamespaceWatchDiscontinuity)
 				return

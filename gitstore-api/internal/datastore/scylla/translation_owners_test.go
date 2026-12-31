@@ -83,7 +83,7 @@ func TestTranslationOwnerProjectionFencesDelayedCreationRetargetAndDeletion(t *t
 }
 
 func TestTranslationOwnerProjectionRejectsCorruptRetryFences(t *testing.T) {
-	first, _ := newTestStores(t)
+	first := newTestStore(t)
 	raw := newRawSession(t)
 	for _, invalid := range []struct {
 		name, version string

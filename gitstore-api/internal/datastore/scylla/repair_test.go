@@ -16,6 +16,23 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/rbac"
 )
 
+func TestCategoryTaxonomyLocatorRepairRequiresFencedMaintenance(t *testing.T) {
+	uid := "00000000-0000-4000-8000-000000000001"
+	created := time.Unix(1, 0).UTC()
+	projection := ProjectionRecord{
+		Table: "category_taxonomies_by_name", Namespace: "shop", Name: "electronics",
+		UID: uid, CreationTimestamp: created,
+	}
+	err := ValidateRepairPlan(RepairPlan{Actions: []RepairAction{{
+		Type: RepairInsert, Kind: "CategoryTaxonomy", UID: uid,
+		ResourceNamespace: "shop", ResourceCreationTimestamp: created,
+		ExpectedResourceVersion: "1", After: &projection,
+	}}})
+	if err == nil || !strings.Contains(err.Error(), "fenced CategoryTaxonomy locator maintenance") {
+		t.Fatalf("expected locator repair to require fenced maintenance, got %v", err)
+	}
+}
+
 func TestReadRBACWriteResourcesOverlapsReadsAndPreservesAbsence(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -302,8 +319,11 @@ func TestRepositoryCatalogProjectionIsIncludedInRepair(t *testing.T) {
 				ResourceVersion: "1", CreationTimestamp: time.Now().UTC()}
 			projections := expectedProjections(resource)
 			expected := 3
-			if kind == "Product" {
+			switch kind {
+			case "Product":
 				expected++
+			case "ProductVariant":
+				expected-- // the name locator is an owned claim
 			}
 			if len(projections) != expected {
 				t.Fatalf("got %d projections, want %d", len(projections), expected)
@@ -358,10 +378,7 @@ func TestProjectionTableKinds(t *testing.T) {
 		"category_ancestor_index":            "CategoryTaxonomy",
 		"collections_by_name":                "Collection",
 		"collections_by_uid":                 "Collection",
-		"product_variants_by_name":           "ProductVariant",
 		"product_variants_by_uid":            "ProductVariant",
-		"product_variants_by_sku":            "ProductVariant",
-		"product_variants_by_product_ref":    "ProductVariant",
 	}
 	if len(tests) != len(projectionTableKinds) {
 		t.Fatalf("projection table test coverage = %d tables, registry = %d", len(tests), len(projectionTableKinds))
@@ -393,8 +410,8 @@ func TestServiceAccountRepairUsesGlobalAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Actions) != 2 {
-		t.Fatalf("missing reservation and listing repairs: %+v", plan)
+	if len(plan.Actions) != 1 || actionTable(plan.Actions[0]) != "service_accounts_by_cluster_bucket" {
+		t.Fatalf("only the listing is a repairable projection: %+v", plan)
 	}
 	for _, action := range plan.Actions {
 		if action.UID != account.UID || action.After.Name != account.Name || action.ExpectedResourceVersion != "1" {
@@ -409,13 +426,27 @@ func TestServiceAccountRepairUsesGlobalAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Actions) != 2 {
+	if len(plan.Actions) != 1 {
 		t.Fatalf("interrupted deletion not repaired: %+v", plan)
 	}
 	for _, action := range plan.Actions {
 		if !action.RequireAbsentResource || action.Type != RepairDelete {
 			t.Fatalf("unguarded deletion: %+v", action)
 		}
+	}
+}
+
+func TestServiceAccountUIDReservationsAreNotProjectionRepairTargets(t *testing.T) {
+	store := &scyllaProjectionRepairStore{}
+	row := ProjectionRecord{Table: "service_accounts_by_cluster_uid", UID: "11111111-1111-1111-1111-111111111111", Name: "controller"}
+	if _, err := store.insertProjection(t.Context(), row); !errors.Is(err, datastore.ErrConflict) {
+		t.Fatalf("reservation insertion must be fenced: %v", err)
+	}
+	if _, err := store.updateProjection(t.Context(), row, row); !errors.Is(err, datastore.ErrConflict) {
+		t.Fatalf("reservation update must be fenced: %v", err)
+	}
+	if _, err := store.deleteProjection(t.Context(), row); !errors.Is(err, datastore.ErrConflict) {
+		t.Fatalf("reservation deletion must be fenced: %v", err)
 	}
 }
 

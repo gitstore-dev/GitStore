@@ -443,7 +443,8 @@ func TestRBACGraphQLCRUDUsesGitAndAuthoritativeCapture(t *testing.T) {
 			require.NoError(t, err)
 			stored, err := store.GetRBACByUID(t.Context(), uid)
 			require.NoError(t, err)
-			require.Equal(t, meta["uid"], stored.Metadata.UID)
+			require.Equal(t, uid, stored.Metadata.UID)
+			require.Equal(t, created["id"], meta["uid"])
 			stale := meta["resourceVersion"]
 			metadata["resourceVersion"] = stale
 			metadata["labels"] = map[string]any{"team": "updated"}
@@ -787,8 +788,19 @@ func TestRBACLifecycleRequiresSeparateAuthorityAndUIDVersion(t *testing.T) {
 			require.Equal(t, "FORBIDDEN", errors[0].Extensions["code"])
 			root.registry.AuthZ().(*rbacResourceProvider).allowLifecycle.Store(true)
 			revision := node["metadata"].(map[string]any)["revision"].(string)
+			rawUID, err := decodeNodeIDAs(string(kind), id)
+			require.NoError(t, err)
 			observation := map[string]any{"kind": string(kind), "name": "lifecycle", "namespace": namespace,
 				"resourceVersion": version, "observedGeneration": 1, "lastAppliedRevision": "main@sha1:" + strings.Repeat("f", 40)}
+			observation["uid"] = rawUID
+			_, errors = rbacGraphQLRequest(t, root, statusQuery, observation)
+			require.Len(t, errors, 1, "raw UIDs are not accepted in public status input")
+			require.Equal(t, "BAD_USER_INPUT", errors[0].Extensions["code"])
+			observation["uid"] = mustEncodeNodeID(nodeKindNamespace, rawUID)
+			_, errors = rbacGraphQLRequest(t, root, statusQuery, observation)
+			require.Len(t, errors, 1, "UID kind is validated")
+			require.Equal(t, "BAD_USER_INPUT", errors[0].Extensions["code"])
+			observation["uid"] = id
 			_, errors = rbacGraphQLRequest(t, root, statusQuery, observation)
 			require.Len(t, errors, 1, "a status writer cannot acknowledge an unrelated revision")
 			observation["lastAppliedRevision"] = revision
@@ -851,8 +863,14 @@ func TestRBACLifecycleCannotPurgeAClaimedRole(t *testing.T) {
 	_, errors = rbacGraphQLRequest(t, root, statusQuery, statusInput)
 	require.Len(t, errors, 1)
 	require.Equal(t, "BAD_USER_INPUT", errors[0].Extensions["code"])
-	roleUID := role["metadata"].(map[string]any)["uid"].(string)
-	statusInput["resolved"].(map[string]any)["roleUID"] = roleUID
+	roleID := role["metadata"].(map[string]any)["uid"].(string)
+	rawRoleUID, err := decodeNodeIDAs(nodeKindRole, roleID)
+	require.NoError(t, err)
+	statusInput["resolved"].(map[string]any)["roleUID"] = mustEncodeNodeID(nodeKindClusterRole, rawRoleUID)
+	_, errors = rbacGraphQLRequest(t, root, statusQuery, statusInput)
+	require.Len(t, errors, 1, "resolved role UID must carry the referenced Role kind")
+	require.Equal(t, "BAD_USER_INPUT", errors[0].Extensions["code"])
+	statusInput["resolved"].(map[string]any)["roleUID"] = roleID
 	data, errors := rbacGraphQLRequest(t, root, statusQuery, statusInput)
 	require.Empty(t, errors)
 	binding = data["updateResourceStatus"]["object"].(map[string]any)
@@ -865,17 +883,17 @@ func TestRBACLifecycleCannotPurgeAClaimedRole(t *testing.T) {
 		case "Namespace":
 			parent, err := root.store.GetNamespaceByName(t.Context(), "shop")
 			require.NoError(t, err)
-			require.Equal(t, parent.UID, owner["uid"])
+			require.Equal(t, mustEncodeNodeID(nodeKindNamespace, parent.UID), owner["uid"])
 			require.Equal(t, false, owner["blockOwnerDeletion"])
 			namespaceOwner = true
 		case "Role":
-			require.Equal(t, roleUID, owner["uid"])
+			require.Equal(t, roleID, owner["uid"])
 			require.Equal(t, true, owner["blockOwnerDeletion"])
 			roleOwner = true
 		}
 	}
 	require.True(t, namespaceOwner && roleOwner, "resolution publishes both scoped lifecycle links")
-	guard, err := store.ReadRBACRoleGuard(t.Context(), roleUID)
+	guard, err := store.ReadRBACRoleGuard(t.Context(), rawRoleUID)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, guard.Claims)
 	terminateAndClear := func(kind string, node map[string]any) map[string]any {
@@ -905,7 +923,7 @@ func TestRBACLifecycleCannotPurgeAClaimedRole(t *testing.T) {
 	require.Empty(t, purge("RoleBinding", binding))
 	require.Empty(t, purge("Role", role))
 	require.Empty(t, purge("Role", role), "completion replay must not touch a different incarnation")
-	guard, err = store.ReadRBACRoleGuard(t.Context(), roleUID)
+	guard, err = store.ReadRBACRoleGuard(t.Context(), rawRoleUID)
 	require.NoError(t, err)
 	require.EqualValues(t, 0, guard.Claims)
 	require.Equal(t, rbac.GuardFinalized, guard.State)
@@ -1317,7 +1335,7 @@ func TestRBACBuiltinBindingsPaginateWithoutStorageOrDuplicateNodes(t *testing.T)
 	}
 	for _, builtin := range root.rbacBuiltinsResources {
 		if builtin.Kind == rbac.ClusterRoleBinding {
-			require.True(t, seen[builtin.Metadata.UID], builtin.Metadata.Name)
+			require.True(t, seen[mustEncodeNodeID(string(builtin.Kind), builtin.Metadata.UID)], builtin.Metadata.Name)
 		}
 	}
 	nodes, err := query.Nodes(t.Context(), ids)

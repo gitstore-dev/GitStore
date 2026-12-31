@@ -151,11 +151,13 @@ type memdbDatastore struct {
 	db *gomemdb.MemDB
 
 	namespaceMutationMu      sync.Mutex
+	repositoryMutationMu     sync.Mutex
 	fileMutationMu           sync.Mutex
 	categoryMutationMu       sync.Mutex
 	targetWatchMutationMu    sync.Mutex
 	translationMutationMu    sync.Mutex
 	serviceAccountMutationMu sync.Mutex
+	serviceAccountUsedUIDs   map[string]struct{}
 	namespaceWatchMu         sync.RWMutex
 	namespaceWatchEpoch      string
 	namespaceWatchSequence   uint64
@@ -173,6 +175,13 @@ type memdbDatastore struct {
 	categoryProductsMu sync.RWMutex
 	categoryProducts   map[string]map[string]struct{}
 	productCategories  map[string][]string
+
+	// collectionMembership holds the versioned membership rows per Collection
+	// UID (development/contract implementation of
+	// datastore.CollectionMembershipStore). membershipNow is a test clock.
+	collectionMembershipMu sync.Mutex
+	collectionMembership   map[string]collectionMembershipRows
+	membershipNow          func() time.Time
 }
 
 // New creates an empty in-memory datastore backed by go-memdb.
@@ -193,6 +202,7 @@ func New(watchRetention ...time.Duration) (datastore.Datastore, error) {
 		sessionRevocations:      make(map[string]time.Time),
 		categoryProducts:        make(map[string]map[string]struct{}),
 		productCategories:       make(map[string][]string),
+		collectionMembership:    make(map[string]collectionMembershipRows),
 	}, nil
 }
 
@@ -724,6 +734,7 @@ func (m *memdbDatastore) deleteProduct(uid, expectedResourceVersion string, chec
 		txn.Abort()
 		return datastore.ErrConflict
 	}
+	product := raw.(*datastore.Product)
 	if err := deleteOwnerReferenceProjections(txn, "Product", uid); err != nil {
 		txn.Abort()
 		return err
@@ -731,6 +742,17 @@ func (m *memdbDatastore) deleteProduct(uid, expectedResourceVersion string, chec
 	if err := deleteTranslationTarget(txn, "Product", "product", uid, raw); err != nil {
 		txn.Abort()
 		return fmt.Errorf("memdb: delete product: %w", err)
+	}
+	blocked, err := hasBlockingOwnerDependents(txn, datastore.OwnerReferenceScope{
+		Namespace: product.Namespace, RepositoryID: product.RepositoryID,
+	}, product.UID)
+	if err != nil {
+		txn.Abort()
+		return err
+	}
+	if blocked {
+		txn.Abort()
+		return datastore.ErrConflict
 	}
 	txn.Commit()
 	// Removal is intentionally idempotent; a retry after a partially completed
@@ -743,8 +765,8 @@ func (m *memdbDatastore) deleteProduct(uid, expectedResourceVersion string, chec
 // ── ProductVariant ────────────────────────────────────────────────────────────
 
 func (m *memdbDatastore) CreateProductVariant(ctx context.Context, v *datastore.ProductVariant) error {
-	if v == nil {
-		return fmt.Errorf("%w: product variant is nil", datastore.ErrInvalidArgument)
+	if err := datastore.ValidateProductVariantCreate(v); err != nil {
+		return err
 	}
 	stored := cloneProductVariant(v)
 	m.targetWatchMutationMu.Lock()
@@ -771,6 +793,10 @@ func (m *memdbDatastore) CreateProductVariant(ctx context.Context, v *datastore.
 			txn.Abort()
 			return fmt.Errorf("%w: product_variant sku %s in namespace %s", datastore.ErrAlreadyExists, v.SKU, v.Namespace)
 		}
+	}
+	if err := guardLegacyVariantRelationWrite(txn, stored); err != nil {
+		txn.Abort()
+		return err
 	}
 	if err := insertTranslationMaterialTarget(ctx, txn, "product_variant", stored); err != nil {
 		txn.Abort()
@@ -806,6 +832,9 @@ func (m *memdbDatastore) GetProductVariantByName(_ context.Context, namespace, n
 }
 
 func (m *memdbDatastore) GetProductVariantBySKU(_ context.Context, namespace, sku string) (*datastore.ProductVariant, error) {
+	if sku == "" {
+		return nil, datastore.ErrInvalidArgument
+	}
 	txn := m.db.Txn(false)
 	defer txn.Abort()
 	raw, err := txn.First("product_variant", "sku_namespace", namespace, sku)
@@ -815,32 +844,12 @@ func (m *memdbDatastore) GetProductVariantBySKU(_ context.Context, namespace, sk
 	return cloneProductVariant(raw.(*datastore.ProductVariant)), nil
 }
 
-func (m *memdbDatastore) ListProductVariants(_ context.Context, namespace string, page datastore.PageParams) (*datastore.PageResult[datastore.ProductVariant], error) {
-	page, pageErr := page.BoundedProductPage()
-	if pageErr != nil {
-		return nil, pageErr
-	}
-	txn := m.db.Txn(false)
-	defer txn.Abort()
-
-	var it gomemdb.ResultIterator
-	var err error
-	if namespace != "" {
-		it, err = txn.Get("product_variant", "namespace", namespace)
-	} else {
-		it, err = txn.Get("product_variant", "id")
-	}
+func (m *memdbDatastore) ListProductVariants(ctx context.Context, namespace string, page datastore.PageParams) (*datastore.PageResult[datastore.ProductVariant], error) {
+	result, err := m.variantPage(ctx, namespace, "", "namespace", page, true)
 	if err != nil {
-		return nil, fmt.Errorf("memdb: list product_variants: %w", err)
+		return nil, err
 	}
-
-	var all []*datastore.ProductVariant
-	for obj := it.Next(); obj != nil; obj = it.Next() {
-		all = append(all, cloneProductVariant(obj.(*datastore.ProductVariant)))
-	}
-	return paginateSlice(all, page, func(v *datastore.ProductVariant) (time.Time, string) {
-		return v.CreationTimestamp, v.UID
-	}), nil
+	return &result.PageResult, nil
 }
 
 func (m *memdbDatastore) ListProductVariantsByProductRef(_ context.Context, namespace, productRefName string) ([]*datastore.ProductVariant, error) {
@@ -858,8 +867,8 @@ func (m *memdbDatastore) ListProductVariantsByProductRef(_ context.Context, name
 }
 
 func (m *memdbDatastore) UpdateProductVariant(ctx context.Context, v *datastore.ProductVariant, expectedResourceVersion string) error {
-	if v == nil {
-		return fmt.Errorf("%w: product variant is nil", datastore.ErrInvalidArgument)
+	if err := datastore.ValidateProductVariantSource(v); err != nil {
+		return err
 	}
 	m.targetWatchMutationMu.Lock()
 	defer m.targetWatchMutationMu.Unlock()
@@ -872,6 +881,22 @@ func (m *memdbDatastore) UpdateProductVariant(ctx context.Context, v *datastore.
 	if raw == nil {
 		txn.Abort()
 		return fmt.Errorf("%w: product_variant uid %s", datastore.ErrNotFound, v.UID)
+	}
+	existing := raw.(*datastore.ProductVariant)
+	if existing.DeletionTimestamp != nil || existing.Namespace != v.Namespace || existing.Name != v.Name ||
+		(existing.SKU != "" && existing.SKU != v.SKU) {
+		txn.Abort()
+		return datastore.ErrConflict
+	}
+	if raw.(*datastore.ProductVariant).WriteFence != "" || len(raw.(*datastore.ProductVariant).MutationIntent) != 0 {
+		txn.Abort()
+		return datastore.ErrConflict
+	}
+	for _, variant := range []*datastore.ProductVariant{raw.(*datastore.ProductVariant), v} {
+		if err := guardLegacyVariantRelationWrite(txn, variant); err != nil {
+			txn.Abort()
+			return err
+		}
 	}
 	if err := datastore.ValidateCatalogUpdateVersion(raw.(*datastore.ProductVariant).ResourceVersion, expectedResourceVersion, v.ResourceVersion); err != nil {
 		txn.Abort()
@@ -917,6 +942,14 @@ func (m *memdbDatastore) deleteProductVariant(uid, expectedResourceVersion strin
 		txn.Abort()
 		return fmt.Errorf("%w: product_variant uid %s", datastore.ErrNotFound, uid)
 	}
+	if raw.(*datastore.ProductVariant).WriteFence != "" || len(raw.(*datastore.ProductVariant).MutationIntent) != 0 {
+		txn.Abort()
+		return datastore.ErrConflict
+	}
+	if err := guardLegacyVariantRelationWrite(txn, raw.(*datastore.ProductVariant)); err != nil {
+		txn.Abort()
+		return err
+	}
 	if checkResourceVersion && raw.(*datastore.ProductVariant).ResourceVersion != expectedResourceVersion {
 		txn.Abort()
 		return datastore.ErrConflict
@@ -940,7 +973,6 @@ func (m *memdbDatastore) CreateCategoryTaxonomy(ctx context.Context, c *datastor
 	if c == nil {
 		return fmt.Errorf("%w: category taxonomy is nil", datastore.ErrInvalidArgument)
 	}
-	stored := cloneCategoryTaxonomy(c)
 	m.categoryMutationMu.Lock()
 	defer m.categoryMutationMu.Unlock()
 	txn := m.db.Txn(true)
@@ -960,6 +992,11 @@ func (m *memdbDatastore) CreateCategoryTaxonomy(ctx context.Context, c *datastor
 		txn.Abort()
 		return fmt.Errorf("%w: category_taxonomy %s/%s", datastore.ErrAlreadyExists, c.Namespace, c.Name)
 	}
+	if c.CreationTimestamp.IsZero() {
+		c.CreationTimestamp = time.Now().UTC().Truncate(time.Millisecond)
+	}
+	stored := cloneCategoryTaxonomy(c)
+	stored.CreationTimestamp = stored.CreationTimestamp.UTC().Truncate(time.Millisecond)
 	if err := insertTranslationMaterialTarget(ctx, txn, "category_taxonomy", stored); err != nil {
 		txn.Abort()
 		return fmt.Errorf("memdb: insert category_taxonomy: %w", err)
@@ -1039,7 +1076,17 @@ func (m *memdbDatastore) UpdateCategoryTaxonomy(ctx context.Context, c *datastor
 		txn.Abort()
 		return fmt.Errorf("%w: category_taxonomy uid %s", datastore.ErrNotFound, c.UID)
 	}
-	if err := datastore.ValidateCatalogUpdateVersion(previous.(*datastore.CategoryTaxonomy).ResourceVersion, expectedResourceVersion, c.ResourceVersion); err != nil {
+	existing := previous.(*datastore.CategoryTaxonomy)
+	if !c.CreationTimestamp.IsZero() && (existing.Namespace != c.Namespace ||
+		!existing.CreationTimestamp.Truncate(time.Millisecond).Equal(c.CreationTimestamp.Truncate(time.Millisecond))) {
+		txn.Abort()
+		return fmt.Errorf("%w: category_taxonomy %s/%s", datastore.ErrNotFound, c.Namespace, c.UID)
+	}
+	if existing.Namespace != c.Namespace || existing.Name != c.Name {
+		txn.Abort()
+		return fmt.Errorf("%w: category taxonomy identity is immutable", datastore.ErrConflict)
+	}
+	if err := datastore.ValidateCatalogUpdateVersion(existing.ResourceVersion, expectedResourceVersion, c.ResourceVersion); err != nil {
 		txn.Abort()
 		return err
 	}
@@ -1048,6 +1095,7 @@ func (m *memdbDatastore) UpdateCategoryTaxonomy(ctx context.Context, c *datastor
 		return fmt.Errorf("%w: category_taxonomy %s/%s", datastore.ErrAlreadyExists, c.Namespace, c.Name)
 	}
 	stored := cloneCategoryTaxonomy(c)
+	stored.CreationTimestamp = existing.CreationTimestamp
 	if err := insertTranslationMaterialTarget(ctx, txn, "category_taxonomy", stored); err != nil {
 		txn.Abort()
 		return fmt.Errorf("memdb: update category_taxonomy: %w", err)
@@ -1238,6 +1286,32 @@ func (m *memdbDatastore) UpdateCollection(ctx context.Context, c *datastore.Coll
 	return nil
 }
 
+// UpdateCollectionStatus is the status-only write: it needs no active parents
+// and rewrites nothing but status and resourceVersion.
+func (m *memdbDatastore) UpdateCollectionStatus(ctx context.Context, namespace, name string, patch datastore.CollectionStatusPatch) (*datastore.Collection, error) {
+	m.targetWatchMutationMu.Lock()
+	defer m.targetWatchMutationMu.Unlock()
+	txn := m.db.Txn(true)
+	raw, err := txn.First("collection", "name_namespace", namespace, name)
+	if err != nil || raw == nil {
+		txn.Abort()
+		return nil, fmt.Errorf("%w: collection %s/%s", datastore.ErrNotFound, namespace, name)
+	}
+	updated := cloneCollection(raw.(*datastore.Collection))
+	changed, err := datastore.ApplyCollectionStatusPatch(updated, patch)
+	if err != nil || !changed {
+		txn.Abort()
+		return updated, err
+	}
+	if err := insertTranslationMaterialTarget(ctx, txn, "collection", updated); err != nil {
+		txn.Abort()
+		return nil, fmt.Errorf("memdb: update collection status: %w", err)
+	}
+	txn.Commit()
+	m.recordCommittedCollection(datastore.ResourceWatchModified, updated, raw.(*datastore.Collection).Labels)
+	return cloneCollection(updated), nil
+}
+
 func (m *memdbDatastore) DeleteCollection(_ context.Context, uid string) error {
 	return m.deleteCollection(uid, "", false)
 }
@@ -1269,6 +1343,8 @@ func (m *memdbDatastore) deleteCollection(uid, expectedResourceVersion string, c
 	}
 	txn.Commit()
 	m.recordCommittedCollection(datastore.ResourceWatchDeleted, raw.(*datastore.Collection), nil)
+	// Derived membership rows are keyed by the deleted UID and unreachable now.
+	_ = m.DeleteCollectionMembership(context.Background(), uid)
 	return nil
 }
 
@@ -1555,6 +1631,8 @@ func (m *memdbDatastore) CreateRepositoryInActiveNamespace(_ context.Context, r 
 }
 
 func (m *memdbDatastore) createRepository(r *datastore.Repository, requireActiveNamespace bool) error {
+	m.repositoryMutationMu.Lock()
+	defer m.repositoryMutationMu.Unlock()
 	if r == nil {
 		return fmt.Errorf("%w: repository is nil", datastore.ErrInvalidArgument)
 	}
@@ -1661,6 +1739,8 @@ func (m *memdbDatastore) ListRepositories(_ context.Context, page datastore.Page
 }
 
 func (m *memdbDatastore) UpdateRepository(_ context.Context, r *datastore.Repository, expectedResourceVersion string) error {
+	m.repositoryMutationMu.Lock()
+	defer m.repositoryMutationMu.Unlock()
 	if r == nil {
 		return fmt.Errorf("%w: repository is nil", datastore.ErrInvalidArgument)
 	}
@@ -1732,6 +1812,8 @@ func normalizedRepositoryCopy(repository *datastore.Repository) *datastore.Repos
 }
 
 func (m *memdbDatastore) DeleteRepository(_ context.Context, uid string) error {
+	m.repositoryMutationMu.Lock()
+	defer m.repositoryMutationMu.Unlock()
 	txn := m.db.Txn(true)
 	raw, _ := txn.First("repository", "id", uid)
 	if raw == nil {
@@ -1795,6 +1877,8 @@ func namespaceDeletionCheck(txn *gomemdb.Txn, namespace *datastore.Namespace) er
 }
 
 func (m *memdbDatastore) CompleteRepositoryDeletion(_ context.Context, uid, expectedResourceVersion string) error {
+	m.repositoryMutationMu.Lock()
+	defer m.repositoryMutationMu.Unlock()
 	txn := m.db.Txn(true)
 	defer txn.Abort()
 	raw, err := txn.First("repository", "id", uid)
@@ -1837,6 +1921,10 @@ func (m *memdbDatastore) CompleteRepositoryDeletion(_ context.Context, uid, expe
 }
 
 func catalogParentsActive(txn *gomemdb.Txn, namespace, repositoryID string) error {
+	return catalogParentsState(txn, namespace, repositoryID, false)
+}
+
+func catalogParentsState(txn *gomemdb.Txn, namespace, repositoryID string, allowTerminatingRepository bool) error {
 	raw, err := txn.First("namespaces", "name", namespace)
 	if err != nil {
 		return err
@@ -1868,7 +1956,8 @@ func catalogParentsActive(txn *gomemdb.Txn, namespace, repositoryID string) erro
 		return datastore.ErrNotFound
 	}
 	repository := raw.(*datastore.Repository)
-	if repository.Namespace != namespace || repository.DeletionTimestamp != nil || datastore.HasDeletionIntent(repository.Status) {
+	if repository.Namespace != namespace ||
+		!allowTerminatingRepository && (repository.DeletionTimestamp != nil || datastore.HasDeletionIntent(repository.Status)) {
 		return datastore.ErrConflict
 	}
 	return nil
@@ -2038,6 +2127,7 @@ func cloneProductVariant(variant *datastore.ProductVariant) *datastore.ProductVa
 	}
 	clone := *variant
 	clone.TranslationTargetSource = datastore.TranslationTargetSourceIdentity{}
+	clone.WriteFence, clone.MutationIntent = "", nil
 	clone.Labels = cloneStringMap(variant.Labels)
 	clone.Annotations = cloneStringMap(variant.Annotations)
 	clone.OwnerReferences = append([]byte(nil), variant.OwnerReferences...)
@@ -2090,12 +2180,61 @@ func cloneTimePointer(value *time.Time) *time.Time {
 
 // ── ServiceAccount ───────────────────────────────────────────────────────────
 
+func (m *memdbDatastore) ProvisionLocalServiceAccounts(_ context.Context, accounts []*datastore.ServiceAccount) error {
+	m.serviceAccountMutationMu.Lock()
+	defer m.serviceAccountMutationMu.Unlock()
+	txn := m.db.Txn(true)
+	defer txn.Abort()
+	var inserted []*datastore.ServiceAccount
+	for _, account := range accounts {
+		if account == nil || account.UID == "" || account.Name == "" || account.CreationActor != datastore.LocalServiceAccountActor {
+			return fmt.Errorf("%w: invalid configured ServiceAccount", datastore.ErrInvalidArgument)
+		}
+		byName, err := txn.First("service_account", "name", account.Name)
+		if err != nil {
+			return err
+		}
+		byUID, err := txn.First("service_account", "id", account.UID)
+		if err != nil {
+			return err
+		}
+		if byName != nil || byUID != nil {
+			if byName == nil || byUID == nil {
+				return fmt.Errorf("%w: configured ServiceAccount %q conflicts with an existing identity", datastore.ErrConflict, account.Name)
+			}
+			if err := datastore.ValidateLocalServiceAccount(byName.(*datastore.ServiceAccount), account); err != nil {
+				return fmt.Errorf("configured ServiceAccount %q: %w", account.Name, err)
+			}
+			continue
+		}
+		if _, used := m.serviceAccountUsedUIDs[account.UID]; used {
+			return fmt.Errorf("%w: configured ServiceAccount %q UID has been retired", datastore.ErrConflict, account.Name)
+		}
+		if err := txn.Insert("service_account", cloneServiceAccount(account)); err != nil {
+			return fmt.Errorf("memdb: insert configured ServiceAccount: %w", err)
+		}
+		inserted = append(inserted, account)
+	}
+	txn.Commit()
+	if m.serviceAccountUsedUIDs == nil {
+		m.serviceAccountUsedUIDs = make(map[string]struct{})
+	}
+	for _, account := range inserted {
+		m.serviceAccountUsedUIDs[account.UID] = struct{}{}
+		m.recordCommittedServiceAccount(datastore.ResourceWatchAdded, account)
+	}
+	return nil
+}
+
 func (m *memdbDatastore) CreateServiceAccount(_ context.Context, sa *datastore.ServiceAccount) error {
 	if sa == nil || sa.UID == "" || sa.Name == "" {
 		return fmt.Errorf("%w: service account uid and global name are required", datastore.ErrInvalidArgument)
 	}
 	m.serviceAccountMutationMu.Lock()
 	defer m.serviceAccountMutationMu.Unlock()
+	if _, used := m.serviceAccountUsedUIDs[sa.UID]; used {
+		return fmt.Errorf("%w: service account uid %s was already used", datastore.ErrAlreadyExists, sa.UID)
+	}
 	txn := m.db.Txn(true)
 	if raw, _ := txn.First("service_account", "id", sa.UID); raw != nil {
 		txn.Abort()
@@ -2110,6 +2249,10 @@ func (m *memdbDatastore) CreateServiceAccount(_ context.Context, sa *datastore.S
 		return fmt.Errorf("memdb: insert service account: %w", err)
 	}
 	txn.Commit()
+	if m.serviceAccountUsedUIDs == nil {
+		m.serviceAccountUsedUIDs = make(map[string]struct{})
+	}
+	m.serviceAccountUsedUIDs[sa.UID] = struct{}{}
 	m.recordCommittedServiceAccount(datastore.ResourceWatchAdded, sa)
 	return nil
 }
@@ -2181,6 +2324,10 @@ func (m *memdbDatastore) SetServiceAccountDisabled(_ context.Context, uid string
 		return fmt.Errorf("%w: service account uid %s", datastore.ErrNotFound, uid)
 	}
 	updated := cloneServiceAccount(raw.(*datastore.ServiceAccount))
+	if updated.CreationActor == datastore.LocalServiceAccountActor && updated.Disabled && !disabled {
+		txn.Abort()
+		return fmt.Errorf("%w: disabled configured ServiceAccount cannot be re-enabled", datastore.ErrConflict)
+	}
 	updated.Disabled = disabled
 	datastore.AdvanceServiceAccountSystemVersion(updated)
 	updated.UpdateTimestamp = time.Now().UTC()

@@ -83,4 +83,5 @@ var (
 	ErrRateLimited            = errors.New("remote API rate limited request")
 	ErrCredentialsUnavailable = errors.New("controller credentials unavailable")
 	ErrAPIUnavailable         = errors.New("remote API temporarily unavailable")
+	ErrInconsistentSnapshot   = errors.New("remote validation snapshot is inconsistent")
 )

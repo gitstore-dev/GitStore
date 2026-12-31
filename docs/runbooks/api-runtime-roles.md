@@ -1,118 +1,66 @@
-# API runtime roles and deployment endpoints
+# Operate API runtime roles
 
-## Select processes, then listeners
+Use this runbook to start role-specific API processes, verify readiness, and
+roll out or roll back role-based routing. See the [API runtime roles reference](../api-runtime-roles.md)
+for role dependencies, listener behavior, readiness contracts, and URL settings.
 
-The same `api` executable and image serve any nonempty subset of
-`smart-http`, `catalog`, `admin`, and `storefront`. For example:
+## Start the required processes
 
-```sh
-api serve --all
-api serve --roles=smart-http,catalog
+Start the singleton Git service independently, then start each API process with
+only the roles it must serve. Run one command per API process:
+
+```bash
+api serve --roles=smart-http,catalog,admin
 api serve --roles=admin
 api serve --roles=storefront
 ```
 
-The existing invocation without `serve` remains supported. `--all` and
-`--roles` are mutually exclusive. Command flags override `api.roles` in
-configuration; `GITSTORE_API__ROLES=smart-http,catalog` is the equivalent
-environment setting. Unknown, empty and duplicate roles are rejected.
+`--all` selects Smart HTTP, catalog, and Admin, but not Storefront.
+`--roles` and `--all` cannot be combined. Start Git independently; do not make
+Git readiness depend on catalog readiness while catalog readiness depends on
+Git. Keep health and metrics endpoints protected by deployment networking.
 
-The default and `--all` select Smart HTTP, catalog and Admin. Storefront
-publication readers and trusted target binding are not available. Explicitly
-selecting `storefront` starts its bounded unavailable boundary, not a published
-catalog: `/storefront/graphql` returns 503 `STOREFRONT_UNAVAILABLE` and never
-reads current Admin data. A Storefront-only process constructs no datastore,
-Git client, authentication registry, bootstrap provisioner or journal worker.
+## Verify liveness and role readiness
 
-| Role | Listener setting | Dependency/work |
-| --- | --- | --- |
-| `smart-http` | `api.git_port`, `api.smart_http.bind_host` | Datastore, configured AuthN/AuthZ/UserDir, Git RPC |
-| `catalog` | `api.grpc_port`, `api.catalog.bind_host` | Same, in-process admission, bootstrap and durable journal materialization |
-| `admin` | `api.admin_port`, `api.admin.bind_host` | Same, GraphQL authoring, **in-process** admission, bootstrap, journal, configured identity webhooks/mail |
-| `storefront` | `api.storefront_port`, `api.storefront.bind_host` | Unavailable GraphQL boundary only |
+From a host that can reach an HTTP listener, check liveness and every selected
+HTTP role. These examples assume Admin is listening on port `4000`:
 
-Omitted bind hosts listen on all local interfaces. Ports default to
-9000/6000/4000/4001 respectively. Disabled roles bind nothing. Only active
-listeners reserve ports. Internal Git RPC uses `api.git_service.uri`;
-Git hooks use `git_service.catalog.uri`. Neither is a client advertisement.
-All management/callback replicas must use the same persistent datastore,
-provider policies, UserDir configuration and inter-service signing material.
-Independent memdb processes do **not** share catalog state.
+```bash
+curl -i http://127.0.0.1:4000/health
+curl -i http://127.0.0.1:4000/ready/admin
+curl -i http://127.0.0.1:4000/ready/smart-http
+curl -i http://127.0.0.1:4000/ready/catalog
+curl -i http://127.0.0.1:4000/ready
+```
 
-`api.graphql_layout = "dedicated"` is the default. With `"shared"` and both
-GraphQL roles selected, both schemas use the Admin bind host/port; no
-Storefront socket is opened. Selecting Storefront alone still uses its named
-bind host/port. Paths remain `/admin/graphql` and `/storefront/graphql`;
-playgrounds remain prefixed. `/graphql` is not an alias or redirect.
-Schema authentication, CORS and execution budgets remain independent.
-Keep dedicated listeners or a private Admin-only process when network-level
-Admin separation is required.
+Use `/ready/<role>` for routing decisions. `/health` is local liveness only;
+`/ready` requires every selected role to be ready. A catalog-only process
+provides gRPC Health `Check` rather than HTTP readiness routes.
 
-## Start without circular readiness dependencies
+If Admin is unready, check datastore and Git connectivity, bootstrap completion,
+durable journal progress, and dynamic-authorization snapshot readiness when
+configured. Admin returns 503 with `Retry-After: 1` until bootstrap completes.
+Bootstrap retries one attempt at a time with a 30-second attempt deadline and
+delays of 1, 2, 4, 8, 16, then 30 seconds; shutdown cancels pending work.
+Catalog continues accepting authenticated callbacks during bootstrap so the
+Git-to-catalog callback cycle can recover.
 
-Start the singleton Git service and selected API processes independently.
-Do not make Git startup depend on catalog readiness while catalog startup
-depends on Git readiness. API listener construction does not call Git.
-Datastore construction/migration and local configuration validation still
-precede listening; run schema migration separately before a rolling deployment
-when startup must not perform DDL.
+While bootstrap is pending, `/ready/admin` and discovery both return 503;
+discovery responses use `Cache-Control: no-store`. After bootstrap, Admin
+readiness continues to reflect all of its dependencies, while a valid discovery
+snapshot is independent of datastore or authorization readiness. Check the
+discovery URI separately rather than treating an unrelated `/ready/admin` 503
+as proof that publication is invalid.
 
-Admin/catalog processes repair the two bootstrap namespace/repository
-identities asynchronously. Concurrent replicas use the existing optimistic
-metadata operations and deterministic repository IDs. Each process runs one
-attempt at a time, with a 30-second deadline and retry delays of 1, 2, 4,
-8, 16, then 30 seconds. Shutdown cancels pending bootstrap. Smart HTTP and
-Storefront do not provision repositories. These retries cover idempotent
-bootstrap repair only, never automatic replay of authoring or admission.
+When Storefront is selected alongside Admin, its unavailable boundary makes
+aggregate `/ready` return 503. Route Admin using `/ready/admin`; do not
+interpret aggregate 503 as an Admin failure. Storefront currently returns 503
+with `STOREFRONT_UNAVAILABLE`; do not route it as a serving endpoint.
 
-Admin returns 503 with `Retry-After: 1` until its bootstrap completes.
-Catalog continues accepting authenticated callbacks while bootstrap is
-pending; otherwise the Git → catalog → Git callback cycle could not recover.
-Dependency failures return bounded errors, not a datastore-only authoring
-fallback. Readiness is an orchestration signal, not authorization.
+## Advertise and route client URIs
 
-Every selected HTTP listener exposes:
-
-* `/health`: local liveness, independent of dependencies and application
-  concurrency/rate-limit pools.
-* `/ready/<role>`: 200 for a ready selected role, 503 for unavailable
-  dependencies, 404 for an unselected/unknown role.
-* `/ready`: 200 only when **every** selected role is ready. Explicit
-  Storefront selection currently makes aggregate readiness 503.
-
-When exercising the unavailable Storefront boundary alongside Admin, use
-`/ready/admin` for management routing. Do not treat aggregate 503 as an
-Admin outage or weaken the role-specific dependency checks.
-
-Catalog-only deployments use standard gRPC Health `Check`: service
-`liveness` is local liveness; `catalog`, `admin`, `smart-http`, or
-`storefront` checks a selected role; empty service checks the aggregate.
-Unselected/unknown names return `NOT_FOUND`. `Watch` is not implemented.
-Protect these operational surfaces through deployment networking.
-`/metrics` remains on Admin only.
-
-Ready management roles require a usable datastore, connected Git transport,
-completed bootstrap and current durable journal progress; configured dynamic
-authorization also requires its local snapshot readiness. Smart HTTP requires
-datastore, Git transport and its configured authorization readiness. Probes
-have one-second bounds and never call a peer's readiness endpoint. A
-connected transport does not certify every repository operation, authentication
-provider or remote catalog callback; monitor real operation failures as well.
-
-Smart HTTP and catalog have independent `in_flight`/`deadline` budgets under
-`api.smart_http` and `api.catalog`. Defaults are 32 requests and 2 minutes
-for Smart HTTP, 32 RPCs and 30 seconds for catalog; valid deadlines are
-positive and at most 10 minutes, valid concurrency is 1–1024. Saturation
-fails immediately (HTTP 503 or gRPC `RESOURCE_EXHAUSTED`), without an
-unbounded queue. Catalog health checks do not consume callback slots.
-Keep callback pools independent from originating Admin/Smart HTTP work:
-admission must be able to read Git while an originating operation waits.
-GraphQL retains its separate configured endpoint budgets.
-
-## Advertise stable client entry points explicitly
-
-Use the **same** deployment-level advertisement on every API replica, including
-replicas that do not serve the advertised role:
+Configure the same advertised URIs and disclosure flags on every API replica,
+including replicas that do not serve the advertised role:
 
 ```toml
 [api.advertised.admin]
@@ -121,44 +69,124 @@ disclose = false
 
 [api.advertised.storefront]
 uri = "https://shop.example.com/team/storefront/graphql"
-disclose = true
+disclose = false
 
 [api.advertised.git_http]
 uri = "https://git.example.com/team"
 disclose = true
 ```
 
-The configuration keys are `api.advertised.{admin,storefront,git_http}.uri`;
-their environment equivalents are `GITSTORE_API__ADVERTISED__ADMIN__URI`,
-`GITSTORE_API__ADVERTISED__STOREFRONT__URI` and
-`GITSTORE_API__ADVERTISED__GIT_HTTP__URI`.
+Before routing traffic, compare the `endpoint_config_digest` startup log value
+across replicas. Correct configuration mismatches before rollout. Keep
+Storefront undisclosed while its boundary is unavailable. Configure
+proxy TLS termination and path-prefix removal without stripping the GraphQL
+path. For a network boundary around management traffic, route to a dedicated
+Admin listener or a private Admin-only process.
 
-Values must be complete HTTP(S) URLs without credentials, queries or fragments;
-explicit ports must be between 1 and 65535.
-GraphQL URLs include their fixed prefixed path. Proxy TLS termination and
-deployment path prefixes are supported; configure the proxy to remove only
-its deployment prefix. Empty URLs mean unconfigured/undisclosed. Disclosure
-defaults to **false**, including Admin; opting into disclosure requires a URL.
-Configuring a private Admin URL does not make it public.
+## Publish discovery without exposing Admin
 
-No URL is derived from a bind port, request Host or forwarded headers.
-The reusable disclosed configuration contains no catalog or Git RPC target.
-This configuration does not add a discovery endpoint or change playground
-credential handling. Advertising a cross-origin endpoint never authorizes
-clients to forward existing credentials; credential audiences and login
-flows must be configured separately.
+Configure a discovery profile and explicit external URIs as in the
+[configuration reference](../configuration.md#public-discovery). Keep the
+direct Admin listener on a private network. On the public proxy allow only the
+discovery path and the intended GET, HEAD and OPTIONS methods, rewriting any
+external prefix to `/.well-known/gitstore`. Do not allow the remaining Admin
+paths through that proxy.
 
-Compare the `endpoint_config_digest` startup log value across replicas before
-routing traffic. It hashes configured URLs and disclosure flags, not local
-roles, transient health or internal RPC addresses. A mismatch is a deployment
-configuration error: correct it before rollout. Old binaries ignore these
-new settings and do not enforce role isolation. Upgrade them under their
-existing combined deployment first; only then change role-specific routing.
-Do not use a role-specific readiness check or remove legacy process listeners
-until that process is upgraded. Rollback restores the preceding combined
-configuration and routing together. The earlier unprefixed GraphQL endpoint
-is not restored by this feature.
+From an external network, substitute your full URIs and check:
 
-Git remains exactly one active process per deployment, with retained
-repository storage and non-overlapping replacement. Role decomposition does
-not add Git replication, sharding, autoscaling or zero-downtime Git failover.
+```bash
+curl -i 'https://shop.example.com/platform/.well-known/gitstore'
+curl -I 'https://shop.example.com/platform/.well-known/gitstore'
+curl -i -X OPTIONS 'https://shop.example.com/platform/.well-known/gitstore'
+curl -i -X POST 'https://shop.example.com/platform/.well-known/gitstore'
+curl -i -H 'Content-Type: application/json' \
+  --data '{"query":"{ __typename }"}' \
+  'https://shop.example.com/platform/admin/graphql'
+curl -I 'https://shop.example.com/platform/admin/graphql'
+curl -i 'https://shop.example.com/platform/metrics'
+curl --connect-timeout 5 -i 'http://PRIVATE_ADMIN_IP:4000/health'
+```
+
+GET and HEAD should return 200 once bootstrap completes; OPTIONS should return
+204, and POST should be rejected. Requests to
+Admin GraphQL and other Admin paths must be rejected by the public proxy
+(verify the proxy produced the rejection), and the direct listener must be
+unreachable from this network. Check that the JSON contains only the
+intended disclosed addresses; hiding Admin requires `disclose = false`, which
+also suppresses dependent login references. A private listener or a rejected
+public path is not by itself proof of the other boundary.
+
+Discovery returns 503/no-store during Admin bootstrap or for an invalid
+publication, and 404/no-store when disabled after bootstrap. Check bootstrap
+and configuration if it remains unavailable.
+
+For metadata refresh availability, query `deploymentDiagnostics` on each
+Admin replica with a principal granted `deployment.diagnostics.read`; the
+[query and count definitions](../api-reference.md#deploymentdiagnostics)
+show how to read `metadataRefresh`. Startup `pending` is intentionally
+`degraded` until the first successful fetch. A failed refresh may overlap a
+still-fresh observation; refresh and recovery are automatic. A null observation
+is unavailable, including after discovery profile or required-feature floor
+validation fails. Check and correct discovery configuration if validation fails.
+
+## Reload or withdraw discovery
+
+Enable publication only after all serving replicas support it. For an update,
+place the same validated `api.discovery` settings on every API replica, then
+send SIGHUP to each API process using your service manager or orchestrator.
+For a directly managed process, set `API_PID` to that process's PID and run:
+
+```bash
+kill -HUP "$API_PID"
+```
+
+Each process rereads its startup configuration files in order; environment
+variables retain precedence; environment changes require a restart. Discovery
+settings, including pre-registered client inputs, can be reloaded. Changes to
+`api.advertised` or `api.roles` require a restart and reject discovery reload.
+SIGHUP also attempts to reload authentication providers independently. The
+service-account signing key and audience and Kratos webhook URI require a
+restart; check both reload results in the process logs.
+
+Verify each replica directly after bootstrap: `GET /.well-known/gitstore`
+should return 200 with the intended document and ETag, and selected role
+readiness should succeed when their other dependencies are healthy. A load
+balancer check alone cannot establish that every replica has reloaded.
+
+To withdraw discovery, set `api.discovery.enabled = false` on every replica
+and reload each one. Verify each Admin replica returns 404 with
+`Cache-Control: no-store` after bootstrap. An unsupported `required_features`
+floor remains invalid even when disabled; correct it before withdrawing.
+Once a snapshot update is waiting, new discovery handlers wait while in-flight
+handlers finish writing; the snapshot is then replaced before waiting handlers
+proceed. Verify withdrawal on every replica. A completed write may still be
+buffered or delayed by a proxy or network. Retain the advertised service for
+the applicable cache lifetime and any known delivery delay. If client and
+intermediary retention or delivery limits are unknown, no finite wait proves
+that every client has stopped using the advertisement. Retain the service if
+that assurance is required.
+
+If a reload cannot load or validate configuration, or detects changes requiring
+a restart, it withdraws the old document rather than retaining it. Discovery
+returns 503/no-store and selected roles become unready. Check the process logs,
+restore valid startup dependencies and discovery settings, and signal each
+affected process again; verify the document or withdrawal and role readiness.
+Authentication reload failure is separate and leaves the previous
+authentication provider configuration active, but password-backed discovery
+returns 503/no-store until authentication is successfully verified. An
+authorization-only reload failure can preserve discovery when authentication
+is confirmed unchanged, but cannot authorize new credential bindings or login
+surfaces until the provider reload succeeds.
+
+## Roll out or roll back role separation
+
+Upgrade API images under the existing combined deployment before changing
+role-specific routing; old binaries do not enforce role isolation. After all
+replicas are upgraded, route traffic only to processes with the appropriate
+roles and verify each role-specific readiness check. For rollback, restore the
+previous combined configuration and routing together.
+
+Preserve the same persistent datastore, provider policies, UserDir settings,
+and inter-service signing material across management and callback replicas.
+Keep Git as one active process, retain its repository storage, and use
+non-overlapping replacement.

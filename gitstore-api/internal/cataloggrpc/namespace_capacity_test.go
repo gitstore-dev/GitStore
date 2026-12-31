@@ -812,7 +812,6 @@ func newNamespaceCapacityServer(t *testing.T) *Server {
 	})
 	require.NoError(t, err)
 	// Only the same-package helper exercises dormant validation, not activation.
-	server.translationActivation.Enabled = true
 	return server
 }
 
@@ -866,7 +865,7 @@ apiVersion: catalog.gitstore.dev/v1beta1
 kind: Product
 metadata:
   name: %s
-  namespace: gitstore
+  namespace: gitstore-system
 spec:
   title: Capacity Product %d
 ---

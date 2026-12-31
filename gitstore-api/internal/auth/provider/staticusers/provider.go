@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -74,7 +76,7 @@ func NewWithRevocationStore(cfg config.AuthConfig, logger *zap.Logger, revocatio
 		return nil, err
 	}
 	if cfg.StaticUsers.JWT.Secret == "" {
-		return nil, errors.New("staticusers: GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET is required")
+		return nil, errors.New("staticusers: GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET is required")
 	}
 	issuer := cfg.StaticUsers.JWT.Issuer
 	if issuer == "" {
@@ -97,8 +99,25 @@ func NewWithRevocationStore(cfg config.AuthConfig, logger *zap.Logger, revocatio
 	}
 	return &StaticUsersProvider{users: users, path: path, jwtSecret: []byte(cfg.StaticUsers.JWT.Secret), jwtIssuer: issuer, jwtDuration: duration, refreshGrace: grace, revocations: revocations, logger: logger}, nil
 }
-func (p *StaticUsersProvider) Name() string { return "static-users" }
+func (p *StaticUsersProvider) Name() string { return "simple" }
 func (p *StaticUsersProvider) Shutdown()    {}
+
+// SameAuthentication reports whether two providers have the same loaded
+// authentication material without exposing that material to callers.
+func (p *StaticUsersProvider) SameAuthentication(other *StaticUsersProvider) bool {
+	if p == nil || other == nil {
+		return false
+	}
+	p.mu.RLock()
+	users := maps.Clone(p.users)
+	p.mu.RUnlock()
+	other.mu.RLock()
+	equal := maps.EqualFunc(users, other.users, func(a, b UserEntry) bool { return reflect.DeepEqual(a, b) })
+	other.mu.RUnlock()
+	return equal && string(p.jwtSecret) == string(other.jwtSecret) &&
+		p.jwtIssuer == other.jwtIssuer && p.jwtDuration == other.jwtDuration &&
+		p.refreshGrace == other.refreshGrace
+}
 func (p *StaticUsersProvider) Capabilities() auth.Capability {
 	if len(p.jwtSecret) == 0 {
 		return auth.CapUserLookup
@@ -114,7 +133,7 @@ func (p *StaticUsersProvider) Reload() error {
 	p.users = users
 	p.mu.Unlock()
 	if p.logger != nil {
-		p.logger.Info("static-users user list reloaded", zap.String("path", p.path))
+		p.logger.Info("simple user list reloaded", zap.String("path", p.path))
 	}
 	return nil
 }
@@ -122,12 +141,23 @@ func (p *StaticUsersProvider) Usernames() []string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	out := make([]string, 0, len(p.users))
-	for name := range p.users {
-		out = append(out, name)
+	for name, user := range p.users {
+		if user.Kind != "ServiceAccount" {
+			out = append(out, name)
+		}
 	}
 	sort.Strings(out)
 	return out
 }
+
+// LocalServiceAccounts returns a snapshot from the same validated
+// configuration used by this provider.
+func (p *StaticUsersProvider) LocalServiceAccounts() []LocalServiceAccount {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return localServiceAccounts(p.users)
+}
+
 func (p *StaticUsersProvider) Authenticate(ctx context.Context, req auth.AuthRequest) (*auth.Principal, auth.Decision, error) {
 	if len(p.jwtSecret) == 0 {
 		return nil, auth.Deny(p.Name(), "directory-only provider"), auth.ErrNotSupported
@@ -156,13 +186,13 @@ func (p *StaticUsersProvider) authenticateBasic(encoded string) (*auth.Principal
 	p.mu.RLock()
 	u, ok := p.users[parts[0]]
 	p.mu.RUnlock()
-	if !ok {
+	if !ok || u.Kind == "ServiceAccount" {
 		return nil, auth.Challenge(p.Name(), "unknown username"), nil
 	}
 	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(parts[1])) != nil {
 		return nil, auth.Challenge(p.Name(), "invalid password"), nil
 	}
-	return &auth.Principal{Subject: u.Username, Issuer: p.jwtIssuer, AuthMethod: p.Name()}, auth.Allow(p.Name(), "valid basic auth"), nil
+	return &auth.Principal{Subject: parts[0], Issuer: p.jwtIssuer, AuthMethod: p.Name()}, auth.Allow(p.Name(), "valid basic auth"), nil
 }
 func (p *StaticUsersProvider) authenticateBearer(ctx context.Context, token string) (*auth.Principal, auth.Decision, error) {
 	claims := &jwt.RegisteredClaims{}
@@ -211,9 +241,9 @@ func (p *StaticUsersProvider) IssueSession(_ context.Context, subject string) (s
 }
 func (p *StaticUsersProvider) issueToken(subject string) (string, time.Time, error) {
 	p.mu.RLock()
-	_, active := p.users[subject]
+	user, active := p.users[subject]
 	p.mu.RUnlock()
-	if !active {
+	if !active || user.Kind == "ServiceAccount" {
 		return "", time.Time{}, fmt.Errorf("staticusers: subject %q is not active: %w", subject, ErrUserNotFound)
 	}
 	now := time.Now()
@@ -270,9 +300,9 @@ func (p *StaticUsersProvider) RefreshSession(ctx context.Context, old string) (s
 		return "", time.Time{}, fmt.Errorf("staticusers: refresh: %w", auth.ErrTokenRevoked)
 	}
 	p.mu.RLock()
-	_, active := p.users[c.Subject]
+	user, active := p.users[c.Subject]
 	p.mu.RUnlock()
-	if !active {
+	if !active || user.Kind == "ServiceAccount" {
 		return "", time.Time{}, fmt.Errorf("staticusers: refresh subject is no longer active: %w", auth.ErrInvalidToken)
 	}
 	revokeUntil := time.Now().Add(2 * time.Minute)
@@ -291,24 +321,32 @@ func (p *StaticUsersProvider) RefreshSession(ctx context.Context, old string) (s
 
 func (p *StaticUsersProvider) GetBySubject(_ context.Context, s string) (*auth.UserProfile, error) {
 	p.mu.RLock()
-	u, ok := p.users[s]
+	name, user, ok := resolveUser(p.users, s)
 	p.mu.RUnlock()
 	if !ok {
 		return nil, ErrUserNotFound
 	}
-	return &auth.UserProfile{Subject: u.Username, Username: u.Username, DisplayName: u.DisplayName, Email: u.Email, Active: true, Lifecycle: auth.ActorActive}, nil
+	return profileFor(name, user), nil
 }
 func (p *StaticUsersProvider) ListGroups(ctx context.Context, s string) ([]string, error) {
-	if _, err := p.GetBySubject(ctx, s); err != nil {
+	profile, err := p.GetBySubject(ctx, s)
+	if err != nil {
 		return nil, err
 	}
-	return nil, nil
+	return append([]string(nil), profile.Groups...), nil
 }
 func (p *StaticUsersProvider) SearchUsers(_ context.Context, q string, limit int) ([]*auth.UserProfile, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	q = strings.ToLower(q)
 	out := make([]*auth.UserProfile, 0)
+	if exact, ok := p.users[q]; ok && exact.Kind != "ServiceAccount" {
+		out = append(out, profileFor(q, exact))
+		if limit > 0 && len(out) >= limit {
+			return out, nil
+		}
+	}
+	exactName := q
+	q = strings.ToLower(q)
 	usernames := make([]string, 0, len(p.users))
 	for username := range p.users {
 		usernames = append(usernames, username)
@@ -316,8 +354,11 @@ func (p *StaticUsersProvider) SearchUsers(_ context.Context, q string, limit int
 	sort.Strings(usernames)
 	for _, username := range usernames {
 		u := p.users[username]
-		if q == "" || strings.Contains(strings.ToLower(u.Username), q) || strings.Contains(strings.ToLower(u.DisplayName), q) || strings.Contains(strings.ToLower(u.Email), q) {
-			out = append(out, &auth.UserProfile{Subject: u.Username, Username: u.Username, DisplayName: u.DisplayName, Email: u.Email, Active: true, Lifecycle: auth.ActorActive})
+		if username == exactName && u.Kind != "ServiceAccount" {
+			continue
+		}
+		if q == "" || strings.Contains(strings.ToLower(username), q) || strings.Contains(strings.ToLower(u.FullName), q) || strings.Contains(strings.ToLower(u.PrimaryEmail), q) {
+			out = append(out, profileFor(username, u))
 			if limit > 0 && len(out) >= limit {
 				break
 			}

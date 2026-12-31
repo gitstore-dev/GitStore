@@ -127,6 +127,8 @@ type ResourceWatchEvent struct {
 	Epoch    string
 	Sequence uint64
 	Type     ResourceWatchEventType
+	// ReplayComplete marks a synthetic subscriber bookmark, never a journal row.
+	ReplayComplete bool
 	// Kind is the canonical API kind (for example Namespace or Repository).
 	Kind string
 	// Namespace is empty only for cluster-scoped resources.
@@ -366,7 +368,7 @@ type Collection struct {
 	TranslationTargetSource TranslationTargetSourceIdentity `json:"-" yaml:"-"`
 }
 
-// ProductVariant is the purchasable SKU unit. A Product is the non-sellable
+// ProductVariant is an offering with an optional SKU. A Product is the non-sellable
 // parent descriptor; each ProductVariant carries its own pricing, inventory,
 // and selected option combination.
 //
@@ -396,7 +398,7 @@ type ProductVariant struct {
 	Annotations map[string]string
 
 	// Ownership and lifecycle
-	OwnerReferences   json.RawMessage
+	OwnerReferences   json.RawMessage `json:",omitempty"` // nil round-trips as nil, never JSON null
 	Finalizers        []string
 	DeletionTimestamp *time.Time
 
@@ -411,12 +413,29 @@ type ProductVariant struct {
 	GitRef       string
 
 	// Spec and body
-	Spec json.RawMessage // JSON-encoded ProductVariantSpec
+	Spec json.RawMessage `json:",omitempty"` // JSON-encoded ProductVariantSpec
 	Body string          // Markdown description
 
 	// Status — system-only JSON blob
-	Status                  json.RawMessage
+	Status                  json.RawMessage                 `json:",omitempty"`
 	TranslationTargetSource TranslationTargetSourceIdentity `json:"-" yaml:"-"`
+	WriteFence              string                          `json:"-" yaml:"-"`
+	MutationIntent          json.RawMessage                 `json:"-" yaml:"-"`
+}
+
+// ProductVariantMetadata supports bounded discovery without authored bodies,
+// monetary projections or related-resource aggregate hydration.
+type ProductVariantMetadata struct {
+	UID                string
+	Namespace          string
+	Name               string
+	RepositoryID       string
+	ResourceVersion    string
+	Generation         int64
+	CreationTimestamp  time.Time
+	DeletionTimestamp  *time.Time
+	ProductRefName     string
+	ResolvedProductUID string
 }
 
 // Repository represents a git repository with a stable internal identity.

@@ -6,12 +6,14 @@ package datastore_contract_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/gitstore-dev/gitstore/api/internal/catalog"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -55,10 +57,9 @@ func runTranslationTargetSourceAuditContract(t *testing.T, backend datastore.Dat
 	require.NotEmpty(t, epoch)
 	expected := map[string]string{}
 	for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
-		uid := newID()
+		uid := requireCreateTranslationMaterialTarget(t, backend, kind, namespace.Name, newID(), kind,
+			time.Now().UTC().Truncate(time.Millisecond))
 		expected[uid] = kind
-		require.NoError(t, createTranslationMaterialTarget(t.Context(), backend, kind, namespace.Name, uid, kind,
-			time.Now().UTC().Truncate(time.Millisecond)))
 		next, err := clock.ReadTranslationTargetMutationEpoch(t.Context(), namespace.UID)
 		require.NoError(t, err)
 		require.NotEqual(t, epoch, next, "each kind's source publication must invalidate prior audit observations")
@@ -99,8 +100,8 @@ func runTranslationTargetSourceAuditContract(t *testing.T, backend datastore.Dat
 	require.Equal(t, epoch, afterAudit, "healthy source verification is not a material mutation")
 	other := newNamespace(datastore.NamespaceTierOrganization)
 	require.NoError(t, backend.CreateNamespace(t.Context(), other))
-	require.NoError(t, createTranslationMaterialTarget(t.Context(), backend, "Product", other.Name, newID(), "other",
-		time.Now().UTC().Truncate(time.Millisecond)))
+	requireCreateTranslationMaterialTarget(t, backend, "Product", other.Name, newID(), "other",
+		time.Now().UTC().Truncate(time.Millisecond))
 	afterOther, err := clock.ReadTranslationTargetMutationEpoch(t.Context(), namespace.UID)
 	require.NoError(t, err)
 	require.Equal(t, epoch, afterOther, "foreign namespaces must not invalidate this namespace's audit")
@@ -117,8 +118,8 @@ func runTranslationTargetSourceAuditContract(t *testing.T, backend datastore.Dat
 		require.NotEqual(t, beforeDelete, afterDelete, "retirement must invalidate prior source observations")
 	}
 	interleaved := &targetAuditEpochHook{TranslationTargetSourceAuditStore: auditor, beforeRead: func() {
-		require.NoError(t, createTranslationMaterialTarget(t.Context(), backend, "Product", namespace.Name, newID(), "late",
-			time.Now().UTC().Truncate(time.Millisecond)))
+		requireCreateTranslationMaterialTarget(t, backend, "Product", namespace.Name, newID(), "late",
+			time.Now().UTC().Truncate(time.Millisecond))
 	}}
 	raced, err := datastore.RecoverTranslationTargetSourceAuditPage(t.Context(), interleaved, namespace.UID, "", 1)
 	require.ErrorIs(t, err, datastore.ErrConflict)
@@ -170,9 +171,8 @@ func runTranslationTargetEvidenceProtocolContract(t *testing.T, backend datastor
 			missing, err := read()
 			require.ErrorIs(t, err, datastore.ErrRepairRequired)
 			require.Nil(t, missing, "a missing head is not authoritative absence")
-			first, replacement := newID(), newID()
 			createdAt := time.Now().UTC().Truncate(time.Millisecond)
-			require.NoError(t, createTranslationMaterialTarget(t.Context(), backend, kind, namespace.Name, first, key.Name, createdAt))
+			first := requireCreateTranslationMaterialTarget(t, backend, kind, namespace.Name, newID(), key.Name, createdAt)
 			evidence, err := read()
 			require.NoError(t, err)
 			require.Equal(t, first, evidence.UID)
@@ -217,7 +217,8 @@ func runTranslationTargetEvidenceProtocolContract(t *testing.T, backend datastor
 			evidence, err = read()
 			require.ErrorIs(t, err, datastore.ErrRepairRequired)
 			require.Nil(t, evidence)
-			require.NoError(t, createTranslationMaterialTarget(t.Context(), backend, kind, namespace.Name, replacement, key.Name, createdAt.Add(time.Second)))
+			replacement := requireCreateTranslationMaterialTarget(t, backend, kind, namespace.Name, newID(), key.Name, createdAt.Add(time.Second))
+			require.NotEqual(t, first, replacement, "a replacement must have a distinct UID")
 			evidence, err = read()
 			require.NoError(t, err)
 			require.Equal(t, replacement, evidence.UID, "a replacement must not return old-incarnation evidence")
@@ -253,7 +254,9 @@ func runTranslationTargetSourceBackfillContract(t *testing.T, backend datastore.
 			}
 		}
 		require.Equal(t, "Verified", verified.Phase)
-		for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
+		// ProductVariant runs last: an owned Scylla variant operation may
+		// invalidate completed coverage, which the audit later re-verifies.
+		for _, kind := range []string{"Product", "CategoryTaxonomy", "Collection", "File", "ProductVariant"} {
 			version := "catalog.gitstore.dev/v1beta1"
 			if kind == "File" {
 				version = "storage.gitstore.dev/v1beta1"
@@ -263,10 +266,15 @@ func runTranslationTargetSourceBackfillContract(t *testing.T, backend datastore.
 			}
 			fences := backend.(datastore.TranslationTargetWriteFenceStore)
 			require.NoError(t, datastore.ReadTranslationTargetAbsence(t.Context(), key, store, fences.GetTranslationTargetFence))
-			uid := newID()
-			require.NoError(t, createTranslationMaterialTarget(t.Context(), backend, kind, namespace.Name,
-				uid, key.Name, time.Now().UTC().Truncate(time.Millisecond)))
+			uid := requireCreateTranslationMaterialTarget(t, backend, kind, namespace.Name,
+				newID(), key.Name, time.Now().UTC().Truncate(time.Millisecond))
 			epoch, err := datastore.ReadTranslationTargetAuditCoverage(t.Context(), store, namespace.UID)
+			if kind == "ProductVariant" && errors.Is(err, datastore.ErrConflict) {
+				require.Error(t, datastore.ReadTranslationTargetAbsence(t.Context(), key, store, fences.GetTranslationTargetFence),
+					"invalidated coverage must not become false absence")
+				require.NoError(t, deleteTranslationMaterialTarget(t.Context(), backend, kind, uid))
+				continue
+			}
 			require.NoError(t, err)
 			require.Equal(t, verified.TargetMutationEpoch, epoch)
 			require.ErrorIs(t, datastore.ReadTranslationTargetAbsence(t.Context(), key, store, fences.GetTranslationTargetFence),
@@ -294,12 +302,15 @@ func runTranslationTargetSourceBackfillContract(t *testing.T, backend datastore.
 		_, err = datastore.ReadTranslationTargetAuditCoverage(t.Context(), store, namespace.UID)
 		require.ErrorIs(t, err, datastore.ErrNotFound, "an old lifetime's coverage cannot adopt its replacement")
 	})
-	for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
+	// ProductVariant is absent: its owned create publishes target evidence at
+	// birth, so an unversioned, evidence-less source cannot exist to backfill.
+	for _, kind := range []string{"Product", "CategoryTaxonomy", "Collection", "File"} {
 		t.Run(kind, func(t *testing.T) {
 			namespace := newNamespace(datastore.NamespaceTierOrganization)
 			require.NoError(t, backend.CreateNamespace(t.Context(), namespace))
-			uid, created := newID(), time.Now().UTC().Truncate(time.Millisecond)
-			require.NoError(t, createTranslationMaterialTargetWithVersion(t.Context(), backend, kind, namespace.Name, uid, "backfill", created, 0, ""))
+			created := time.Now().UTC().Truncate(time.Millisecond)
+			uid, err := createTranslationMaterialTargetWithVersion(t.Context(), backend, kind, namespace.Name, newID(), "backfill", created, 0, "")
+			require.NoError(t, err)
 			read := func() []byte {
 				resource, err := translationMaterialTargetResource(t.Context(), backend, kind, uid)
 				require.NoError(t, err)
@@ -384,8 +395,8 @@ func runTranslationTargetSourceBackfillContract(t *testing.T, backend datastore.
 			fenced, err := coverage.ReadTranslationTargetCoverageEpoch(t.Context(), namespace.UID)
 			require.NoError(t, err)
 			require.Equal(t, covered, fenced, "a fully fenced material change preserves source coverage")
-			require.NoError(t, createTranslationMaterialTarget(t.Context(), backend, kind, namespace.Name,
-				newID(), "fenced-birth", time.Now().UTC().Truncate(time.Millisecond)))
+			requireCreateTranslationMaterialTarget(t, backend, kind, namespace.Name,
+				newID(), "fenced-birth", time.Now().UTC().Truncate(time.Millisecond))
 			fenced, err = coverage.ReadTranslationTargetCoverageEpoch(t.Context(), namespace.UID)
 			require.NoError(t, err)
 			require.Equal(t, covered, fenced, "a canonical fenced birth preserves source coverage")
@@ -448,8 +459,8 @@ func runTranslationTargetSourceBackfillContract(t *testing.T, backend datastore.
 		namespace := newNamespace(datastore.NamespaceTierOrganization)
 		require.NoError(t, backend.CreateNamespace(t.Context(), namespace))
 		for _, kind := range []string{"Product", "ProductVariant", "CategoryTaxonomy", "Collection", "File"} {
-			require.NoError(t, createTranslationMaterialTarget(t.Context(), backend, kind, namespace.Name,
-				newID(), "progress-"+kind, time.Now().UTC().Truncate(time.Millisecond)))
+			requireCreateTranslationMaterialTarget(t, backend, kind, namespace.Name,
+				newID(), "progress-"+kind, time.Now().UTC().Truncate(time.Millisecond))
 		}
 		_, err := store.GetTranslationTargetAuditProgress(t.Context(), namespace.UID)
 		require.ErrorIs(t, err, datastore.ErrNotFound)
@@ -476,9 +487,8 @@ func runTranslationTargetSourceBackfillContract(t *testing.T, backend datastore.
 		unchanged, err := store.RepairTranslationTargetAuditTurn(t.Context(), namespace.UID, 256)
 		require.NoError(t, err)
 		require.Equal(t, verified, unchanged, "idle verified coverage must not be rewritten")
-		laterUID := newID()
-		require.NoError(t, createTranslationMaterialTarget(t.Context(), backend, "File", namespace.Name,
-			laterUID, "after-verification", time.Now().UTC().Truncate(time.Millisecond)))
+		laterUID := requireCreateTranslationMaterialTarget(t, backend, "File", namespace.Name,
+			newID(), "after-verification", time.Now().UTC().Truncate(time.Millisecond))
 		_, err = datastore.ReadTranslationTargetAuditCoverage(t.Context(), store, namespace.UID)
 		require.NoError(t, err, "canonical fenced births preserve completed coverage")
 		file, err := backend.GetFile(t.Context(), laterUID)
@@ -548,12 +558,12 @@ func runTranslationTargetRetiredUIDContract(t *testing.T, backend datastore.Data
 		t.Run(kind, func(t *testing.T) {
 			namespace := newNamespace(datastore.NamespaceTierOrganization)
 			require.NoError(t, backend.CreateNamespace(t.Context(), namespace))
-			first, replacement := newID(), newID()
 			createdAt := time.Now().UTC().Truncate(time.Millisecond)
-			require.NoError(t, createTranslationMaterialTarget(t.Context(), backend, kind, namespace.Name, first, "original", createdAt))
-			require.Error(t, createTranslationMaterialTarget(t.Context(), backend, kind, namespace.Name, first, "live-alias", createdAt.Add(time.Second)),
+			first := requireCreateTranslationMaterialTarget(t, backend, kind, namespace.Name, newID(), "original", createdAt)
+			_, err := createTranslationMaterialTarget(t.Context(), backend, kind, namespace.Name, first, "live-alias", createdAt.Add(time.Second))
+			require.Error(t, err,
 				"a second create cannot move a live UID to another authoritative key")
-			_, err := translationMaterialTargetUID(t.Context(), backend, kind, namespace.Name, "live-alias")
+			_, err = translationMaterialTargetUID(t.Context(), backend, kind, namespace.Name, "live-alias")
 			require.ErrorIs(t, err, datastore.ErrNotFound, "rejected creation must not publish a phantom alias")
 			original, err := translationMaterialTargetUID(t.Context(), backend, kind, namespace.Name, "original")
 			require.NoError(t, err)
@@ -576,8 +586,10 @@ func runTranslationTargetRetiredUIDContract(t *testing.T, backend datastore.Data
 				require.Equal(t, first, current)
 			}
 			require.NoError(t, deleteTranslationMaterialTarget(t.Context(), backend, kind, first))
-			require.NoError(t, createTranslationMaterialTarget(t.Context(), backend, kind, namespace.Name, replacement, "original", createdAt.Add(time.Second)))
-			require.Error(t, createTranslationMaterialTarget(t.Context(), backend, kind, namespace.Name, first, "another-name", createdAt.Add(2*time.Second)),
+			replacement := requireCreateTranslationMaterialTarget(t, backend, kind, namespace.Name, newID(), "original", createdAt.Add(time.Second))
+			require.NotEqual(t, first, replacement, "a replacement must have a distinct UID")
+			_, err = createTranslationMaterialTarget(t.Context(), backend, kind, namespace.Name, first, "another-name", createdAt.Add(2*time.Second))
+			require.Error(t, err,
 				"a deleted UID cannot be reused under another authoritative key or name")
 			_, err = translationMaterialTargetUID(t.Context(), backend, kind, namespace.Name, "another-name")
 			require.ErrorIs(t, err, datastore.ErrNotFound)
@@ -588,8 +600,8 @@ func runTranslationTargetRetiredUIDContract(t *testing.T, backend datastore.Data
 			if kind == otherKind {
 				otherKind = "File"
 			}
-			require.NoError(t, createTranslationMaterialTarget(t.Context(), backend, otherKind, namespace.Name, first, "another-kind", createdAt),
-				"retirement is scoped to the target kind, not all resources sharing UUID bytes")
+			other := requireCreateTranslationMaterialTarget(t, backend, otherKind, namespace.Name, first, "another-kind", createdAt)
+			require.Equal(t, first, other, "retirement is scoped to the target kind, not all resources sharing UUID bytes")
 		})
 	}
 }
@@ -618,11 +630,18 @@ func runTranslationTargetPageValidationContract(t *testing.T, backend datastore.
 	}
 }
 
-func createTranslationMaterialTarget(ctx context.Context, backend datastore.Datastore, kind, namespace, uid, name string, createdAt time.Time) error {
+func requireCreateTranslationMaterialTarget(t *testing.T, backend datastore.Datastore, kind, namespace, uid, name string, createdAt time.Time) string {
+	t.Helper()
+	publishedUID, err := createTranslationMaterialTarget(t.Context(), backend, kind, namespace, uid, name, createdAt)
+	require.NoError(t, err)
+	return publishedUID
+}
+
+func createTranslationMaterialTarget(ctx context.Context, backend datastore.Datastore, kind, namespace, uid, name string, createdAt time.Time) (string, error) {
 	return createTranslationMaterialTargetWithVersion(ctx, backend, kind, namespace, uid, name, createdAt, 1, "1")
 }
 
-func createTranslationMaterialTargetWithVersion(ctx context.Context, backend datastore.Datastore, kind, namespace, uid, name string, createdAt time.Time, generation int64, version string) error {
+func createTranslationMaterialTargetWithVersion(ctx context.Context, backend datastore.Datastore, kind, namespace, uid, name string, createdAt time.Time, generation int64, version string) (string, error) {
 	base := datastore.Product{
 		UID: uid, Namespace: namespace, Name: name, Kind: kind, APIVersion: "catalog.gitstore.dev/v1beta1",
 		CreationTimestamp: createdAt, Generation: generation, ResourceVersion: version,
@@ -631,27 +650,35 @@ func createTranslationMaterialTargetWithVersion(ctx context.Context, backend dat
 	}
 	switch kind {
 	case "Product":
-		return backend.CreateProduct(ctx, &base)
+		err := backend.CreateProduct(ctx, &base)
+		return base.UID, err
 	case "ProductVariant":
-		return backend.CreateProductVariant(ctx, &datastore.ProductVariant{
+		variant := testutil.ProductVariantSource(&datastore.ProductVariant{
 			UID: uid, Namespace: namespace, Name: name, Kind: kind, APIVersion: base.APIVersion,
 			CreationTimestamp: createdAt, Generation: generation, ResourceVersion: version,
 			CreationActor: "target-owner",
 			Spec:          base.Spec, Body: base.Body, SKU: "sku-" + uid, ProductRefName: "parent",
 		})
+		// Scylla can seal an aborted create attempt and publish under a new UID.
+		err := backend.CreateProductVariant(ctx, variant)
+		return variant.UID, err
 	case "CategoryTaxonomy":
-		return backend.CreateCategoryTaxonomy(ctx, &datastore.CategoryTaxonomy{
+		category := datastore.CategoryTaxonomy{
 			UID: uid, Namespace: namespace, Name: name, Kind: kind, APIVersion: base.APIVersion,
 			CreationTimestamp: createdAt, Generation: generation, ResourceVersion: version, Spec: base.Spec, Body: base.Body,
 			CreationActor: "target-owner",
-		})
+		}
+		err := backend.CreateCategoryTaxonomy(ctx, &category)
+		return category.UID, err
 	case "Collection":
 		collection := datastore.Collection(base)
-		return backend.CreateCollection(ctx, &collection)
+		err := backend.CreateCollection(ctx, &collection)
+		return collection.UID, err
 	default:
 		file := datastore.File(base)
 		file.APIVersion, file.Spec = "storage.gitstore.dev/v1beta1", json.RawMessage(`{}`)
-		return backend.CreateFile(ctx, &file)
+		err := backend.CreateFile(ctx, &file)
+		return file.UID, err
 	}
 }
 

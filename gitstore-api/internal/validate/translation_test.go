@@ -103,11 +103,11 @@ func TestTranslationYAMLAndFramingEdges(t *testing.T) {
 	require.NoError(t, err, "inline delimiter text is not the closing delimiter line")
 	require.Equal(t, "before---after", parsed.Translation.Spec.Patches[0].Translation)
 	require.Empty(t, body)
-	optional := strings.Replace(base, "fieldPath: spec.title", "fieldPath: spec.options{color}.title", 1)
+	optional := strings.Replace(base, "fieldPath: spec.title", "fieldPath: spec.options{color}.inline.title", 1)
 	optional = strings.Replace(optional, "translation: Tragbarer Computer", "translation: \"\"", 1)
 	parsed, _, err = NewParser().ParseResource(strings.NewReader(optional))
-	require.NoError(t, err, "an explicit empty optional title differs from missing or null text")
-	require.Empty(t, parsed.Translation.Spec.Patches[0].Translation)
+	require.Error(t, err, "inline titles must remain nonblank")
+	require.Nil(t, parsed)
 }
 
 func TestTranslationBodyDelimiterEdges(t *testing.T) {
