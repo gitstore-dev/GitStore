@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -508,11 +509,31 @@ func capabilitiesDiscoveryOwnedPrerequisites(discoveryOwned, rbacRun, rbacOwned 
 
 func capabilitiesStableDiscovery(document capabilitiesDiscoveryDocument) capabilitiesDiscoveryDocument {
 	document.Revision = ""
+	document.Authentication.Providers = slices.Clone(document.Authentication.Providers)
 	for i := range document.Authentication.Providers {
 		document.Authentication.Providers[i].MetadataState = ""
 		document.Authentication.Providers[i].Metadata = nil
 	}
 	return document
+}
+
+func TestCapabilitiesStableDiscoveryPreservesOriginal(t *testing.T) {
+	var original capabilitiesDiscoveryDocument
+	require.NoError(t, json.Unmarshal([]byte(`{"revision":"r1","authentication":{"providers":[{"id":"oidc","kind":"oidc","metadataState":"available","metadata":{"issuer":"https://issuer.example"}}]}}`), &original))
+	var refreshed capabilitiesDiscoveryDocument
+	require.NoError(t, json.Unmarshal([]byte(`{"revision":"r2","authentication":{"providers":[{"id":"oidc","kind":"oidc","metadataState":"pending"}]}}`), &refreshed))
+
+	stable := capabilitiesStableDiscovery(original)
+	require.Equal(t, stable, capabilitiesStableDiscovery(refreshed))
+	require.Empty(t, stable.Revision)
+	require.Empty(t, stable.Authentication.Providers[0].MetadataState)
+	require.Empty(t, stable.Authentication.Providers[0].Metadata)
+	require.Equal(t, "r1", original.Revision)
+	require.Equal(t, "available", original.Authentication.Providers[0].MetadataState)
+	require.JSONEq(t, `{"issuer":"https://issuer.example"}`, string(original.Authentication.Providers[0].Metadata))
+	require.Equal(t, "pending", refreshed.Authentication.Providers[0].MetadataState)
+	refreshed.Authentication.Providers[0].ID = "another-provider"
+	require.NotEqual(t, stable, capabilitiesStableDiscovery(refreshed))
 }
 
 func capabilitiesReadDiscovery(t *testing.T, client *http.Client, target string) (capabilitiesDiscoveryDocument, []byte, http.Header) {
