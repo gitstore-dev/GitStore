@@ -295,6 +295,12 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 	if len(c.Endpoints) > 16 || len(c.Providers) > 16 || len(c.Extensions) > 128 || len(c.Search) > 64 || len(c.Registered.Extensions) > 128 || len(c.Registered.Search) > 64 || len(c.AllowedOrigins) > 64 || len(c.RequiredFeatures) > 128 || len(c.Features) > 128 {
 		return d, fmt.Errorf("discovery inventory exceeds limits")
 	}
+	if len(c.Search) != 0 || len(c.Registered.Search) != 0 {
+		return d, fmt.Errorf("search publication is unsupported")
+	}
+	if len(c.Extensions) != 0 || len(c.Registered.Extensions) != 0 {
+		return d, fmt.Errorf("generic extension publication is unsupported")
+	}
 	seenOrigins := map[string]bool{}
 	for _, origin := range c.AllowedOrigins {
 		if seenOrigins[origin] || validateOrigin(origin, c.AllowLocalHTTP) != nil {
@@ -455,7 +461,12 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 					len(b.AcceptedAudiences) != 1 || b.AcceptedAudiences[0] != provider.MetadataSource.ExpectedAudience {
 					return d, fmt.Errorf("OIDC credential binding has an incompatible scheme or audience")
 				}
+				seenProfiles := map[string]bool{}
 				for _, profileID := range b.ClientProfileIDs {
+					if seenProfiles[profileID] {
+						return d, fmt.Errorf("duplicate OIDC credential profile reference")
+					}
+					seenProfiles[profileID] = true
 					if !clientProfileSupportsAudience(provider.ClientProfiles, profileID, b.AcceptedAudiences[0]) {
 						return d, fmt.Errorf("OIDC credential binding references a profile without matching token-audience evidence")
 					}
@@ -507,6 +518,27 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 	}
 	for _, p := range c.Providers {
 		p = providers[p.ID]
+		if p.Kind == "oidc" {
+			for i := range p.ClientProfiles {
+				profile := &p.ClientProfiles[i]
+				bound := false
+				for _, endpoint := range d.Endpoints {
+					for _, credential := range endpoint.Authentication.Credentials {
+						if credential.ProviderID == p.ID && slices.Contains(credential.ClientProfileIDs, profile.ID) {
+							bound = true
+						}
+					}
+				}
+				if !bound {
+					for j := range profile.Flows {
+						if profile.Flows[j].Availability == "available" {
+							profile.Flows[j].Availability = "unavailable"
+							profile.Flows[j].Reason = "endpoint_unavailable"
+						}
+					}
+				}
+			}
+		}
 		if p.Login != nil {
 			login := *p.Login
 			e, ok := endpoints[login.EndpointID]
@@ -519,58 +551,7 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 		}
 		d.Authentication.Providers = append(d.Authentication.Providers, p)
 	}
-	extensions := make(map[string]Extension, len(c.Registered.Extensions))
-	for _, extension := range c.Registered.Extensions {
-		if !identifier.MatchString(extension.ID) || !identifier.MatchString(extension.Version) || extensions[extension.ID].ID != "" {
-			return d, fmt.Errorf("invalid extension registration")
-		}
-		extensions[extension.ID] = extension
-	}
-	selectedExtensions := map[string]bool{}
-	for _, extension := range c.Extensions {
-		owner, ok := extensions[extension.ID]
-		if !ok || selectedExtensions[extension.ID] || owner.Version != extension.Version || extension.Enabled && !owner.Enabled {
-			return d, fmt.Errorf("unsupported or duplicate extension")
-		}
-		selectedExtensions[extension.ID] = true
-		d.Extensions = append(d.Extensions, extension)
-	}
-	search := make(map[string]map[string]bool, len(c.Registered.Search))
-	for _, registration := range c.Registered.Search {
-		if !identifier.MatchString(registration.Kind) || search[registration.Kind] != nil || len(registration.SupportedTerms) == 0 || len(registration.SupportedTerms) > 64 {
-			return d, fmt.Errorf("invalid search registration")
-		}
-		terms := map[string]bool{}
-		for _, term := range registration.SupportedTerms {
-			if !identifier.MatchString(term) || terms[term] {
-				return d, fmt.Errorf("invalid search term registration")
-			}
-			terms[term] = true
-		}
-		search[registration.Kind] = terms
-	}
-	selectedSearch := map[string]bool{}
-	for _, selection := range c.Search {
-		terms, ok := search[selection.Kind]
-		if !ok || selectedSearch[selection.Kind] || len(selection.SupportedTerms) == 0 || len(selection.SupportedTerms) > 64 {
-			return d, fmt.Errorf("unsupported or duplicate search kind")
-		}
-		selectedSearch[selection.Kind] = true
-		seen := map[string]bool{}
-		public := Search{Kind: selection.Kind, SupportedTerms: []string{}}
-		for _, term := range selection.SupportedTerms {
-			if !terms[term] || seen[term] {
-				return d, fmt.Errorf("unsupported or duplicate search term")
-			}
-			seen[term] = true
-			public.SupportedTerms = append(public.SupportedTerms, term)
-		}
-		slices.Sort(public.SupportedTerms)
-		d.Search = append(d.Search, public)
-	}
 	slices.SortFunc(d.Endpoints, func(a, b Endpoint) int { return strings.Compare(a.ID, b.ID) })
-	slices.SortFunc(d.Extensions, func(a, b Extension) int { return strings.Compare(a.ID, b.ID) })
-	slices.SortFunc(d.Search, func(a, b Search) int { return strings.Compare(a.Kind, b.Kind) })
 	return d, nil
 }
 

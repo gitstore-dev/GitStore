@@ -48,6 +48,21 @@ max_concurrent = 8
 	require.Equal(t, "simple", publication.Providers[0].ID)
 	require.Equal(t, &discovery.PasswordLogin{Method: "password", EndpointID: "admin", Operation: "login"}, publication.Providers[0].Login)
 	require.Len(t, publication.Endpoints, 2)
+	require.Equal(t, []discovery.Endpoint{
+		{
+			ID: "admin", Role: discovery.RoleAdmin, Protocol: "graphql-over-http", URI: policy.Admin.URI,
+			Authentication: discovery.EndpointAuthentication{AnonymousAccess: "operation_dependent", Credentials: []discovery.Credential{
+				{ProviderID: "simple", Scheme: "basic", Deliveries: []string{"authorization_header"}},
+				{ProviderID: "simple", Scheme: "bearer", Deliveries: []string{"authorization_header"}},
+			}},
+		},
+		{
+			ID: "admin-ws", Role: discovery.RoleAdmin, Protocol: "graphql-transport-ws", URI: "wss://example.com/prefix/admin/graphql",
+			Authentication: discovery.EndpointAuthentication{AnonymousAccess: "operation_dependent", Credentials: []discovery.Credential{
+				{ProviderID: "simple", Scheme: "bearer", Deliveries: []string{"connection_init_authorization"}},
+			}},
+		},
+	}, publication.Endpoints)
 
 	publication, err = cfg.Api.Discovery.Publication(policy, nil, discovery.Registry{})
 	require.NoError(t, err, "an empty configured chain uses the runtime default")
@@ -66,6 +81,28 @@ max_concurrent = 8
 	_, err = discovery.New(publication)
 	require.NoError(t, err)
 	require.Equal(t, policy.Admin.URI, publication.Endpoints[0].URI)
+}
+
+func TestDiscoveryDisclosedStorefrontPlaceholderIsNotPublished(t *testing.T) {
+	cfg := DiscoveryConfig{Enabled: true, ProfileID: "production"}
+	advertised := AdvertisedEndpoints{
+		Storefront: AdvertisedEndpoint{URI: "https://example.com/storefront/graphql", Disclose: true},
+	}
+	publication, err := cfg.PublicationForRoles(advertised, []string{"anonymous"}, discovery.Registry{}, []string{RoleStorefront})
+	require.NoError(t, err)
+	require.Empty(t, publication.Endpoints)
+	require.Empty(t, publication.Disclosure.Storefront)
+
+	handler, err := discovery.New(publication)
+	require.NoError(t, err)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/.well-known/gitstore", nil))
+	require.Equal(t, http.StatusOK, response.Code)
+	var body struct {
+		Endpoints []discovery.Endpoint `json:"endpoints"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	require.Empty(t, body.Endpoints)
 }
 
 func TestDiscoveryRejectsUnknownTOMLKeys(t *testing.T) {
@@ -522,7 +559,7 @@ func TestDiscoveryPublicationUsesImplementationOwnedInventories(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, publication.Extensions)
 	_, err = discovery.New(publication)
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "generic extension publication is unsupported")
 }
 
 func TestDiscoveryUnknownFeatureFloorRejected(t *testing.T) {

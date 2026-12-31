@@ -105,6 +105,65 @@ func TestOIDCClientFlowsAreRegistrationAndVerifierBound(t *testing.T) {
 	}
 }
 
+func TestOIDCFlowRequiresPublishedCompatibleEndpoint(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(*Config)
+		want   string
+	}{
+		{"bound", func(*Config) {}, "available"},
+		{"no endpoint", func(c *Config) { c.Endpoints = nil }, "unavailable"},
+		{"undisclosed endpoint", func(c *Config) { c.Disclosure.Admin = "" }, "unavailable"},
+		{"no credential binding", func(c *Config) { c.Endpoints[0].Authentication.Credentials = nil }, "unavailable"},
+		{"no audience evidence", func(c *Config) {
+			c.Endpoints[0].Authentication.Credentials = nil
+			c.Providers[0].ClientProfiles[0].ResourceTarget = nil
+		}, "unavailable"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := testOIDCDiscoveryConfig()
+			test.change(&config)
+			handler, err := New(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc document
+			response := request(handler, http.MethodGet, nil)
+			if response.Code != http.StatusOK {
+				t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &doc); err != nil {
+				t.Fatal(err)
+			}
+			flow := doc.Authentication.Providers[0].ClientProfiles[0].Flows[0]
+			if flow.Availability != test.want || (test.want == "unavailable" && flow.Reason != "endpoint_unavailable") {
+				t.Fatalf("flow = %+v, want %s", flow, test.want)
+			}
+		})
+	}
+}
+
+func TestOIDCEndpointWithdrawalInvalidatesCachedFlow(t *testing.T) {
+	config := testOIDCDiscoveryConfig()
+	handler, err := New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := request(handler, http.MethodGet, nil)
+	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), `"availability":"available"`) {
+		t.Fatalf("initial flow unavailable: %d %s", first.Code, first.Body.String())
+	}
+	config.Endpoints = nil
+	if err := handler.Update(config); err != nil {
+		t.Fatal(err)
+	}
+	withdrawn := request(handler, http.MethodGet, map[string]string{"If-None-Match": first.Header().Get("ETag")})
+	if withdrawn.Code != http.StatusOK || withdrawn.Header().Get("ETag") == first.Header().Get("ETag") ||
+		!strings.Contains(withdrawn.Body.String(), `"reason":"endpoint_unavailable"`) {
+		t.Fatalf("endpoint withdrawal left a stale flow: %d %s", withdrawn.Code, withdrawn.Body.String())
+	}
+}
+
 func TestOIDCProfilesAndBindingsFailClosed(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -333,6 +392,10 @@ func TestStaggeredOIDCMetadataExpiryInvalidatesConditionalRequests(t *testing.T)
 	second.MetadataSource.ID = second.ID
 	second.MetadataFreshUntil = now.Add(2 * time.Minute)
 	config.Providers = append(config.Providers, second)
+	config.Endpoints[0].Authentication.Credentials = append(config.Endpoints[0].Authentication.Credentials, Credential{
+		ProviderID: second.ID, Scheme: "bearer", Deliveries: []string{"authorization_header"},
+		ClientProfileIDs: []string{"cli"}, AcceptedAudiences: []string{second.MetadataSource.ExpectedAudience},
+	})
 	handler, err := New(config)
 	if err != nil {
 		t.Fatal(err)

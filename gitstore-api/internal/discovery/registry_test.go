@@ -4,40 +4,86 @@
 package discovery
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 )
 
-func TestOwnerRegistrationsBoundPublication(t *testing.T) {
-	c := testConfig()
-	c.Registered = Registry{
-		Extensions: []Extension{{ID: "example", Version: "1.0.0", Enabled: true}},
-		Search:     []Search{{Kind: "Product", SupportedTerms: []string{"name", "sku"}}},
+func TestExtensionPublicationIsUnsupported(t *testing.T) {
+	registration := Extension{ID: "example", Version: "1.0.0", Enabled: true}
+	for _, test := range []struct {
+		name       string
+		registered bool
+		selected   bool
+	}{
+		{"registered", true, false},
+		{"selected", false, true},
+		{"registered and selected", true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := testConfig()
+			h, err := New(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.registered {
+				c.Registered.Extensions = []Extension{registration}
+			}
+			if test.selected {
+				c.Extensions = []Extension{registration}
+			}
+			if err := h.Update(c); err == nil {
+				t.Fatal("unsupported generic extension publication accepted")
+			}
+			response := request(h, http.MethodGet, nil)
+			if response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), `"example"`) {
+				t.Fatalf("unsupported publication retained a public snapshot: %d %s", response.Code, response.Body.String())
+			}
+		})
 	}
+}
 
-	c.Extensions = []Extension{{ID: "example", Version: "1.0.0", Enabled: true}}
-	c.Search = []Search{{Kind: "Product", SupportedTerms: []string{"sku"}}}
-	h, err := New(c)
-	if err != nil {
-		t.Fatal(err)
+func TestSearchPublicationIsUnsupported(t *testing.T) {
+	registration := Search{Kind: "Product", SupportedTerms: []string{"sku"}}
+	for _, test := range []struct {
+		name       string
+		registered bool
+		selected   bool
+	}{
+		{"registered", true, false},
+		{"selected", false, true},
+		{"registered and selected", true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := testConfig()
+			h, err := New(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.registered {
+				c.Registered.Search = []Search{registration}
+			}
+			if test.selected {
+				c.Search = []Search{registration}
+			}
+			if err := h.Update(c); err == nil {
+				t.Fatal("unsupported search publication accepted")
+			}
+			response := request(h, http.MethodGet, nil)
+			if response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), `"sku"`) {
+				t.Fatalf("unsupported publication retained a public snapshot: %d %s", response.Code, response.Body.String())
+			}
+		})
 	}
-	body := request(h, "GET", nil).Body.String()
-	if strings.Contains(body, `"selfAccessReview"`) {
-		t.Fatal("an absent selected-provider capability was advertised")
-	}
-	if !strings.Contains(body, `"sku"`) || strings.Contains(body, `"name"`) || !strings.Contains(body, `"example"`) {
-		t.Fatalf("incorrect selected registrations: %s", body)
-	}
-	c.Search[0].SupportedTerms = append(c.Search[0].SupportedTerms, "semantic")
-	if err := h.Update(c); err == nil {
-		t.Fatal("unregistered term accepted")
-	}
-	c.Search = nil
-	c.Registered.Extensions[0].Enabled = false
-	if err := h.Update(c); err == nil {
-		t.Fatal("disabled registration published as enabled")
+}
+
+func TestDuplicateOIDCCredentialProfileReferenceIsRejected(t *testing.T) {
+	c := testOIDCDiscoveryConfig()
+	c.Endpoints[0].Authentication.Credentials[0].ClientProfileIDs = []string{"cli", "cli"}
+	if _, err := New(c); err == nil {
+		t.Fatal("duplicate OIDC client profile reference accepted")
 	}
 }
 
@@ -60,6 +106,87 @@ func TestUndisclosedDiscoveryEntryCannotAliasPublishedRole(t *testing.T) {
 	})
 	if _, err := New(c); err == nil {
 		t.Fatal("published admin aliases an undisclosed git entry")
+	}
+}
+
+func TestUndisclosedAdminAliasesAndLoginAreSuppressed(t *testing.T) {
+	c := testConfig()
+	c.Disclosure.Admin = ""
+	c.Disclosure.Git = "https://example.test/platform/git"
+	c.Endpoints = append(c.Endpoints,
+		Endpoint{
+			ID: "admin-http-alias", Role: RoleAdmin, Protocol: "graphql-over-http",
+			URI:            "https://example.test/admin/graphql",
+			Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent"},
+		},
+		Endpoint{
+			ID: "admin-ws", Role: RoleAdmin, Protocol: "graphql-transport-ws",
+			URI:            "wss://example.test/admin/graphql",
+			Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent"},
+		},
+		Endpoint{
+			ID: "admin-ws-alias", Role: RoleAdmin, Protocol: "graphql-transport-ws",
+			URI:            "wss://example.test/admin/graphql",
+			Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent"},
+		},
+		Endpoint{
+			ID: "git", Role: RoleGit, Protocol: "git-smart-http",
+			URITemplate:    c.Disclosure.Git + "/{namespace}/{repository}",
+			Variables:      []string{"namespace", "repository"},
+			Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent"},
+		},
+	)
+	h, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := request(h, http.MethodGet, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("discovery status = %d, body: %s", response.Code, response.Body.String())
+	}
+	var document struct {
+		Endpoints      []Endpoint `json:"endpoints"`
+		Authentication struct {
+			Providers []struct {
+				ID    string          `json:"id"`
+				Login json.RawMessage `json:"login"`
+			} `json:"providers"`
+		} `json:"authentication"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	if len(document.Endpoints) != 1 || document.Endpoints[0].ID != "git" || document.Endpoints[0].Protocol != "git-smart-http" {
+		t.Fatalf("expected only the disclosed Git endpoint, got %+v", document.Endpoints)
+	}
+	if len(document.Authentication.Providers) != 1 || document.Authentication.Providers[0].ID != "users" || document.Authentication.Providers[0].Login != nil {
+		t.Fatalf("expected the simple provider without login, got %+v", document.Authentication.Providers)
+	}
+}
+
+func TestDefaultSnapshotOmitsUnimplementedCapabilities(t *testing.T) {
+	h, err := New(testConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := request(h, http.MethodGet, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("discovery status = %d", response.Code)
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := body["selfAccessReview"]; ok {
+		t.Fatal("default snapshot exposes self-access review")
+	}
+	for _, key := range []string{"search", "recommendations"} {
+		if raw, ok := body[key]; ok {
+			var entries []json.RawMessage
+			if err := json.Unmarshal(raw, &entries); err != nil || len(entries) != 0 {
+				t.Fatalf("default snapshot exposes %s entries: %s", key, raw)
+			}
+		}
 	}
 }
 
@@ -99,18 +226,13 @@ func TestProviderDisplayNameMustBePubliclyUsable(t *testing.T) {
 }
 
 func TestOversizedPublicRegistryIsRejected(t *testing.T) {
-	c := testConfig()
-	for i := 0; i < 64; i++ {
-		registration := Search{Kind: fmt.Sprintf("Kind%02d", i)}
-		for j := 0; j < 64; j++ {
-			term := fmt.Sprintf("t%02d%s", j, strings.Repeat("x", 120))
-			registration.SupportedTerms = append(registration.SupportedTerms, term)
-		}
-		c.Registered.Search = append(c.Registered.Search, registration)
-		c.Search = append(c.Search, registration)
+	c := testOIDCDiscoveryConfig()
+	for i := 0; i < 3000; i++ {
+		scope := fmt.Sprintf("scope%04d%s", i, strings.Repeat("x", 120))
+		c.Providers[0].Metadata.ScopesSupported = append(c.Providers[0].Metadata.ScopesSupported, scope)
 	}
-	if _, err := New(c); err == nil {
-		t.Fatal("public document exceeding 256 KiB was accepted")
+	if _, err := New(c); err == nil || !strings.Contains(err.Error(), "discovery document exceeds 256 KiB") {
+		t.Fatalf("oversized public document did not fail at its size bound: %v", err)
 	}
 }
 

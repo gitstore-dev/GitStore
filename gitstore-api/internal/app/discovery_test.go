@@ -539,7 +539,9 @@ func TestDiscoveryDerivesSimpleBindingsFromRuntime(t *testing.T) {
 	}
 	require.Len(t, endpoints, 3)
 	require.Equal(t, advertised.Admin.URI, endpoints["graphql-over-http"].URI)
+	require.Equal(t, "admin", endpoints["graphql-over-http"].ID)
 	require.Equal(t, "wss://management.example/platform/admin/graphql", endpoints["graphql-transport-ws"].URI)
+	require.Equal(t, "admin-ws", endpoints["graphql-transport-ws"].ID)
 	require.Equal(t, "https://git.example/platform/{namespace}/{repository}", endpoints["git-smart-http"].URITemplate)
 	require.NotContains(t, endpoints, "storefront")
 	require.Equal(t, "operation_dependent", endpoints["graphql-over-http"].Authentication.AnonymousAccess)
@@ -587,6 +589,13 @@ func TestDiscoveryDerivesSimpleBindingsFromRuntime(t *testing.T) {
 	require.Nil(t, hiddenDocument.Authentication.Providers[0].Login)
 	require.Len(t, hiddenDocument.Endpoints, 1)
 	require.Equal(t, "git-smart-http", hiddenDocument.Endpoints[0].Protocol)
+	require.Equal(t, "git", hiddenDocument.Endpoints[0].ID)
+	for _, endpoint := range hiddenDocument.Endpoints {
+		require.NotEqual(t, "admin", endpoint.ID)
+		require.NotEqual(t, "admin-ws", endpoint.ID)
+		require.NotEqual(t, "graphql-over-http", endpoint.Protocol)
+		require.NotEqual(t, "graphql-transport-ws", endpoint.Protocol)
+	}
 	require.Len(t, hiddenDocument.Endpoints[0].Authentication.Credentials, 1)
 	require.Equal(t, "basic", hiddenDocument.Endpoints[0].Authentication.Credentials[0].Scheme)
 }
