@@ -28,6 +28,7 @@ const (
 	metadataValidity  = 15 * time.Minute
 	metadataRefresh   = 5 * time.Minute
 	metadataMaxJitter = 30 * time.Second
+	metadataRetryMax  = 30 * time.Second
 )
 
 type ipResolver interface {
@@ -521,9 +522,13 @@ func (m *MetadataManager) schedule(ctx context.Context) {
 			}
 		}
 		for id, value := range m.values {
-			if !value.FreshUntil.IsZero() && !value.FreshUntil.After(now) && !m.expiredNotified(id) {
-				m.setExpiredNotified(id)
-				expired = true
+			if !value.FreshUntil.IsZero() && !m.expiredNotified(id) {
+				if !value.FreshUntil.After(now) {
+					m.setExpiredNotified(id)
+					expired = true
+				} else if due.IsZero() || value.FreshUntil.Before(due) {
+					due = value.FreshUntil
+				}
 			}
 		}
 		onChange := m.onChange
@@ -607,10 +612,8 @@ func retryDelay(failures int) time.Duration {
 		return 15 * time.Second
 	case 3:
 		return 30 * time.Second
-	case 4:
-		return time.Minute
 	default:
-		return metadataRefresh + time.Duration(rand.Int63n(int64(metadataMaxJitter)+1))
+		return metadataRetryMax
 	}
 }
 

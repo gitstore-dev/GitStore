@@ -135,6 +135,10 @@ Advertised client URIs are independent of listener addresses:
 See [API runtime roles](api-runtime-roles.md#public-discovery) and
 [authentication profiles](authentication-configuration.md#optional-public-oidc-discovery).
 
+Endpoint protocols, credential bindings and password login are inferred from
+the active runtime. Generic extensions, search terms and recommendations are
+not supported publication entries.
+
 | Key | Type | Default | Description |
 |---|---|---:|---|
 | `api.discovery.enabled` | boolean | `false` | Enable `/.well-known/gitstore` |

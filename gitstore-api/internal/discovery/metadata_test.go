@@ -49,14 +49,25 @@ func TestMetadataRefreshSummaryLifecycle(t *testing.T) {
 	}
 	assert(MetadataRefreshSummary{Configured: 1, Pending: 1})
 	fail.Store(true)
-	manager.fetchOne(context.Background(), source.ID)
+	for range 5 {
+		manager.fetchOne(context.Background(), source.ID)
+	}
 	assert(MetadataRefreshSummary{Configured: 1, Pending: 1, Failed: 1})
 	fail.Store(false)
 	manager.fetchOne(context.Background(), source.ID)
 	assert(MetadataRefreshSummary{Configured: 1, Fresh: 1})
+	if got := manager.failures[source.ID]; got != 0 {
+		t.Fatalf("failures after success = %d, want 0", got)
+	}
+	if next := manager.next[source.ID]; next.Before(start.Add(metadataRefresh)) || next.After(start.Add(metadataRefresh+metadataMaxJitter)) {
+		t.Fatalf("next refresh after success = %s, want normal refresh cadence", next.Sub(start))
+	}
 	fail.Store(true)
 	manager.fetchOne(context.Background(), source.ID)
 	assert(MetadataRefreshSummary{Configured: 1, Fresh: 1, Failed: 1})
+	if next := manager.next[source.ID]; !next.Equal(start.Add(5 * time.Second)) {
+		t.Fatalf("retry after success = %s, want 5s", next.Sub(start))
+	}
 	nanos.Store(start.Add(metadataValidity).UnixNano())
 	assert(MetadataRefreshSummary{Configured: 1, Expired: 1, Failed: 1})
 	fail.Store(false)
@@ -92,6 +103,29 @@ func TestMetadataRefreshSummaryLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	assert(MetadataRefreshSummary{Configured: 1, Pending: 1})
+}
+
+func TestMetadataSchedulerNotifiesAtExpiryBeforeNextRefresh(t *testing.T) {
+	manager := NewMetadataManager(nil)
+	manager.values["company"] = MetadataObservation{FreshUntil: time.Now().Add(50 * time.Millisecond)}
+	manager.next["company"] = time.Now().Add(time.Hour)
+	changed := make(chan struct{}, 1)
+	manager.onChange = func() { changed <- struct{}{} }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		manager.schedule(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	select {
+	case <-changed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("metadata expiry did not notify before the next refresh")
+	}
 }
 
 type staticResolver []net.IPAddr
@@ -427,13 +461,15 @@ func TestMetadataManagerDeduplicatesQueuedAndInflightRefreshes(t *testing.T) {
 }
 
 func TestMetadataRetryScheduleIsBounded(t *testing.T) {
-	want := []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second, time.Minute}
+	want := []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second, metadataRetryMax}
 	for i, delay := range want {
 		if got := retryDelay(i + 1); got != delay {
 			t.Errorf("retry %d = %s, want %s", i+1, got, delay)
 		}
 	}
-	if got := retryDelay(5); got < metadataRefresh || got > metadataRefresh+metadataMaxJitter {
-		t.Fatalf("post-backoff retry did not return to normal cadence: %s", got)
+	for _, failures := range []int{5, 6, 100} {
+		if got := retryDelay(failures); got != metadataRetryMax {
+			t.Errorf("retry %d = %s, want %s", failures, got, metadataRetryMax)
+		}
 	}
 }
