@@ -218,7 +218,7 @@ func TestTranslationAuthoringRequiresOwningRepositoryWriteGrant(t *testing.T) {
 			router.POST("/:namespace/:repo/git-receive-pack", func(c *gin.Context) {
 				c.Set(repoIDKey, repository.UID)
 				c.Request = c.Request.WithContext(auth.ContextWithPrincipal(c.Request.Context(),
-					&auth.Principal{Subject: caller.subject, Groups: caller.groups, AuthMethod: "static-users"}))
+					&auth.Principal{Subject: caller.subject, Groups: caller.groups, AuthMethod: "simple"}))
 				c.Next()
 			}, middleware.GitHttpAuthorizer, middleware.PushContextInserter, func(c *gin.Context) {
 				called = true
@@ -278,7 +278,7 @@ clusterRoleBindings:
 func TestTranslationReadAndControllerStatusGrantsRemainSeparate(t *testing.T) {
 	store, ns, source := translationAuthorizationFixture(t)
 	provider := translationIsolationProvider(t)
-	reader := &auth.Principal{Subject: "reader", AuthMethod: "static-users"}
+	reader := &auth.Principal{Subject: "reader", AuthMethod: "simple"}
 	controller := &auth.Principal{
 		Subject: "system:serviceaccount:translation-controller", AuthMethod: "serviceaccount-jwt",
 		ServiceAccountUID: "01960000-0000-7000-8000-000000000242",
@@ -366,7 +366,7 @@ func TestTranslationReadDoesNotGrantTargetNodeReads(t *testing.T) {
 				t.Run(field, func(t *testing.T) {
 					recorder := testutil.NewRecordingAuthZ(provider)
 					middleware := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, recorder, nil), store, zap.NewNop())
-					ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "reader", AuthMethod: "static-users"})
+					ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "reader", AuthMethod: "simple"})
 					ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
 						Object: "Query", Field: graphql.CollectedField{Field: &ast.Field{Name: field}},
 						Args: map[string]any{"id": id, "ids": []string{id}},
@@ -401,7 +401,7 @@ func TestTranslationDeniedReadsHideExistence(t *testing.T) {
 				}
 				id := base64.StdEncoding.EncodeToString([]byte("gid://GitStore/Translation/" + uid))
 				middleware := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, testutil.NewDenyAllAuthZ(t), nil), store, zap.NewNop())
-				ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "outsider", AuthMethod: "static-users"})
+				ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "outsider", AuthMethod: "simple"})
 				ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
 					Object: "Query", Field: graphql.CollectedField{Field: &ast.Field{Name: field}},
 					Args: map[string]any{"id": id, "ids": []string{id},

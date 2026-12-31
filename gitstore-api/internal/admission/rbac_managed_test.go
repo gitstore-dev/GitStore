@@ -46,7 +46,7 @@ func (qualifiedManagedDirectory) GetBySubject(context.Context, string) (*auth.Us
 
 func managedFixture(t *testing.T, methods ...string) (admission.RBACValidator, admission.RBACCandidate, *auth.Principal, *rbac.Resource) {
 	t.Helper()
-	method := "static-users"
+	method := "simple"
 	if len(methods) != 0 {
 		method = methods[0]
 	}
@@ -83,7 +83,7 @@ func managedChange(t *testing.T, candidate *admission.RBACCandidate, resource *r
 }
 
 func TestManagedBindingUsesProtectedOwnerAuthenticationWithoutReplacingSubject(t *testing.T) {
-	for _, method := range []string{"oidc-jwt", "static-users", ""} {
+	for _, method := range []string{"oidc", "simple", ""} {
 		t.Run(method, func(t *testing.T) {
 			validator, candidate, controller, resource := managedFixture(t, method)
 			registry := validator.Capture.Registry
@@ -157,7 +157,7 @@ func TestManagedBindingCannotAdoptCollisionsOrBeRemovedOrReplaced(t *testing.T) 
 				candidate.Changes[0].Delete = true
 				candidate.FinalTree = map[string][]byte{}
 				if scenario != "controller delete" {
-					actor = &auth.Principal{Subject: "admin", AuthMethod: "static-users", Groups: []string{"system:masters"}}
+					actor = &auth.Principal{Subject: "admin", AuthMethod: "simple", Groups: []string{"system:masters"}}
 				}
 			case "subject replacement":
 				resource.Spec = json.RawMessage(`{"roleRef":{"kind":"ClusterRole","name":"namespace-full-control"},"subjects":[{"kind":"User","name":"other"}]}`)
@@ -166,7 +166,7 @@ func TestManagedBindingCannotAdoptCollisionsOrBeRemovedOrReplaced(t *testing.T) 
 				resource.Metadata.Annotations["rbac.authorization.gitstore.dev/namespace-uid"] = uuid.NewString()
 				managedChange(t, &candidate, resource)
 			case "unchanged final tree", "ordinary collision unchanged final tree":
-				actor = &auth.Principal{Subject: "admin", AuthMethod: "static-users", Groups: []string{"system:masters"}}
+				actor = &auth.Principal{Subject: "admin", AuthMethod: "simple", Groups: []string{"system:masters"}}
 				body := candidate.Changes[0].Content
 				if scenario == "ordinary collision unchanged final tree" {
 					body, err = rbac.CanonicalManifest(write.Changes[0].Resource)
@@ -214,9 +214,9 @@ func TestManagedBindingRequiresLiveEnrolledControllerAndTrustedStaffSubject(t *t
 			case "copied annotations":
 				resource.Metadata.Name = "copied"
 			case "administrator":
-				controller = &auth.Principal{Subject: "admin", AuthMethod: "static-users", Groups: []string{"system:masters"}}
+				controller = &auth.Principal{Subject: "admin", AuthMethod: "simple", Groups: []string{"system:masters"}}
 			case "owner":
-				controller = &auth.Principal{Subject: "shop", AuthMethod: "static-users", Username: "directory-name", ProfileKind: auth.ProfileStaff}
+				controller = &auth.Principal{Subject: "shop", AuthMethod: "simple", Username: "directory-name", ProfileKind: auth.ProfileStaff}
 			case "old controller uid":
 				controller.ServiceAccountUID = uuid.NewString()
 			case "disabled controller":

@@ -1151,13 +1151,13 @@ func TestOIDCAudienceChangeIgnoredWhenProviderNotChained(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, auth.OutcomeAllow, decision.Outcome)
-	require.Equal(t, "oidc-jwt", decision.Provider)
+	require.Equal(t, "oidc", decision.Provider)
 	require.NotNil(t, principal)
 	require.Equal(t, "oidc-user", principal.Subject)
 	staleRequest := auth.AuthRequest{
 		Header: http.Header{"Authorization": {"Bearer " + issuer.Token(t, "startup")}},
 	}
-	oidcProvider := registry.AuthN().Provider("oidc-jwt")
+	oidcProvider := registry.AuthN().Provider("oidc")
 	require.NotNil(t, oidcProvider)
 	principal, decision, err = oidcProvider.Authenticate(t.Context(), staleRequest)
 	require.NoError(t, err)
@@ -1402,7 +1402,7 @@ func TestSignalWithdrawalDuringOIDCConstruction(t *testing.T) {
 	runtime.ServeHTTP(w, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
 	require.Equal(t, http.StatusNotFound, w.Code)
 	stopWorker()
-	require.Nil(t, registry.AuthN().Provider("oidc-jwt"), "superseded construction must not replace the registry")
+	require.Nil(t, registry.AuthN().Provider("oidc"), "superseded construction must not replace the registry")
 }
 
 func TestReloadRejectsStartupBoundAuthenticationChanges(t *testing.T) {

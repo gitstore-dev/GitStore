@@ -23,12 +23,11 @@ separately and GitStore-authoritative for ServiceAccount UID, keys and enablemen
 See the [authorization group contract v1](authorization-groups-v1.md) for
 effective group identities, directory mapping and their limits.
 
-The winning AuthN provider determines the authenticated subject: `oidc-jwt`
-uses its configured username claim with `sub` fallback; `static-users` uses
-the authenticated static username. These are runtime authentication-method
-and diagnostic identifiers, not AuthN chain selectors: configure `oidc` or
-`simple` respectively. The `api.userdir.kratos.mappings[].provider` value
-matches the runtime identifier, such as `oidc-jwt`. Directory enrichment
+The winning AuthN provider determines the authenticated subject: `oidc`
+uses its configured username claim with `sub` fallback; `simple` uses
+the authenticated static username; `serviceaccount` uses the ServiceAccount
+identity. The `api.userdir.kratos.mappings[].provider` value is the AuthN
+provider name (`simple`, `oidc` or `serviceaccount`). Directory enrichment
 preserves the subject, issuer and authentication method regardless of the
 selected UserDir. Directory usernames and identity UIDs do not identify User
 bindings or USER namespaces.

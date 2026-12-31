@@ -459,7 +459,7 @@ func testRBACNativeOwnerAuthentication(t *testing.T, nativeGit, replacement, rec
 	require.Equal(t, runID, parent.Metadata.Labels[runLabel])
 	require.Equal(t, subject, parent.Metadata.Name)
 	require.Equal(t, subject, parent.Metadata.Annotations["rbac.authorization.gitstore.dev/owner"])
-	require.Equal(t, "static-users", parent.Metadata.Annotations["rbac.authorization.gitstore.dev/owner-auth-method"])
+	require.Equal(t, "simple", parent.Metadata.Annotations["rbac.authorization.gitstore.dev/owner-auth-method"])
 	require.Equal(t, "gitstore/static-users", parent.Metadata.Annotations["rbac.authorization.gitstore.dev/owner-issuer"])
 	if recoverControllers != nil {
 		recoverControllers(parent.Metadata.UID)

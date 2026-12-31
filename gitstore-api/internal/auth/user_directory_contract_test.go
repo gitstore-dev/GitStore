@@ -75,7 +75,7 @@ func TestDirectoryEnrichmentRefreshesAnExpiredLookupWithinTheOriginalDeadline(t 
 			if actor {
 				provider = leaseContractDirectory{directory}
 			}
-			original := &Principal{Subject: "authenticated-name", AuthMethod: "static-users",
+			original := &Principal{Subject: "authenticated-name", AuthMethod: "simple",
 				Issuer: "gitstore/static-users", Groups: []string{"system:authenticated", "system:group:retired"}}
 			enriched, err := EnrichPrincipal(t.Context(), provider, original)
 			require.NoError(t, err)
@@ -115,7 +115,7 @@ func TestDirectoryEnrichmentRenewalStaysBoundedAndFailsClosed(t *testing.T) {
 				return profile, nil
 			}
 			enriched, err := EnrichPrincipal(ctx, leaseContractDirectory{directory},
-				&Principal{Subject: "alice", AuthMethod: "static-users"})
+				&Principal{Subject: "alice", AuthMethod: "simple"})
 			require.Nil(t, enriched)
 			if scenario == "canceled" {
 				require.ErrorIs(t, err, context.Canceled)
@@ -155,7 +155,7 @@ func TestDirectoryEnrichmentDistinguishesAbsenceCapabilityAndOutage(t *testing.T
 				err:     test.lookupErr, groupsErr: test.groupsErr,
 			}
 			original := &Principal{
-				Subject: "bob", AuthMethod: "oidc-jwt", Groups: []string{"system:authenticated", "system:customers"},
+				Subject: "bob", AuthMethod: "oidc", Groups: []string{"system:authenticated", "system:customers"},
 			}
 			principal, err := EnrichPrincipal(context.Background(), directory, original)
 			if test.wantErr != nil {
@@ -181,12 +181,12 @@ func TestAnonymousDirectoryBypassAndInactiveHumanAdmission(t *testing.T) {
 	require.Zero(t, directory.calls)
 	directory.err = nil
 	directory.profile = &UserProfile{Username: "bob", Kind: ProfileStaff, Lifecycle: ActorSuspended}
-	_, err = EnrichPrincipal(context.Background(), directory, &Principal{Subject: "bob", AuthMethod: "oidc-jwt"})
+	_, err = EnrichPrincipal(context.Background(), directory, &Principal{Subject: "bob", AuthMethod: "oidc"})
 	require.ErrorIs(t, err, ErrProfileInactive)
 }
 
 func TestHumanDirectoryEnrichmentPreservesWinningAuthentication(t *testing.T) {
-	for _, method := range []string{"oidc-jwt", "static-users"} {
+	for _, method := range []string{"oidc", "simple"} {
 		t.Run(method, func(t *testing.T) {
 			directory := &contractDirectory{profile: &UserProfile{
 				Subject: "directory-uid", Username: "directory-name",
@@ -250,7 +250,7 @@ func TestWorkloadEnrichmentRequiresCurrentUIDAndPreservesAuthority(t *testing.T)
 func TestDirectoryMetadataOwnerAndChangeCounters(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 	metadata, err := NewDirectoryMetadata(
-		&Principal{Subject: "alice", AuthMethod: "oidc-jwt"},
+		&Principal{Subject: "alice", AuthMethod: "oidc"},
 		"directory-uid", "carol", now,
 	)
 	require.NoError(t, err)
@@ -315,8 +315,8 @@ func TestForwardActorRequestRejectsBackwardPagination(t *testing.T) {
 }
 
 func TestAuthenticationDoesNotSupplyDirectoryProfileFacts(t *testing.T) {
-	principal, ok := normalizeAuthenticatedPrincipal("oidc-jwt", &Principal{
-		Subject: "bob", AuthMethod: "oidc-jwt",
+	principal, ok := normalizeAuthenticatedPrincipal("oidc", &Principal{
+		Subject: "bob", AuthMethod: "oidc",
 		Username: "admin", ProfileKind: ProfileStaff,
 	})
 	require.True(t, ok)

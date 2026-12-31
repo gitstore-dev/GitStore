@@ -127,7 +127,7 @@ func TestIdentityMailInvitationsSurviveReload(t *testing.T) {
 	cfg.Api.Auth.Kratos = config.KratosUserDirConfig{
 		AdminURI: directory.URL, Timeout: time.Second, MaxConcurrent: 2, MaxResponseBytes: 1 << 20,
 		CacheEntries: 16, CacheTTL: time.Minute,
-		Mappings: []config.SubjectMapping{{Provider: "oidc-jwt", Issuer: "https://issuer.example", Mode: "uid"}},
+		Mappings: []config.SubjectMapping{{Provider: "oidc", Issuer: "https://issuer.example", Mode: "uid"}},
 	}
 	cfg.Api.Notification = config.NotificationConfig{
 		Provider: "simple", APIKey: "owned-route-mail-key-at-least-32-characters",
@@ -138,7 +138,7 @@ func TestIdentityMailInvitationsSurviveReload(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(shutdowns[0].Shutdown)
 	require.NoError(t, registerIdentityMailRoute(gin.New(), cfg.Api, reloader))
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "simple"})
 	_, err = registry.UserDir().(*kratos.Provider).ResendInvitation(ctx, "staff-uid")
 	require.NoError(t, err)
 	require.NoError(t, reloader.Reload())

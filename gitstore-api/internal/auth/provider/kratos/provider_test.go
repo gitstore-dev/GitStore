@@ -24,8 +24,8 @@ func directoryConfig(endpoint string) config.KratosUserDirConfig {
 		AdminURI: endpoint, AdminToken: "test-directory-token", Timeout: 100 * time.Millisecond,
 		MaxConcurrent: 2, MaxResponseBytes: 1 << 20, CacheEntries: 16, CacheTTL: time.Minute,
 		Mappings: []config.SubjectMapping{
-			{Provider: "oidc-jwt", Issuer: "https://issuer.example", Mode: "uid"},
-			{Provider: "static-users", Issuer: "gitstore/static-users", Mode: "username"},
+			{Provider: "oidc", Issuer: "https://issuer.example", Mode: "uid"},
+			{Provider: "simple", Issuer: "gitstore/static-users", Mode: "username"},
 			{Provider: "external", Issuer: "external", Mode: "external_id", Prefix: "external:"},
 		},
 	}
@@ -124,8 +124,8 @@ func TestResolvePrincipalUsesQualifiedBoundedMappings(t *testing.T) {
 	provider, err := New(directoryConfig(server.URL))
 	require.NoError(t, err)
 	for _, principal := range []*auth.Principal{
-		{Subject: "identity-uid", Issuer: "https://issuer.example", AuthMethod: "oidc-jwt"},
-		{Subject: "alice", Issuer: "gitstore/static-users", AuthMethod: "static-users"},
+		{Subject: "identity-uid", Issuer: "https://issuer.example", AuthMethod: "oidc"},
+		{Subject: "alice", Issuer: "gitstore/static-users", AuthMethod: "simple"},
 		{Subject: "remote", Issuer: "external", AuthMethod: "external"},
 	} {
 		profile, err := provider.ResolvePrincipal(context.Background(), principal)
@@ -140,7 +140,7 @@ func TestResolvePrincipalUsesQualifiedBoundedMappings(t *testing.T) {
 	}
 	before := calls.Load()
 	_, err = provider.ResolvePrincipal(context.Background(), &auth.Principal{
-		Subject: "identity-uid", Issuer: "https://another-issuer.example", AuthMethod: "oidc-jwt",
+		Subject: "identity-uid", Issuer: "https://another-issuer.example", AuthMethod: "oidc",
 	})
 	require.ErrorIs(t, err, auth.ErrProfileNotFound)
 	require.Equal(t, before, calls.Load(), "unmapped issuers must not contact the directory")
@@ -179,10 +179,10 @@ func TestMissingMappedHumanIdentitiesFailClosed(t *testing.T) {
 		name, provider, issuer, subject, uid string
 		deny                                 bool
 	}{
-		{"UID", "oidc-jwt", "https://issuer.example", "identity-uid", "", true},
-		{"username", "static-users", "gitstore/static-users", "alice", "", true},
+		{"UID", "oidc", "https://issuer.example", "identity-uid", "", true},
+		{"username", "simple", "gitstore/static-users", "alice", "", true},
 		{"external ID", "external", "external", "remote", "", true},
-		{"unmapped issuer", "oidc-jwt", "https://another-issuer.example", "identity-uid", "", false},
+		{"unmapped issuer", "oidc", "https://another-issuer.example", "identity-uid", "", false},
 		{"missing workload mirror", "serviceaccount-jwt", "gitstore", "system:serviceaccount:ci-bot", "source-uid", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -196,7 +196,7 @@ func TestMissingMappedHumanIdentitiesFailClosed(t *testing.T) {
 			defer server.Close()
 			cfg := directoryConfig(server.URL)
 			cfg.Mappings = append(cfg.Mappings, config.SubjectMapping{
-				Provider: "serviceaccount-jwt", Issuer: "gitstore", Mode: "serviceaccount_uid",
+				Provider: "serviceaccount", Issuer: "gitstore", Mode: "serviceaccount_uid",
 			})
 			provider, err := New(cfg)
 			require.NoError(t, err)
@@ -232,12 +232,12 @@ func TestDeletedMappedHumanIdentityCannotReenterAsUnlinked(t *testing.T) {
 	defer server.Close()
 	provider, err := New(directoryConfig(server.URL))
 	require.NoError(t, err)
-	credential := &auth.Principal{Subject: "identity-uid", AuthMethod: "oidc-jwt", Issuer: "https://issuer.example",
+	credential := &auth.Principal{Subject: "identity-uid", AuthMethod: "oidc", Issuer: "https://issuer.example",
 		ExpiresAt: time.Now().Add(time.Hour)}
 	principal, err := auth.EnrichPrincipal(t.Context(), provider, credential)
 	require.NoError(t, err)
 	require.Equal(t, auth.ProfileStaff, principal.ProfileKind)
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "simple"})
 	_, err = provider.DeleteHuman(ctx, credential.Subject)
 	require.NoError(t, err)
 	require.True(t, credential.ExpiresAt.After(time.Now()))
@@ -359,7 +359,7 @@ func TestExactUsernameDoesNotLinkEmailOrAmbiguousResults(t *testing.T) {
 			provider, err := New(directoryConfig(server.URL))
 			require.NoError(t, err)
 			_, err = provider.ResolvePrincipal(context.Background(), &auth.Principal{
-				Subject: test.query, Issuer: "gitstore/static-users", AuthMethod: "static-users",
+				Subject: test.query, Issuer: "gitstore/static-users", AuthMethod: "simple",
 			})
 			require.ErrorIs(t, err, test.want)
 		})
@@ -452,7 +452,7 @@ func TestWorkloadMappingUsesImmutableSourceUIDNotReusableName(t *testing.T) {
 	defer server.Close()
 	cfg := directoryConfig(server.URL)
 	cfg.Mappings = []config.SubjectMapping{
-		{Provider: "serviceaccount-jwt", Issuer: "gitstore", Mode: "serviceaccount_uid"},
+		{Provider: "serviceaccount", Issuer: "gitstore", Mode: "serviceaccount_uid"},
 	}
 	principal := &auth.Principal{
 		Subject: "system:serviceaccount:automation", AuthMethod: "serviceaccount-jwt",

@@ -114,7 +114,7 @@ func TestRBACReviewBindingUsesUnchangedFinalTreeRoleWithoutSelfAuthorization(t *
 			require.NoError(t, err)
 			candidate.Changes = []admission.RBACManifestChange{{Path: path, Content: body}}
 			candidate.FinalTree = map[string][]byte{path: body, role.Path: role.Content}
-			result, err := validator.Validate(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, candidate)
+			result, err := validator.Validate(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"}, candidate)
 			if verb == "read" {
 				require.NoError(t, err)
 				require.False(t, result.Canonical)
@@ -153,7 +153,7 @@ func TestRBACCommonAdmissionConservativeDelegation(t *testing.T) {
 			candidate.Changes = []admission.RBACManifestChange{roleChange(t, candidate, "delegated", []rbac.Rule{{Resources: []string{"product"}, Verbs: tc.verbs, When: tc.when}})}
 			before, err := validator.Capture.Reader.Store.ReadRBACTier(t.Context(), candidate.Scope.NamespaceUID)
 			require.NoError(t, err)
-			result, err := validator.Validate(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, candidate)
+			result, err := validator.Validate(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"}, candidate)
 			if tc.allowed {
 				require.NoError(t, err)
 				defer result.Close()
@@ -181,7 +181,7 @@ func TestRBACCommonAdmissionAbsentRoleNeedsBindAndNeverResolvesSpeculatively(t *
 		validator, candidate := candidateFixture(t, authority)
 		candidate.Changes = []admission.RBACManifestChange{{Path: "rbac/rolebindings/editors.yaml",
 			Content: []byte("apiVersion: " + rbac.APIVersion + "\nkind: RoleBinding\nmetadata: {name: editors, namespace: shop}\nspec:\n  roleRef: {kind: Role, name: absent}\n  subjects: [{kind: Group, name: 'system:group:editors'}]\n")}}
-		result, err := validator.Validate(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, candidate)
+		result, err := validator.Validate(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"}, candidate)
 		if explicit {
 			require.NoError(t, err)
 			require.Empty(t, result.Write.Changes[0].Resource.Status)
@@ -207,7 +207,7 @@ func TestRBACCommonAdmissionRejectsWholeCandidateAndSelfGrants(t *testing.T) {
 	bad := roleChange(t, candidate, "self-admin", []rbac.Rule{{Resources: []string{"*"}, Verbs: []string{"*"}}})
 	candidate.Changes = []admission.RBACManifestChange{good, bad, {Path: "rbac/rolebindings/self.yaml",
 		Content: []byte("apiVersion: " + rbac.APIVersion + "\nkind: RoleBinding\nmetadata: {name: self, namespace: shop}\nspec:\n  roleRef: {kind: Role, name: self-admin}\n  subjects: [{kind: Group, name: 'system:authenticated'}]\n")}}
-	result, err := validator.Validate(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}, candidate)
+	result, err := validator.Validate(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"}}, candidate)
 	require.Nil(t, result)
 	require.Error(t, err)
 	_, err = validator.Capture.Reader.Store.GetRBAC(t.Context(), rbac.ResourceKey{TierID: candidate.Scope.NamespaceUID, Kind: rbac.Role, Name: "reader"})
@@ -241,7 +241,7 @@ func TestRBACExplicitCreateAndUpdateDoNotBecomeUpserts(t *testing.T) {
 	validator, candidate := candidateFixture(t, []rbac.Rule{
 		{Resources: []string{"role"}, Verbs: []string{"create", "update", "escalate"}},
 	})
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 	change := roleChange(t, candidate, "reader", nil)
 	change.Operation = admission.OperationUpdate
 	candidate.Changes = []admission.RBACManifestChange{change}
@@ -266,7 +266,7 @@ func TestRBACCommonAdmissionUpdateDeleteAndOptimisticIdentity(t *testing.T) {
 		{Resources: []string{"role"}, Verbs: []string{"create", "update", "delete"}},
 		{Resources: []string{"product"}, Verbs: []string{"read"}},
 	})
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	rules := []rbac.Rule{{Resources: []string{"product"}, Verbs: []string{"read"}}}
 	candidate.Changes = []admission.RBACManifestChange{roleChange(t, candidate, "delegated", rules)}
 	result, err := validator.Validate(t.Context(), principal, candidate)
@@ -333,7 +333,7 @@ func TestRBACCommonAdmissionRequiresExplicitPrivilegeWithoutCoverage(t *testing.
 		provider := validator.Capture.Registry.AuthZ().(*admissionModelProvider)
 		validator.Capture.Registry.Swap(nil, &prooflessProvider{provider}, nil)
 		candidate.Changes = []admission.RBACManifestChange{roleChange(t, candidate, "delegated", []rbac.Rule{{Resources: []string{"product"}, Verbs: []string{"read"}}})}
-		result, err := validator.Validate(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, candidate)
+		result, err := validator.Validate(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"}, candidate)
 		if explicit {
 			require.NoError(t, err)
 			result.Close()
@@ -346,7 +346,7 @@ func TestRBACCommonAdmissionRequiresExplicitPrivilegeWithoutCoverage(t *testing.
 
 func TestRBACCommonAdmissionCannotChangeBindingRoleRef(t *testing.T) {
 	validator, candidate := candidateFixture(t, []rbac.Rule{{Resources: []string{"roleBinding"}, Verbs: []string{"create", "update", "bind"}}})
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	body := "apiVersion: " + rbac.APIVersion + "\nkind: RoleBinding\nmetadata: {name: editors, namespace: shop}\nspec:\n  roleRef: {kind: Role, name: absent}\n  subjects: [{kind: Group, name: 'system:group:editors'}]\n"
 	candidate.Changes = []admission.RBACManifestChange{{Path: "rbac/rolebindings/editors.yaml", Content: []byte(body)}}
 	result, err := validator.Validate(t.Context(), principal, candidate)
@@ -365,7 +365,7 @@ func TestRBACCommonAdmissionWriteCanFinishAfterIndependentRevocation(t *testing.
 		{Resources: []string{"role"}, Verbs: []string{"create"}},
 		{Resources: []string{"product"}, Verbs: []string{"read"}},
 	})
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	candidate.Changes = []admission.RBACManifestChange{roleChange(t, candidate, "before-revocation", []rbac.Rule{{Resources: []string{"product"}, Verbs: []string{"read"}}})}
 	result, err := validator.Validate(t.Context(), principal, candidate)
 	require.NoError(t, err)
@@ -421,7 +421,7 @@ func TestRBACCommonAdmissionTargetTerminatingAfterCaptureStaysUnresolved(t *test
 		{Resources: []string{"role", "roleBinding"}, Verbs: []string{"create"}},
 		{Resources: []string{"product"}, Verbs: []string{"read"}},
 	})
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	candidate.Changes = []admission.RBACManifestChange{roleChange(t, candidate, "reader", []rbac.Rule{{Resources: []string{"product"}, Verbs: []string{"read"}}})}
 	result, err := validator.Validate(t.Context(), principal, candidate)
 	require.NoError(t, err)
@@ -488,7 +488,7 @@ func TestRBACCommonAdmissionProtectsScopeWithoutDirectoryExistenceChecks(t *test
 				candidate.RepositoryID, candidate.ExpectedGitRevision = root.RepositoryID, root.GitRevision
 				candidate.Changes = []admission.RBACManifestChange{roleChange(t, candidate, "edit", []rbac.Rule{})}
 			}
-			result, err := validator.Validate(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, candidate)
+			result, err := validator.Validate(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"}, candidate)
 			if test == "missing directory" {
 				require.NoError(t, err, "ordinary subjects do not require directory existence")
 				result.Close()

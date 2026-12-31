@@ -223,7 +223,7 @@ func TestTranslationWholeDocumentRejectionPreservesAcceptedRevision(t *testing.T
 				}},
 				Authorization: &catalogv1.CallbackAuthorization{
 					RepositoryId: f.admCtx.RepositoryID, ReceiveId: "rejected-translation",
-					Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users"}, Refs: []*catalogv1.ReceiveRef{ref},
+					Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple"}, Refs: []*catalogv1.ReceiveRef{ref},
 				},
 			}
 			signature, err := auth.SignRPC(f.server.serviceSecret, "gitstore-api", catalogv1.CatalogService_ValidateResources_FullMethodName, request)

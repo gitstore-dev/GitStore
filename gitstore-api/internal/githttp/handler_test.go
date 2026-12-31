@@ -210,7 +210,7 @@ func TestGitHTTPAuthenticatesOIDCBearerAndRejectsCredentialConfusion(t *testing.
 	principal := <-principals
 	require.NotNil(t, principal)
 	require.Equal(t, "oidc-user", principal.Subject)
-	require.Equal(t, "oidc-jwt", principal.AuthMethod)
+	require.Equal(t, "oidc", principal.AuthMethod)
 	require.EqualValues(t, 1, backendCalls.Load())
 	for _, test := range []struct {
 		name, token, scheme string

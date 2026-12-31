@@ -78,9 +78,9 @@ func TestSameVersionNamespaceGraphQLRetainsShippedPolicy(t *testing.T) {
 				require.True(t, ok)
 				require.Equal(t, baseline, snapshot)
 				for _, principal := range []*auth.Principal{
-					{Subject: "admin", AuthMethod: "static-users", Groups: []string{"system:authenticated"}},
-					{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"}},
-					{Subject: "bob", AuthMethod: "static-users", Groups: []string{"system:authenticated"}},
+					{Subject: "admin", AuthMethod: "simple", Groups: []string{"system:authenticated"}},
+					{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"}},
+					{Subject: "bob", AuthMethod: "simple", Groups: []string{"system:authenticated"}},
 					auth.Anonymous(),
 				} {
 					for _, tc := range []struct {

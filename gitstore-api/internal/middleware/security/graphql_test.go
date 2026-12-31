@@ -154,7 +154,7 @@ func TestCatalogBoundariesUseStoredOwnersAndNamespaceOwnerForCreate(t *testing.T
 		t.Run(tc.field, func(t *testing.T) {
 			recorder := testutil.NewAllowAllAuthZ()
 			middleware := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, recorder, nil), store, zap.NewNop())
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 			ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{Object: tc.object, Field: graphql.CollectedField{Field: &ast.Field{Name: tc.field}}, Args: tc.args})
 			_, err := middleware.GraphQLFieldAuthorizer(ctx, func(context.Context) (any, error) { return nil, nil })
 			require.NoError(t, err)
@@ -173,7 +173,7 @@ func assertAuthorizationCalls(t *testing.T, recorder *testutil.RecordingAuthZ, e
 
 func TestAuthorizationRecorderRetainsAllBoundaryCalls(t *testing.T) {
 	recorder := testutil.NewAllowAllAuthZ()
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	first := auth.ResourceContext{Kind: "repository", Name: "catalog", OwnerSub: "alice", Attrs: map[string]any{"namespace": "acme"}}
 	_, err := recorder.Authorize(t.Context(), principal, "repository.read", first)
 	require.NoError(t, err)
@@ -576,7 +576,7 @@ func TestGraphQLAdditionalCatalogReadBoundaries(t *testing.T) {
 		t.Run(tc.object+"."+tc.field, func(t *testing.T) {
 			recorder := testutil.NewAllowAllAuthZ()
 			mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, recorder, nil), store, zap.NewNop())
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 			ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{Result: tc.parent})
 			ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{Object: tc.object, Field: graphql.CollectedField{Field: &ast.Field{Name: tc.field}}, Args: tc.args})
 			_, err := mw.GraphQLFieldAuthorizer(ctx, func(context.Context) (any, error) { return nil, nil })
@@ -599,7 +599,7 @@ func TestGraphQLCollectionProductsDeniedBeforeResolverRuns(t *testing.T) {
 	}
 	recorder := testutil.NewDenyAllAuthZ(t)
 	mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, recorder, nil), store, zap.NewNop())
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "mallory", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "mallory", AuthMethod: "simple"})
 	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{Result: &model.Collection{Metadata: &model.ObjectMeta{Namespace: new("acme"), Name: "summer"}}})
 	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{Object: "Collection", Field: graphql.CollectedField{Field: &ast.Field{Name: "products"}}})
 	resolved := false
@@ -627,7 +627,7 @@ func TestGraphQLCanonicalNamespaceBoundaries(t *testing.T) {
 		t.Run(tc.field, func(t *testing.T) {
 			recorder := testutil.NewAllowAllAuthZ()
 			mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, recorder, nil), store, zap.NewNop())
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 			ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{Object: tc.object, Field: graphql.CollectedField{Field: &ast.Field{Name: tc.field}}, Args: tc.args})
 			_, err := mw.GraphQLFieldAuthorizer(ctx, func(context.Context) (any, error) { return nil, nil })
 			require.NoError(t, err)
@@ -646,8 +646,8 @@ func TestShippedPolicyGraphQLBoundaryBaseline(t *testing.T) {
 	provider, err := rbaclocal.New(config.RBACConfig{PolicyFile: "../../../../config/policy.yaml"}, zap.NewNop())
 	require.NoError(t, err)
 	principals := map[string]*auth.Principal{
-		"admin":      {Subject: "admin", AuthMethod: "static-users", Groups: []string{"system:authenticated"}},
-		"alice":      {Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"}},
+		"admin":      {Subject: "admin", AuthMethod: "simple", Groups: []string{"system:authenticated"}},
+		"alice":      {Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"}},
 		"controller": {Subject: "system:serviceaccount:gitstore-controller-manager", AuthMethod: "serviceaccount-jwt", ServiceAccountUID: "enrolled-uid", Groups: []string{"system:authenticated", "system:serviceaccounts"}},
 		"internal":   {Subject: "system:api", AuthMethod: "internal", Groups: []string{"system:authenticated"}},
 		"anonymous":  auth.Anonymous(),
@@ -732,7 +732,7 @@ roleBindings:
 			t.Run(ns+"/"+tc.field, func(t *testing.T) {
 				recorder := testutil.NewRecordingAuthZ(provider)
 				mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, recorder, nil), store, zap.NewNop())
-				ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+				ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 				ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{Object: "Query", Field: graphql.CollectedField{Field: &ast.Field{Name: tc.field}}, Args: tc.args})
 				called := false
 				_, err := mw.GraphQLFieldAuthorizer(ctx, func(context.Context) (any, error) { called = true; return nil, nil })
@@ -772,8 +772,8 @@ clusterRoleBindings:
 		name, encoded string
 		principal     *auth.Principal
 	}{
-		{model.OwnerKindUser, "alice", "alice", &auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}},
-		{model.OwnerKindGroup, "team", "system:group:team", &auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated", "system:group:team"}}},
+		{model.OwnerKindUser, "alice", "alice", &auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"}}},
+		{model.OwnerKindGroup, "team", "system:group:team", &auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated", "system:group:team"}}},
 		{model.OwnerKindServiceAccount, "ci", "system:serviceaccount:ci", &auth.Principal{Subject: "system:serviceaccount:ci", AuthMethod: "serviceaccount-jwt", ServiceAccountUID: "enrolled-uid", Groups: []string{"system:authenticated", "system:serviceaccounts"}}},
 	} {
 		for _, ownerPresent := range []bool{false, true} {
@@ -810,7 +810,7 @@ func TestGraphQLFieldAuthorizerCreateNamespaceOrganizationUsesPolicy(t *testing.
 	registry := auth.NewProviderRegistry(nil, authz, nil)
 
 	mw := NewAuthorizeWithStore(registry, &testutil.StubStore{}, zap.NewNop())
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "bob", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "bob", AuthMethod: "simple"})
 	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
 		Object: "Mutation",
 		Field:  graphql.CollectedField{Field: &ast.Field{Name: "createNamespace"}},
@@ -838,7 +838,7 @@ func TestGraphQLFieldAuthorizerCreateNamespaceOrganizationUsesPolicy(t *testing.
 func TestGraphQLFieldAuthorizerCreateNamespaceOrganizationFailsWithoutAuthZ(t *testing.T) {
 	registry := auth.NewProviderRegistry(nil, nil, nil)
 	mw := NewAuthorizeWithStore(registry, &testutil.StubStore{}, zap.NewNop())
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "bob", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "bob", AuthMethod: "simple"})
 	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
 		Object: "Mutation",
 		Field:  graphql.CollectedField{Field: &ast.Field{Name: "createNamespace"}},
@@ -866,7 +866,7 @@ func TestGraphQLFieldAuthorizerCreateNamespaceDenialHasCanonicalCode(t *testing.
 	provider := testutil.NewDenyAllAuthZ(t)
 	middleware := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, provider, nil), &testutil.StubStore{}, zap.NewNop())
 	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{
-		Subject: "staff-subject", Username: "directory-name", AuthMethod: "static-users", ProfileKind: auth.ProfileStaff,
+		Subject: "staff-subject", Username: "directory-name", AuthMethod: "simple", ProfileKind: auth.ProfileStaff,
 	})
 	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
 		Object: "Mutation",
@@ -898,7 +898,7 @@ func TestGraphQLFieldAuthorizerDeleteNamespaceDenyFromPolicy(t *testing.T) {
 		},
 	}
 	mw := NewAuthorizeWithStore(registry, store, zap.NewNop())
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "bob", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "bob", AuthMethod: "simple"})
 	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
 		Object: "Mutation",
 		Field:  graphql.CollectedField{Field: &ast.Field{Name: "deleteNamespace"}},
@@ -951,7 +951,7 @@ func TestGraphQLFieldAuthorizerDeleteNamespaceDenialHidesDeletionDetails(t *test
 				},
 			}
 			mw := NewAuthorizeWithStore(registry, store, zap.NewNop())
-			ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "mallory", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "mallory", AuthMethod: "simple"})
 			ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
 				Object: "Mutation",
 				Field:  graphql.CollectedField{Field: &ast.Field{Name: "deleteNamespace"}},
@@ -986,7 +986,7 @@ func TestGraphQLFieldAuthorizerDeleteNamespacePassesAuthorizedRecord(t *testing.
 		},
 	}
 	mw := NewAuthorizeWithStore(registry, store, zap.NewNop())
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
 		Object: "Mutation",
 		Field:  graphql.CollectedField{Field: &ast.Field{Name: "deleteNamespace"}},
@@ -1010,7 +1010,7 @@ func TestGraphQLFieldAuthorizerUpdateCategoryStatusUsesPolicy(t *testing.T) {
 	registry := auth.NewProviderRegistry(nil, authz, nil)
 
 	mw := NewAuthorizeWithStore(registry, &testutil.StubStore{}, zap.NewNop())
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "controller-manager", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "controller-manager", AuthMethod: "simple"})
 	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
 		Object: "Mutation",
 		Field:  graphql.CollectedField{Field: &ast.Field{Name: "updateCategoryStatus"}},
@@ -1037,7 +1037,7 @@ func TestGraphQLFieldAuthorizerCompleteNamespaceDeletionUsesControllerPolicy(t *
 	authz := testutil.NewDenyAllAuthZ(t)
 	registry := auth.NewProviderRegistry(nil, authz, nil)
 	mw := NewAuthorizeWithStore(registry, &testutil.StubStore{}, zap.NewNop())
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "untrusted", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "untrusted", AuthMethod: "simple"})
 	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
 		Object: "Mutation",
 		Field:  graphql.CollectedField{Field: &ast.Field{Name: "completeNamespaceDeletion"}},
@@ -1083,7 +1083,7 @@ func TestCompletionMutationsRequireIndependentPurgeGrant(t *testing.T) {
 					return &datastore.Product{Namespace: "acme", Name: "obsolete", CreationActor: "alice"}, nil
 				}}
 				mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, recorder, nil), store, zap.NewNop())
-				ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+				ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 				ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{Object: "Mutation", Field: graphql.CollectedField{Field: &ast.Field{Name: tc.field, Alias: "finish"}}, Args: map[string]any{"input": tc.input}})
 				called := false
 				_, err = mw.GraphQLFieldAuthorizer(ctx, func(context.Context) (any, error) { called = true; return nil, nil })
@@ -1111,7 +1111,7 @@ func TestGraphQLFieldAuthorizerCompleteRepositoryDeletionUsesControllerPolicy(t 
 	authz := testutil.NewDenyAllAuthZ(t)
 	registry := auth.NewProviderRegistry(nil, authz, nil)
 	mw := NewAuthorizeWithStore(registry, &testutil.StubStore{}, zap.NewNop())
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "untrusted", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "untrusted", AuthMethod: "simple"})
 	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
 		Object: "Mutation",
 		Field:  graphql.CollectedField{Field: &ast.Field{Name: "completeRepositoryDeletion"}},
@@ -1135,7 +1135,7 @@ func TestGraphQLFieldAuthorizerProvisionRepositoryStorageUsesControllerPolicy(t 
 	authz := testutil.NewDenyAllAuthZ(t)
 	registry := auth.NewProviderRegistry(nil, authz, nil)
 	mw := NewAuthorizeWithStore(registry, &testutil.StubStore{}, zap.NewNop())
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "untrusted", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "untrusted", AuthMethod: "simple"})
 	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
 		Object: "Mutation",
 		Field:  graphql.CollectedField{Field: &ast.Field{Name: "provisionRepositoryStorage"}},
@@ -1160,7 +1160,7 @@ func TestGraphQLFieldAuthorizerUpdateCategoryStatusDenyReturnsForbidden(t *testi
 	registry := auth.NewProviderRegistry(nil, authz, nil)
 
 	mw := NewAuthorizeWithStore(registry, &testutil.StubStore{}, zap.NewNop())
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "eve", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "eve", AuthMethod: "simple"})
 	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
 		Object: "Mutation",
 		Field:  graphql.CollectedField{Field: &ast.Field{Name: "updateCategoryStatus"}},
@@ -1188,7 +1188,7 @@ func TestGraphQLFieldAuthorizerUpdateCategoryStatusDenyReturnsForbidden(t *testi
 func TestGraphQLFieldAuthorizerUpdateProductStatusUsesPolicy(t *testing.T) {
 	authz := testutil.NewAllowAllAuthZ()
 	mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, authz, nil), &testutil.StubStore{}, zap.NewNop())
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "controller", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "controller", AuthMethod: "simple"})
 	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{Object: "Mutation", Field: graphql.CollectedField{Field: &ast.Field{Name: "updateProductStatus"}}, Args: map[string]any{
 		"input": model.UpdateProductStatusInput{Name: "phone", Namespace: "shop", ResourceVersion: "7"},
 	}})
@@ -1226,7 +1226,7 @@ func TestGraphQLFieldAuthorizerDeleteCategoryUsesPersistedScope(t *testing.T) {
 	}}
 	mw := NewAuthorizeWithStore(auth.NewProviderRegistry(nil, authz, nil), store, zap.NewNop())
 	id := base64.StdEncoding.EncodeToString([]byte("gid://GitStore/Category/category-uid"))
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{Object: "Mutation", Field: graphql.CollectedField{Field: &ast.Field{Name: "deleteCategory"}}, Args: map[string]any{
 		"input": model.DeleteCategoryInput{ID: id},
 	}})
@@ -1246,7 +1246,7 @@ func TestGraphQLFieldAuthorizerUpdateResourceStatusUsesLowerCamelKindAction(t *t
 	registry := auth.NewProviderRegistry(nil, authz, nil)
 
 	mw := NewAuthorizeWithStore(registry, &testutil.StubStore{}, zap.NewNop())
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "controller-manager", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "controller-manager", AuthMethod: "simple"})
 	ctx = graphql.WithFieldContext(ctx, &graphql.FieldContext{
 		Object: "Mutation",
 		Field:  graphql.CollectedField{Field: &ast.Field{Name: "updateResourceStatus"}},

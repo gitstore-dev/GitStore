@@ -60,7 +60,7 @@ func TestCommittedNamespaceCallbackWaitsOnlyForUnavailableAuthorization(t *testi
 			_, err := srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{
 				RepositoryId: testRepoID, NewCommitSha: commit, ChangedPaths: []string{path},
 				Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{
-					Subject: "alice", AuthMethod: "static-users",
+					Subject: "alice", AuthMethod: "simple",
 				}},
 			})
 			require.Equal(t, test.code, grpcstatus.Code(err))
@@ -88,7 +88,7 @@ func TestCommittedUserNamespaceReadbackPreservesProtectedOwnerAnnotations(t *tes
 	}
 	srv := newCatalogServer(t, store, newTreeGitReader(&current, manifests))
 	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{
-		Subject: "alice", AuthMethod: "static-users", Issuer: "gitstore/static-users",
+		Subject: "alice", AuthMethod: "simple", Issuer: "gitstore/static-users",
 	})
 	for _, commit := range []string{first, second} {
 		current = commit
@@ -104,7 +104,7 @@ func TestCommittedUserNamespaceReadbackPreservesProtectedOwnerAnnotations(t *tes
 		require.Equal(t, commit, result.CommitSHA)
 		stored, err := store.GetNamespaceByName(ctx, "alice")
 		require.NoError(t, err)
-		require.Equal(t, "static-users", stored.Annotations[datastore.OwnerAuthMethodAnnotationKey])
+		require.Equal(t, "simple", stored.Annotations[datastore.OwnerAuthMethodAnnotationKey])
 		require.Equal(t, "gitstore/static-users", stored.Annotations[datastore.OwnerIssuerAnnotationKey])
 	}
 }
@@ -132,7 +132,7 @@ func TestAdmitResourcesNamespacePersistsCompleteAuthoredState(t *testing.T) {
 
 		RefName:       "refs/heads/main",
 		ChangedPaths:  []string{path},
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 	created, err := store.GetNamespaceByName(context.Background(), "git-authored-state")
@@ -151,7 +151,7 @@ func TestAdmitResourcesNamespacePersistsCompleteAuthoredState(t *testing.T) {
 
 		RefName:       "refs/heads/main",
 		ChangedPaths:  []string{path},
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 	updated, err := store.GetNamespaceByName(context.Background(), "git-authored-state")
@@ -194,7 +194,7 @@ func TestAdmitResourcesNamespaceProvenanceOnlyChangeKeepsGeneration(t *testing.T
 
 		RefName:       "refs/heads/main",
 		ChangedPaths:  []string{path},
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple"}},
 	}
 	_, err := srv.AdmitResources(context.Background(), request)
 	require.NoError(t, err)
@@ -244,7 +244,7 @@ spec:
 
 		RefName:       "refs/heads/main",
 		ChangedPaths:  []string{path},
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 	created, err := store.GetNamespaceByName(context.Background(), "presence-aware-labels")
@@ -258,7 +258,7 @@ spec:
 
 		RefName:       "refs/heads/main",
 		ChangedPaths:  []string{path},
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 	updated, err := store.GetNamespaceByName(context.Background(), "presence-aware-labels")
@@ -284,7 +284,7 @@ func TestAdmitResourcesObjectMetaUpdatePreservesSystemOwnerReferences(t *testing
 		first:  {path: manifest("catalog")},
 		second: {path: manifest("platform")},
 	}))
-	_, err := srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users"}}, RepositoryId: testRepoID, OldCommitSha: zero, NewCommitSha: first, RefName: "refs/heads/main", ChangedPaths: []string{path}})
+	_, err := srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple"}}, RepositoryId: testRepoID, OldCommitSha: zero, NewCommitSha: first, RefName: "refs/heads/main", ChangedPaths: []string{path}})
 	require.NoError(t, err)
 	namespace, err := store.GetNamespaceByName(ctx, "system-owner-reference")
 	require.NoError(t, err)
@@ -296,7 +296,7 @@ func TestAdmitResourcesObjectMetaUpdatePreservesSystemOwnerReferences(t *testing
 	require.NoError(t, store.UpdateNamespace(ctx, namespace, expected))
 
 	current = second
-	_, err = srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "static-users"}}, RepositoryId: testRepoID, OldCommitSha: first, NewCommitSha: second, RefName: "refs/heads/main", ChangedPaths: []string{path}})
+	_, err = srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "simple"}}, RepositoryId: testRepoID, OldCommitSha: first, NewCommitSha: second, RefName: "refs/heads/main", ChangedPaths: []string{path}})
 	require.NoError(t, err)
 	updated, err := store.GetNamespaceByName(ctx, "system-owner-reference")
 	require.NoError(t, err)

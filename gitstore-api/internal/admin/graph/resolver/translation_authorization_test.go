@@ -129,8 +129,8 @@ func TestTranslationConfiguredProviderRoutes(t *testing.T) {
 				principal *auth.Principal
 				ready     string
 			}{
-				{&auth.Principal{Subject: "translation-reader", AuthMethod: "static-users"}, "UNKNOWN"},
-				{&auth.Principal{Subject: "translation-target-reader", AuthMethod: "static-users"}, "TRUE"},
+				{&auth.Principal{Subject: "translation-reader", AuthMethod: "simple"}, "UNKNOWN"},
+				{&auth.Principal{Subject: "translation-target-reader", AuthMethod: "simple"}, "TRUE"},
 				{controller, "TRUE"},
 			} {
 				for _, route := range []string{"named", "node", "list"} {
@@ -149,7 +149,7 @@ func TestTranslationConfiguredProviderRoutes(t *testing.T) {
 			query := fmt.Sprintf(`query { result:translation(by:{namespacePath:{namespace:%q,name:%q}}) %s }`,
 				source.Namespace, source.Name, translationPublicStatusSelection)
 			for _, actor := range []*auth.Principal{
-				{Subject: "unbound-human", AuthMethod: "static-users"},
+				{Subject: "unbound-human", AuthMethod: "simple"},
 				{Subject: "system:serviceaccount:unbound", ServiceAccountUID: uuid.NewString(), AuthMethod: "serviceaccount-jwt"},
 			} {
 				for _, deniedQuery := range []string{
@@ -202,7 +202,7 @@ func TestTranslationConfiguredProviderRoutes(t *testing.T) {
 					mutation = `mutation($input:UpdateResourceStatusInput!){result:updateResourceStatus(input:$input){object}}`
 				}
 				for _, actor := range []*auth.Principal{
-					{Subject: "translation-status-human", AuthMethod: "static-users"},
+					{Subject: "translation-status-human", AuthMethod: "simple"},
 					{Subject: controller.Subject, ServiceAccountUID: uuid.NewString(), AuthMethod: controller.AuthMethod},
 				} {
 					_, failures := managedContractRequest(t, root, actor, mutation, input)

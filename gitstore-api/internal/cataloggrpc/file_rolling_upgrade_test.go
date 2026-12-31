@@ -83,7 +83,7 @@ func TestAdmitResources_FileAdmittedAlongsideKindUnknownToThisReplica(t *testing
 	srv := newCatalogServer(t, store, git)
 
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID, NewCommitSha: commit, RefName: "refs/heads/main",
 	})
 	require.NoError(t, err, "an unrecognized kind elsewhere in the push must never fail admission of the rest")
@@ -144,7 +144,7 @@ func TestAdmitResources_FileUpdateAcceptsRecordWrittenBeforeOptionalFieldsExiste
 	srv := newCatalogServer(t, store, git)
 
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID, OldCommitSha: commitOld, NewCommitSha: commitNew,
 		RefName: "refs/heads/main", ChangedPaths: []string{"files/hero.md"},
 	})
@@ -194,7 +194,7 @@ func TestAdmitResources_FileContentTypeImmutabilityEnforcedAgainstLegacyShapeSpe
 	srv := newCatalogServer(t, store, git)
 
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID, OldCommitSha: commitOld, NewCommitSha: commitNew,
 		RefName: "refs/heads/main", ChangedPaths: []string{"files/hero.md"},
 	})

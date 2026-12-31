@@ -200,7 +200,7 @@ replica changes, retries, and downstream slowdown.
   clauses inherit this scope; choosing a development adapter for a test does
   not exempt the production code path it exercises.
 - The local development profile includes the memdb datastore, rbac-local
-  authorization, static-users authentication and user directory, and the
+  authorization, simple authentication and user directory, and the
   optional development notification provider backed by MailSlurper. These and
   other explicitly documented development/test providers MAY use process-local state
   and single API/controller instances. They MUST NOT be required to implement

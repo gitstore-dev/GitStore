@@ -49,7 +49,7 @@ func TestDeploymentDiagnosticsMetadataRefreshAuthorization(t *testing.T) {
 			return discovery.MetadataRefreshSummary{Configured: 2, Fresh: 1, Expired: 1, Failed: 1}, true
 		}
 	})
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 	result, err := root.DeploymentDiagnostics(ctx)
 	require.Error(t, err)
 	require.Nil(t, result)
@@ -81,7 +81,7 @@ func TestDeploymentDiagnosticsMetadataRefreshStates(t *testing.T) {
 			root := deploymentDiagnosticsRoot(t, provider, func(deps *ResolverDeps) {
 				deps.MetadataRefresh = func() (discovery.MetadataRefreshSummary, bool) { return test.summary, true }
 			})
-			ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 			result, err := root.DeploymentDiagnostics(ctx)
 			require.NoError(t, err)
 			require.Equal(t, &model.DeploymentMetadataRefresh{
@@ -106,11 +106,11 @@ func TestDeploymentDiagnosticsRequiresAuthenticatedPrincipalBeforeAuthorization(
 	}{
 		{"absent", nil},
 		{"anonymous", auth.Anonymous()},
-		{"anonymous subject", &auth.Principal{Subject: "anon", AuthMethod: "static-users"}},
+		{"anonymous subject", &auth.Principal{Subject: "anon", AuthMethod: "simple"}},
 		{"none method", &auth.Principal{Subject: "alice", AuthMethod: "none"}},
-		{"malformed", &auth.Principal{Subject: "", AuthMethod: "static-users"}},
-		{"expired", &auth.Principal{Subject: "alice", AuthMethod: "static-users", ExpiresAt: now.Add(-time.Minute)}},
-		{"expires now", &auth.Principal{Subject: "alice", AuthMethod: "static-users", ExpiresAt: now}},
+		{"malformed", &auth.Principal{Subject: "", AuthMethod: "simple"}},
+		{"expired", &auth.Principal{Subject: "alice", AuthMethod: "simple", ExpiresAt: now.Add(-time.Minute)}},
+		{"expires now", &auth.Principal{Subject: "alice", AuthMethod: "simple", ExpiresAt: now}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			clock := &diagnosticTestClock{}
@@ -177,7 +177,7 @@ func TestDeploymentDiagnosticsObservationTransitions(t *testing.T) {
 			}
 		}
 	})
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 	read := func() *model.DeploymentDiagnostics {
 		result, err := root.DeploymentDiagnostics(ctx)
 		require.NoError(t, err)
@@ -245,7 +245,7 @@ func TestDeploymentDiagnosticsRechecksExpiryAfterAuthorization(t *testing.T) {
 			})
 			beforeNames := provider.names.Load()
 			ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{
-				Subject: "alice", AuthMethod: "static-users", ExpiresAt: test.expiresAt,
+				Subject: "alice", AuthMethod: "simple", ExpiresAt: test.expiresAt,
 			})
 			result, err := root.DeploymentDiagnostics(ctx)
 			require.EqualValues(t, 1, provider.calls.Load())
@@ -378,7 +378,7 @@ func deploymentDiagnosticsRequest(t *testing.T, server http.Handler, query strin
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/admin/graphql", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(auth.ContextWithPrincipal(req.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"}))
+	req = req.WithContext(auth.ContextWithPrincipal(req.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"}))
 	rec := httptest.NewRecorder()
 	server.ServeHTTP(rec, req)
 	var result deploymentDiagnosticsResponse
@@ -462,7 +462,7 @@ func TestDeploymentDiagnosticsDeniedBeforeProviderObservation(t *testing.T) {
 
 	root := deploymentDiagnosticsRoot(t, provider, configure)
 	beforeNames = provider.names.Load()
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 	diagnostic, err := root.DeploymentDiagnostics(ctx)
 	require.Error(t, err)
 	require.Nil(t, diagnostic)
@@ -635,7 +635,7 @@ func TestDeploymentDiagnosticsNoncooperativeProbeHonorsDeadline(t *testing.T) {
 			t.Error("probe failed to exit during cleanup")
 		}
 	})
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
 	defer cancel()
 	type outcome struct {
@@ -708,7 +708,7 @@ func TestDeploymentDiagnosticsOverallAndProbeDeadlines(t *testing.T) {
 			t.Error("probe did not exit")
 		}
 	})
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 	start := time.Now()
 	result, err := root.DeploymentDiagnostics(ctx)
 	elapsed := time.Since(start)
@@ -732,7 +732,7 @@ func (p *blockingDiagnosticsName) Name() string {
 		defer close(p.exited)
 		<-p.release
 	}
-	return "static-users"
+	return "simple"
 }
 
 func TestDeploymentDiagnosticsOverallDeadlineIncludesAuthorization(t *testing.T) {
@@ -753,7 +753,7 @@ func TestDeploymentDiagnosticsOverallDeadlineIncludesAuthorization(t *testing.T)
 			t.Error("provider observation did not exit")
 		}
 	})
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 	start := time.Now()
 	result, err := root.DeploymentDiagnostics(ctx)
 	require.NoError(t, err)

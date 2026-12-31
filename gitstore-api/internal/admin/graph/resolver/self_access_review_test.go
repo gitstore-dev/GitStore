@@ -179,7 +179,7 @@ func TestSelfReviewConditionTimesArePerCompletedEvaluation(t *testing.T) {
 	provider := &selfReviewTimingProvider{selfContractProvider: base}
 	root.registry = auth.NewProviderRegistry(nil, provider, directory)
 	ctx := graphql.WithResponseContext(t.Context(), graphql.DefaultErrorPresenter, graphql.DefaultRecover)
-	ctx = auth.ContextWithPrincipal(ctx, selfReviewIngress(t, root, &auth.Principal{Subject: "alice", AuthMethod: "static-users"}))
+	ctx = auth.ContextWithPrincipal(ctx, selfReviewIngress(t, root, &auth.Principal{Subject: "alice", AuthMethod: "simple"}))
 
 	reviews, err := root.selfAccessReviews(ctx, []*model.SelfSubjectAccessReviewInput{selfContractInput(), selfContractInput()})
 	require.NoError(t, err)
@@ -225,7 +225,7 @@ func TestSelfReviewRejectsDecisionReturnedAfterCancellation(t *testing.T) {
 	defer cancel()
 	root.registry = auth.NewProviderRegistry(nil, &selfReviewCancelProvider{selfContractProvider: base, cancel: cancel}, directory)
 	ctx = graphql.WithResponseContext(ctx, graphql.DefaultErrorPresenter, graphql.DefaultRecover)
-	ctx = auth.ContextWithPrincipal(ctx, selfReviewIngress(t, root, &auth.Principal{Subject: "alice", AuthMethod: "static-users"}))
+	ctx = auth.ContextWithPrincipal(ctx, selfReviewIngress(t, root, &auth.Principal{Subject: "alice", AuthMethod: "simple"}))
 	results, err := root.selfAccessReviews(ctx, []*model.SelfSubjectAccessReviewInput{selfContractInput()})
 	require.NoError(t, err)
 	require.Equal(t, []*model.SelfSubjectAccessReview{nil}, results)
@@ -313,7 +313,7 @@ func TestSelfReviewNamespacePathHiddenRejectsBatch(t *testing.T) {
 	root.registry = auth.NewProviderRegistry(nil, provider, directory)
 	seedSelfReviewProduct(t, root, "visible")
 	seedSelfReviewProduct(t, root, "hidden")
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	data, errs := selfReviewGraphQLRequest(t, root, principal, []any{
 		selfReviewProductPath("shop", "hidden"), selfReviewProductPath("shop", "visible"),
 		selfReviewProductPath("shop", "absent"), selfReviewProductPath("shop", "visible"),
@@ -344,7 +344,7 @@ func TestSelfReviewNamespacedHiddenAndAbsentResponsesMatch(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, clusterID)
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 
 	for _, tc := range []struct {
 		name    string
@@ -421,7 +421,7 @@ func TestSelfReviewHiddenPathDoesNotDiscloseMixedScope(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, clusterID)
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	var first map[string]any
 	for _, name := range []string{"hidden", "absent"} {
 		_, errs := selfReviewGraphQLRequest(t, root, principal, []any{
@@ -468,7 +468,7 @@ func TestSelfReviewKnownScopeStillRevalidatesNamespaceAfterCapture(t *testing.T)
 		require.NoError(t, root.store.UpdateNamespace(t.Context(), namespace, oldVersion))
 	}
 	root.registry = auth.NewProviderRegistry(nil, provider, directory)
-	data, errs := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, []any{
+	data, errs := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "simple"}, []any{
 		selfReviewProductPath("shop", "visible"), selfReviewProductPath("shop", "visible"),
 	})
 	require.Len(t, errs, 2)
@@ -494,7 +494,7 @@ func TestSelfReviewRootNamespaceRevalidatesAfterCapture(t *testing.T) {
 	root.registry = auth.NewProviderRegistry(nil, provider, directory)
 	input := map[string]any{"spec": map[string]any{"action": "product.list",
 		"target": map[string]any{"inNamespace": map[string]any{"name": SystemRepositoryName}}}}
-	data, errs := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, []any{input})
+	data, errs := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "simple"}, []any{input})
 	require.Len(t, errs, 1)
 	require.Equal(t, "AUTHORIZATION_UNAVAILABLE", errs[0]["extensions"].(map[string]any)["code"])
 	require.Equal(t, []any{nil}, data["me"].(map[string]any)["selfAccessReviews"])
@@ -568,7 +568,7 @@ func TestOPASelfReviewMatchesOperationBoundPolicySnapshot(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/admin/graphql", bytes.NewReader(payload))
 	request.Header.Set("Content-Type", "application/json")
 	request = request.WithContext(auth.ContextWithPrincipal(request.Context(),
-		selfReviewIngress(t, root, &auth.Principal{Subject: "alice", AuthMethod: "static-users"})))
+		selfReviewIngress(t, root, &auth.Principal{Subject: "alice", AuthMethod: "simple"})))
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	var operation map[string]any
@@ -640,7 +640,7 @@ func TestOPARootProductReviewMatchesOperation(t *testing.T) {
 		APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", CreationTimestamp: time.Now().UTC(),
 	}))
 	id := mustEncodeNodeID("Product", uid)
-	alice := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	alice := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	data, errs := selfReviewGraphQLRequest(t, root, alice, []any{
 		selfReviewProductID("product.read", id), selfReviewProductPath(SystemRepositoryName, "root-product"),
 	})
@@ -698,7 +698,7 @@ func TestOPARootProductReviewMatchesOperation(t *testing.T) {
 	require.Len(t, errs, 1)
 	require.Equal(t, "AUTHORIZATION_UNAVAILABLE", errs[0]["extensions"].(map[string]any)["code"])
 
-	bob := &auth.Principal{Subject: "bob", AuthMethod: "static-users"}
+	bob := &auth.Principal{Subject: "bob", AuthMethod: "simple"}
 	for _, targets := range [][]map[string]any{
 		{selfReviewProductID("product.read", id), selfReviewProductID("product.read", mustEncodeNodeID("Product", uuid.NewString()))},
 		{selfReviewProductPath(SystemRepositoryName, "root-product"), selfReviewProductPath(SystemRepositoryName, "absent")},
@@ -785,7 +785,7 @@ func TestSelfReviewRevalidatesTargetScopeAfterCapture(t *testing.T) {
 	provider := &selfReviewProductDisclosureProvider{selfContractProvider: base}
 	provider.onBegin = func() { store.moved = true }
 	root.registry = auth.NewProviderRegistry(nil, provider, directory)
-	data, errs := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, []any{
+	data, errs := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "simple"}, []any{
 		selfReviewProductID("product.read", id),
 	})
 	require.Len(t, errs, 1)
@@ -808,7 +808,7 @@ func TestSelfReviewNamespacePathBackendFailureRejectsBatch(t *testing.T) {
 	}}
 	store := &selfReviewProductFailureStore{root.store}
 	root.store, root.service.store = store, store
-	_, errs := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, []any{
+	_, errs := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "simple"}, []any{
 		selfReviewProductPath("shop", "anything"),
 	})
 	require.Len(t, errs, 1)
@@ -842,7 +842,7 @@ func TestSelfReviewDoesNotDiscloseInaccessibleOrAbsentTargets(t *testing.T) {
 	require.NoError(t, err)
 	absentID, err := EncodeNodeID("ClusterRole", "00000000-0000-4000-8000-000000000000")
 	require.NoError(t, err)
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	_, hiddenErrors := selfReviewGraphQLRequest(t, root, principal, []any{selfReviewClusterRoleRead(presentID)})
 	_, absentErrors := selfReviewGraphQLRequest(t, root, principal, []any{selfReviewClusterRoleRead(absentID)})
 	require.Len(t, hiddenErrors, 1)
@@ -875,7 +875,7 @@ func TestOPASelectedProviderCapturesAndEvaluatesSelfReview(t *testing.T) {
 		Resource: auth.ResourceContext{Kind: "clusterRole", Name: "view"},
 	}}
 	evaluation, err := provider.BeginSelfAccessReview(t.Context(), &auth.Principal{
-		Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"},
+		Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"},
 	}, auth.SelfReviewScope{}, checks)
 	require.NoError(t, err)
 	defer evaluation.Close()
@@ -889,7 +889,7 @@ func TestOPASelectedProviderCapturesAndEvaluatesSelfReview(t *testing.T) {
 	namespace, err := root.store.GetNamespaceByName(t.Context(), "shop")
 	require.NoError(t, err)
 	_, err = provider.BeginSelfAccessReview(t.Context(), &auth.Principal{
-		Subject: "alice", AuthMethod: "static-users",
+		Subject: "alice", AuthMethod: "simple",
 	}, auth.SelfReviewScope{NamespaceUID: namespace.UID, NamespaceVersion: "changed"}, []auth.SelfReviewCheck{{
 		Action: "role.read", Selector: auth.SelfReviewSelectorID,
 		Resource: auth.ResourceContext{Kind: "role", Name: "reader", Attrs: map[string]any{"namespace": "shop"}},
@@ -897,7 +897,7 @@ func TestOPASelectedProviderCapturesAndEvaluatesSelfReview(t *testing.T) {
 	require.Error(t, err)
 	checks[0].Action = "clusterRole.update"
 	_, err = provider.BeginSelfAccessReview(t.Context(), &auth.Principal{
-		Subject: "alice", AuthMethod: "static-users",
+		Subject: "alice", AuthMethod: "simple",
 	}, auth.SelfReviewScope{}, checks)
 	require.ErrorIs(t, err, auth.ErrNotSupported)
 }
@@ -922,9 +922,9 @@ func TestOPACreateReviewUsesPinnedContextProof(t *testing.T) {
 	namespace, err := root.store.GetNamespaceByName(t.Context(), "shop")
 	require.NoError(t, err)
 	require.Empty(t, namespace.EffectiveOwnerSub())
-	alice := &auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+	alice := &auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 	bob := &auth.Principal{Subject: "bob", Username: "bob", ProfileKind: auth.ProfileStaff,
-		AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+		AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 	serving, err := provider.Authorize(t.Context(), alice, "namespace.create", security.NamespaceAuthorizationResource(nil))
 	require.NoError(t, err)
 	require.Equal(t, auth.OutcomeDeny, serving.Outcome)
@@ -989,7 +989,7 @@ func TestOPACreateReviewUsesPinnedContextProof(t *testing.T) {
 			limitedValidation.Close()
 			limited.Close()
 			master, err := provider.BeginSelfAccessReview(t.Context(),
-				&auth.Principal{Subject: "operator", AuthMethod: "static-users", Groups: []string{"system:masters"}},
+				&auth.Principal{Subject: "operator", AuthMethod: "simple", Groups: []string{"system:masters"}},
 				tc.scope, []auth.SelfReviewCheck{tc.check})
 			require.NoError(t, err)
 			defer master.Close()
@@ -1015,7 +1015,7 @@ func TestCreateReviewCannotFallbackWithoutPinnedProof(t *testing.T) {
 	}))
 	capture.Registry = auth.NewProviderRegistry(nil, &selfReviewNoCoverageProvider{provider}, nil)
 	evaluation, err := rbac.BeginSelfReview(t.Context(), capture, nil,
-		&auth.Principal{Subject: "alice", AuthMethod: "static-users"}, auth.SelfReviewScope{},
+		&auth.Principal{Subject: "alice", AuthMethod: "simple"}, auth.SelfReviewScope{},
 		[]auth.SelfReviewCheck{{Action: "namespace.create", Selector: auth.SelfReviewSelectorOmitted, Resource: security.NamespaceAuthorizationResource(nil)}})
 	require.NoError(t, err)
 	defer evaluation.Close()
@@ -1039,7 +1039,7 @@ func TestCreateReviewRejectsMismatchedProofSnapshot(t *testing.T) {
 	}))
 	capture.Registry = auth.NewProviderRegistry(nil, &selfReviewMismatchProvider{provider}, nil)
 	evaluation, err := rbac.BeginSelfReview(t.Context(), capture, nil,
-		&auth.Principal{Subject: "alice", AuthMethod: "static-users"}, auth.SelfReviewScope{},
+		&auth.Principal{Subject: "alice", AuthMethod: "simple"}, auth.SelfReviewScope{},
 		[]auth.SelfReviewCheck{{Action: "namespace.create", Selector: auth.SelfReviewSelectorOmitted, Resource: security.NamespaceAuthorizationResource(nil)}})
 	require.NoError(t, err)
 	defer evaluation.Close()
@@ -1084,7 +1084,7 @@ func TestOPAProductCreateReviewWithNamespaceRole(t *testing.T) {
 		ContentDigest: snapshot.ContentDigest, Resources: snapshot.Resources,
 	}))
 	provider.ConfigureSelfAccessReview(capture, nil)
-	principal := &auth.Principal{Subject: "bob", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "bob", AuthMethod: "simple"}
 	scope := auth.SelfReviewScope{NamespaceUID: namespace.UID, NamespaceVersion: namespace.ResourceVersion}
 	check := auth.SelfReviewCheck{Action: "product.create", Selector: auth.SelfReviewSelectorInNamespace,
 		Resource: security.ProductAuthorizationResource("", namespace.Name, namespace.EffectiveOwnerSub())}
@@ -1131,7 +1131,7 @@ func TestOPACreateReviewGraphQLResults(t *testing.T) {
 	}))
 	provider.ConfigureSelfAccessReview(capture, nil)
 	root.registry = registry
-	alice := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	alice := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	for _, tc := range []struct {
 		review map[string]any
 		action string
@@ -1173,7 +1173,7 @@ func TestOPACreateReviewGraphQLResults(t *testing.T) {
 		}
 		require.True(t, matched, "actual mutation must execute its authorization check")
 	}
-	bob := &auth.Principal{Subject: "bob", AuthMethod: "static-users"}
+	bob := &auth.Principal{Subject: "bob", AuthMethod: "simple"}
 	data, errs := selfReviewGraphQLRequest(t, root, bob, []any{map[string]any{"spec": map[string]any{"action": "namespace.create"}}})
 	require.Len(t, errs, 1)
 	require.Equal(t, "REVIEW_CONTEXT_REQUIRED", errs[0]["extensions"].(map[string]any)["diagnostics"].([]any)[0].(map[string]any)["reason"])
@@ -1193,7 +1193,7 @@ func TestSelfReviewCreateContextUsesSelectedProviderCapability(t *testing.T) {
 		}
 	}
 	root.registry = auth.NewProviderRegistry(nil, base, directory)
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	namespaceCreate := map[string]any{"spec": map[string]any{"action": "namespace.create"}}
 	productCreate := func(name string) map[string]any {
 		return map[string]any{"spec": map[string]any{"action": "product.create", "target": map[string]any{
@@ -1251,7 +1251,7 @@ func TestOPASelectedProviderCreateWithoutCapture(t *testing.T) {
 	registry := auth.NewProviderRegistry(nil, provider, directory)
 	provider.ConfigureSelfAccessReview(rbac.ValidationCapture{Registry: registry}, nil)
 	root.registry = registry
-	data, errs := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "static-users"},
+	data, errs := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "simple"},
 		[]any{map[string]any{"spec": map[string]any{"action": "namespace.create"}}})
 	require.Len(t, errs, 1)
 	require.Equal(t, "AUTHORIZATION_UNAVAILABLE", errs[0]["extensions"].(map[string]any)["code"])
@@ -1264,7 +1264,7 @@ func TestOPASelectedProviderCreateWithoutCapture(t *testing.T) {
 		Active:           snapshot.Origin.Active, State: snapshot.State, CatalogDigest: snapshot.CatalogDigest,
 		BuiltinDigest: snapshot.BuiltinDigest, ContentDigest: snapshot.ContentDigest, Resources: snapshot.Resources,
 	}))
-	data, errs = selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "static-users"},
+	data, errs = selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "simple"},
 		[]any{map[string]any{"spec": map[string]any{"action": "product.create", "target": map[string]any{
 			"inNamespace": map[string]any{"name": "shop"},
 		}}}})
@@ -1279,7 +1279,7 @@ func TestSelfReviewCreateCanBeEvaluatedByAnotherProvider(t *testing.T) {
 		Action: "namespace.create", Selectors: []auth.SelfReviewSelector{auth.SelfReviewSelectorOmitted},
 	}}
 	root.registry = auth.NewProviderRegistry(nil, base, directory)
-	data, errs := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "static-users"},
+	data, errs := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "simple"},
 		[]any{map[string]any{"spec": map[string]any{"action": "namespace.create"}}})
 	require.Empty(t, errs)
 	require.True(t, data["me"].(map[string]any)["selfAccessReviews"].([]any)[0].(map[string]any)["status"].(map[string]any)["resolved"].(map[string]any)["allowed"].(bool))
@@ -1293,7 +1293,7 @@ func TestSelfReviewContextRequiredSharesScopeButNotCapture(t *testing.T) {
 	})
 	provider := &selfReviewProductDisclosureProvider{selfContractProvider: base}
 	root.registry = auth.NewProviderRegistry(nil, provider, directory)
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	data, errs := selfReviewGraphQLRequest(t, root, principal, []any{
 		map[string]any{"spec": map[string]any{"action": "product.create", "target": map[string]any{"inNamespace": map[string]any{"name": "shop"}}}},
 		map[string]any{"spec": map[string]any{"action": "product.list", "target": map[string]any{"inNamespace": map[string]any{"name": "shop"}}}},
@@ -1317,7 +1317,7 @@ func TestSelfReviewUsesSelectedProviderDecisionWithoutRBACFallback(t *testing.T)
 	provider := &authoritativeDenyProvider{selfContractProvider: base}
 	root.registry = auth.NewProviderRegistry(nil, provider, directory)
 	root.rbacValidator = nil
-	ctx := auth.ContextWithPrincipal(t.Context(), selfReviewIngress(t, root, &auth.Principal{Subject: "alice", AuthMethod: "static-users"}))
+	ctx := auth.ContextWithPrincipal(t.Context(), selfReviewIngress(t, root, &auth.Principal{Subject: "alice", AuthMethod: "simple"}))
 	results, err := root.selfAccessReviews(ctx, []*model.SelfSubjectAccessReviewInput{selfContractInput()})
 	require.NoError(t, err)
 	require.Len(t, results, 1)
@@ -1347,7 +1347,7 @@ func TestSelfReviewProductReferenceUIDIsOpaqueForIDAndNamespacePath(t *testing.T
 	}}
 	root.registry = auth.NewProviderRegistry(nil, &selfReviewProductDisclosureProvider{selfContractProvider: base}, directory)
 	id := seedSelfReviewProduct(t, root, "visible")
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	ctx := auth.ContextWithPrincipal(t.Context(), selfReviewIngress(t, root, principal))
 	product, err := root.Query().Product(ctx, model.ProductBy{ID: &id})
 	require.NoError(t, err)
@@ -1377,7 +1377,7 @@ func TestSelfReviewProductReferenceUIDIsOpaqueForIDAndNamespacePath(t *testing.T
 
 func TestSelfReviewNamespaceReferenceUIDIsOpaque(t *testing.T) {
 	root, _, _, _ := selfContractFixture(t)
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	ctx := auth.ContextWithPrincipal(t.Context(), selfReviewIngress(t, root, principal))
 	namespace, err := root.Query().Namespace(ctx, model.NamespaceBy{Name: stringPointer("shop")})
 	require.NoError(t, err)
@@ -1406,7 +1406,7 @@ func TestSelfReviewPreservesTrustedAuthenticationGroups(t *testing.T) {
 	provider := &authoritativeDenyProvider{selfContractProvider: base}
 	root.registry = auth.NewProviderRegistry(nil, provider, directory)
 	ctx := auth.ContextWithPrincipal(t.Context(), selfReviewIngress(t, root, &auth.Principal{
-		Subject: "alice", AuthMethod: "static-users",
+		Subject: "alice", AuthMethod: "simple",
 		Groups: []string{"system:authenticated", "system:masters", "custom", "system:group:forged"},
 	}))
 	results, err := root.selfAccessReviews(ctx, []*model.SelfSubjectAccessReviewInput{selfContractInput()})
@@ -1452,7 +1452,7 @@ func TestSelfReviewComparesDirectoryMembershipWithoutOrderSensitivity(t *testing
 				groupLookups:          [][]string{tt.initial, tt.refreshed},
 			})
 			caller := selfReviewIngress(t, root, &auth.Principal{
-				Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"},
+				Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"},
 			})
 			ingressGroups := append([]string(nil), caller.Groups...)
 
@@ -1479,7 +1479,7 @@ func TestSelfReviewComparesDirectoryMembershipWithoutOrderSensitivity(t *testing
 
 func TestSelfReviewFailsClosedWithoutProvenanceOrDirectory(t *testing.T) {
 	root, provider, _, _ := selfContractFixture(t)
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"provider:admin"}}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"provider:admin"}}
 	_, err := root.selfAccessReviews(auth.ContextWithPrincipal(t.Context(), principal), []*model.SelfSubjectAccessReviewInput{selfContractInput()})
 	require.Error(t, err)
 	var gqlErr *gqlerror.Error
@@ -1629,7 +1629,7 @@ func TestSelfAccessReviewsUseTrustedDirectoryGroupsAndOneCaptureInInputOrder(t *
 	require.NoError(t, err)
 
 	data, errors := selfReviewGraphQLRequest(t, root, &auth.Principal{
-		Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"},
+		Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"},
 	}, []any{
 		selfReviewClusterRoleRead(id),
 		map[string]any{"spec": map[string]any{"action": "clusterRole.update", "target": map[string]any{"id": id}}},
@@ -1687,7 +1687,7 @@ func TestSelfAccessReviewRejectsUnsupportedProviderAndBadEnvelopeWithoutCapture(
 	require.NoError(t, err)
 
 	data, errors := selfReviewGraphQLRequest(t, root, &auth.Principal{
-		Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"},
+		Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"},
 	}, []any{selfReviewClusterRoleRead(id)})
 	require.Len(t, errors, 1)
 	require.Equal(t, "UNSUPPORTED_CAPABILITY", errors[0]["extensions"].(map[string]any)["code"])
@@ -1698,7 +1698,7 @@ func TestSelfAccessReviewRejectsUnsupportedProviderAndBadEnvelopeWithoutCapture(
 	invalid := selfReviewClusterRoleRead(id)
 	invalid["apiVersion"] = "wrong"
 	_, errors = selfReviewGraphQLRequest(t, root, &auth.Principal{
-		Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"},
+		Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"},
 	}, []any{invalid})
 	require.Len(t, errors, 1)
 	require.Equal(t, "BAD_USER_INPUT", errors[0]["extensions"].(map[string]any)["code"])
@@ -1709,7 +1709,7 @@ func TestSelfAccessReviewRejectsInvalidBatchLengthBeforeCapture(t *testing.T) {
 	root, _, _ := newRBACResourceFixture(t)
 	provider := configureSelfReviewTestProvider(t, root, nil)
 	_, errors := selfReviewGraphQLRequest(t, root, &auth.Principal{
-		Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"},
+		Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"},
 	}, []any{})
 	require.Len(t, errors, 1)
 	require.Equal(t, "BAD_USER_INPUT", errors[0]["extensions"].(map[string]any)["code"])
@@ -1718,7 +1718,7 @@ func TestSelfAccessReviewRejectsInvalidBatchLengthBeforeCapture(t *testing.T) {
 		reviews[i] = map[string]any{"spec": map[string]any{"action": "namespace.create"}}
 	}
 	_, errors = selfReviewGraphQLRequest(t, root, &auth.Principal{
-		Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"},
+		Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"},
 	}, reviews)
 	require.Len(t, errors, 1)
 	require.Equal(t, "BAD_USER_INPUT", errors[0]["extensions"].(map[string]any)["code"])
@@ -1751,7 +1751,7 @@ func TestSelfAccessReviewAcceptsMaximumBatchWithOneSharedDeadlineAndCapture(t *t
 		}
 	}
 	ctx := auth.ContextWithPrincipal(t.Context(), selfReviewIngress(t, root, &auth.Principal{
-		Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"},
+		Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"},
 	}))
 	results, err := root.selfAccessReviews(ctx, inputs)
 	require.NoError(t, err)
@@ -1789,7 +1789,7 @@ func TestSelfAccessReviewRejectsMixedScopesBeforeCapture(t *testing.T) {
 	require.NoError(t, err)
 	roleID := created["id"].(string)
 	_, reviewErrors := selfReviewGraphQLRequest(t, root, &auth.Principal{
-		Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"},
+		Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"},
 	}, []any{
 		selfReviewClusterRoleRead(clusterID),
 		map[string]any{"spec": map[string]any{"action": "role.read", "target": map[string]any{"id": roleID}}},

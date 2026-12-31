@@ -139,7 +139,7 @@ func TestOwnedKratosServiceAccountMirrors(t *testing.T) {
 	require.Empty(t, mirror.Credentials)
 	require.Empty(t, mirror.VerifiableAddresses)
 	require.Empty(t, mirror.RecoveryAddresses)
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "simple"})
 	_, err = second.SetActorGroup(ctx, auth.ProfileServiceAccount, account.UID, "ci", true)
 	require.NoError(t, err)
 	require.NoError(t, store.SetServiceAccountDisabled(t.Context(), account.UID, true))
@@ -249,7 +249,7 @@ func TestOwnedStaffInvitationsAndContact(t *testing.T) {
 		}
 		return err
 	})
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "simple"})
 	profile := &auth.UserProfile{Kind: auth.ProfileStaff, Username: "invited-staff", Email: "invited-staff@example.test"}
 	require.NoError(t, provider.CreateStaff(ctx, profile))
 	t.Cleanup(func() { _, _ = provider.DeleteHuman(ctx, profile.Subject) })
@@ -307,7 +307,7 @@ func TestOwnedKratosAdminPatch(t *testing.T) {
 	provider, err := New(cfg)
 	require.NoError(t, err)
 	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{
-		Subject: "oidc-operator-id", Username: "operator", AuthMethod: "oidc-jwt",
+		Subject: "oidc-operator-id", Username: "operator", AuthMethod: "oidc",
 	})
 	profile := &auth.UserProfile{
 		Username: "hook-admin", Email: "hook-admin@example.test", DisplayName: "Initial",
@@ -404,7 +404,7 @@ func verifyOwnedNativeStaffSetup(t *testing.T, cfg config.KratosUserDirConfig, p
 	before, err := provider.profile(verified)
 	require.NoError(t, err)
 	require.Equal(t, auth.ActorInvited, before.Lifecycle, "native verification alone must not bypass password setup")
-	operator := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "static-users"})
+	operator := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "simple"})
 	premature, err := provider.SetHumanLifecycle(operator, profile.Subject, auth.ActorActive)
 	require.NoError(t, err)
 	require.Equal(t, auth.ActorInvited, premature.Lifecycle, "reactivation must not bypass tracked setup")
@@ -523,7 +523,7 @@ func TestOwnedCustomerIdentityAuthorization(t *testing.T) {
 
 func verifyOwnedDirectoryPolicy(t *testing.T, cfg config.KratosUserDirConfig, profile *auth.UserProfile) {
 	t.Helper()
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "simple"})
 	writer, err := New(cfg)
 	require.NoError(t, err)
 	var updated identity
@@ -583,8 +583,8 @@ roleBindings:
 `), 0600))
 	policy, err := rbaclocal.New(config.RBACConfig{PolicyFile: policyFile}, zap.NewNop())
 	require.NoError(t, err)
-	cfg.Mappings = []config.SubjectMapping{{Provider: "oidc-jwt", Issuer: issuer.URL, Mode: "uid"},
-		{Provider: "static-users", Issuer: "owned-static/static-users", Mode: "uid"}}
+	cfg.Mappings = []config.SubjectMapping{{Provider: "oidc", Issuer: issuer.URL, Mode: "uid"},
+		{Provider: "simple", Issuer: "owned-static/static-users", Mode: "uid"}}
 	// This enrolled test identity maps the static username through an explicit
 	// external ID, not credential or email similarity.
 	cfg.Mappings[1].Mode, cfg.Mappings[1].Prefix = "external_id", "owned-static:"

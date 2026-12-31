@@ -284,7 +284,7 @@ type AuthConfig struct {
 	OIDC OIDCConfig `mapstructure:"-"`
 }
 
-// OIDCConfig holds settings for the oidc-jwt AuthN provider: bearer JWTs are
+// OIDCConfig holds settings for the oidc AuthN provider: bearer JWTs are
 // verified via OIDC Discovery + JWKS against the configured issuer.
 type OIDCConfig struct {
 	IssuerURI string `mapstructure:"issuer_uri"`

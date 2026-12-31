@@ -87,7 +87,7 @@ func TestTranslationTargetValidationMetricsDistinguishAbsenceAndFailure(t *testi
 				store: store, registry: auth.NewProviderRegistry(nil, testutil.NewAllowAllAuthZ(), nil),
 				translationMetrics: newTranslationMetrics(observabilitytest.Meter(t, registry, "gitstore/translation/catalog")),
 			}
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "simple"})
 			switch mode {
 			case "rejected":
 				store.product.Spec = []byte(`{"Title":null}`)

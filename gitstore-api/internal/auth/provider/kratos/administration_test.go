@@ -40,7 +40,7 @@ func TestHumanCreationReservesNativeIdentifiersWithoutStoringAPassword(t *testin
 	defer upstream.Close()
 	provider, err := New(directoryConfig(upstream.URL))
 	require.NoError(t, err)
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "simple"})
 	require.NoError(t, provider.UpsertProfile(ctx, &auth.UserProfile{Username: "alice", Email: "alice@example.test",
 		Kind: auth.ProfileStaff, Lifecycle: auth.ActorInvited}))
 	require.Equal(t, 2, calls)
@@ -63,7 +63,7 @@ func TestReservationConflictRollsBackOnlyTheIdentityCreatedByThisCall(t *testing
 	defer upstream.Close()
 	provider, err := New(directoryConfig(upstream.URL))
 	require.NoError(t, err)
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "simple"})
 	err = provider.UpsertProfile(ctx, &auth.UserProfile{Username: "alice", Email: "alice@example.test",
 		Kind: auth.ProfileStaff, Lifecycle: auth.ActorInvited})
 	require.ErrorIs(t, err, auth.ErrDirectoryConflict)
@@ -103,7 +103,7 @@ func TestGitStorePatchAdvancesRevisionsAndStampsUpdateActor(t *testing.T) {
 	profile, err := provider.GetBySubject(context.Background(), "identity-uid")
 	require.NoError(t, err)
 	profile.DisplayName = "Renamed display"
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "editor", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "editor", AuthMethod: "simple"})
 	require.NoError(t, provider.UpsertProfile(ctx, profile))
 	require.True(t, patched)
 	require.Equal(t, 1, invalidations, "successful writes revoke local connection snapshots")
@@ -121,7 +121,7 @@ func TestGitStoreMutationRejectsRenameAndMissingInitiator(t *testing.T) {
 	require.NoError(t, err)
 	require.Error(t, provider.UpsertProfile(context.Background(), profile))
 	profile.Username = "replacement"
-	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "editor", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "editor", AuthMethod: "simple"})
 	require.ErrorIs(t, provider.UpsertProfile(ctx, profile), ErrInvalidInput)
 	profile.Username = "alice"
 	profile.Metadata.Annotations = map[string]string{datastore.OwnerAnnotationKey: "another-owner"}
@@ -149,7 +149,7 @@ func TestGroupAdministrationOnlyPatchesProtectedGroupAndRevisionFacts(t *testing
 	defer upstream.Close()
 	provider, err := New(directoryConfig(upstream.URL))
 	require.NoError(t, err)
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "simple"})
 	profile, err := provider.SetActorGroup(ctx, auth.ProfileStaff, "identity-uid", "editors", true)
 	require.NoError(t, err)
 	require.Contains(t, profile.Groups, "system:group:editors")
@@ -177,7 +177,7 @@ func TestCustomerGroupsRemainMandatoryGlobalMemberships(t *testing.T) {
 	cfg.CustomerGroups = []string{"shopper"}
 	provider, err := New(cfg)
 	require.NoError(t, err)
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "simple"})
 	profile, err := provider.SetActorGroup(ctx, auth.ProfileCustomer, "identity-uid", "shopper", true)
 	require.NoError(t, err)
 	require.Equal(t, []string{"system:group:shopper", "system:customers"}, profile.Groups)

@@ -16,7 +16,7 @@ func TestCustomerProfileCannotExecuteAdminOperations(t *testing.T) {
 	for _, kind := range []auth.ProfileKind{auth.ProfileCustomer, auth.ProfileStaff, auth.ProfileServiceAccount, ""} {
 		control := newOperationAdmission(config.DefaultEndpoint("admin"))
 		ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{
-			Subject: "identity", AuthMethod: "oidc-jwt", ProfileKind: kind,
+			Subject: "identity", AuthMethod: "oidc", ProfileKind: kind,
 			Groups: []string{"system:staff", "system:serviceaccounts", "system:masters", "system:group:operators"},
 		})
 		ctx = graphql.WithOperationContext(ctx, &graphql.OperationContext{})
@@ -40,8 +40,8 @@ func TestPrincipalBudgetOnlyExemptsVerifiedController(t *testing.T) {
 	profile.Limits.PrincipalPerSecond = 0.00001
 	control := newOperationAdmission(profile)
 	for _, principal := range []*auth.Principal{
-		{Subject: "alice", AuthMethod: "static-users"},
-		{Subject: profile.ControllerSubject, AuthMethod: "oidc-jwt"},
+		{Subject: "alice", AuthMethod: "simple"},
+		{Subject: profile.ControllerSubject, AuthMethod: "oidc"},
 		{Subject: profile.ControllerSubject, AuthMethod: "serviceaccount-jwt"},
 		{Subject: "system:serviceaccount:other", AuthMethod: "serviceaccount-jwt", ServiceAccountUID: "other"},
 	} {

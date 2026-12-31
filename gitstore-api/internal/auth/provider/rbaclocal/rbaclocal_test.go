@@ -62,7 +62,7 @@ func TestShippedPolicyEffectiveGrants(t *testing.T) {
 			}
 			controller := &authpkg.Principal{Subject: "system:serviceaccount:gitstore-controller-manager", ServiceAccountUID: "enrolled-uid", AuthMethod: "serviceaccount-jwt", Groups: []string{"system:authenticated", "system:serviceaccounts"}}
 			internal := &authpkg.Principal{Subject: "system:api", AuthMethod: "internal", Groups: []string{"system:authenticated"}}
-			admin := &authpkg.Principal{Subject: "admin", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+			admin := &authpkg.Principal{Subject: "admin", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 			controllerActions := strings.Fields("namespace.read namespace.list namespace.watch namespace.status.write namespace.purge namespace.system-repository.provision repository.create repository.read repository.list repository.watch repository.status.write repository.purge categoryTaxonomy.read categoryTaxonomy.list categoryTaxonomy.watch categoryTaxonomy.status.write categoryTaxonomy.purge product.read product.list product.watch product.management.read product.management.list product.status.write product.purge file.read file.list file.watch file.status.write serviceAccount.token.issue")
 			controllerActions = append(controllerActions, strings.Fields("translation.read translation.list translation.watch translation.status.write productVariant.read productVariant.list productVariant.watch productVariant.status.write productVariant.purge collection.purge collection.read collection.list collection.watch collection.status.write collection.membership.write")...)
 			internalActions := strings.Fields("repository.create repository.delete repository.contents.read repository.contents.write")
@@ -90,7 +90,7 @@ func TestShippedPolicyEffectiveGrants(t *testing.T) {
 			assert.Equal(t, authpkg.OutcomeDeny, decision.Outcome)
 			for _, principal := range []*authpkg.Principal{
 				{Subject: "anon", AuthMethod: "none", Groups: []string{"system:unauthenticated"}},
-				{Subject: "reader", AuthMethod: "static-users", Groups: []string{"system:authenticated"}},
+				{Subject: "reader", AuthMethod: "simple", Groups: []string{"system:authenticated"}},
 			} {
 				for _, visibility := range []any{nil, "public", "private", true} {
 					for _, action := range strings.Fields("repository.contents.read repository.contents.write repository.read repository.list product.update file.read") {
@@ -101,7 +101,7 @@ func TestShippedPolicyEffectiveGrants(t *testing.T) {
 					}
 				}
 			}
-			alice := &authpkg.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+			alice := &authpkg.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 			if strings.HasSuffix(path, "policy.yaml.example") {
 				alice.Username, alice.ProfileKind = "alice", authpkg.ProfileStaff
 				alice.Groups = append(alice.Groups, "system:staff")
@@ -145,7 +145,7 @@ func TestShippedPolicyEffectiveGrants(t *testing.T) {
 						require.Equal(t, authpkg.OutcomeDeny, decision.Outcome, "unbound %s", action.Action)
 						provider.snapshot.Store(compilePolicy(&isolated))
 						for _, principal := range []*authpkg.Principal{
-							{Subject: "bob", AuthMethod: "static-users"},
+							{Subject: "bob", AuthMethod: "simple"},
 							{Subject: "anon", AuthMethod: "none", Groups: []string{"system:unauthenticated"}},
 						} {
 							decision, err := provider.Authorize(t.Context(), principal, action.Action, authpkg.ResourceContext{Kind: action.Kind, Attrs: map[string]any{"namespace": "acme"}})
@@ -391,7 +391,7 @@ func TestV1Beta1ReloadRetainsSnapshotAndConcurrentDecisions(t *testing.T) {
 	denyDigest := denyProvider.snapshot.Load().digest
 	denySnapshot, supported := denyProvider.AuthorizationSnapshot()
 	require.True(t, supported)
-	principal := &authpkg.Principal{Subject: "reader", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+	principal := &authpkg.Principal{Subject: "reader", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 	resource := authpkg.ResourceContext{Kind: "product", Name: "p"}
 	for _, invalid := range []string{"version: v1\nroles: {}", strings.Repeat("x", 4*1024*1024+1), "not: [valid"} {
 		require.NoError(t, os.WriteFile(p.path, []byte(invalid), 0600))
@@ -454,17 +454,17 @@ func TestV1Beta1InvalidRequestsFailClosedEvenMasters(t *testing.T) {
 	data, err := yaml.Marshal(fixture.Policies["base"])
 	require.NoError(t, err)
 	p := newRBACProvider(t, string(data))
-	for _, principal := range []*authpkg.Principal{nil, {Subject: "", AuthMethod: "static-users"}, {Subject: "admin", AuthMethod: "static-users", Groups: stringsRepeat("system:masters", 257)}, {Subject: "system:api", AuthMethod: "oidc-jwt", Groups: []string{"system:masters"}}, {Subject: "system:serviceaccount:controller", AuthMethod: "oidc-jwt", Groups: []string{"system:masters"}}} {
+	for _, principal := range []*authpkg.Principal{nil, {Subject: "", AuthMethod: "simple"}, {Subject: "admin", AuthMethod: "simple", Groups: stringsRepeat("system:masters", 257)}, {Subject: "system:api", AuthMethod: "oidc", Groups: []string{"system:masters"}}, {Subject: "system:serviceaccount:controller", AuthMethod: "oidc", Groups: []string{"system:masters"}}} {
 		d, err := p.Authorize(t.Context(), principal, "product.read", authpkg.ResourceContext{Kind: "product"})
 		require.NoError(t, err)
 		assert.Equal(t, authpkg.OutcomeDeny, d.Outcome)
 		assert.Equal(t, p.snapshot.Load().digest, d.PolicyDigest)
 	}
-	d, err := p.Authorize(t.Context(), &authpkg.Principal{Subject: "admin", AuthMethod: "static-users", Groups: []string{"system:masters"}}, "repository.transfer", authpkg.ResourceContext{Kind: "repository"})
+	d, err := p.Authorize(t.Context(), &authpkg.Principal{Subject: "admin", AuthMethod: "simple", Groups: []string{"system:masters"}}, "repository.transfer", authpkg.ResourceContext{Kind: "repository"})
 	require.NoError(t, err)
 	assert.Equal(t, authpkg.OutcomeDeny, d.Outcome)
 	assert.Equal(t, p.snapshot.Load().digest, d.PolicyDigest)
-	d, err = p.Authorize(t.Context(), &authpkg.Principal{Subject: "admin", AuthMethod: "static-users", Groups: []string{"system:masters"}}, "product.read", authpkg.ResourceContext{Kind: "product"})
+	d, err = p.Authorize(t.Context(), &authpkg.Principal{Subject: "admin", AuthMethod: "simple", Groups: []string{"system:masters"}}, "product.read", authpkg.ResourceContext{Kind: "product"})
 	require.NoError(t, err)
 	assert.Equal(t, authpkg.OutcomeAllow, d.Outcome)
 	assert.Equal(t, p.snapshot.Load().digest, d.PolicyDigest)
@@ -480,7 +480,7 @@ func TestV1Beta1ReloadRetainsEffectiveUserPermission(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(p.path, data, 0600))
 	require.Error(t, p.Reload())
-	d, err := p.Authorize(t.Context(), &authpkg.Principal{Subject: "reader", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}, "product.read", authpkg.ResourceContext{Kind: "product"})
+	d, err := p.Authorize(t.Context(), &authpkg.Principal{Subject: "reader", AuthMethod: "simple", Groups: []string{"system:authenticated"}}, "product.read", authpkg.ResourceContext{Kind: "product"})
 	require.NoError(t, err)
 	require.Equal(t, authpkg.OutcomeAllow, d.Outcome)
 }
@@ -523,7 +523,7 @@ clusterRoleBindings:
     subjects: [{kind: User, name: alice}]
 `)
 	for _, target := range []map[string]any{{"kind": "User", "name": "bob"}, {"kind": "Group", "name": "system:group:team"}} {
-		d, err := p.Authorize(t.Context(), &authpkg.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}, "repository.transfer", authpkg.ResourceContext{Kind: "repository", OwnerSub: "alice", Attrs: map[string]any{"targetOwnerRef": target}})
+		d, err := p.Authorize(t.Context(), &authpkg.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"}}, "repository.transfer", authpkg.ResourceContext{Kind: "repository", OwnerSub: "alice", Attrs: map[string]any{"targetOwnerRef": target}})
 		require.NoError(t, err)
 		assert.Equal(t, authpkg.OutcomeDeny, d.Outcome)
 	}
@@ -562,8 +562,8 @@ func authorizationCapacityFixture(t *testing.T) (*RBACLocalProvider, []authoriza
 	p := newRBACProvider(t, document.String())
 	require.Len(t, p.snapshot.Load().bindings, 1000)
 	require.Equal(t, 2000, p.snapshot.Load().ruleCount)
-	principal := &authpkg.Principal{Subject: "alice", AuthMethod: "static-users", Groups: groups}
-	unbound := &authpkg.Principal{Subject: "unbound", AuthMethod: "static-users", Groups: stringsRepeat("system:authenticated", 50)}
+	principal := &authpkg.Principal{Subject: "alice", AuthMethod: "simple", Groups: groups}
+	unbound := &authpkg.Principal{Subject: "unbound", AuthMethod: "simple", Groups: stringsRepeat("system:authenticated", 50)}
 	resource := func(visibility string) authpkg.ResourceContext {
 		return authpkg.ResourceContext{Kind: "product", Name: "widget", OwnerSub: "alice", Attrs: map[string]any{"namespace": "acme", "visibility": visibility, "targetOwnerRef": map[string]any{"kind": "User", "name": "alice"}}}
 	}

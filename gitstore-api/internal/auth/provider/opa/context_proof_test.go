@@ -59,7 +59,7 @@ func TestCreateContextProofUsesAuthoritativeOPAInputs(t *testing.T) {
 			if subject == "" {
 				subject = "alice"
 			}
-			principal := &auth.Principal{Subject: subject, AuthMethod: "static-users"}
+			principal := &auth.Principal{Subject: subject, AuthMethod: "simple"}
 			resource := auth.ResourceContext{Kind: "product", OwnerSub: tc.owner, Attrs: map[string]any{"namespace": "shop"}}
 			proof, err := engine.evaluate(t.Context(), cluster, namespace, principal, "product.create", resource, true)
 			if tc.unknown {
@@ -111,7 +111,7 @@ func TestCreateContextProofCombinesClusterAndNamespaceWitnesses(t *testing.T) {
 		}
 		cluster, _ := coverageFixture(t, true, []rbac.Rule{clusterRule})
 		_, namespace := coverageFixture(t, false, []rbac.Rule{namespaceRule})
-		principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+		principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 		resource := auth.ResourceContext{Kind: "product", Attrs: map[string]any{"namespace": "shop"}}
 		proof, err := engine.evaluate(t.Context(), cluster, namespace, principal, "product.create", resource, true)
 		require.NoError(t, err)
@@ -136,7 +136,7 @@ func TestNamespaceCreateProofKeepsProposalUnknownAndClusterScope(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster, namespace := coverageFixture(t, true, tc.rules)
-			principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users", Username: "alice", ProfileKind: auth.ProfileStaff}
+			principal := &auth.Principal{Subject: "alice", AuthMethod: "simple", Username: "alice", ProfileKind: auth.ProfileStaff}
 			resource := auth.ResourceContext{Kind: "namespace", Name: "alice", OwnerSub: "alice", Attrs: map[string]any{"tier": "USER"}}
 			proof, err := engine.evaluate(t.Context(), cluster, nil, principal, "namespace.create", resource, true)
 			if tc.unknown {
@@ -161,7 +161,7 @@ func TestContextProofBindingIdentityLifecycleAndSubjectSpecificity(t *testing.T)
 				Metadata: rbac.Metadata{Name: "creator", Namespace: "shop", UID: testUID("creator")},
 				Spec:     json.RawMessage(`{"rules":[{"resources":["product"],"verbs":["create"]}]}`)}
 			subject := rbac.Subject{Kind: "User", Name: "alice"}
-			principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+			principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 			if mode == "group subject" {
 				subject.Kind = "Group" // Same text as the username must not match.
 			}
@@ -217,7 +217,7 @@ func TestPinnedContextProofRetainsEvidenceAndFailsClosed(t *testing.T) {
 	cluster, namespace := coverageFixture(t, false, []rbac.Rule{{Resources: []string{"product"}, Verbs: []string{"create"}, When: []rbac.Condition{{Token: "owner"}}}})
 	pin := &pinnedEvaluation{engine: engine, cluster: cluster, namespace: namespace, snapshot: auth.AuthorizationSnapshot{Loaded: true, Digest: "captured"}}
 	var provider auth.AuthorizationContextProofProvider = pin
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:masters"}}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:masters"}}
 	resource := auth.ResourceContext{Kind: "product", OwnerSub: "alice", Attrs: map[string]any{"namespace": "shop"}}
 	var wg sync.WaitGroup
 	for range 8 {
@@ -261,7 +261,7 @@ func TestProviderAndLoggerExposeCapturedContextProof(t *testing.T) {
 		require.NoError(t, err)
 		proofProvider, ok := pin.(auth.AuthorizationContextProofProvider)
 		require.True(t, ok)
-		principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+		principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 		resource := auth.ResourceContext{Kind: "product", OwnerSub: "alice", Attrs: map[string]any{"namespace": "shop"}}
 		proof, err := proofProvider.AuthorizeWithoutProposal(t.Context(), principal, "product.create", resource)
 		require.NoError(t, err)

@@ -230,7 +230,7 @@ func TestManagerRepairsLostCallbacksWithoutRebuildingHealthyQuietTiers(t *testin
 	require.Never(t, func() bool { return providerReady(provider, rbac.ClusterTierID) }, 200*time.Millisecond, 5*time.Millisecond)
 	fail.Store(false)
 	require.Eventually(t, func() bool {
-		decision, err := provider.Authorize(t.Context(), &auth.Principal{Subject: "fixture", AuthMethod: "static-users"},
+		decision, err := provider.Authorize(t.Context(), &auth.Principal{Subject: "fixture", AuthMethod: "simple"},
 			"namespace.read", auth.ResourceContext{Kind: "namespace"})
 		return err == nil && decision.AuthorizationSnapshot != nil && decision.AuthorizationSnapshot.Tiers[0].Revision == 2
 	}, 3*time.Second, 5*time.Millisecond)
@@ -517,7 +517,7 @@ func TestManagerSlowRebuildsLeaveCapacityForInstalledOriginChecks(t *testing.T) 
 	require.NoError(t, err)
 	journal.append("RBACTier", payload)
 	require.Eventually(t, func() bool {
-		decision, err := provider.Authorize(t.Context(), &auth.Principal{Subject: "fixture", AuthMethod: "static-users"},
+		decision, err := provider.Authorize(t.Context(), &auth.Principal{Subject: "fixture", AuthMethod: "simple"},
 			"namespace.read", auth.ResourceContext{Kind: "namespace"})
 		return err == nil && decision.AuthorizationSnapshot != nil && decision.AuthorizationSnapshot.Tiers[0].Revision == 2
 	}, time.Second, time.Millisecond, "reserved capacity must also let shared root replacement bypass blocked Namespace scans")

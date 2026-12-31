@@ -74,7 +74,7 @@ func validationFixture(t *testing.T) (rbac.ValidationCapture, rbac.SnapshotOrigi
 
 func TestValidationCaptureBypassesOrdinaryCacheAndPinsActorAndIdentity(t *testing.T) {
 	capture, origin, _ := validationFixture(t)
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 	resource := auth.ResourceContext{Kind: "product", Name: "widget", Attrs: map[string]any{"namespace": "shop"}}
 	cached, err := capture.Registry.AuthZ().Authorize(t.Context(), principal, "product.read", resource)
 	require.NoError(t, err)
@@ -117,7 +117,7 @@ func TestValidationCaptureFailureStagePreservesCauseAndReleasesScratch(t *testin
 					return readOrigin(ctx, tier)
 				}
 			}
-			validation, err := capture.Begin(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, origin.NamespaceUID)
+			validation, err := capture.Begin(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"}, origin.NamespaceUID)
 			require.Nil(t, validation)
 			require.ErrorIs(t, err, rbac.ErrUnavailable)
 			require.ErrorIs(t, err, cause)
@@ -130,7 +130,7 @@ func TestValidationCaptureFailureStagePreservesCauseAndReleasesScratch(t *testin
 
 func TestValidationReviewCannotReplaceCapturedActor(t *testing.T) {
 	capture, origin, _ := validationFixture(t)
-	validation, err := capture.Begin(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, origin.NamespaceUID)
+	validation, err := capture.Begin(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"}, origin.NamespaceUID)
 	require.NoError(t, err)
 	defer validation.Close()
 	resource := auth.ResourceContext{Kind: "product", Name: "widget", Attrs: map[string]any{"namespace": "shop"}}
@@ -145,7 +145,7 @@ func TestValidationReviewCannotReplaceCapturedActor(t *testing.T) {
 
 func TestValidationCaptureAllowsChosenCrossRepositoryRevocationRace(t *testing.T) {
 	capture, origin, key := validationFixture(t)
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	first, err := capture.Begin(t.Context(), principal, origin.NamespaceUID)
 	require.NoError(t, err)
 	defer first.Close()
@@ -193,7 +193,7 @@ func TestValidationCaptureRejectsProjectionMismatchAndExpiredAttempts(t *testing
 		return value, err
 	}
 
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	validation, err := capture.Begin(t.Context(), principal, origin.NamespaceUID)
 	require.Nil(t, validation)
 	require.ErrorIs(t, err, rbac.ErrUnavailable)
@@ -215,7 +215,7 @@ func TestValidationCaptureDeadlineCannotBeReused(t *testing.T) {
 		capture, origin, _ := validationFixture(t)
 		deadline := time.Now().Add(time.Second)
 		ctx := t.Context()
-		principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+		principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 		if principalExpiry {
 			principal.ExpiresAt = deadline
 		} else {
@@ -250,7 +250,7 @@ func TestValidationCaptureSharesConfiguredScratchAndDeadline(t *testing.T) {
 	capture, origin, _ := validationFixture(t)
 	capture.Reader.MaxBytes = 1 << 20
 	capture.Scratch = rbac.NewMemoryBudget(2 << 20)
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	first, err := capture.Begin(t.Context(), principal, origin.NamespaceUID)
 	require.NoError(t, err)
 	t.Cleanup(first.Close)
@@ -278,7 +278,7 @@ func TestValidationCaptureReservesBeforeScanningAndReclaimsOnCancellation(t *tes
 		return readOrigin(ctx, tier)
 	}
 
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	ctx, cancel := context.WithCancel(t.Context())
 	first, err := capture.Begin(ctx, principal, origin.NamespaceUID)
 	require.NoError(t, err)

@@ -9,7 +9,7 @@ Eventual consistency is a primary tenet (see the root `AGENTS.md`): writers and 
   production backends. Preserve backend-neutral contracts.
 - Development-only profiles/providers follow the constitution's replica
   exemption: do not require shared durable state, distributed coordination,
-  failover or rolling upgrades from memdb, rbac-local, static-users AuthN/UserDir,
+  failover or rolling upgrades from memdb, rbac-local, simple AuthN/UserDir,
   development notification sinks or other declared development providers.
   Preserve useful in-process concurrency tests and focused checks of shared
   production code; production-capable provider contracts remain unchanged.

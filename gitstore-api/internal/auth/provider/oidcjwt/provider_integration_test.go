@@ -50,7 +50,7 @@ func TestIntegrationLiveIssuerVerifiesAccessToken(t *testing.T) {
 	require.Equal(t, auth.OutcomeAllow, decision.Outcome)
 	assert.NotEmpty(t, principal.Subject)
 	assert.NotEmpty(t, principal.Scopes)
-	assert.Equal(t, "oidc-jwt", principal.AuthMethod)
+	assert.Equal(t, "oidc", principal.AuthMethod)
 	// Hydra access tokens carry no email claim; userinfo enrichment fills it
 	// from the Kratos-backed identity (spec 059 claims mapping).
 	assert.NotEmpty(t, principal.Claims["email"])

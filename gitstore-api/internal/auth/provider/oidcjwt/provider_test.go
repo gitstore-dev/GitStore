@@ -123,7 +123,7 @@ func bearerReq(token string) auth.AuthRequest {
 func TestNameAndCapabilities(t *testing.T) {
 	issuer := newMockIssuer(t)
 	p := newProvider(t, issuer, config.OIDCConfig{})
-	assert.Equal(t, "oidc-jwt", p.Name())
+	assert.Equal(t, "oidc", p.Name())
 	assert.Equal(t, auth.CapAuthenticate|auth.CapIntrospect, p.Capabilities())
 }
 
@@ -208,7 +208,7 @@ func TestAuthenticateValidToken(t *testing.T) {
 	assert.Equal(t, auth.OutcomeAllow, decision.Outcome)
 	assert.Equal(t, "kratos-identity-uuid", principal.Subject)
 	assert.Equal(t, issuer.server.URL, principal.Issuer)
-	assert.Equal(t, "oidc-jwt", principal.AuthMethod)
+	assert.Equal(t, "oidc", principal.AuthMethod)
 	assert.Equal(t, "token-id-1", principal.TokenID)
 	assert.Equal(t, "user@example.com", principal.Claims["email"])
 	assert.Equal(t, "exampleuser", principal.Claims["preferred_username"])

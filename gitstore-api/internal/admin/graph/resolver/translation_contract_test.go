@@ -54,7 +54,7 @@ func newTranslationReadFixture(t *testing.T) (*Resolver, context.Context, *datas
 		Store: store, Logger: zap.NewNop(), Registry: auth.NewProviderRegistry(nil, testutil.NewAllowAllAuthZ(), nil),
 	})
 	require.NoError(t, err)
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 	return resolver, ctx, source
 }
 

@@ -185,7 +185,7 @@ func TestAdmitResources_RepositoryLifecycleWritesCanonicalNamespaceOwnerReferenc
 		second: {path: repositoryManifestFor("catalog", "acme", "trunk", "premium")},
 	}))
 
-	_, err = srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}}, RepositoryId: testRepoID, OldCommitSha: zero, NewCommitSha: first, RefName: "refs/heads/main", ChangedPaths: []string{path}})
+	_, err = srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}}, RepositoryId: testRepoID, OldCommitSha: zero, NewCommitSha: first, RefName: "refs/heads/main", ChangedPaths: []string{path}})
 	require.NoError(t, err)
 	createdMapping, err := store.LookupRepository(ctx, "acme", "catalog")
 	require.NoError(t, err)
@@ -200,7 +200,7 @@ func TestAdmitResources_RepositoryLifecycleWritesCanonicalNamespaceOwnerReferenc
 	require.Equal(t, []catalog.OwnerReference{{APIVersion: "gitstore.dev/v1beta1", Kind: "Namespace", Name: "acme", UID: namespace.UID, BlockOwnerDeletion: true}}, refs)
 
 	current = second
-	_, err = srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}}, RepositoryId: testRepoID, OldCommitSha: first, NewCommitSha: second, RefName: "refs/heads/main", ChangedPaths: []string{path}})
+	_, err = srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}}, RepositoryId: testRepoID, OldCommitSha: first, NewCommitSha: second, RefName: "refs/heads/main", ChangedPaths: []string{path}})
 	require.NoError(t, err)
 	updated, err := store.GetRepository(ctx, created.UID)
 	require.NoError(t, err)
@@ -316,7 +316,7 @@ func TestAdmitResources_RepositoryRejectsDowngradeAndImmutableIdentity(t *testin
 	assert.Equal(t, "spec.storageClass", validation.Errors[0].Field)
 	assert.Equal(t, "immutable_downgrade", validation.Errors[0].Constraint)
 
-	_, err = srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}}, RepositoryId: testRepoID, OldCommitSha: first, NewCommitSha: downgrade, RefName: "refs/heads/main", ChangedPaths: []string{path}})
+	_, err = srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}}, RepositoryId: testRepoID, OldCommitSha: first, NewCommitSha: downgrade, RefName: "refs/heads/main", ChangedPaths: []string{path}})
 	require.NoError(t, err)
 	unchanged, err := store.GetRepository(ctx, uid)
 	require.NoError(t, err)
@@ -325,7 +325,7 @@ func TestAdmitResources_RepositoryRejectsDowngradeAndImmutableIdentity(t *testin
 	assert.Equal(t, int64(3), unchanged.Generation)
 
 	current = renamed
-	_, err = srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}}, RepositoryId: testRepoID, OldCommitSha: first, NewCommitSha: renamed, RefName: "refs/heads/main", ChangedPaths: []string{path}})
+	_, err = srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}}, RepositoryId: testRepoID, OldCommitSha: first, NewCommitSha: renamed, RefName: "refs/heads/main", ChangedPaths: []string{path}})
 	require.Error(t, err)
 	assert.Equal(t, codes.FailedPrecondition, grpcstatus.Code(err))
 	_, err = store.LookupRepository(ctx, "acme", "renamed")
@@ -355,7 +355,7 @@ func TestAdmitResources_RepositoryManifestRemovalStartsForegroundDeletion(t *tes
 	}))
 	_, err = srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{
 		RepositoryId: uid, OldCommitSha: oldCommit, NewCommitSha: newCommit,
-		RefName: "refs/heads/main", Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "mallory", AuthMethod: "static-users"}}, ChangedPaths: []string{path},
+		RefName: "refs/heads/main", Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "mallory", AuthMethod: "simple"}}, ChangedPaths: []string{path},
 	})
 	require.NoError(t, err)
 	notTerminating, err := store.GetRepository(ctx, uid)
@@ -363,7 +363,7 @@ func TestAdmitResources_RepositoryManifestRemovalStartsForegroundDeletion(t *tes
 	assert.Nil(t, notTerminating.DeletionTimestamp, "a non-system authoring repository must not delete Repository metadata")
 	_, err = srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{
 		RepositoryId: testRepoID, OldCommitSha: oldCommit, NewCommitSha: newCommit,
-		RefName: "refs/heads/feature", Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "mallory", AuthMethod: "static-users"}}, ChangedPaths: []string{path},
+		RefName: "refs/heads/feature", Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "mallory", AuthMethod: "simple"}}, ChangedPaths: []string{path},
 	})
 	require.NoError(t, err)
 	notTerminating, err = store.GetRepository(ctx, uid)
@@ -372,7 +372,7 @@ func TestAdmitResources_RepositoryManifestRemovalStartsForegroundDeletion(t *tes
 
 	_, err = srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{
 		RepositoryId: testRepoID, OldCommitSha: oldCommit, NewCommitSha: newCommit,
-		RefName: "refs/heads/main", Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users"}}, ChangedPaths: []string{path},
+		RefName: "refs/heads/main", Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple"}}, ChangedPaths: []string{path},
 	})
 	require.NoError(t, err)
 	terminating, err := store.GetRepository(ctx, uid)
@@ -407,7 +407,7 @@ func TestAdmitResources_RepositoryRejectsBootstrapAndTerminatingNamespace(t *tes
 			path := "repositories/" + test.manifestName + ".md"
 			current := commit
 			srv := newCatalogServer(t, store, newTreeGitReader(&current, map[string]map[string][]byte{commit: {path: repositoryManifestFor(test.manifestName, "acme", "main", "standard")}}))
-			_, err = srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}}, RepositoryId: testRepoID, OldCommitSha: strings.Repeat("0", 40), NewCommitSha: commit, RefName: "refs/heads/main", ChangedPaths: []string{path}})
+			_, err = srv.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}}, RepositoryId: testRepoID, OldCommitSha: strings.Repeat("0", 40), NewCommitSha: commit, RefName: "refs/heads/main", ChangedPaths: []string{path}})
 			require.NoError(t, err)
 			_, err = store.LookupRepository(ctx, "acme", test.manifestName)
 			assert.ErrorIs(t, err, datastore.ErrNotFound)
@@ -507,7 +507,7 @@ func TestCatalogCASRepairReauthorizesConcurrentOwner(t *testing.T) {
 			bootstrap := newCatalogServer(t, base, git)
 			_, err := bootstrap.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{
 				RepositoryId: testRepoID, OldCommitSha: strings.Repeat("0", 40), NewCommitSha: a, RefName: "refs/heads/main",
-				Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users"}},
+				Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple"}},
 			})
 			require.NoError(t, err)
 			policyPath := filepath.Join(t.TempDir(), "policy.yaml")

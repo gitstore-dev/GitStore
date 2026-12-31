@@ -97,7 +97,7 @@ func TestNamespaceReplicaStaleUpdateCannotOverwriteConcurrentDeletion(t *testing
 	updateDone := make(chan error, 1)
 	go func() {
 		_, updateErr := updateReplica.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-			Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+			Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 			RepositoryId:  testRepoID,
 			OldCommitSha:  oldCommit,
 			NewCommitSha:  newCommit,
@@ -156,7 +156,7 @@ func TestNamespaceReplicaStaleDeleteCannotOverwriteConcurrentUpdate(t *testing.T
 
 	waitForReplicaRace(t, store.started, "stale delete did not reach its conditional write")
 	_, err = updateReplica.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		OldCommitSha:  oldCommit,
 		NewCommitSha:  newCommit,

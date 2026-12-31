@@ -146,7 +146,7 @@ func TestRBACInspectionScopesListsAndDoesNotGrantViewRolePolicyAccess(t *testing
 	query := `query($input:String!){roleBindings(namespace:$input,first:2){
 	  edges{node{metadata{name} status{resolved{roleUID}}}} pageInfo{hasNextPage endCursor}
 	}}`
-	auditor := &auth.Principal{Subject: "auditor", AuthMethod: "static-users"}
+	auditor := &auth.Principal{Subject: "auditor", AuthMethod: "simple"}
 	data, rejected := managedContractRequest(t, root, auditor, query, "shop")
 	require.Empty(t, rejected)
 	require.Len(t, data["roleBindings"]["edges"], 2)
@@ -154,10 +154,10 @@ func TestRBACInspectionScopesListsAndDoesNotGrantViewRolePolicyAccess(t *testing
 	_, rejected = managedContractRequest(t, root, auditor, query, "other")
 	require.Len(t, rejected, 1)
 	require.Equal(t, "FORBIDDEN", rejected[0].Extensions["code"])
-	_, rejected = managedContractRequest(t, root, &auth.Principal{Subject: "viewer", AuthMethod: "static-users"}, query, "shop")
+	_, rejected = managedContractRequest(t, root, &auth.Principal{Subject: "viewer", AuthMethod: "simple"}, query, "shop")
 	require.Len(t, rejected, 1)
 	require.Equal(t, "FORBIDDEN", rejected[0].Extensions["code"])
-	data, rejected = managedContractRequest(t, root, &auth.Principal{Subject: "cluster-auditor", AuthMethod: "static-users"},
+	data, rejected = managedContractRequest(t, root, &auth.Principal{Subject: "cluster-auditor", AuthMethod: "simple"},
 		`query{clusterRoles(first:100){edges{node{metadata{name} spec{rules{resources verbs}}}}}}`, nil)
 	require.Empty(t, rejected)
 	found := false
@@ -184,7 +184,7 @@ func TestRBACInspectionShowsUnresolvedConditionsAndImmutableResolvedUID(t *testi
 	query := `query($input:RoleBindingBy!){roleBinding(by:$input){
 	  metadata{uid deletionTimestamp} status{conditions{type status reason} resolved{roleUID roleKind roleName}}
 	}}`
-	auditor := &auth.Principal{Subject: "auditor", AuthMethod: "static-users"}
+	auditor := &auth.Principal{Subject: "auditor", AuthMethod: "simple"}
 	data, rejected := managedContractRequest(t, root, auditor, query, map[string]any{"id": node["id"]})
 	require.Empty(t, rejected)
 	status := data["roleBinding"]["status"].(map[string]any)
@@ -217,7 +217,7 @@ func TestRBACInspectionDoesNotRevealUnauthorizedTargetExistence(t *testing.T) {
 	root, node, _ := inspectionFixture(t)
 	missingID, err := EncodeNodeID("RoleBinding", uuid.NewString())
 	require.NoError(t, err)
-	viewer := &auth.Principal{Subject: "viewer", AuthMethod: "static-users"}
+	viewer := &auth.Principal{Subject: "viewer", AuthMethod: "simple"}
 	for _, id := range []any{node["id"], missingID} {
 		data, rejected := managedContractRequest(t, root, viewer,
 			`query($input:RoleBindingBy!){roleBinding(by:$input){metadata{uid}}}`, map[string]any{"id": id})
@@ -226,7 +226,7 @@ func TestRBACInspectionDoesNotRevealUnauthorizedTargetExistence(t *testing.T) {
 		require.Equal(t, "FORBIDDEN", rejected[0].Extensions["code"])
 	}
 
-	auditor := &auth.Principal{Subject: "auditor", AuthMethod: "static-users"}
+	auditor := &auth.Principal{Subject: "auditor", AuthMethod: "simple"}
 	for _, name := range []string{"auditor", "absent"} {
 		_, rejected := managedContractRequest(t, root, auditor,
 			`query($input:RoleBindingBy!){roleBinding(by:$input){metadata{uid}}}`,
@@ -240,7 +240,7 @@ func TestRBACInspectionProvenanceIsOptInAuthorizedAndNotTheLatestTierActor(t *te
 	root, node, _ := inspectionFixture(t)
 	reader := &inspectionProvenanceGit{GitWriter: root.service.gitWriter}
 	root.service.gitWriter = reader
-	auditor := &auth.Principal{Subject: "auditor", AuthMethod: "static-users"}
+	auditor := &auth.Principal{Subject: "auditor", AuthMethod: "simple"}
 	query := `query($input:RoleBindingBy!){roleBinding(by:$input){
 		  metadata{name revision}
 		}}`
@@ -264,11 +264,11 @@ func TestRBACInspectionProvenanceIsOptInAuthorizedAndNotTheLatestTierActor(t *te
 	require.Equal(t, "sha1:"+strings.Repeat("a", 40), source["changeCommit"])
 	require.Nil(t, source["builtinName"])
 	require.Equal(t, 1, reader.calls)
-	response = managedContractResponse(t, root, &auth.Principal{Subject: "viewer", AuthMethod: "static-users"}, query, input, true)
+	response = managedContractResponse(t, root, &auth.Principal{Subject: "viewer", AuthMethod: "simple"}, query, input, true)
 	require.Len(t, response.Errors, 1)
 	require.NotContains(t, response.Extensions, "provenance")
 	require.Equal(t, 1, reader.calls, "unauthorized inspection cannot trigger history lookup")
-	response = managedContractResponse(t, root, &auth.Principal{Subject: "cluster-auditor", AuthMethod: "static-users"},
+	response = managedContractResponse(t, root, &auth.Principal{Subject: "cluster-auditor", AuthMethod: "simple"},
 		`query{clusterRole(by:{name:"view"}){metadata{name}}}`, nil, true)
 	require.Empty(t, response.Errors)
 	builtin := response.Extensions["provenance"].([]any)[0].(map[string]any)
@@ -306,7 +306,7 @@ func TestRBACInspectionProvenanceFailsClosedForHistoryGapsAndWrongSnapshot(t *te
 			if scenario == "unsupported" {
 				root.service.gitWriter = reader.GitWriter
 			}
-			response := managedContractResponse(t, root, &auth.Principal{Subject: "auditor", AuthMethod: "static-users"},
+			response := managedContractResponse(t, root, &auth.Principal{Subject: "auditor", AuthMethod: "simple"},
 				`query($input:RoleBindingBy!){roleBinding(by:$input){metadata{name}}}`, map[string]any{"id": node["id"]}, true)
 			require.Empty(t, response.Errors)
 			entry := response.Extensions["provenance"].([]any)[0].(map[string]any)
@@ -324,7 +324,7 @@ func TestRBACInspectionProvenanceIdentifiesAliasesAndConnectionIndices(t *testin
 	root, node, _ := inspectionFixture(t)
 	reader := &inspectionProvenanceGit{GitWriter: root.service.gitWriter}
 	root.service.gitWriter = reader
-	response := managedContractResponse(t, root, &auth.Principal{Subject: "auditor", AuthMethod: "static-users"},
+	response := managedContractResponse(t, root, &auth.Principal{Subject: "auditor", AuthMethod: "simple"},
 		`query($input:RoleBindingBy!){
 			first:roleBinding(by:$input){id}
 			second:roleBinding(by:$input){id}
@@ -369,7 +369,7 @@ func TestRBACInspectionProvenanceBoundsTotalEntries(t *testing.T) {
 		fmt.Fprintf(&query, `r%d:clusterRole(by:{name:"view"}){id}`, index)
 	}
 	query.WriteString("}")
-	response := managedContractResponse(t, root, &auth.Principal{Subject: "cluster-auditor", AuthMethod: "static-users"},
+	response := managedContractResponse(t, root, &auth.Principal{Subject: "cluster-auditor", AuthMethod: "simple"},
 		query.String(), nil, true)
 	require.Empty(t, response.Errors)
 	require.Len(t, response.Data, 65)
@@ -399,7 +399,7 @@ func TestRBACInspectionAuthorizedWatchResumesConditions(t *testing.T) {
 		}})
 	require.NoError(t, err)
 	namespace, cursor := "shop", watchjournal.BootstrapCursor
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "auditor", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "auditor", AuthMethod: "simple"})
 	generic, err := root.Subscription().WatchResources(ctx, "RoleBinding", &namespace, nil, &cursor)
 	require.NoError(t, err)
 	typed, err := root.Subscription().WatchRoleBindings(ctx, &namespace, nil, &cursor)
@@ -411,7 +411,7 @@ func TestRBACInspectionAuthorizedWatchResumesConditions(t *testing.T) {
 	require.Error(t, err)
 	_, err = root.Subscription().WatchClusterRoles(ctx, nil, &cursor)
 	require.Error(t, err)
-	viewer := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "viewer", AuthMethod: "static-users"})
+	viewer := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "viewer", AuthMethod: "simple"})
 	_, err = root.Subscription().WatchRoleBindings(viewer, &namespace, nil, &cursor)
 	require.Error(t, err)
 	node, rejected := rbacMutationRequest(t, root, "Create", "RoleBinding", map[string]any{

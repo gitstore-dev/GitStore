@@ -207,7 +207,7 @@ func TestWatchProducts_ProductAdmission_DeliversAddedEvent(t *testing.T) {
 		RepositoryId:  repoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 
@@ -301,7 +301,7 @@ func TestWatchProducts_ProductDeletion_DeliversTerminatingEvent(t *testing.T) {
 		OldCommitSha:  zero,
 		NewCommitSha:  a,
 		RefName:       "refs/heads/main",
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 
@@ -318,7 +318,7 @@ func TestWatchProducts_ProductDeletion_DeliversTerminatingEvent(t *testing.T) {
 		OldCommitSha:  a,
 		NewCommitSha:  b,
 		RefName:       "refs/heads/main",
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 

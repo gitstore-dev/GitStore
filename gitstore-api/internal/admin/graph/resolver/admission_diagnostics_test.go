@@ -112,7 +112,7 @@ func executeDiagnosticHTTP(t *testing.T, server http.Handler, r *datastore.Admis
 	require.NoError(t, err)
 	request := httptest.NewRequest(http.MethodPost, "/admin/graphql", strings.NewReader(string(body)))
 	request.Header.Set("Content-Type", "application/json")
-	request = request.WithContext(auth.ContextWithPrincipal(request.Context(), &auth.Principal{Subject: subject, AuthMethod: "static-users"}))
+	request = request.WithContext(auth.ContextWithPrincipal(request.Context(), &auth.Principal{Subject: subject, AuthMethod: "simple"}))
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
 	require.Equal(t, 200, response.Code, response.Body.String())

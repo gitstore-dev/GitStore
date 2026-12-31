@@ -101,7 +101,7 @@ func TestConservativeCoverageScopeActionsNamesAndConditions(t *testing.T) {
 				request.Namespace, request.NamespaceUID = "shop", testUID("shop")
 			}
 			proof, err := engine.Covers(t.Context(), cluster, namespace,
-				&auth.Principal{Subject: "alice", AuthMethod: "static-users"}, request)
+				&auth.Principal{Subject: "alice", AuthMethod: "simple"}, request)
 			require.NoError(t, err)
 			require.Equal(t, tc.covered, proof.Covered)
 			require.Len(t, proof.PolicyDigest, 64)
@@ -112,7 +112,7 @@ func TestConservativeCoverageScopeActionsNamesAndConditions(t *testing.T) {
 func TestCoverageFailsClosedBeforeTrustedMastersAndSupportsConcurrentPins(t *testing.T) {
 	engine, err := NewEngine(t.Context())
 	require.NoError(t, err)
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:masters"}}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:masters"}}
 	request := auth.AuthorizationCoverageRequest{Permissions: []auth.AuthorizationPermission{{Action: "product.read"}}}
 	result, err := engine.Covers(t.Context(), nil, nil, principal, request)
 	require.ErrorIs(t, err, ErrUnavailable)
@@ -139,7 +139,7 @@ func TestCoverageFailsClosedBeforeTrustedMastersAndSupportsConcurrentPins(t *tes
 func TestCreateCoverageDoesNotDependOnSelectedRule(t *testing.T) {
 	engine, err := NewEngine(t.Context())
 	require.NoError(t, err)
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	rules := []rbac.Rule{
 		{Resources: []string{"product"}, Verbs: []string{"create"}, When: []rbac.Condition{{Token: "owner"}}},
 		{Resources: []string{"product"}, Verbs: []string{"create"}},

@@ -14,7 +14,7 @@ description: "Task list template for feature implementation"
 
 **Profile/provider scope**: Identify development-only and production-capable
 contracts before adding replica tasks. Development-only profiles/providers
-(memdb, rbac-local, static-users AuthN/UserDir, development notification sinks
+(memdb, rbac-local, simple AuthN/UserDir, development notification sinks
 such as MailSlurper, and other declared development/test providers) are exempt
 from shared-state, distributed-coordination, failover and rolling-upgrade work.
 Preserve useful in-process concurrency tests and focused checks of shared

@@ -54,7 +54,7 @@ func requestSARIF(ctx context.Context, server http.Handler, report *datastore.Ad
 	}
 	req := httptest.NewRequest(http.MethodPost, "/admin/graphql", strings.NewReader(string(body)))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(auth.ContextWithPrincipal(ctx, &auth.Principal{Subject: "alice", AuthMethod: "static-users"}))
+	req = req.WithContext(auth.ContextWithPrincipal(ctx, &auth.Principal{Subject: "alice", AuthMethod: "simple"}))
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, req)
 	if response.Code != 200 {

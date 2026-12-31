@@ -36,7 +36,7 @@ func TestRepositoryDeniedReadConcealsOnlyPresentNonpublicVisibility(t *testing.T
 			require.NoError(t, err)
 			repo.Spec = json.RawMessage(tc.spec)
 			require.NoError(t, h.store.UpdateRepository(t.Context(), repo, repo.ResourceVersion))
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "bob", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "bob", AuthMethod: "simple"})
 			err = h.authorizeField(ctx, "Query", "repository", map[string]any{"by": model.RepositoryBy{ID: &h.repositoryNodeID}})
 			var gqlErr *gqlerror.Error
 			require.ErrorAs(t, err, &gqlErr)

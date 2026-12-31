@@ -92,7 +92,7 @@ func TestUserNamespaceConcurrentCreateHasOneWinner(t *testing.T) {
 func TestUserNamespaceProtectsOwnerAuthenticationAnnotations(t *testing.T) {
 	const methodKey = "rbac.authorization.gitstore.dev/owner-auth-method"
 	const issuerKey = "rbac.authorization.gitstore.dev/owner-issuer"
-	for _, method := range []string{"oidc-jwt", "static-users"} {
+	for _, method := range []string{"oidc", "simple"} {
 		t.Run(method, func(t *testing.T) {
 			store := newAdmissionStore(t)
 			principal := &auth.Principal{Subject: "alice", AuthMethod: method, Issuer: "trusted-issuer"}
@@ -109,7 +109,7 @@ func TestUserNamespaceProtectsOwnerAuthenticationAnnotations(t *testing.T) {
 			require.NotContains(t, resource.Metadata.Annotations, methodKey, "do not mutate the authored manifest")
 
 			adminCtx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{
-				Subject: "admin", AuthMethod: "static-users", Issuer: "another-issuer",
+				Subject: "admin", AuthMethod: "simple", Issuer: "another-issuer",
 			})
 			resource.Spec.Title = "updated"
 			updated, _, err := namespaceadmission.ApplyManifest(adminCtx, store, fixedIDs{}, resource,
@@ -133,7 +133,7 @@ func TestUserNamespaceOwnerAuthenticationCannotBeClaimedByAnotherActor(t *testin
 	const issuerKey = "rbac.authorization.gitstore.dev/owner-issuer"
 	store := newAdmissionStore(t)
 	resource := namespaceResource("alice", "USER")
-	resource.Metadata.Annotations = map[string]string{methodKey: "oidc-jwt", issuerKey: "forged-issuer"}
+	resource.Metadata.Annotations = map[string]string{methodKey: "oidc", issuerKey: "forged-issuer"}
 	_, _, err := namespaceadmission.ApplyManifest(t.Context(), store, fixedIDs{uuid.NewString()},
 		resource, time.Now(), "revision", "alice", admission.OperationCreate)
 	require.Error(t, err, "authored annotations alone cannot establish authenticated provenance")
@@ -147,14 +147,14 @@ func TestLegacyUserNamespaceOwnerAuthenticationIsBackfilledOnlyByItsOwner(t *tes
 	require.NoError(t, err)
 	for _, actor := range []string{"admin", "alice"} {
 		ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{
-			Subject: actor, AuthMethod: "static-users", Issuer: "trusted-issuer",
+			Subject: actor, AuthMethod: "simple", Issuer: "trusted-issuer",
 		})
 		resource.Spec.Title = actor
 		updated, _, err := namespaceadmission.ApplyManifest(ctx, store, fixedIDs{}, resource,
 			time.Now(), actor+"-revision", actor, admission.OperationUpdate)
 		require.NoError(t, err)
 		if actor == "alice" {
-			require.Equal(t, "static-users", updated.Annotations["rbac.authorization.gitstore.dev/owner-auth-method"])
+			require.Equal(t, "simple", updated.Annotations["rbac.authorization.gitstore.dev/owner-auth-method"])
 			require.Equal(t, "trusted-issuer", updated.Annotations["rbac.authorization.gitstore.dev/owner-issuer"])
 		} else {
 			require.NotContains(t, updated.Annotations, "rbac.authorization.gitstore.dev/owner-auth-method")

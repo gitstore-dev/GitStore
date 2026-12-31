@@ -53,7 +53,7 @@ func TestTranslationControllerBuiltinPermissions(t *testing.T) {
 				definition.Verb == "watch" || action == "translation.status.write"
 			require.Equal(t, allowed, decision.Outcome == auth.OutcomeAllow)
 			for _, actor := range []*auth.Principal{
-				{Subject: "alice", AuthMethod: "static-users"},
+				{Subject: "alice", AuthMethod: "simple"},
 				{Subject: "system:serviceaccount:unbound", ServiceAccountUID: testUID("unbound"), AuthMethod: "serviceaccount-jwt"},
 			} {
 				decision, err := provider.Authorize(t.Context(), actor, action, resource)
@@ -146,7 +146,7 @@ func TestSelfReviewWithProductionDecisionLoggerAndProviderIdentity(t *testing.T)
 	registry := auth.NewProviderRegistry(nil, selected, nil)
 	capture := rbac.ValidationCapture{Reader: reader, Registry: registry}
 	provider.ConfigureSelfAccessReview(capture, nil)
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	checks := []auth.SelfReviewCheck{{Action: "clusterRole.read", Selector: auth.SelfReviewSelectorID,
 		Resource: auth.ResourceContext{Kind: "clusterRole", Name: "reader"}}}
 
@@ -235,7 +235,7 @@ func TestReleasePublicReaderAndExplicitContentEditor(t *testing.T) {
 	require.NoError(t, provider.PublishTier(t.Context(), shop))
 	previousShop, err := Translate(Tier{ID: shop.State.TierID, Namespace: "shop", Active: true, Resources: shop.Resources})
 	require.NoError(t, err)
-	originalEditor := &auth.Principal{Subject: "original-editor", AuthMethod: "static-users"}
+	originalEditor := &auth.Principal{Subject: "original-editor", AuthMethod: "simple"}
 	for _, action := range auth.AuthorizationActions() {
 		resource := auth.ResourceContext{Kind: action.Kind, Attrs: map[string]any{"namespace": "shop", "visibility": "private"}}
 		before, err := engine.Evaluate(t.Context(), previous, previousShop, originalEditor, action.Action, resource)
@@ -246,7 +246,7 @@ func TestReleasePublicReaderAndExplicitContentEditor(t *testing.T) {
 		require.Equal(t, action.Action == "file.read", after.Outcome == auth.OutcomeAllow)
 	}
 	for _, principal := range []*auth.Principal{
-		{Subject: "reader", AuthMethod: "static-users", Groups: []string{"system:authenticated"}},
+		{Subject: "reader", AuthMethod: "simple", Groups: []string{"system:authenticated"}},
 		{Subject: "anon", AuthMethod: "none", Groups: []string{"system:unauthenticated"}},
 	} {
 		for _, visibility := range []any{nil, "public", "private", true} {
@@ -273,7 +273,7 @@ func TestReleasePublicReaderAndExplicitContentEditor(t *testing.T) {
 	status, err := json.Marshal(map[string]any{"resolved": map[string]any{"roleRef": map[string]string{"uid": role.Metadata.UID}}})
 	require.NoError(t, err)
 	allowlist := strings.Fields("product.read product.list product.watch product.update productVariant.read productVariant.list productVariant.watch productVariant.update translation.read translation.list translation.watch translation.create translation.update file.read file.list file.watch product.management.read product.management.list productVariant.management.read productVariant.management.list")
-	editor := &auth.Principal{Subject: "editor", AuthMethod: "static-users"}
+	editor := &auth.Principal{Subject: "editor", AuthMethod: "simple"}
 	for _, action := range auth.AuthorizationActions() {
 		decision, err := provider.Authorize(t.Context(), editor, action.Action,
 			auth.ResourceContext{Kind: action.Kind, Attrs: map[string]any{"namespace": "shop"}})
@@ -298,7 +298,7 @@ func TestReleasePublicReaderAndExplicitContentEditor(t *testing.T) {
 			require.Equal(t, "namespace", action.Scope, "editor action scope")
 		}
 		for _, namespace := range []string{"shop", "other", ""} {
-			for _, principal := range []*auth.Principal{editor, {Subject: "bob", AuthMethod: "static-users"},
+			for _, principal := range []*auth.Principal{editor, {Subject: "bob", AuthMethod: "simple"},
 				{Subject: "anon", AuthMethod: "none", Groups: []string{"system:unauthenticated"}}} {
 				decision, err := provider.Authorize(t.Context(), principal, action.Action,
 					auth.ResourceContext{Kind: action.Kind, Attrs: map[string]any{"namespace": namespace, "visibility": "private"}})
@@ -383,7 +383,7 @@ func TestPaddedRootValidationCachePreservesCurrentAuthority(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(provider.Close)
 	require.NoError(t, provider.PublishTier(t.Context(), source))
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	resource := auth.ResourceContext{Kind: "product"}
 	decision, err := provider.Authorize(t.Context(), principal, "product.read", resource)
 	require.NoError(t, err)
@@ -538,7 +538,7 @@ func TestPreparedTierRebasesEquivalentSourceWithoutReplacingPolicyOrRenewingProo
 	require.True(t, ok)
 	require.Equal(t, uint64(2), snapshot.Tiers[0].Revision)
 	require.Equal(t, latest.ContentDigest, snapshot.Tiers[0].ContentDigest)
-	decision, err := provider.Authorize(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"},
+	decision, err := provider.Authorize(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"},
 		"product.read", auth.ResourceContext{Kind: "product"})
 	require.NoError(t, err)
 	require.Equal(t, auth.OutcomeAllow, decision.Outcome)
@@ -687,7 +687,7 @@ func TestNamespaceStorageCleanupRequiresCurrentClusterAuthority(t *testing.T) {
 
 	_, err = provider.Authorize(t.Context(), actor, auth.ActionRepositoryContentsWrite, resource)
 	require.ErrorIs(t, err, ErrUnavailable, "cleanup cannot authorize other repository operations")
-	_, err = provider.Authorize(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, auth.ActionRepositoryDelete, resource)
+	_, err = provider.Authorize(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"}, auth.ActionRepositoryDelete, resource)
 	require.ErrorIs(t, err, ErrUnavailable, "ordinary callers cannot select cluster-only cleanup")
 	resource.Attrs["namespaceCleanup"] = false
 	_, err = provider.Authorize(t.Context(), actor, auth.ActionRepositoryDelete, resource)
@@ -707,7 +707,7 @@ func TestProviderPinsExactEvaluatedPublicationAndAccountsRetiredReaders(t *testi
 	require.NoError(t, provider.PublishTier(t.Context(), cluster))
 	require.NoError(t, provider.PublishTier(t.Context(), namespace))
 	resource := auth.ResourceContext{Kind: "product", Name: "widget", Attrs: map[string]any{"namespace": "shop"}}
-	actor := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	actor := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	pinned, err := provider.pinServing(t.Context(), resource)
 	require.NoError(t, err)
 	t.Cleanup(pinned.Close)
@@ -735,7 +735,7 @@ func TestProviderReadinessPrecedesTrustedFastPathsAndNamespaceReuse(t *testing.T
 	provider, err := NewProvider(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(provider.Close)
-	actor := &auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:masters"}}
+	actor := &auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:masters"}}
 	resource := auth.ResourceContext{Kind: "product", Name: "widget", Attrs: map[string]any{"namespace": "shop"}}
 	decision, err := provider.Authorize(t.Context(), actor, "product.read", resource)
 	require.ErrorIs(t, err, ErrUnavailable)
@@ -785,7 +785,7 @@ func TestProviderMissingNamespaceRequestsLoadWithAndWithoutCapture(t *testing.T)
 				ctx, closeCapture = auth.ContextWithServingAuthorizationCapture(ctx)
 				defer closeCapture()
 			}
-			actor := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+			actor := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 			resource := auth.ResourceContext{Kind: "product", Name: "widget", Attrs: map[string]any{"namespace": "shop"}}
 			decision, err := provider.Authorize(ctx, actor, "product.read", resource)
 			require.ErrorIs(t, err, ErrUnavailable)
@@ -809,7 +809,7 @@ func TestMutationCaptureFinishesWithoutGrantingNewRequestsOrScopes(t *testing.T)
 	defer cancel()
 	ctx, closeCapture := auth.ContextWithServingAuthorizationCapture(ctx)
 	defer closeCapture()
-	actor := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	actor := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	resource := auth.ResourceContext{Kind: "product", Name: "widget", Attrs: map[string]any{"namespace": "shop"}}
 	_, err = provider.Authorize(ctx, actor, "product.read", resource)
 	require.ErrorIs(t, err, ErrUnavailable, "initial unavailability must not panic or poison later capture")
@@ -867,7 +867,7 @@ func TestProviderRootNamespaceRequiresOnlyTheProvenClusterPublication(t *testing
 	require.NoError(t, err)
 	require.Equal(t, auth.OutcomeAllow, decision.Outcome)
 	require.Len(t, decision.AuthorizationSnapshot.Tiers, 1)
-	decision, err = provider.Authorize(t.Context(), &auth.Principal{Subject: "ordinary", AuthMethod: "static-users"},
+	decision, err = provider.Authorize(t.Context(), &auth.Principal{Subject: "ordinary", AuthMethod: "simple"},
 		"repository.contents.read", resource)
 	require.NoError(t, err)
 	require.Equal(t, auth.OutcomeDeny, decision.Outcome)
@@ -883,7 +883,7 @@ func TestProviderRequiresExplicitOriginProofBeforeInitialServing(t *testing.T) {
 	require.NoError(t, provider.RequireOriginProgress(5*time.Second))
 	source := servingTier(t, rbac.ClusterTierID, "", 1, false)
 	require.NoError(t, provider.PublishTier(t.Context(), source))
-	actor := &auth.Principal{Subject: "admin", AuthMethod: "static-users", Groups: []string{"system:masters"}}
+	actor := &auth.Principal{Subject: "admin", AuthMethod: "simple", Groups: []string{"system:masters"}}
 	_, err = provider.Authorize(t.Context(), actor, "namespace.read", auth.ResourceContext{Kind: "namespace"})
 	require.ErrorIs(t, err, ErrUnavailable, "translation time is not evidence that Git was checked")
 	require.NoError(t, provider.RecordOriginProgress(rbac.ClusterTierID, source.State.Projection, time.Now()))
@@ -906,7 +906,7 @@ func TestProviderOriginProofExpiresBeforeTrustedFastPathsAndCannotRefreshAnother
 			require.NoError(t, provider.RecordOriginProgress(rbac.ClusterTierID, cluster.State.Projection, time.Now()))
 			require.NoError(t, provider.RecordOriginProgress(namespace.State.TierID, namespace.State.Projection, time.Now()))
 			resource := auth.ResourceContext{Kind: "product", Attrs: map[string]any{"namespace": "shop"}}
-			actor := &auth.Principal{Subject: "admin", AuthMethod: "static-users", Groups: []string{"system:masters"}}
+			actor := &auth.Principal{Subject: "admin", AuthMethod: "simple", Groups: []string{"system:masters"}}
 			provider.mu.Lock()
 			provider.tiers[expired].originAt = time.Now().Add(-6 * time.Second)
 			identity := provider.tiers[expired].source.State.Projection
@@ -961,7 +961,7 @@ func TestProviderOriginFailuresDistinguishMissingAndUnverifiedProofs(t *testing.
 					provider.tiers[target].originAt = at
 					provider.mu.Unlock()
 				}
-				actor := &auth.Principal{Subject: "admin", AuthMethod: "static-users", Groups: []string{"system:masters"}}
+				actor := &auth.Principal{Subject: "admin", AuthMethod: "simple", Groups: []string{"system:masters"}}
 				resource := auth.ResourceContext{Kind: "product", Attrs: map[string]any{"namespace": "shop"}}
 				decision, err := provider.Authorize(t.Context(), actor, "product.read", resource)
 				require.ErrorIs(t, err, ErrUnavailable)
@@ -1009,7 +1009,7 @@ func TestProviderBuiltinReleaseMismatchCannotReplaceAnInstalledSnapshot(t *testi
 	next := servingTier(t, rbac.ClusterTierID, "", 2, false)
 	next.BuiltinDigest = fmt.Sprintf("%064x", 0)
 	require.ErrorIs(t, provider.PublishTier(t.Context(), next), ErrUnavailable)
-	decision, err := provider.Authorize(t.Context(), &auth.Principal{Subject: "fixture", AuthMethod: "static-users"},
+	decision, err := provider.Authorize(t.Context(), &auth.Principal{Subject: "fixture", AuthMethod: "simple"},
 		"namespace.read", auth.ResourceContext{Kind: "namespace"})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, decision.AuthorizationSnapshot.Tiers[0].Revision)
@@ -1181,7 +1181,7 @@ func BenchmarkProviderDeclaredNamespaceDecision(b *testing.B) {
 		{"unbound-user", &auth.Principal{Subject: "unbound-reader"}, false},
 	} {
 		b.Run(scenario.name, func(b *testing.B) {
-			scenario.principal.AuthMethod = "static-users"
+			scenario.principal.AuthMethod = "simple"
 			provider, err := NewProvider(b.Context())
 			require.NoError(b, err)
 			b.Cleanup(provider.Close)
@@ -1212,7 +1212,7 @@ func TestProviderConcurrentPublicationAndEvaluationUseOneIdentity(t *testing.T) 
 	require.NoError(t, provider.PublishTier(t.Context(), servingTier(t, rbac.ClusterTierID, "", 1, false)))
 	require.NoError(t, provider.PublishTier(t.Context(), servingTier(t, testUID("shop"), "shop", 1, true)))
 	resource := auth.ResourceContext{Kind: "product", Name: "widget", Attrs: map[string]any{"namespace": "shop"}}
-	actor := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	actor := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	var readers sync.WaitGroup
 	for range 4 {
 		readers.Go(func() {
@@ -1242,7 +1242,7 @@ func TestProviderChecksCachedSourceExpiryBeforeTrustedFastPath(t *testing.T) {
 	require.NoError(t, provider.PublishTier(t.Context(), servingTier(t, rbac.ClusterTierID, "", 1, false)))
 	progress := watchjournal.NewReadiness(5 * time.Second)
 	provider.SetProgressCheck(progress.Check)
-	actor := &auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:masters"}}
+	actor := &auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:masters"}}
 	resource := auth.ResourceContext{Kind: "namespace", Name: "shop"}
 	for _, status := range []watchjournal.MaterializerStatus{
 		{},

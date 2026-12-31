@@ -1415,7 +1415,7 @@
       "policy": "base",
       "principal": {
         "subject": "reader",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1438,7 +1438,7 @@
       "policy": "base",
       "principal": {
         "subject": "bob",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated",
           "system:group:merchandiser"
@@ -1462,7 +1462,7 @@
       "policy": "base",
       "principal": {
         "subject": "bob",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated",
           "system:group:merchandiser"
@@ -1486,7 +1486,7 @@
       "policy": "base",
       "principal": {
         "subject": "bob",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1509,7 +1509,7 @@
       "policy": "base",
       "principal": {
         "subject": "local-reader",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1532,7 +1532,7 @@
       "policy": "base",
       "principal": {
         "subject": "local-reader",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1555,7 +1555,7 @@
       "policy": "base",
       "principal": {
         "subject": "local-reader",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1576,7 +1576,7 @@
       "policy": "base",
       "principal": {
         "subject": "reader",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1597,7 +1597,7 @@
       "policy": "base",
       "principal": {
         "subject": "instance",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1620,7 +1620,7 @@
       "policy": "base",
       "principal": {
         "subject": "instance",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1643,7 +1643,7 @@
       "policy": "base",
       "principal": {
         "subject": "instance",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1666,7 +1666,7 @@
       "policy": "base",
       "principal": {
         "subject": "alice",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1687,7 +1687,7 @@
       "policy": "base",
       "principal": {
         "subject": "alice",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated",
           "system:group:platform"
@@ -1709,7 +1709,7 @@
       "policy": "base",
       "principal": {
         "subject": "alice",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1730,7 +1730,7 @@
       "policy": "base",
       "principal": {
         "subject": "alice",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1751,7 +1751,7 @@
       "policy": "scopeOnly",
       "principal": {
         "subject": "local-owner",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1774,7 +1774,7 @@
       "policy": "base",
       "principal": {
         "subject": "bob",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1797,7 +1797,7 @@
       "policy": "base",
       "principal": {
         "subject": "bob",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1820,7 +1820,7 @@
       "policy": "base",
       "principal": {
         "subject": "bob",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1841,7 +1841,7 @@
       "policy": "base",
       "principal": {
         "subject": "alice",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated",
           "system:group:platform"
@@ -1868,7 +1868,7 @@
       "policy": "base",
       "principal": {
         "subject": "alice",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1894,7 +1894,7 @@
       "policy": "base",
       "principal": {
         "subject": "cluster-transfer",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1921,7 +1921,7 @@
       "policy": "base",
       "principal": {
         "subject": "local-transfer",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1948,7 +1948,7 @@
       "policy": "base",
       "principal": {
         "subject": "local-transfer",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -1975,7 +1975,7 @@
       "policy": "base",
       "principal": {
         "subject": "conditional",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2002,7 +2002,7 @@
       "policy": "base",
       "principal": {
         "subject": "conditional",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2029,7 +2029,7 @@
       "policy": "base",
       "principal": {
         "subject": "cluster-transfer",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2121,7 +2121,7 @@
       "policy": "base",
       "principal": {
         "subject": "bob",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2146,7 +2146,7 @@
       "policy": "base",
       "principal": {
         "subject": "bob",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2171,7 +2171,7 @@
       "policy": "base",
       "principal": {
         "subject": "bob",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2196,7 +2196,7 @@
       "policy": "base",
       "principal": {
         "subject": "negative",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2219,7 +2219,7 @@
       "policy": "base",
       "principal": {
         "subject": "negative",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2240,7 +2240,7 @@
       "policy": "base",
       "principal": {
         "subject": "negative",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2263,7 +2263,7 @@
       "policy": "base",
       "principal": {
         "subject": "included",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2286,7 +2286,7 @@
       "policy": "base",
       "principal": {
         "subject": "included",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2309,7 +2309,7 @@
       "policy": "base",
       "principal": {
         "subject": "excluded",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2332,7 +2332,7 @@
       "policy": "base",
       "principal": {
         "subject": "excluded",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2355,7 +2355,7 @@
       "policy": "base",
       "principal": {
         "subject": "excluded",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2376,7 +2376,7 @@
       "policy": "base",
       "principal": {
         "subject": "breakglass",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated",
           "system:masters"
@@ -2398,7 +2398,7 @@
       "policy": "base",
       "principal": {
         "subject": "breakglass",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated",
           "system:masters"
@@ -2420,7 +2420,7 @@
       "policy": "base",
       "principal": {
         "subject": "admin",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2443,7 +2443,7 @@
       "policy": "base",
       "principal": {
         "subject": "admin",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2466,7 +2466,7 @@
       "policy": "base",
       "principal": {
         "subject": "bob",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated",
           "system:group:merchandiser"
@@ -2536,7 +2536,7 @@
       "policy": "base",
       "principal": {
         "subject": "system:serviceaccount:controller",
-        "authMethod": "oidc-jwt",
+        "authMethod": "oidc",
         "groups": [
           "system:authenticated"
         ]
@@ -2557,7 +2557,7 @@
       "policy": "base",
       "principal": {
         "subject": "instance",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2580,7 +2580,7 @@
       "policy": "dualTransfer",
       "principal": {
         "subject": "local-transfer",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2607,7 +2607,7 @@
       "policy": "instanceTransfer",
       "principal": {
         "subject": "cluster-transfer",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2634,7 +2634,7 @@
       "policy": "instanceTransfer",
       "principal": {
         "subject": "cluster-transfer",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]
@@ -2661,7 +2661,7 @@
       "policy": "empty",
       "principal": {
         "subject": "bob",
-        "authMethod": "static-users",
+        "authMethod": "simple",
         "groups": [
           "system:authenticated"
         ]

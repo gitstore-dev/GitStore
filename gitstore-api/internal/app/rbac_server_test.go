@@ -314,7 +314,7 @@ func TestRBACProviderReloadRefusesHotEntryIntoOPA(t *testing.T) {
 			runtime := &providerRegistryRuntime{cfg: cfg, registry: registry, shutdowns: shutdowns, log: zap.NewNop()}
 			t.Cleanup(runtime.Shutdown)
 			prepared, policy := registry.AuthZ(), registry.Diagnostics().Policy
-			principal := &auth.Principal{Subject: "ordinary", AuthMethod: "static-users"}
+			principal := &auth.Principal{Subject: "ordinary", AuthMethod: "simple"}
 			resource := auth.ResourceContext{Kind: "namespace"}
 			before, err := prepared.Authorize(t.Context(), principal, "namespace.create", resource)
 			require.NoError(t, err)
@@ -406,7 +406,7 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	require.ErrorContains(t, server.authReloader.Reload(), "evidence capture requires a controlled restart")
 	cfg.Api.Auth.OPA.EvidenceDirectory = evidenceDirectory
 	registry := server.gitClient.Registry
-	principal := &auth.Principal{Subject: "fixture-master", AuthMethod: "static-users", Groups: []string{"system:masters"}}
+	principal := &auth.Principal{Subject: "fixture-master", AuthMethod: "simple", Groups: []string{"system:masters"}}
 	_, err = registry.AuthZ().Authorize(t.Context(), principal, "namespace.read", auth.ResourceContext{Kind: "namespace"})
 	require.ErrorIs(t, err, opa.ErrUnavailable)
 	status := func(endpoint, path string) int {
@@ -460,7 +460,7 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 			require.Contains(t, response.Body.String(), probe.rejected, "default activation must preserve authentication and authorization without granting anonymous access")
 		}
 	}
-	decision, err := registry.AuthZ().Authorize(t.Context(), &auth.Principal{Subject: "first-admin", AuthMethod: "static-users"},
+	decision, err := registry.AuthZ().Authorize(t.Context(), &auth.Principal{Subject: "first-admin", AuthMethod: "simple"},
 		"namespace.create", auth.ResourceContext{Kind: "namespace"})
 	require.NoError(t, err)
 	require.Equal(t, auth.OutcomeAllow, decision.Outcome)
@@ -485,7 +485,7 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 	service, err := resolver.NewService(resolver.ServiceDeps{Store: server.store, Logger: zap.NewNop(), GitWriter: server.gitClient,
 		ProvisionNamespaceRepository: recovery.provisionNamespace})
 	require.NoError(t, err)
-	ordinary := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "ordinary", AuthMethod: "static-users"})
+	ordinary := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "ordinary", AuthMethod: "simple"})
 	require.Error(t, service.ProvisionSystemRepository(ordinary, fresh.Name, "ordinary"))
 	_, err = server.store.LookupRepository(t.Context(), fresh.Name, bootstrapRepositoryName)
 	require.ErrorIs(t, err, datastore.ErrNotFound)
@@ -514,7 +514,7 @@ func TestRBACServerCompositionRecoversBeforeOpeningTrafficAndReusesProviderOnRel
 			require.Same(t, prepared, registry.AuthZ(), "rejected cutover must not swap the live provider")
 			require.Equal(t, before, registry.Diagnostics().Policy)
 			require.NoError(t, runtime.Ready(t.Context()))
-			decision, err := registry.AuthZ().Authorize(t.Context(), &auth.Principal{Subject: "ordinary", AuthMethod: "static-users"},
+			decision, err := registry.AuthZ().Authorize(t.Context(), &auth.Principal{Subject: "ordinary", AuthMethod: "simple"},
 				"namespace.create", auth.ResourceContext{Kind: "namespace"})
 			require.NoError(t, err)
 			require.Equal(t, auth.OutcomeDeny, decision.Outcome, "a refused static-policy rollback must not open authority")

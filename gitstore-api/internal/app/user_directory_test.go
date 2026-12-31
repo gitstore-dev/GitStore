@@ -16,11 +16,11 @@ import (
 
 type directoryWebSocketAuth struct{ auth.AuthNProvider }
 
-func (*directoryWebSocketAuth) Name() string                  { return "oidc-jwt" }
+func (*directoryWebSocketAuth) Name() string                  { return "oidc" }
 func (*directoryWebSocketAuth) Capabilities() auth.Capability { return auth.CapAuthenticate }
 func (*directoryWebSocketAuth) Authenticate(context.Context, auth.AuthRequest) (*auth.Principal, auth.Decision, error) {
-	return &auth.Principal{Subject: "remote-human", AuthMethod: "oidc-jwt", ExpiresAt: time.Now().Add(time.Hour)},
-		auth.Allow("oidc-jwt", "trusted"), nil
+	return &auth.Principal{Subject: "remote-human", AuthMethod: "oidc", ExpiresAt: time.Now().Add(time.Hour)},
+		auth.Allow("oidc", "trusted"), nil
 }
 
 type webSocketDirectory struct {

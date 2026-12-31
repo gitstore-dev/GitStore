@@ -115,7 +115,8 @@ provider = "simple"
 # provider = "oidc"
 # issuer = "http://localhost:4444/"
 # mode = "uid"
-# Additional mappings must explicitly qualify their AuthN provider and issuer.
+# Additional mappings must explicitly qualify their AuthN provider (simple, oidc
+# or serviceaccount) and issuer.
 # No email matching, consumer checkpoints or restart repair are configured.
 
 # Optional OIDC resource server. Uncomment and chain "oidc" into

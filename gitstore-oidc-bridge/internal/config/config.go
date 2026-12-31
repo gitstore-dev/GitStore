@@ -24,7 +24,7 @@ type Config struct {
 	// DefaultAudience is granted as the access-token audience when the client's
 	// authorize request asks for none. Generic OIDC clients typically don't send
 	// an audience/resource parameter, which would leave aud empty — and
-	// gitstore-api's oidc-jwt provider enforces aud. Optional; empty keeps
+	// gitstore-api's oidc provider enforces aud. Optional; empty keeps
 	// requested-audience-only behavior.
 	DefaultAudience string
 	// KratosPublicURI is Kratos's public API base URL, used for server-side

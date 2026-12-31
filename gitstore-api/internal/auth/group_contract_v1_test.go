@@ -19,8 +19,8 @@ func TestGroupContractV1EnrichmentReplacesDirectoryOwnedGroups(t *testing.T) {
 	}{
 		{
 			name:     "staff replaces spoofed directory groups",
-			provider: "oidc-jwt",
-			principal: &Principal{Subject: "alice", AuthMethod: "oidc-jwt",
+			provider: "oidc",
+			principal: &Principal{Subject: "alice", AuthMethod: "oidc",
 				Groups: []string{"system:group:old", "system:customers", "custom", "system:unauthenticated"}},
 			profile: &UserProfile{Username: "alice", Kind: ProfileStaff, Active: true, Lifecycle: ActorActive,
 				Groups: []string{"system:group:New", "system:customers", "system:unauthenticated"}},
@@ -28,8 +28,8 @@ func TestGroupContractV1EnrichmentReplacesDirectoryOwnedGroups(t *testing.T) {
 		},
 		{
 			name:      "customer uses trusted profile",
-			provider:  "oidc-jwt",
-			principal: &Principal{Subject: "alice", AuthMethod: "oidc-jwt"},
+			provider:  "oidc",
+			principal: &Principal{Subject: "alice", AuthMethod: "oidc"},
 			profile: &UserProfile{Username: "alice", Kind: ProfileCustomer, Active: true, Lifecycle: ActorActive,
 				Groups: []string{"system:group:buyers"}},
 			want: []string{"system:authenticated", "system:group:buyers", "system:customers"},

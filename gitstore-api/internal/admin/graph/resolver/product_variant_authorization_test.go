@@ -84,7 +84,7 @@ func TestProductVariantLifecycleControllerAndScopedBuiltinGrants(t *testing.T) {
 					if requestedNamespace == "other" {
 						tier = other
 					}
-					decision, err := engine.Evaluate(t.Context(), cluster, tier, &auth.Principal{Subject: "author", AuthMethod: "static-users"},
+					decision, err := engine.Evaluate(t.Context(), cluster, tier, &auth.Principal{Subject: "author", AuthMethod: "simple"},
 						action, auth.ResourceContext{Kind: "productVariant", Name: "offering", Attrs: map[string]any{"namespace": requestedNamespace}})
 					require.NoError(t, err)
 					allow := requestedNamespace == "shop" && (action == "productVariant.read" || action == "productVariant.management.read" ||

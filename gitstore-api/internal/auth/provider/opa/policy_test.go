@@ -68,7 +68,7 @@ func TestReleaseBuiltinsPreserveTrustedAndScopedAuthority(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			decision, err := engine.Evaluate(t.Context(), cluster, nil,
-				&auth.Principal{Subject: test.subject, AuthMethod: "static-users", Groups: []string{test.group},
+				&auth.Principal{Subject: test.subject, AuthMethod: "simple", Groups: []string{test.group},
 					Username: test.username, ProfileKind: test.profile},
 				test.action, auth.ResourceContext{Kind: test.kind, Name: test.resource, Attrs: test.attrs})
 			require.NoError(t, err)
@@ -116,7 +116,7 @@ func TestReleaseBuiltinNamespaceDelegationAndQuotaBoundaries(t *testing.T) {
 			Spec:     spec, Status: status}}
 		namespace, err := Translate(tier)
 		require.NoError(t, err)
-		decision, err := engine.Evaluate(t.Context(), cluster, namespace, &auth.Principal{Subject: "alice", AuthMethod: "static-users"},
+		decision, err := engine.Evaluate(t.Context(), cluster, namespace, &auth.Principal{Subject: "alice", AuthMethod: "simple"},
 			test.action, auth.ResourceContext{Kind: test.kind, Name: "reader", Attrs: map[string]any{"namespace": "shop"}})
 		require.NoError(t, err)
 		require.Equal(t, test.allow, decision.Outcome == auth.OutcomeAllow, "%s %s", test.role, test.action)
@@ -281,7 +281,7 @@ func TestUnavailableNeverAllowsMasters(t *testing.T) {
 		name            string
 	}{{nil, nil, ""}, {cluster, nil, "acme"}, {cluster, inactive, "acme"}} {
 		decision, err := engine.Evaluate(t.Context(), test.root, test.namespace,
-			&auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:masters"}},
+			&auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:masters"}},
 			"product.read", auth.ResourceContext{Kind: "product", Attrs: map[string]any{"namespace": test.name}})
 		require.ErrorIs(t, err, ErrUnavailable)
 		require.Equal(t, auth.OutcomeDeny, decision.Outcome)
@@ -301,7 +301,7 @@ func TestUndefinedMalformedAndErrorResultsAreUnavailable(t *testing.T) {
 			require.NoError(t, err)
 			engine := &Engine{query: prepared}
 			decision, err := engine.Evaluate(t.Context(), cluster, nil,
-				&auth.Principal{Subject: "alice", AuthMethod: "static-users"},
+				&auth.Principal{Subject: "alice", AuthMethod: "simple"},
 				"product.read", auth.ResourceContext{Kind: "product"})
 			require.ErrorIs(t, err, ErrUnavailable)
 			require.Equal(t, auth.OutcomeDeny, decision.Outcome)
@@ -311,7 +311,7 @@ func TestUndefinedMalformedAndErrorResultsAreUnavailable(t *testing.T) {
 	cancel()
 	engine, err := NewEngine(t.Context())
 	require.NoError(t, err)
-	_, err = engine.Evaluate(ctx, cluster, nil, &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, "product.read", auth.ResourceContext{Kind: "product"})
+	_, err = engine.Evaluate(ctx, cluster, nil, &auth.Principal{Subject: "alice", AuthMethod: "simple"}, "product.read", auth.ResourceContext{Kind: "product"})
 	require.ErrorIs(t, err, ErrUnavailable)
 }
 
@@ -398,7 +398,7 @@ func TestLifecycleAndUIDSuppression(t *testing.T) {
 					namespace, attrs["namespace"] = translated, tier.Namespace
 				}
 				decision, err := engine.Evaluate(t.Context(), root, namespace,
-					&auth.Principal{Subject: "alice", AuthMethod: "static-users"},
+					&auth.Principal{Subject: "alice", AuthMethod: "simple"},
 					"product.read", auth.ResourceContext{Kind: "product", Attrs: attrs})
 				if change == "terminating-namespace" {
 					require.ErrorIs(t, err, ErrUnavailable)
@@ -434,7 +434,7 @@ func TestSubjectUsernameRequiresTrustedProfile(t *testing.T) {
 		{"system:api", auth.ProfileStaff, "system:api", false},
 	} {
 		decision, err := engine.Evaluate(t.Context(), cluster, nil,
-			&auth.Principal{Subject: "alice", AuthMethod: "static-users", Username: test.username, ProfileKind: test.profile},
+			&auth.Principal{Subject: "alice", AuthMethod: "simple", Username: test.username, ProfileKind: test.profile},
 			"namespace.create", auth.ResourceContext{Kind: "namespace", Name: test.name, Attrs: map[string]any{"tier": "USER"}})
 		require.NoError(t, err)
 		require.Equal(t, test.allow, decision.Outcome == auth.OutcomeAllow, "%+v", test)
@@ -463,7 +463,7 @@ func TestTranslationIsImmutableDeterministicAndConcurrent(t *testing.T) {
 				allow bool
 			}{{first, true}, {second, true}, {revoked, false}} {
 				decision, err := engine.Evaluate(t.Context(), test.data, nil,
-					&auth.Principal{Subject: "alice", AuthMethod: "static-users"},
+					&auth.Principal{Subject: "alice", AuthMethod: "simple"},
 					"product.read", auth.ResourceContext{Kind: "product"})
 				require.NoError(t, err)
 				require.Equal(t, test.allow, decision.Outcome == auth.OutcomeAllow)

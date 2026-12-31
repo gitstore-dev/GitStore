@@ -41,7 +41,7 @@ func TestKratosWebhookDispatchPreservesConcurrentRequestBound(t *testing.T) {
 	cfg := config.KratosUserDirConfig{
 		AdminURI: "http://127.0.0.1:1", WebhookURI: "http://127.0.0.1:8085",
 		Timeout: time.Second, MaxConcurrent: 1, MaxResponseBytes: 1 << 20, CacheEntries: 16, CacheTTL: time.Minute,
-		Mappings: []config.SubjectMapping{{Provider: "oidc-jwt", Issuer: "https://issuer.example", Mode: "uid"}},
+		Mappings: []config.SubjectMapping{{Provider: "oidc", Issuer: "https://issuer.example", Mode: "uid"}},
 	}
 	provider, err := kratos.New(cfg)
 	require.NoError(t, err)
@@ -103,7 +103,7 @@ func TestKratosWebhooksFollowReloadedDirectoryAndInvalidateItsCache(t *testing.T
 	cfg.Api.Auth.Kratos = config.KratosUserDirConfig{
 		AdminURI: directory.URL, WebhookURI: "http://127.0.0.1:8085",
 		Timeout: time.Second, MaxConcurrent: 2, MaxResponseBytes: 1 << 20, CacheEntries: 16, CacheTTL: time.Minute,
-		Mappings: []config.SubjectMapping{{Provider: "oidc-jwt", Issuer: "https://issuer.example", Mode: "uid"}},
+		Mappings: []config.SubjectMapping{{Provider: "oidc", Issuer: "https://issuer.example", Mode: "uid"}},
 	}
 	registry, reloader, shutdowns, err := buildProviderRegistry(cfg, stubServiceAccountLookup{}, zap.NewNop(), nil)
 	require.NoError(t, err)

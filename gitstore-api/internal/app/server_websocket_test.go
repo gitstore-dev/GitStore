@@ -52,7 +52,7 @@ type blockedWebSocketAuthentication struct {
 func (p *blockedWebSocketAuthentication) Authenticate(context.Context, auth.AuthRequest) (*auth.Principal, auth.Decision, error) {
 	close(p.entered)
 	<-p.release
-	return &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, auth.Allow(p.Name(), "valid"), nil
+	return &auth.Principal{Subject: "alice", AuthMethod: "simple"}, auth.Allow(p.Name(), "valid"), nil
 }
 
 func TestWebSocketRejectsAuthenticationStartedBeforeRegistryInvalidation(t *testing.T) {

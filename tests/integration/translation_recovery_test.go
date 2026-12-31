@@ -989,7 +989,7 @@ func TestTranslationNativeDuplicateAndOutOfOrderCallbacks(t *testing.T) {
 			"oldCommitSha": commits[index], "newCommitSha": commits[index+1], "changedPaths": []string{document.Path},
 			"authorization": map[string]any{
 				"repositoryId": repositoryUID, "receiveId": "translation-replay-" + commits[index+1],
-				"actor": map[string]any{"subject": subject, "issuer": issuer, "authMethod": "static-users"},
+				"actor": map[string]any{"subject": subject, "issuer": issuer, "authMethod": "simple"},
 				"refs":  []any{ref},
 			},
 		})
