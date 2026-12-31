@@ -63,7 +63,7 @@ There is no blocking shared runtime foundation. Contracts in `contracts/` are th
 - [X] T020 [US2] Derive flow availability only when fresh provider metadata, operator-configured registration-specific grants/scopes/callbacks/resource target, and actual endpoint/token delivery are compatible; never treat issuer-wide grants as proof of client eligibility or expose DCR/CIMD metadata as usable registration methods in `gitstore-api/internal/discovery/registry.go`.
 - [X] T021 [US2] Integrate OIDC observation freshness/expiry and runtime-derived endpoint credential deliveries with snapshot/cache semantics; metadata may make a configured registration flow unavailable but never enables a grant or expands configured publication in `gitstore-api/internal/discovery/snapshot.go` and `gitstore-api/internal/discovery/registry.go`.
 - [X] T022 [US2] Document provider metadata, public client registration, device/PKCE, credential transport and resource/audience prerequisites without secrets in `docs/configuration.md` and `docs/authorization.md`.
-- [ ] T023 [US2] Run focused metadata/profile/transport tests, `graphify update .`, and full default `make pr-ready` for PR C from `Makefile`.
+- [X] T023 [US2] Run focused metadata/profile/transport tests, `graphify update .`, and full default `make pr-ready` for PR C from `Makefile`.
 
 T017 covers local HTTP listeners, the configured OIDC verifier and Git
 smart-HTTP authentication, using a stub Git backend. WebSocket checks assert
@@ -115,7 +115,7 @@ readiness gate passes; installed-tool equivalents must not reinstall staticcheck
 - [X] T040 [US4] Promote only diagnostics SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/`, replace the planning fragment with a pointer and regenerate GraphQL sources.
 - [X] T041 [US4] Implement authorized bounded health, build/schema identity and existing provider-registry diagnostics, authorizing before probes and reporting absent B/C observations as unknown rather than inventing them in `gitstore-api/internal/admin/graph/resolver/deployment_diagnostics.go`.
 - [X] T042 [US4] Document diagnostics permission, bounded/redacted fields and unsupported observations in `docs/authorization.md` and `docs/api-reference.md`.
-- [ ] T043 [US4] Run focused diagnostics/auth/schema tests, `graphify update .`, and full default `make pr-ready` for PR D from `Makefile`.
+- [X] T043 [US4] Run focused diagnostics/auth/schema tests, `graphify update .`, and full default `make pr-ready` for PR D from `Makefile`.
 
 ### PR E — protected configuration and integrated completion (after A–D)
 
@@ -499,3 +499,13 @@ T021, and earlier PR-C/E readiness checks for T023 and T053. A full, unmodified
 worktree, not on this reconstructed current-main tree. T004, T027 and T046
 remain open pending verification of their complete stated scope; T056–T058
 remain separate production-qualification obligations.
+
+### Final integrated-tree readiness evidence (2026-12-31)
+
+On code head `4e1f291f`, local full default `make pr-ready` passed; the focused
+metadata/profile/transport and diagnostics/auth/schema packages passed in that
+run. `graphify update .` on the same checkout exited 0 (48/48 uncached code
+files; topology unchanged; nonblocking zero-node and missing `tree_sitter_hcl`
+warnings). Owned integration tests were skipped, so T013, T036, T053, T004,
+T027, T046 and T054 remain open. This evidence is for the final integrated
+tree only; it is not attributed to historical PR #741 or #735.
