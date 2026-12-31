@@ -56,7 +56,7 @@ proposed designs and historical plans are not supported-feature references.
 - [Architecture decisions and open implementation items](ADRs/README.md)
 - [Implementation designs](implementation/): proposals and historical context,
   not deployment instructions
-- [Draft production-profile push to reconciliation](implementation/production-git-push-guide.md):
+- [Draft production-profile push to reconciliation](production-git-push-guide.md):
   an unvalidated end-to-end workflow and its client integration gaps.
 - [Prospective production RBAC baseline](implementation/100-rbac-production-baseline.md):
   current PR implementation boundaries and unapproved broader choices, not an

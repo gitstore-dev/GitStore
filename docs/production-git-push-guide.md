@@ -25,7 +25,7 @@ Prepare a deployment with:
 - An enrolled controller ServiceAccount, its private signing record and the
   necessary controller and token-issuance grants. Credential readiness alone
   does not prove watch or reconciliation progress. See
-  [controller authentication](../controller-authentication.md).
+  [controller authentication](controller-authentication.md).
 - An active human identity and Kratos mapping, an authorized administrator,
   and a namespace and repository accessible to the author. Grant the author
   repository content read/write and the necessary catalogue read permissions
@@ -90,8 +90,8 @@ subject must match the verified identity. Configure TLS, Scylla credentials,
 signing material and any Kratos administrative token through the deployment's
 secret management, not this file. `anonymous` is last and supplies no grants by
 itself; omit it if the deployment does not need it. Consult the
-[configuration reference](../configuration.md) for all settings and
-[authorization](../authorization.md) for identity and policy boundaries.
+[configuration reference](configuration.md) for all settings and
+[authorization](authorization.md) for identity and policy boundaries.
 
 ## Establish client access
 
@@ -105,7 +105,7 @@ If publishing client discovery, configure the registered client separately.
 Discovery derives issuer metadata from the verifier; it advertises an OIDC
 endpoint credential binding only when the profile's resource target matches the
 verifier audience and its grants support the configured flows. See
-[optional public OIDC discovery](../authentication-configuration.md#optional-public-oidc-discovery).
+[optional public OIDC discovery](authentication-configuration.md#optional-public-oidc-discovery).
 
 The Git HTTP endpoint accepts this OIDC credential as an HTTP Bearer token.
 The ordinary Git username/password prompt sends Basic credentials: neither an
@@ -159,7 +159,7 @@ The example assumes `main` is the admitted branch; confirm the deployment's
 branch policy first. Save the commit ID for correlation. Pre-receive validation
 can reject a push before the ref changes, with diagnostics in Git's output.
 After a successful push, admission and controller reconciliation are
-asynchronous. See [push validation](../products/push-validation.md).
+asynchronous. See [push validation](products/push-validation.md).
 
 ## Verify admission and reconciliation
 
@@ -194,8 +194,8 @@ inspect API admission logs and controller watch progress. Some datastore-backed
 conflicts are detected after the ref is accepted and can leave an individual
 resource unapplied. Admission reports currently have no active producers for
 ordinary pushes; do not rely on them as proof of this exercise. See
-[catalog lifecycle](../catalog-lifecycle.md) and
-[controller watch diagnostics](../runbooks/controller-watch-status.md).
+[catalog lifecycle](catalog-lifecycle.md) and
+[controller watch diagnostics](runbooks/controller-watch-status.md).
 Automatic retry and recovery should be allowed to run; do not bypass safety
 checks or delete persisted data to force convergence.
 
