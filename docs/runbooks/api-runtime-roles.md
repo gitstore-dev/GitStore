@@ -69,7 +69,7 @@ disclose = false
 
 [api.advertised.storefront]
 uri = "https://shop.example.com/team/storefront/graphql"
-disclose = true
+disclose = false
 
 [api.advertised.git_http]
 uri = "https://git.example.com/team"
@@ -77,7 +77,8 @@ disclose = true
 ```
 
 Before routing traffic, compare the `endpoint_config_digest` startup log value
-across replicas. Correct configuration mismatches before rollout. Configure
+across replicas. Correct configuration mismatches before rollout. Keep
+Storefront undisclosed while its boundary is unavailable. Configure
 proxy TLS termination and path-prefix removal without stripping the GraphQL
 path. For a network boundary around management traffic, route to a dedicated
 Admin listener or a private Admin-only process.
@@ -141,7 +142,7 @@ kill -HUP "$API_PID"
 
 Each process rereads its startup configuration files in order; environment
 variables retain precedence; environment changes require a restart. Discovery
-settings, including its endpoint entries, can be reloaded. Changes to
+settings, including pre-registered client inputs, can be reloaded. Changes to
 `api.advertised` or `api.roles` require a restart and reject discovery reload.
 SIGHUP also attempts to reload authentication providers independently. The
 service-account signing key and audience and Kratos webhook URI require a

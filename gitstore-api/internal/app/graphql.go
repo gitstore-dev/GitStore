@@ -34,7 +34,6 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/health"
 	"github.com/gitstore-dev/gitstore/api/internal/middleware"
 	"github.com/gitstore-dev/gitstore/api/internal/middleware/security"
-	"github.com/gitstore-dev/gitstore/api/internal/query"
 	apiruntime "github.com/gitstore-dev/gitstore/api/internal/runtime"
 	"github.com/gitstore-dev/gitstore/api/internal/storefront"
 	"github.com/gitstore-dev/gitstore/api/internal/watchjournal"
@@ -131,20 +130,6 @@ func registeredOptionalFeatures(settings config.DiscoveryConfig, registered disc
 			}
 		}
 		features = append(features, resolver.OptionalFeatureObservation{Feature: feature, Enabled: enabled})
-	}
-	for _, owner := range registered.Search {
-		if owner.Kind != query.AdmissionReportKind || seen[resolver.ConfigurationFeatureSearch] {
-			continue
-		}
-		seen[resolver.ConfigurationFeatureSearch] = true
-		enabled := false
-		for _, configured := range settings.Search {
-			if configured.Kind == owner.Kind {
-				enabled = true
-				break
-			}
-		}
-		features = append(features, resolver.OptionalFeatureObservation{Feature: resolver.ConfigurationFeatureSearch, Enabled: enabled})
 	}
 	slices.SortFunc(features, func(a, b resolver.OptionalFeatureObservation) int {
 		return strings.Compare(string(a.Feature), string(b.Feature))

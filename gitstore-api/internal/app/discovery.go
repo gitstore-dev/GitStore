@@ -17,14 +17,13 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/auth"
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/discovery"
-	"github.com/gitstore-dev/gitstore/api/internal/query"
 )
 
 const discoveryPath = "/.well-known/gitstore"
 
 var errDiscoveryNotMounted = errors.New("discovery is not mounted")
 var errDiscoveryAuthReload = errors.New("authentication reload failed")
-var errSelfReviewProviderUnsupported = errors.New("selected authorization provider does not support self-review")
+var errSelfReviewProviderUnsupported = errors.New("api.discovery.required_features includes admin.self-access-review@1, but the selected authorization provider does not support self-review; configure a supporting provider such as opa or remove the requirement")
 var errSelfReviewCapabilitiesInvalid = errors.New("selected authorization provider self-review capability description is invalid")
 var errSelfReviewCapabilitiesConflict = errors.New("selected authorization provider self-review capability has conflicting context requirements")
 
@@ -33,17 +32,14 @@ const selfAccessReviewFeature = discovery.SelfAccessReviewFeatureID
 // registeredDiscoveryCapabilities is sourced from implementation owners, not
 // operator publication settings.
 func registeredDiscoveryCapabilities() discovery.Registry {
-	return discovery.Registry{
-		Search: []discovery.Search{{
-			Kind: query.AdmissionReportKind, SupportedTerms: query.SupportedTerms(query.AdmissionReports),
-		}},
-	}
+	return discovery.Registry{}
 }
 
 type discoveryRuntime struct {
 	handler    *discovery.Handler
 	metadata   *discovery.MetadataManager
 	advertised config.AdvertisedEndpoints
+	roles      []string
 	authChain  []string
 	registered discovery.Registry
 	oidc       config.OIDCConfig
@@ -60,16 +56,24 @@ type discoveryRuntime struct {
 	authReloadSuperseded bool
 	authReloadFallback   bool
 	authBaseline         config.DiscoveryConfig
+	authBaselineLogin    *discovery.PasswordLogin
 }
 
 func newDiscoveryRuntime(settings config.DiscoveryConfig, advertised config.AdvertisedEndpoints, authChain []string, registered discovery.Registry, verifier ...config.OIDCConfig) (*discoveryRuntime, error) {
-	return newDiscoveryRuntimeWithProviders(settings, advertised, authChain, registered, nil, verifier...)
+	return newDiscoveryRuntimeForRoles(settings, advertised, authChain, config.DefaultRoles(), registered, nil, verifier...)
 }
 
 func newDiscoveryRuntimeWithProviders(settings config.DiscoveryConfig, advertised config.AdvertisedEndpoints, authChain []string, registered discovery.Registry, providers *auth.ProviderRegistry, verifier ...config.OIDCConfig) (*discoveryRuntime, error) {
+	return newDiscoveryRuntimeForRoles(settings, advertised, authChain, config.DefaultRoles(), registered, providers, verifier...)
+}
+
+func newDiscoveryRuntimeForRoles(settings config.DiscoveryConfig, advertised config.AdvertisedEndpoints, authChain, roles []string, registered discovery.Registry, providers *auth.ProviderRegistry, verifier ...config.OIDCConfig) (*discoveryRuntime, error) {
+	if roles == nil {
+		roles = config.DefaultRoles()
+	}
 	handler, _ := discovery.New(discovery.Config{})
 	runtime := &discoveryRuntime{
-		handler: handler, advertised: advertised, authChain: append([]string(nil), authChain...),
+		handler: handler, advertised: advertised, roles: slices.Clone(roles), authChain: append([]string(nil), authChain...),
 		registered: registered, metadata: discovery.NewMetadataManager(nil), providers: providers,
 	}
 	if len(verifier) > 0 {
@@ -127,6 +131,7 @@ func (r *discoveryRuntime) updateLocked(settings config.DiscoveryConfig) error {
 
 func (r *discoveryRuntime) updateLockedMode(settings config.DiscoveryConfig, metadataOnly bool) error {
 	settings = cloneDiscoverySettings(settings)
+	effective := settings.DerivedForRoles(r.advertised, r.authChain, r.oidc, r.roles)
 	var selfReview *discovery.SelfAccessReview
 	var err error
 	if slices.Contains(settings.RequiredFeatures, selfAccessReviewFeature) {
@@ -134,7 +139,7 @@ func (r *discoveryRuntime) updateLockedMode(settings config.DiscoveryConfig, met
 	}
 	var publication discovery.Config
 	if err == nil {
-		publication, err = settings.Publication(r.advertised, r.authChain, r.registered, r.oidc)
+		publication, err = settings.PublicationForRoles(r.advertised, r.authChain, r.registered, r.roles, r.oidc)
 	}
 	if err == nil {
 		features := slices.Clone(publication.Features)
@@ -148,8 +153,14 @@ func (r *discoveryRuntime) updateLockedMode(settings config.DiscoveryConfig, met
 	if err == nil && r.authReloadFailed && r.hasProviderBoundPublication(settings) {
 		err = errDiscoveryAuthReload
 	}
-	if err == nil && r.authReloadFallback && !withinAuthBaseline(settings, r.authBaseline) {
+	if err == nil && r.authReloadFallback && !withinAuthBaseline(effective, r.authBaseline) {
 		err = errDiscoveryAuthReload
+	}
+	if err == nil && r.authReloadFallback {
+		if login := publicationLogin(publication); login != nil &&
+			(r.authBaselineLogin == nil || *login != *r.authBaselineLogin) {
+			err = errDiscoveryAuthReload
+		}
 	}
 	if err == nil {
 		sources := make([]discovery.MetadataSource, 0, len(publication.Providers))
@@ -187,7 +198,8 @@ func (r *discoveryRuntime) updateLockedMode(settings config.DiscoveryConfig, met
 		r.selfReview = selfReview
 	}
 	if err == nil && !r.authReloadFailed {
-		r.authBaseline = cloneDiscoverySettings(settings)
+		r.authBaseline = cloneDiscoverySettings(effective)
+		r.authBaselineLogin = publicationLogin(publication)
 	}
 	return err
 }
@@ -200,6 +212,7 @@ func (r *discoveryRuntime) selectedAuthZ() auth.AuthZProvider {
 }
 
 func (r *discoveryRuntime) hasProviderBoundPublication(settings config.DiscoveryConfig) bool {
+	settings = settings.DerivedForRoles(r.advertised, r.authChain, r.oidc, r.roles)
 	return settings.Enabled && (hasConfiguredAuthProvider(settings) || r.selfReview != nil ||
 		slices.Contains(settings.RequiredFeatures, selfAccessReviewFeature))
 }
@@ -319,22 +332,8 @@ func withinAuthBaseline(current, baseline config.DiscoveryConfig) bool {
 				break
 			}
 		}
-		if previous == nil || (provider.Login != nil &&
-			(previous.Login == nil || *provider.Login != *previous.Login)) {
+		if previous == nil {
 			return false
-		}
-		if provider.Login != nil {
-			matched := false
-			for _, endpoint := range current.Endpoints {
-				for _, old := range baseline.Endpoints {
-					if endpoint.ID == provider.Login.EndpointID && sameAuthEndpoint(endpoint, old) {
-						matched = true
-					}
-				}
-			}
-			if !matched {
-				return false
-			}
 		}
 	}
 	for _, endpoint := range current.Endpoints {
@@ -379,6 +378,16 @@ func withinAuthBaseline(current, baseline config.DiscoveryConfig) bool {
 	return true
 }
 
+func publicationLogin(publication discovery.Config) *discovery.PasswordLogin {
+	for _, provider := range publication.Providers {
+		if provider.Login != nil {
+			login := *provider.Login
+			return &login
+		}
+	}
+	return nil
+}
+
 func sameAuthEndpoint(a, b config.DiscoveryEndpoint) bool {
 	return a.ID == b.ID && a.Role == b.Role && a.Protocol == b.Protocol
 }
@@ -398,7 +407,6 @@ func cloneDiscoverySettings(settings config.DiscoveryConfig) config.DiscoveryCon
 	settings.Providers = slices.Clone(settings.Providers)
 	for i := range settings.Providers {
 		provider := &settings.Providers[i]
-		provider.ApprovedHosts = slices.Clone(provider.ApprovedHosts)
 		provider.Profiles = slices.Clone(provider.Profiles)
 		for j := range provider.Profiles {
 			profile := &provider.Profiles[j]
@@ -410,10 +418,6 @@ func cloneDiscoverySettings(settings config.DiscoveryConfig) config.DiscoveryCon
 				target.Grants = slices.Clone(target.Grants)
 				profile.ResourceTarget = &target
 			}
-		}
-		if provider.Login != nil {
-			login := *provider.Login
-			provider.Login = &login
 		}
 	}
 	settings.Endpoints = slices.Clone(settings.Endpoints)
@@ -428,10 +432,6 @@ func cloneDiscoverySettings(settings config.DiscoveryConfig) config.DiscoveryCon
 		}
 	}
 	settings.Extensions = slices.Clone(settings.Extensions)
-	settings.Search = slices.Clone(settings.Search)
-	for i := range settings.Search {
-		settings.Search[i].SupportedTerms = slices.Clone(settings.Search[i].SupportedTerms)
-	}
 	return settings
 }
 

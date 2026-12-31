@@ -132,80 +132,44 @@ Advertised client URIs are independent of listener addresses:
 
 ### Public discovery
 
-The public discovery route is disabled by default. Configuration is tabular;
-see [Local and production API authentication profiles](authentication-configuration.md)
-for provider inventory and complete local/production examples.
-
-Git endpoint templates append `/{namespace}/{repository}` to
-`api.advertised.git_http.uri`, removing trailing slashes from the configured
-base first. Existing encoded path prefixes are preserved.
+See [API runtime roles](api-runtime-roles.md#public-discovery) and
+[authentication profiles](authentication-configuration.md#optional-public-oidc-discovery).
 
 | Key | Type | Default | Description |
 |---|---|---:|---|
 | `api.discovery.enabled` | boolean | `false` | Enable `/.well-known/gitstore` |
 | `api.discovery.profile_id` | string | empty | Public profile identifier |
-| `api.discovery.required_features` | string list | `[]` | Required locally supported feature identifiers |
+| `api.discovery.required_features` | string list | `[]` | Required locally supported features: `discovery@1`, `admin.self-access-review@1` |
 | `api.discovery.allowed_origins` | URI list | `[]` | Browser origin allowlist; discovery does not allow credentials |
 | `api.discovery.allow_local_http` | boolean | `false` | Permit HTTP/WS loopback URIs for local development |
 | `api.discovery.max_age` | duration | `60s` | Whole-second duration from `1s` to `60s` |
 | `api.discovery.rate_per_second` | number | `200` | Aggregate requests per second per process |
 | `api.discovery.burst` | integer | `400` | Aggregate request burst per process |
 | `api.discovery.max_concurrent` | integer | `128` | Concurrent discovery requests per process |
-| `api.discovery.endpoints` | table list | `[]` | Endpoint roles, protocols and authentication bindings; public URIs derive from matching `api.advertised.*.uri` values |
-| `api.discovery.providers` | table list | `[]` | Public provider descriptors: `simple` or `oidc` |
-| `api.discovery.extensions` | table list | `[]` | Locally registered extension selections |
-| `api.discovery.search` | table list | `[]` | Locally registered search selections |
+| `api.discovery.providers[]` | table list | `[]` | OIDC registration settings |
+| `api.discovery.providers[].profiles[]` | table list | `[]` | Pre-registered OIDC clients |
 
-OIDC providers require `approved_hosts`, client profiles and the configured
-`api.authentication.oidc.issuer_uri`/audience. GitStore derives the OIDC
-Discovery URI from that issuer; no separate metadata URI or expected-issuer
-setting is needed. `approved_hosts` is an exact hostname allowlist for the
-Discovery URI and every advertised OIDC endpoint, including JWKS. It is a
-security boundary: GitStore rejects unlisted hosts, unsafe resolved addresses,
-redirects and proxy inheritance. Add each legitimate endpoint host explicitly;
-`allow_local_http` permits only loopback HTTP for development.
+Profile keys below are relative to `api.discovery.providers[].profiles[]`.
 
-| Nested key | Type | Description |
-|---|---|---|
-| `providers[].id` / `providers[].display_name` | string | Stable public provider ID and display name |
-| `providers[].kind` | string | `simple` or `oidc` |
-| `providers[].login` | table | Optional existing login mutation descriptor; supported for `simple` only |
-| `providers[].approved_hosts` | string list | Exact OIDC destination hosts; required for `oidc` |
-| `providers[].profiles[]` | table list | One externally registered OIDC client per profile; `id` is the discovery binding ID and `client_id` is that provider's registered client ID |
-| `profiles[].application_kind` | string | `native`, `browser` or `confidential` |
-| `profiles[].bootstrap_method` | string | `pre_registered`; GitStore describes, but does not register or provision, the client |
-| `profiles[].client_id` / `profiles[].scopes` | string / string list | Provider-registered client ID and requested scopes |
-| `profiles[].token_endpoint_auth_method` | string | Per-registered-client OIDC method, using protocol values such as `none`, `client_secret_basic` or `private_key_jwt` |
-| `profiles[].callbacks[]` | table list | Up to 16 callback URI restrictions for that client; `loopback` uses host/path/dynamic port, `https` uses `uri` |
-| `profiles[].resource_target.parameter` | string | OAuth resource-indicator parameter; currently `resource` |
-| `profiles[].resource_target.value` | URI | Resource identifier; must match the configured OIDC verifier audience |
-| `profiles[].resource_target.grants` | string list | Grants allowed to request that resource, such as `authorization_code` or the device-code grant URI |
-| `profiles[].flows` | string list | Configured client flows such as `authorization_code_pkce` and `device_authorization` |
-| `endpoints[].authentication.credentials[].provider_id` | string | Provider ID referenced by this endpoint binding |
-| `endpoints[].id` / `endpoints[].role` / `endpoints[].protocol` | string | Unique endpoint ID, role (`admin` or `git`) and supported protocol |
-| `endpoints[].authentication.anonymous_access` | string | `operation_dependent` |
-| `endpoints[].authentication.credentials[].scheme` | string | `basic` or `bearer` |
-| `endpoints[].authentication.credentials[].deliveries` | string list | `authorization_header` or `connection_init_authorization`, according to protocol |
-| `endpoints[].authentication.credentials[].client_profile_ids` | string list | OIDC client profiles allowed to use the endpoint credential binding |
-| `endpoints[].authentication.credentials[].accepted_audiences` | string list | Public audience identifiers the endpoint accepts; the API still validates each token against its configured verifier |
-
-GitStore-defined enum values, both in configuration and in the discovery JSON,
-use lowercase `snake_case`. Standard OIDC and OAuth names and values, including
-`jwks_uri`, `authorization_code`, `none`, `S256` and grant-type URNs, retain
-their protocol spellings.
-Provider metadata is public and contains no client secret or token; validated
-callbacks are published for every supported client kind.
-
-Add `admin.self-access-review@1` to `required_features` to publish the
-`selfAccessReview` capability. Each serving API validates that its selected
-authorization provider explicitly supports self-review; a replica that does
-not meet the floor remains unready and must not receive discovery traffic.
-Without that floor entry, self-review support is omitted from public discovery.
-The advertised action/selector pairs come from the provider's capability
-description rather than its name or policy contents.
-
-For disclosure, reload and withdrawal behavior, see
-[API runtime roles](api-runtime-roles.md#public-discovery).
+| Key | Type | Default | Allowed values / meaning |
+|---|---|---|---|
+| `id` | string | empty | Public profile identifier |
+| `application_kind` | string | empty | `native`, `browser`, `confidential` |
+| `bootstrap_method` | string | empty | `pre_registered` |
+| `client_id` | string | empty | Registered client identifier |
+| `scopes` | string list | `[]` | Registered scopes |
+| `flows` | string list | `[]` | `authorization_code_pkce`, `device_authorization` |
+| `token_endpoint_auth_method` | string | empty | `none`, `client_secret_basic`, `private_key_jwt` |
+| `callbacks[]` | table list | `[]` | Registered callback constraints |
+| `callbacks[].kind` | string | empty | `loopback`, `https` |
+| `callbacks[].uri` | string | empty | HTTPS callback URI |
+| `callbacks[].host` | string | empty | Loopback callback host |
+| `callbacks[].path` | string | empty | Loopback callback path |
+| `callbacks[].dynamic_port` | boolean | `false` | Allow a dynamic loopback port |
+| `resource_target` | table | absent | OAuth resource target |
+| `resource_target.parameter` | string | empty | `resource` |
+| `resource_target.value` | string | empty | Resource identifier |
+| `resource_target.grants` | string list | `[]` | `authorization_code`, `urn:ietf:params:oauth:grant-type:device_code` |
 
 ### Datastore
 
@@ -219,27 +183,7 @@ For disclosure, reload and withdrawal behavior, see
 | `api.datastore.scylla.tls` | `GITSTORE_API__DATASTORE__SCYLLA__TLS` | boolean | `false` | Enable TLS |
 | `api.datastore.scylla.disable_shard_aware_port` | `GITSTORE_API__DATASTORE__SCYLLA__DISABLE_SHARD_AWARE_PORT` | boolean | `false` | Disable shard-aware port discovery |
 | `api.datastore.scylla.auto_migrate` | `GITSTORE_API__DATASTORE__SCYLLA__AUTO_MIGRATE` | boolean | `true` | Apply schema migrations at startup |
-| `api.datastore.scylla.address_translations` | `GITSTORE_API__DATASTORE__SCYLLA__ADDRESS_TRANSLATIONS` | string list | empty | Map discovered `advertised-IP=reachable-IP:port` endpoints |
-
-Contact points bootstrap Scylla discovery. Use address translations when a
-node advertises an address or CQL port the API cannot reach, for example with
-a Docker-published port. Map each affected node separately:
-
-```toml
-[api.datastore.scylla]
-hosts = ["127.0.0.1:19042", "127.0.0.1:29042"]
-address_translations = ["172.20.0.2=127.0.0.1:19042", "172.20.0.3=127.0.0.1:29042"]
-disable_shard_aware_port = true
-```
-
-Use brackets around IPv6 destinations, such as `[::1]:19042`. Disable
-shard-aware ports if they are not exposed to the client. With TLS enabled,
-the server certificate's IP subject alternative name (SAN) must match the
-translated IP that the driver dials, not the address the node advertises.
-For `gitctl migrate`
-and `gitctl scylla-projection-audit` or `scylla-projection-repair`, use the
-same settings via environment variables or `--hosts`, `--address-translations`
-and `--disable-shard-aware-port`.
+| `api.datastore.scylla.address_translations` | `GITSTORE_API__DATASTORE__SCYLLA__ADDRESS_TRANSLATIONS` | string list | empty | Map discovered `advertised-IP=reachable-IP:port` endpoints; see [Scylla address translation](developer-guide.md#scylla-address-translation) |
 
 ### Authentication
 
@@ -379,6 +323,7 @@ freshness.
 | Key | Environment variable | Type | Default | Description |
 |---|---|---|---|---|
 | `git_service.grpc_port` | `GITSTORE_GIT_SERVICE__GRPC_PORT` | integer | `50051` | Git service gRPC listener |
+| `git_service.bind_host` | `GITSTORE_GIT_SERVICE__BIND_HOST` | IP address | `0.0.0.0` | Git RPC bind address; use `127.0.0.1` or `::1` for native loopback-only fixtures |
 | `git_service.data_dir` | `GITSTORE_GIT_SERVICE__DATA_DIR` | string | `/var/lib/gitstore/repos` | Bare repository storage |
 | `git_service.catalog.uri` | `GITSTORE_GIT_SERVICE__CATALOG__URI` | string | `dns:///localhost:6000` | Catalog gRPC endpoint |
 | `git_service.validation.timeout` | `GITSTORE_GIT_SERVICE__VALIDATION__TIMEOUT` | duration | `10s` | Catalog validation RPC timeout |

@@ -91,7 +91,7 @@ disclose = false
 
 [api.advertised.storefront]
 uri = "https://shop.example.com/team/storefront/graphql"
-disclose = true
+disclose = false
 
 [api.advertised.git_http]
 uri = "https://git.example.com/team"
@@ -109,6 +109,7 @@ derived from bind ports, request hosts, or forwarded headers. Configure proxy
 TLS termination and path-prefix removal without stripping the GraphQL path.
 Advertising a cross-origin endpoint does not authorize credential forwarding;
 configure credential audiences and login flows separately.
+Keep Storefront undisclosed while its boundary is unavailable.
 
 ## Public discovery
 
@@ -118,14 +119,20 @@ Storefront or Smart HTTP. Give clients the complete externally reachable
 discovery URI, including any proxy prefix; discovery does not infer public
 addresses from request or forwarded headers.
 
-Configure endpoint identities and credential bindings as
-described in the [configuration reference](configuration.md#public-discovery).
-The existing `api.advertised.*.disclose` flags remain authoritative. If Admin
+Endpoint protocols and credential bindings are derived from enabled roles and
+supported handlers and providers, not configured separately. Where supported,
+Admin GraphQL HTTP uses bearer `Authorization`, Admin GraphQL WebSocket uses
+bearer `Authorization` in `connection_init`, and Git HTTP supports Basic
+credentials and, when OIDC authentication is enabled, bearer `Authorization`.
+The existing `api.advertised.*.disclose` flags remain
+authoritative. If Admin
 disclosure is false, its HTTP and WebSocket addresses and dependent password
 login reference are omitted. Storefront is not published while it is a
 placeholder. Git templates contain `{namespace}` and `{repository}`; percent-encode
 each UTF-8 value as exactly one path segment and reject values containing `/`.
 Published endpoint URIs derive from the matching `api.advertised.*.uri`.
+Git endpoint templates append `/{namespace}/{repository}` after removing
+trailing slashes from the configured base, preserving encoded path prefixes.
 
 Discovery is anonymous: credentials do not change its document. It has its
 own rate and concurrency limits. A valid response has an ETag and a public

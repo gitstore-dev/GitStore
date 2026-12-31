@@ -63,7 +63,6 @@ func TestDeploymentConfigurationObservationUsesRegisteredOptionalFeatures(t *tes
 				{ID: "hooks", Version: "1.0.0", Enabled: false},
 				{ID: "private-internal-feature", Version: "1.0.0", Enabled: true},
 			},
-			Search: []config.DiscoverySearch{{Kind: "AdmissionReport", SupportedTerms: []string{"name"}}},
 		},
 		registered: discovery.Registry{
 			Extensions: []discovery.Extension{
@@ -72,7 +71,6 @@ func TestDeploymentConfigurationObservationUsesRegisteredOptionalFeatures(t *tes
 				{ID: "oidc-bridge", Version: "1.0.0", Enabled: true},
 				{ID: "private-internal-feature", Version: "1.0.0", Enabled: true},
 			},
-			Search: []discovery.Search{{Kind: "AdmissionReport", SupportedTerms: []string{"name"}}},
 		},
 	}
 
@@ -85,6 +83,5 @@ func TestDeploymentConfigurationObservationUsesRegisteredOptionalFeatures(t *tes
 		resolver.ConfigurationFeatureAdmin:      true,
 		resolver.ConfigurationFeatureHooks:      false,
 		resolver.ConfigurationFeatureOIDCBridge: false,
-		resolver.ConfigurationFeatureSearch:     true,
 	}, features)
 }

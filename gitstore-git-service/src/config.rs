@@ -3,6 +3,7 @@
 
 use config::{Config, Environment, File, FileFormat};
 use regex::Regex;
+use std::net::{AddrParseError, SocketAddr};
 use std::time::Duration;
 
 /// Config grouped by owning service. gitstore-git-service owns everything
@@ -31,11 +32,18 @@ pub struct OtlpConfig {
 
 #[derive(Debug, serde::Deserialize)]
 pub struct GitServiceConfig {
+    pub bind_host: String,
     pub grpc_port: u16,
     pub data_dir: String,
     pub catalog: CatalogConfig,
     pub validation: ValidationConfig,
     pub admission: AdmissionConfig,
+}
+
+impl GitServiceConfig {
+    pub fn grpc_address(&self) -> Result<SocketAddr, AddrParseError> {
+        Ok(SocketAddr::new(self.bind_host.parse()?, self.grpc_port))
+    }
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -183,6 +191,9 @@ impl AppConfig {
                 self.git_service.grpc_port
             ));
         }
+        if self.git_service.grpc_address().is_err() {
+            errors.push("git_service.bind_host must be an IPv4 or IPv6 address".to_string());
+        }
         if self.git_service.data_dir.is_empty() {
             errors.push("git_service.data_dir must not be empty".to_string());
         }
@@ -285,6 +296,7 @@ pub fn load_config_from(config_file: Option<&str>) -> Result<AppConfig, config::
 fn default_toml() -> String {
     r#"
 [git_service]
+bind_host = "0.0.0.0"
 grpc_port = 50051
 data_dir = "/var/lib/gitstore/repos"
 
@@ -392,6 +404,25 @@ mod tests {
             cfg.git_service.validation.timeout.0,
             std::time::Duration::from_secs(10)
         );
+    }
+
+    #[test]
+    fn test_grpc_bind_host_supports_explicit_loopback_and_ipv6() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        clear_env();
+        let mut cfg = load_config_from(None).expect("load config");
+        cfg.grpc_auth.hmac_secret = "test-only-hmac-secret".to_string();
+        for host in ["127.0.0.1", "::1"] {
+            cfg.git_service.bind_host = host.to_string();
+            cfg.validate().expect("valid bind address");
+            assert!(cfg.git_service.grpc_address().unwrap().ip().is_loopback());
+        }
+        cfg.git_service.bind_host = "localhost:50051".to_string();
+        assert!(cfg
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("git_service.bind_host"));
     }
 
     #[test]

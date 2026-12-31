@@ -18,7 +18,6 @@ const (
 	ConfigurationFeatureOIDCBridge      ConfigurationFeature = "oidc-bridge"
 	ConfigurationFeatureRecommendations ConfigurationFeature = "recommendations"
 	ConfigurationFeatureHooks           ConfigurationFeature = "hooks"
-	ConfigurationFeatureSearch          ConfigurationFeature = "search"
 )
 
 type OptionalFeatureObservation struct {
@@ -44,7 +43,6 @@ var configurationFeatureKeys = map[ConfigurationFeature]string{
 	ConfigurationFeatureOIDCBridge:      "api.optional.oidc_bridge",
 	ConfigurationFeatureRecommendations: "api.optional.recommendations",
 	ConfigurationFeatureHooks:           "api.optional.hooks",
-	ConfigurationFeatureSearch:          "api.optional.search",
 }
 
 func (r *Resolver) DeploymentConfiguration(ctx context.Context) (*model.DeploymentConfiguration, error) {

@@ -2,7 +2,7 @@
 
 **Inputs**: `spec.md`, `plan.md`, `research.md`, `data-model.md`, `contracts/`, and `quickstart.md` in `specs/072-capabilities-discovery/`.
 
-**Execution**: These are unchecked implementation obligations, not evidence of shipped behavior. Write and verify failing contract/integration tests before each implementation. Paths below identify existing owners or proposed new files. Follow the applicable component instructions before editing. Each PR is independently reviewable and includes working behavior, focused tests, documentation, generated artifacts where applicable, `graphify update .`, and the full default `make pr-ready`.
+**Execution**: These are implementation obligations, not evidence of shipped behavior. A checked task records only the evidence stated for that task; it is not proof of full feature acceptance or production qualification. Write and verify failing contract/integration tests before each implementation. Paths below identify existing owners or proposed new files. Follow the applicable component instructions before editing. Each PR is independently reviewable and includes working behavior, focused tests, documentation, generated artifacts where applicable, `graphify update .`, and the full default `make pr-ready`.
 
 **Parallelism**: A (US3), B (US1 and US4 discovery), and D (US4 diagnostics) can start independently in separate branches/worktrees based on HEAD, using the current main checkout as the read-only authoritative source for any uncommitted planning. Starting does not require those planning changes to be committed. Before submission, the planning baseline must be committed and merged into the target base, and each code branch rebased onto it; do not submit branches that lack that baseline. Do not edit the shared main worktree from implementation branches. C (US2) depends on B; E (US4 configuration and integration) depends on A–D. `[P]` marks only tasks with independent files and no unfinished task prerequisites; it does not authorize concurrent edits of shared files.
 
@@ -20,25 +20,25 @@ There is no blocking shared runtime foundation. Contracts in `contracts/` are th
 
 ## Phase 3 — US1: Find Published Services Before Login (P1; PR B)
 
-**Goal**: An unauthenticated client bootstraps from the Admin-only discovery route and receives only explicitly disclosed, usable external endpoints and supported password bindings.
+**Goal**: An unauthenticated client bootstraps from the Admin-only discovery route and receives only explicitly disclosed external addresses and runtime-supported protocols, simple password login, and credential deliveries.
 
 **Independent acceptance**: Exercise multiple origins and path-rewriting proxy, connect using returned addresses, verify disclosure suppression and direct Admin/other-path isolation; discovery remains usable after bootstrap during unrelated AuthZ/datastore readiness failure.
 
 ### Tests first
 
-- [X] T001 [P] [US1] Add publication/config decoding and validation tests for explicit URLs, templates, IDs, conflicting disclosure flags, limits and floor in `gitstore-api/internal/config/discovery_test.go`.
+- [ ] T001 [P] [US1] Add publication/config decoding and validation tests for explicit external URLs/templates, disclosure flags and limits; assert endpoint protocols, password login and credential delivery are inferred rather than configured, and the required feature floor is validated in `gitstore-api/internal/config/discovery_test.go`.
 - [X] T002 [P] [US1] Add public HTTP contract tests for bootstrap-pending 503/no-store while management remains gated; after bootstrap, independently degrade datastore and AuthZ readiness and verify a valid snapshot still serves without request-time datastore access; also cover disabled/invalid states, 200/304/HEAD/OPTIONS, expiry, CORS, forged headers and redaction in `gitstore-api/internal/discovery/http_test.go`.
 - [X] T003 [P] [US1] Add aggregate admission and bounded inventory tests across distinct limiter keys, saturation and independent Admin budgets in `gitstore-api/internal/discovery/limits_test.go`.
-- [ ] T004 [P] [US1] Add actual Git and GraphQL HTTP/WebSocket password binding, unsupported delivery, no-Admin route and proxy isolation tests in `tests/integration/discovery_test.go`.
-- [X] T005 [P] [US1] Add registration parity tests for existing search/extension owners, placeholder exclusion and absent A self-review; with Admin disclosure disabled, assert all Admin endpoint aliases and protocol variants plus dependent login choices/references are suppressed, and with disclosure enabled assert only configured eligible entries appear in `gitstore-api/internal/discovery/registry_test.go`.
+- [ ] T004 [P] [US1] Add actual Git and GraphQL HTTP/WebSocket runtime capability-inference, unsupported-delivery, no-Admin route and proxy isolation tests in `tests/integration/discovery_test.go`; verify WebSocket bearer authorization is delivered through connection initialization.
+- [ ] T005 [P] [US1] Add parity tests for inferred provider/login and endpoint behavior, placeholder exclusion, absent A self-review, and absence of search/recommendation entries; with Admin disclosure disabled, assert all Admin endpoint aliases and protocol variants plus dependent login choices/references are suppressed in `gitstore-api/internal/discovery/registry_test.go`.
 
 ### Implementation
 
-- [X] T006 [US1] Define and validate `api.discovery` publication, profile/floor, CORS, admission, endpoint and password-provider settings using existing Viper mapping in `gitstore-api/internal/config/config.go` and reuse `AdvertisedEndpoints.Validate` and `Disclosed` from `gitstore-api/internal/config/roles.go` as the disclosure authority.
-- [X] T007 [US1] Implement typed bounded registrations, owner-sourced search/extension vocabularies, explicit endpoint/password bindings and rejection of duplicate or unknown references in `gitstore-api/internal/discovery/registry.go`.
+- [ ] T006 [US1] Define and validate `api.discovery` publication, CORS/admission and explicit external-address settings using existing Viper mapping in `gitstore-api/internal/config/config.go`; reuse `AdvertisedEndpoints.Validate` and `Disclosed` from `gitstore-api/internal/config/roles.go` as disclosure authority, and do not add operator settings that duplicate runtime provider, protocol, password-login or credential-delivery behavior.
+- [ ] T007 [US1] Implement typed bounded registrations and infer endpoint roles/protocols, supported credential deliveries and simple password login from active endpoint/provider owners; exclude unsupported placeholders and reject duplicate or unknown references in `gitstore-api/internal/discovery/registry.go`. Do not add search terms, recommendations or generic capability selections: PR #601 is open and owns planning shared query, planner and provider search capability through this existing discovery contract, with no separate capability API or search implementation.
 - [X] T008 [US1] Build canonical immutable public snapshots, deterministic revision/ETag, bounded TTL and output size, and invalidation on withdrawal or invalid configuration in `gitstore-api/internal/discovery/snapshot.go`.
 - [X] T009 [US1] Implement anonymous GET/HEAD/OPTIONS and independent aggregate rate/concurrency admission with 404/503/429 no-store behavior and no credential-dependent output in `gitstore-api/internal/discovery/http.go`.
-- [X] T010 [US1] Wire discovery only to the Admin listener outside AuthN/RBAC readiness wrappers but inside the bootstrap gate; validate the selected local feature floor and keep management gated in `gitstore-api/internal/app/`.
+- [ ] T010 [US1] Wire discovery only to the Admin listener outside AuthN/RBAC readiness wrappers but inside the bootstrap gate; keep management gated and validate the required feature floor in `gitstore-api/internal/app/`.
 - [X] T011 [US1] Reuse the disclosure policy in `gitstore-api/internal/config/roles.go` to enforce `api.advertised.*.disclose` across endpoint aliases, protocol variants and dependent login references in `gitstore-api/internal/discovery/`, reject conflicts, and publish no unsupported self-review.
 - [X] T012 [US1] Document explicit external URLs, path encoding, disclosure, bootstrap, cache, proxy path/method allowlisting and independently verified private listener/other paths in `docs/api-runtime-roles.md`, `docs/configuration.md` and `docs/runbooks/api-runtime-roles.md`.
 - [ ] T013 [US1] Run focused discovery/config/integration tests, `graphify update .`, and full default `make pr-ready` for PR B from `Makefile`.
@@ -52,16 +52,16 @@ There is no blocking shared runtime foundation. Contracts in `contracts/` are th
 ### Tests first
 
 - [X] T014 [P] [US2] Add metadata fetcher tests for pinned issuer, DNS/dial/rebinding and private-address validation, local-development exceptions, zero redirects, body/time bounds, retries, queue/workers, cancellation and recovery in `gitstore-api/internal/discovery/metadata_test.go`.
-- [X] T015 [P] [US2] Add profile tests for explicit client identity bootstrap, PKCE/callback constraints, public versus confidential clients, attested grants, independent RFC 8707 resource targets and unsupported DCR/CIMD/device cases in `gitstore-api/internal/discovery/profiles_test.go`.
+- [X] T015 [P] [US2] Add profile tests for operator-configured pre-registered client identity and registration-specific grants/scopes, PKCE/callback constraints, public versus confidential clients, independent RFC 8707 resource targets, and cases where issuer-wide metadata advertises a grant that the registration does not support in `gitstore-api/internal/discovery/profiles_test.go`.
 - [X] T016 [P] [US2] Add expiry/304, stale observation, unrelated-provider availability and no remote fetch on request tests in `gitstore-api/internal/discovery/profiles_test.go` and `gitstore-api/internal/discovery/http_test.go`.
 - [X] T017 [P] [US2] Test real OIDC Bearer delivery to Git and GraphQL HTTP/WebSocket, incompatible scheme/audience and rejection of OIDC token as Basic password in `gitstore-api/internal/githttp/handler_test.go` and `gitstore-api/internal/app/server_websocket_test.go`.
 
 ### Implementation
 
-- [X] T018 [US2] Extend explicit interactive client profiles and approved metadata destination configuration separately from verifier audience fallback in `gitstore-api/internal/config/discovery.go`.
+- [X] T018 [US2] Extend explicit pre-registered client profiles, including operator-configured client identity, accepted grants/scopes, callbacks and resource target, and approved metadata destination configuration separately from verifier audience fallback in `gitstore-api/internal/config/discovery.go`.
 - [X] T019 [US2] Implement allowlisted OIDC metadata fetch and validation with two workers, one queued/in-flight item per provider, three-second deadline, 256 KiB body, five-minute refresh plus jitter, bounded retries and 15-minute validity in `gitstore-api/internal/discovery/metadata.go`.
-- [X] T020 [US2] Derive flow availability from configured profiles, verified provider support and endpoint/token compatibility; describe optional DCR/CIMD/device/resource support only when verified, without registration execution or automatic fallback in `gitstore-api/internal/discovery/registry.go`.
-- [X] T021 [US2] Integrate observation expiry and compatible credential bindings with snapshot/cache semantics, never allowing remote metadata to expand configured publication in `gitstore-api/internal/discovery/snapshot.go` and `gitstore-api/internal/discovery/registry.go`.
+- [X] T020 [US2] Derive flow availability only when fresh provider metadata, operator-configured registration-specific grants/scopes/callbacks/resource target, and actual endpoint/token delivery are compatible; never treat issuer-wide grants as proof of client eligibility or expose DCR/CIMD metadata as usable registration methods in `gitstore-api/internal/discovery/registry.go`.
+- [ ] T021 [US2] Integrate OIDC observation freshness/expiry and runtime-derived endpoint credential deliveries with snapshot/cache semantics; metadata may make a configured registration flow unavailable but never enables a grant or expands configured publication in `gitstore-api/internal/discovery/snapshot.go` and `gitstore-api/internal/discovery/registry.go`.
 - [X] T022 [US2] Document provider metadata, public client registration, device/PKCE, credential transport and resource/audience prerequisites without secrets in `docs/configuration.md` and `docs/authorization.md`.
 - [ ] T023 [US2] Run focused metadata/profile/transport tests, `graphify update .`, and full default `make pr-ready` for PR C from `Makefile`.
 
@@ -101,11 +101,11 @@ readiness gate passes; installed-tool equivalents must not reinstall staticcheck
 - [X] T035 [US3] Document trusted identity, UserDir, advisory decisions, selector limits, provider support and context-required results in `docs/authorization.md` and `docs/api-reference.md`.
 - [ ] T036 [US3] Run focused resolver/provider/integration tests, `graphify update .`, and full default `make pr-ready` for PR A from `Makefile`.
 
-## Phase 6 — US4: Adapt Features and Diagnose Configuration (P2; PR D then E)
+## Phase 6 — US4: Diagnose Configuration (P2; PR D then E)
 
-**Goal**: Publish existing registered feature vocabulary in B, protect bounded diagnostics in D and separately protect allowlisted configuration in E.
+**Goal**: Protect bounded diagnostics in D and separately protect allowlisted configuration in E. Search, recommendation and optional capability publication are not part of this implementation.
 
-**Independent acceptance**: Vary search/extension registration, operator grants and missing/disabled configuration; test diagnostics without B/C and verify distinct denied versus missing states without disclosure.
+**Independent acceptance**: Vary operator grants and missing/disabled configuration; test diagnostics without B/C and verify distinct denied versus missing states without disclosure.
 
 ### PR D — protected diagnostics (independent of A–C)
 
@@ -125,7 +125,7 @@ readiness gate passes; installed-tool equivalents must not reinstall staticcheck
 - [X] T047 [US4] Add only `deployment.configuration.read` and its static validation in `shared/schemas/authorization-actions.json`, then run `make generate TARGET=authz` and include generated outputs.
 - [X] T048 [US4] Promote only configuration SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/`, replace the planning fragment with a pointer and regenerate GraphQL sources.
 - [X] T049 [US4] Implement bounded allowlisted configuration state and presence indicators with authorization before collection, independent of diagnostics permission, in `gitstore-api/internal/admin/graph/resolver/deployment_configuration.go`.
-- [x] T050 [US4] Connect A provider capability to B publication floor and D diagnostics to real B/C observations without fabricating state in `gitstore-api/internal/discovery/` and `gitstore-api/internal/admin/graph/resolver/`.
+- [X] T050 [US4] Connect A provider support to B's inferred discovery description and D diagnostics to real B/C observations without fabricating state in `gitstore-api/internal/discovery/` and `gitstore-api/internal/admin/graph/resolver/`.
 - [X] T051 [US4] Verify all new root operations/input families are classified and enforce shared type, status, context, registry-to-implementation and negative drift checks in the normal test path under `gitstore-api/internal/admin/graph/resolver/`.
 - [X] T052 [US4] Document configuration permission, safe fields, integrated discovery and operator/client use in `docs/configuration.md`, `docs/authorization.md` and `docs/api-reference.md`.
 - [ ] T053 [US4] Run focused integrated authorization, discovery and schema tests, `graphify update .`, and full default `make pr-ready` for PR E from `Makefile`.
@@ -292,17 +292,22 @@ the separately scoped T056–T058 production qualification.
 ### Discovery/configuration task audit (2026-12-30)
 
 This audit starts from committed `fe30d559` in the assigned configuration
-worktree. The checked implementation clauses have existing committed code;
-additional local regressions and one concrete Git-template fix passed focused
+worktree. The prior configuration model had committed implementation and
+additional local regressions; a Git-template fix passed focused
 config/discovery/app races and the subsequently approved expanded validation.
 Independent read-only review found no significant issues in the eight audit
 files. These are implementation/component results, not deployed qualification.
+The 2026-12-31 artifact update narrows the operator-configured surface and
+reopens T001, T005, T006, T007, T010 and T021: previous evidence for explicit
+endpoint/password bindings and search selections does not establish the
+required inferred behavior or absence of unsupported discovery entries.
 
-- **T001:** `TestDiscoveryTOMLPublication` covers actual Viper/password binding
-  decoding and selected authentication-chain validation. The new
-  `TestDiscoveryTOMLPublicationValidation` covers encoded external Admin/WS
-  URLs, Git templates, invalid/duplicate IDs and references, disclosure
-  conflicts, CORS, TTL/admission limits and required feature floors.
+- **T001 (reopened):** `TestDiscoveryTOMLPublication` covers the prior
+  Viper/password-binding decoding model. `TestDiscoveryTOMLPublicationValidation`
+  covers encoded external Admin/WS URLs, Git templates, invalid/duplicate IDs
+  and references, disclosure conflicts, CORS and TTL/admission limits. Keep
+  external-address/disclosure and feature-floor validation coverage, and verify
+  that provider/protocol/password-delivery behavior is inferred.
 - **T002:** existing HTTP/snapshot tests cover canonical 200/304/HEAD/OPTIONS,
   expiry/revalidation, disabled/invalid no-store states, CORS, forged headers
   and credential/redaction invariance. Real Admin bootstrap tests keep
@@ -319,26 +324,30 @@ files. These are implementation/component results, not deployed qualification.
   discovery does not change management responses. These tests reuse
   `http_test.go`, `registry_test.go` and `app/discovery_test.go`, rather than
   creating a duplicate `limits_test.go`.
-- **T005:** owner-registry tests restrict selections to registered vocabulary
-  and enabled versions. The real owner AdmissionReport terms are compiled
-  through the owning query compiler; unimplemented Product search, unsupported
-  terms and placeholder extensions are rejected. Absent selected-provider
-  self-review is explicitly absent. HTTP/WS and an extra Admin endpoint alias
-  disappear with disclosure disabled, including dependent login references,
-  while eligible Git publication remains.
-- **T006/T007:** inspected `DiscoveryConfig.Publication`, `AdvertisedEndpoints`
-  validation/disclosure and `validateConfigAt` cover typed Viper settings,
-  local floor, CORS/admission, owner-bounded inventory, endpoint/password
-  compatibility and duplicate/unknown references. Current focused races pass
-  their real config-to-publication path.
+- **T005:** existing tests cover configured owner selections and disclosure
+  behavior but do not establish the minimal inferred configuration contract.
+  Remove search/recommendation entries from the discovery contract and test
+  that they are absent; do not implement search or add another capability API.
+  PR #601 is open and owns planning shared query, planner and provider search
+  capability through this specification's existing discovery contract.
+  Recommendations remain provisional and unadvertised until their owning
+  contracts exist. Absent selected-provider self-review is explicitly absent.
+  HTTP/WS and an extra Admin endpoint alias disappear with disclosure disabled,
+  including dependent login references, while eligible Git publication remains.
+- **T006/T007/T010/T021 (reopened):** prior typed Viper settings and
+  `validateConfigAt` include a local capability floor and explicit
+  protocol/password-delivery configuration. Keep CORS/admission limits,
+  publication addresses and disclosure authority; remove duplicated runtime
+  declarations while retaining the configured floor. Rework and test inferred
+  output and snapshot parity before checking these tasks.
 - **T008/T009:** inspected canonical immutable snapshot construction and the
   aggregate handler. Passing snapshot/HTTP cases verify revision/strong ETag,
   bounded TTL/bytes, concurrent withdrawal/invalid reload, anonymous methods
   and independent rate/concurrency 404/503/429 no-store behavior.
 - **T010/T011:** `NewServer` mounts the public wrapper only for Admin, outside
-  management readiness/authentication and inside bootstrap. Passing Admin
-  bootstrap, non-Admin mount, all-role floor and reload tests verify the
-  boundary. Config and registry reuse the advertised disclosure authority,
+  management readiness/authentication and inside bootstrap. Keep the tested
+  Admin bootstrap/non-Admin boundary and the configured floor. Config and
+  registry reuse the advertised disclosure authority,
   suppress aliases and dependent login references, reject identity aliases
   and never advertise absent provider capability.
 

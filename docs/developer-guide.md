@@ -307,6 +307,28 @@ perform recovery.
 | `memdb`  | Development and fast tests  | In-memory only; no persistence             |
 | `scylla` | Production-oriented backend | Uses ScyllaDB 5.x+ and embedded migrations |
 
+### Scylla address translation
+
+Contact points bootstrap Scylla discovery. When a node advertises an address
+or CQL port the API cannot reach, map each affected node separately:
+
+```toml
+[api.datastore.scylla]
+hosts = ["127.0.0.1:19042", "127.0.0.1:29042"]
+address_translations = ["172.20.0.2=127.0.0.1:19042", "172.20.0.3=127.0.0.1:29042"]
+disable_shard_aware_port = true
+```
+
+Use brackets around IPv6 destinations, such as `[::1]:19042`. Disable
+shard-aware ports if they are not exposed to the client. With TLS enabled,
+the server certificate's IP subject alternative name (SAN) must match the
+translated IP that the driver dials, not the address the node advertises.
+For `gitctl migrate` and `gitctl scylla-projection-audit` or
+`scylla-projection-repair`, use the same settings via environment variables
+or `--hosts`, `--address-translations` and `--disable-shard-aware-port`.
+
+### Local datastore profiles
+
 The local development profile uses memdb, rbac-local authorization, `simple`
 authentication and user directory (reported as `static-users` in runtime
 diagnostics), and an optional development notification sink

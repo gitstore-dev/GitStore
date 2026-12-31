@@ -204,9 +204,6 @@ func TestDeploymentConfigurationConditions(t *testing.T) {
 
 	observation = ConfigurationObservation{
 		DiscoveryValid: false,
-		OptionalFeatures: []OptionalFeatureObservation{
-			{Feature: ConfigurationFeatureSearch, Enabled: false},
-		},
 	}
 	invalidDisabled, err := root.DeploymentConfiguration(ctx)
 	require.NoError(t, err)
@@ -277,7 +274,6 @@ func TestDeploymentConfigurationReportsAllowlistedOptionalFeatures(t *testing.T)
 		deps.ConfigurationObservation = func() ConfigurationObservation {
 			return ConfigurationObservation{DiscoveryValid: true, OptionalFeatures: []OptionalFeatureObservation{
 				{Feature: ConfigurationFeatureHooks, Enabled: true},
-				{Feature: ConfigurationFeatureSearch, Enabled: false},
 				{Feature: ConfigurationFeature("private-internal-feature"), Enabled: true},
 			}}
 		}
@@ -290,7 +286,7 @@ func TestDeploymentConfigurationReportsAllowlistedOptionalFeatures(t *testing.T)
 		entries[entry.Key] = entry
 	}
 	require.Equal(t, model.DeploymentConfigurationStateConfigured, entries["api.optional.hooks"].State)
-	require.Equal(t, model.DeploymentConfigurationStateDisabled, entries["api.optional.search"].State)
+	require.NotContains(t, entries, "api.optional.search")
 	require.NotContains(t, entries, "api.optional.private-internal-feature")
 }
 

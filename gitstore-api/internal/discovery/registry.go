@@ -154,8 +154,8 @@ type ClientProfile struct {
 	ID                      string                `json:"id"`
 	ApplicationKind         string                `json:"applicationKind"`
 	Bootstrap               ClientBootstrap       `json:"bootstrap"`
-	Scopes                  []string              `json:"scopes"`
-	TokenEndpointAuthMethod string                `json:"tokenEndpointAuthMethod"`
+	Scopes                  []string              `json:"scopes,omitempty"`
+	TokenEndpointAuthMethod string                `json:"tokenEndpointAuthMethod,omitempty"`
 	Callbacks               []CallbackConstraints `json:"callbacks,omitempty"`
 	ResourceTarget          *ResourceTarget       `json:"resourceTarget,omitempty"`
 	Flows                   []FlowDescriptor      `json:"flows"`
@@ -355,8 +355,8 @@ func validateConfigAt(c Config, selectedAt time.Time) (document, error) {
 				return d, fmt.Errorf("simple provider cannot configure OIDC metadata or profiles")
 			}
 		case "oidc":
-			if p.MetadataSource == nil || p.MetadataSource.ID != p.ID || len(p.ClientProfiles) == 0 || len(p.ClientProfiles) > 32 {
-				return d, fmt.Errorf("OIDC provider requires an approved metadata source and client profiles")
+			if p.MetadataSource == nil || p.MetadataSource.ID != p.ID || len(p.ClientProfiles) > 32 {
+				return d, fmt.Errorf("OIDC provider requires an approved metadata source")
 			}
 			if _, err := validateMetadataURI(p.MetadataSource.DiscoveryURI, *p.MetadataSource); err != nil {
 				return d, fmt.Errorf("invalid OIDC metadata source")
@@ -606,9 +606,7 @@ func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh 
 	if !identifier.MatchString(profile.ID) ||
 		(profile.ApplicationKind != "native" && profile.ApplicationKind != "browser" && profile.ApplicationKind != "confidential") ||
 		profile.Bootstrap.Method != "pre_registered" || !validClientString(profile.Bootstrap.ClientID, 256) ||
-		len(profile.Scopes) == 0 || len(profile.Scopes) > 32 ||
-		(profile.TokenEndpointAuthMethod != "none" && profile.TokenEndpointAuthMethod != "client_secret_basic" && profile.TokenEndpointAuthMethod != "private_key_jwt") ||
-		len(profile.ConfiguredFlows) == 0 || len(profile.ConfiguredFlows) > 2 || len(profile.Callbacks) > 16 {
+		len(profile.Scopes) > 32 || len(profile.ConfiguredFlows) > 2 || len(profile.Callbacks) > 16 {
 		return ClientProfile{}, fmt.Errorf("invalid OIDC client profile")
 	}
 	seenScopes := map[string]bool{}
@@ -618,11 +616,27 @@ func validateClientProfile(profile ClientProfile, metadata *OIDCMetadata, fresh 
 		}
 		seenScopes[scope] = true
 	}
-	if profile.ApplicationKind != "confidential" && profile.TokenEndpointAuthMethod != "none" {
+	if profile.TokenEndpointAuthMethod != "" &&
+		profile.TokenEndpointAuthMethod != "none" &&
+		profile.TokenEndpointAuthMethod != "client_secret_basic" &&
+		profile.TokenEndpointAuthMethod != "private_key_jwt" {
+		return ClientProfile{}, fmt.Errorf("invalid OIDC client profile")
+	}
+	if profile.TokenEndpointAuthMethod != "" && profile.ApplicationKind != "confidential" &&
+		profile.TokenEndpointAuthMethod != "none" {
 		return ClientProfile{}, fmt.Errorf("public OIDC client must not require client authentication")
 	}
-	if profile.ApplicationKind == "confidential" && profile.TokenEndpointAuthMethod == "none" {
+	if profile.TokenEndpointAuthMethod == "none" && profile.ApplicationKind == "confidential" {
 		return ClientProfile{}, fmt.Errorf("confidential OIDC client requires client authentication")
+	}
+	if len(profile.ConfiguredFlows) == 0 {
+		if len(profile.Callbacks) != 0 || profile.ResourceTarget != nil {
+			return ClientProfile{}, fmt.Errorf("OIDC client profile without a configured flow cannot include callbacks or a resource target")
+		}
+		return profile, nil
+	}
+	if len(profile.Scopes) == 0 || profile.TokenEndpointAuthMethod == "" {
+		return ClientProfile{}, fmt.Errorf("OIDC client profile with configured flows requires scopes and a token endpoint authentication method")
 	}
 	flowSet := map[string]bool{}
 	for _, flow := range profile.ConfiguredFlows {

@@ -78,19 +78,6 @@ func TestT004IsolatedPasswordHTTPAndWebSocketBindings(t *testing.T) {
 	env := t004PasswordEnvironment(t)
 	settings := passwordDiscoverySettings()
 	settings.AllowLocalHTTP = true
-	settings.Endpoints[0].Authentication.Credentials = append(
-		settings.Endpoints[0].Authentication.Credentials,
-		config.DiscoveryCredential{ProviderID: "users", Scheme: "bearer", Deliveries: []string{"authorization_header"}},
-	)
-	settings.Endpoints = append(settings.Endpoints, config.DiscoveryEndpoint{
-		ID: "socket", Role: "admin", Protocol: "graphql-transport-ws",
-		Authentication: config.DiscoveryEndpointAuthentication{
-			AnonymousAccess: "operation_dependent",
-			Credentials: []config.DiscoveryCredential{{
-				ProviderID: "users", Scheme: "bearer", Deliveries: []string{"connection_init_authorization"},
-			}},
-		},
-	})
 	publication, err := settings.Publication(config.AdvertisedEndpoints{
 		Admin: config.AdvertisedEndpoint{URI: env.server.URL + "/admin/graphql", Disclose: true},
 	}, []string{"simple", "anonymous"}, discovery.Registry{})
@@ -250,9 +237,11 @@ func TestT004IsolatedProxyPathAndMethodAllowlist(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, status)
 }
 
+const isolatedReviewPassword = "isolated-review-test-password"
+
 func t046IsolatedRBAC(t *testing.T, authentication auth.AuthNProvider) (datastore.Datastore, *auth.ProviderRegistry, *admission.RBACValidator) {
 	t.Helper()
-	password, err := bcrypt.GenerateFromPassword([]byte(uuid.NewString()), bcrypt.MinCost)
+	password, err := bcrypt.GenerateFromPassword([]byte(isolatedReviewPassword), bcrypt.MinCost)
 	require.NoError(t, err)
 	var users strings.Builder
 	users.WriteString("apiVersion: authentication.gitstore.dev/v1beta1\nkind: SimpleAuthenticationConfiguration\nusers:\n")
@@ -333,6 +322,9 @@ func t046IsolatedRBAC(t *testing.T, authentication auth.AuthNProvider) (datastor
 	provider, err := opa.NewProvider(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(provider.Close)
+	if authentication == nil {
+		authentication = directory
+	}
 	registry := auth.NewProviderRegistry(auth.NewChainedAuthN(authentication, anonymous.New()), provider, directory)
 	capture := rbac.ValidationCapture{
 		Registry: registry,
@@ -363,7 +355,123 @@ func t046IsolatedRBAC(t *testing.T, authentication auth.AuthNProvider) (datastor
 	return store, registry, &admission.RBACValidator{Builtins: builtins, Capture: capture}
 }
 
+func TestRequiredDiscoveryFeaturesSimpleAuthenticationOPAReviewServed(t *testing.T) {
+	roleTestConfig(t)
+	t.Setenv("GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN", "simple,anonymous")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__SECRET", "test-secret")
+	t.Setenv("GITSTORE_API__AUTHORIZATION__PROVIDER", "")
+	path := filepath.Join(t.TempDir(), "discovery.toml")
+	require.NoError(t, os.WriteFile(path, []byte(`[api.authorization]
+provider = "opa"
+[api.authorization.opa]
+writes_enabled = false
+[api.discovery]
+enabled = true
+profile_id = "isolated"
+required_features = ["discovery@1", "admin.self-access-review@1"]
+`), 0600))
+	cfg, err := config.LoadFrom(path)
+	require.NoError(t, err)
+	require.Equal(t, []string{"simple", "anonymous"}, cfg.Api.Auth.AuthN.Chain)
+	require.Equal(t, "opa", cfg.Api.Auth.AuthZ.Provider)
+	store, registry, validator := t046IsolatedRBAC(t, nil)
+	runtime, err := newDiscoveryRuntimeWithProviders(cfg.Api.Discovery,
+		config.AdvertisedEndpoints{Admin: config.AdvertisedEndpoint{URI: "https://example.test/admin/graphql", Disclose: true}},
+		cfg.Api.Auth.AuthN.Chain, registeredDiscoveryCapabilities(), registry)
+	require.NoError(t, err)
+	t.Cleanup(runtime.Close)
+	router, err := NewGraphQLHandler(GraphQLHandlerDeps{
+		Endpoint: config.DefaultEndpoint("admin"), Store: store, Registry: registry,
+		Logger: zap.NewNop(), IDs: apiruntime.NewSequenceIDGenerator(), RBACValidator: validator,
+		ResourceJournal: store.(datastore.ResourceWatchCapable).ResourceWatchJournal(),
+		NamespaceWatch: config.WatchJournalConfig{
+			Subscriber:   config.SubscriberWatchConfig{Buffer: 16},
+			Materializer: config.MaterializerWatchConfig{MaxLag: time.Minute},
+		},
+	})
+	require.NoError(t, err)
+	handler := adminDiscoveryHandler(router, runtime, runtime.AdmissionHandler, nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusOK, response.Code)
+	var document struct {
+		Endpoints        []discovery.Endpoint        `json:"endpoints"`
+		SelfAccessReview *discovery.SelfAccessReview `json:"selfAccessReview"`
+		Authentication   struct {
+			Providers []discovery.Provider `json:"providers"`
+		} `json:"authentication"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &document))
+	require.NotNil(t, document.SelfAccessReview)
+	require.Equal(t, "admin.self-access-review@1", document.SelfAccessReview.Feature)
+	require.NotEmpty(t, document.SelfAccessReview.SupportedChecks)
+	require.Len(t, document.Authentication.Providers, 1)
+	require.Equal(t, "simple", document.Authentication.Providers[0].ID)
+	require.Equal(t, &discovery.PasswordLogin{Method: "password", EndpointID: "admin", Operation: "login"},
+		document.Authentication.Providers[0].Login)
+	var admin *discovery.Endpoint
+	for i := range document.Endpoints {
+		if document.Endpoints[i].ID == "admin" {
+			admin = &document.Endpoints[i]
+		}
+		require.NotEqual(t, "storefront", document.Endpoints[i].ID)
+	}
+	require.NotNil(t, admin)
+	require.Equal(t, "graphql-over-http", admin.Protocol)
+	require.Equal(t, "https://example.test/admin/graphql", admin.URI)
+
+	loginBody, err := json.Marshal(map[string]any{
+		"query": `mutation($username:String!,$password:String!){login(input:{username:$username,password:$password}){token{accessToken}}}`,
+		"variables": map[string]string{
+			"username": "reader", "password": isolatedReviewPassword,
+		},
+	})
+	require.NoError(t, err)
+	login := httptest.NewRequest(http.MethodPost, "/admin/graphql", strings.NewReader(string(loginBody)))
+	login.Header.Set("Content-Type", "application/json")
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, login)
+	require.Equal(t, http.StatusOK, response.Code)
+	var loginResult struct {
+		Data struct {
+			Login struct {
+				Token struct {
+					AccessToken string `json:"accessToken"`
+				} `json:"token"`
+			} `json:"login"`
+		} `json:"data"`
+		Errors []any `json:"errors"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &loginResult))
+	require.Empty(t, loginResult.Errors)
+	require.NotEmpty(t, loginResult.Data.Login.Token.AccessToken)
+
+	request := httptest.NewRequest(http.MethodPost, "/admin/graphql", strings.NewReader(
+		fmt.Sprintf(`{"query":"{me{selfAccessReviews(reviews:[{spec:{action:\"product.list\",target:{inNamespace:{name:\"%s\"}}}}]){status{resolved{allowed hypothetical}}}}}"}`, resolver.SystemRepositoryName)))
+	request.Header.Set("Content-Type", "application/json")
+	var bearerCredential *discovery.Credential
+	for i := range admin.Authentication.Credentials {
+		credential := &admin.Authentication.Credentials[i]
+		if credential.ProviderID == "simple" && credential.Scheme == "bearer" {
+			bearerCredential = credential
+			break
+		}
+	}
+	require.NotNil(t, bearerCredential, "admin endpoint must advertise a simple bearer credential")
+	require.Equal(t, "simple", bearerCredential.ProviderID)
+	require.Equal(t, "bearer", bearerCredential.Scheme)
+	require.Contains(t, bearerCredential.Deliveries, "authorization_header")
+	request.Header.Set("Authorization", "Bearer "+loginResult.Data.Login.Token.AccessToken)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code)
+	require.NotContains(t, response.Body.String(), `"errors"`)
+	require.Contains(t, response.Body.String(), `"allowed":true`)
+	require.Contains(t, response.Body.String(), `"hypothetical":false`)
+}
+
 func TestT046IsolatedCapabilitiesIntegration(t *testing.T) {
+	roleTestConfig(t)
 	const audience = "https://isolated.example.test/gitstore"
 	issuer := testutil.NewOIDCIssuer(t)
 	authentication := issuer.Provider(t, audience)
@@ -372,34 +480,30 @@ func TestT046IsolatedCapabilitiesIntegration(t *testing.T) {
 	server := httptest.NewUnstartedServer(nil)
 	t.Cleanup(server.Close)
 	adminURL := "http://" + server.Listener.Addr().String() + "/admin/graphql"
-	settings := config.DiscoveryConfig{
-		Enabled: true, ProfileID: "isolated", AllowLocalHTTP: true,
-		RequiredFeatures: []string{"discovery@1", selfAccessReviewFeature},
-		Providers: []config.DiscoveryProvider{{
-			ID: "issuer", DisplayName: "Test issuer", Kind: "oidc", ApprovedHosts: []string{"127.0.0.1"},
-			Profiles: []config.DiscoveryClientProfile{{
-				ID: "cli", ApplicationKind: "native", BootstrapMethod: "pre_registered",
-				ClientID: "gitstore", Scopes: []string{"openid"}, TokenEndpointAuthMethod: "none",
-				Flows: []string{"authorization_code_pkce"},
-				Callbacks: []config.DiscoveryCallbackConstraints{{
-					Kind: "loopback", Host: "127.0.0.1", Path: "/callback", DynamicPort: true,
-				}},
-				ResourceTarget: &config.DiscoveryResourceTarget{
-					Parameter: "resource", Value: audience, Grants: []string{"authorization_code"},
-				},
+	path := filepath.Join(t.TempDir(), "discovery.toml")
+	require.NoError(t, os.WriteFile(path, []byte(`[api.discovery]
+enabled = true
+profile_id = "isolated"
+allow_local_http = true
+required_features = ["discovery@1", "admin.self-access-review@1"]
+`), 0600))
+	cfg, err := config.LoadFrom(path)
+	require.NoError(t, err)
+	settings := cfg.Api.Discovery
+	settings.Providers = []config.DiscoveryProvider{{
+		ID: "issuer", DisplayName: "Test issuer", Kind: "oidc",
+		Profiles: []config.DiscoveryClientProfile{{
+			ID: "cli", ApplicationKind: "native", BootstrapMethod: "pre_registered",
+			ClientID: "gitstore", Scopes: []string{"openid"}, TokenEndpointAuthMethod: "none",
+			Flows: []string{"authorization_code_pkce"},
+			Callbacks: []config.DiscoveryCallbackConstraints{{
+				Kind: "loopback", Host: "127.0.0.1", Path: "/callback", DynamicPort: true,
 			}},
-		}},
-		Endpoints: []config.DiscoveryEndpoint{{
-			ID: "admin", Role: "admin", Protocol: "graphql-over-http",
-			Authentication: config.DiscoveryEndpointAuthentication{
-				AnonymousAccess: "operation_dependent",
-				Credentials: []config.DiscoveryCredential{{
-					ProviderID: "issuer", Scheme: "bearer", Deliveries: []string{"authorization_header"},
-					ClientProfileIDs: []string{"cli"}, AcceptedAudiences: []string{audience},
-				}},
+			ResourceTarget: &config.DiscoveryResourceTarget{
+				Parameter: "resource", Value: audience, Grants: []string{"authorization_code"},
 			},
 		}},
-	}
+	}}
 	runtime, err := newDiscoveryRuntimeWithProviders(settings,
 		config.AdvertisedEndpoints{Admin: config.AdvertisedEndpoint{URI: adminURL, Disclose: true}},
 		[]string{"oidc", "anonymous"}, registeredDiscoveryCapabilities(), registry,

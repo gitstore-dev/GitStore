@@ -1,6 +1,6 @@
 # Planning Quickstart
 
-**Status**: Proposed behavior. Discovery and `me` below do not exist yet. Discovery will require an Admin process; a proxy may expose only discovery while keeping Admin GraphQL private. This document defines validation after implementation, not currently supported procedures.
+**Status**: Proposed behavior and validation procedure. This quickstart is not evidence that the full discovery or `me` capability is implemented or supported. Discovery requires an Admin process; a proxy may expose only discovery while keeping Admin GraphQL private.
 
 ## Current Planning Context
 
@@ -18,7 +18,7 @@ Before implementation, coordinate the five self-contained PRs below against the 
 | PR | Boundary | Dependency |
 | --- | --- | --- |
 | A | Self identity and selector-only self-review, including provider support. | Independent |
-| B | Public discovery baseline, including configured endpoints and supported password-provider bindings. Discovery requires an Admin process; no Admin means no discovery. | Independent |
+| B | Public discovery baseline, including explicit external addresses and runtime-derived password/provider and endpoint-delivery capabilities. Discovery requires an Admin process; no Admin means no discovery. | Independent |
 | C | Validated OIDC metadata and compatible credential bindings as a discovery extension. | B |
 | D | Protected, bounded diagnostics under `deployment.diagnostics.read`. | Independent of A–C |
 | E | Protected configuration under `deployment.configuration.read`, cross-slice integration and feature completion. | A–D |
@@ -31,8 +31,8 @@ Use the feature's [tasks.md](tasks.md) for detailed task ownership, dependencies
 
 ## After Implementation
 
-1. Configure discovery explicitly with full public URLs and an operator-owned capability floor. Honor `api.advertised.*.disclose`: private Admin URLs and dependent login references must not appear in public discovery. Validate the same publication profile on each eligible API before activation; follow [operations](contracts/operations.md). Never derive interactive client IDs from the verifier audience.
-2. Configure a pre-registered native public client with accepted grants/scopes/callbacks and API-compatible tokens. Enable optional DCR/CIMD descriptors only after provider/fixture validation; preserve explicit method selection. Resource indicators require their own provider/token support.
+1. Configure explicit external public URLs and disclosure through the existing `api.advertised.*` settings. Runtime-enabled providers, simple password login, endpoint roles/protocols and credential deliveries are inferred from active handlers/providers rather than duplicated as discovery settings. Honor `api.advertised.*.disclose`: private Admin URLs and dependent login references must not appear in public discovery. Verify the same behavior on every eligible API before activation; follow [operations](contracts/operations.md).
+2. For an existing pre-registered client, configure only the client identifier and other registration-specific inputs that issuer metadata cannot reveal and that an implemented flow requires. Fresh provider metadata is a client reference, not proof that this registration supports an issuer-advertised grant. Never derive the interactive client ID from the verifier audience, and do not advertise unsupported flows or audiences.
 3. Start a verified test-owned deployment including an Admin process through the existing Make/Compose workflow. For private Admin, keep its direct listener off public networks and configure the public proxy to allow only the discovery path and intended methods. Verify public discovery works, while public Admin GraphQL, other Admin paths and direct listener access fail. Keep new advertisements disabled during code rollout; enable only after every recipient supports them. Storefront remains absent while its handler is a placeholder.
 4. Fetch the configured full discovery URI without credentials. A local explicitly permitted development profile could look like:
 
