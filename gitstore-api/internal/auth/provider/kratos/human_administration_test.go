@@ -23,7 +23,7 @@ func TestInvitationRequiresConfiguredDeliveryBeforeCreatingAnIdentity(t *testing
 	defer server.Close()
 	provider, err := New(directoryConfig(server.URL))
 	require.NoError(t, err)
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "simple"})
 	err = provider.CreateStaff(ctx, &auth.UserProfile{Username: "alice", Email: "alice@example.test", Kind: auth.ProfileStaff})
 	require.ErrorIs(t, err, auth.ErrNotSupported)
 	require.Zero(t, requests)
@@ -59,7 +59,7 @@ func TestInvitationsDeliverPrivateSetupLinksWithoutAddingThemToProfiles(t *testi
 		delivered++
 		return nil
 	})
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "simple"})
 	profile, err := provider.ResendInvitation(ctx, "identity-uid")
 	require.NoError(t, err)
 	require.Equal(t, 1, delivered)
@@ -104,7 +104,7 @@ func TestHumanDeactivationRevokesNativeSessionsAndReactivationDoesNotBypassSetup
 	defer server.Close()
 	provider, err := New(directoryConfig(server.URL))
 	require.NoError(t, err)
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "simple"})
 	for _, state := range []auth.ActorLifecycleState{auth.ActorSuspended, auth.ActorInactive, auth.ActorActive} {
 		profile, err := provider.SetHumanLifecycle(ctx, "identity-uid", state)
 		require.NoError(t, err)

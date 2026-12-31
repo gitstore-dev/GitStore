@@ -10,7 +10,7 @@ default `make pr-ready`. Reuse existing coverage rather than adding a complete
 deployed old/new-version rehearsal to every feature.
 
 Declare the affected profile and provider contracts before selecting replica
-tests. Development-only providers, including memdb, rbac-local, static-users
+tests. Development-only providers, including memdb, rbac-local, simple
 AuthN/UserDir and development notification sinks such as MailSlurper, have no
 replica-safety requirement. They do not need shared durable state, distributed
 coordination, failover or rolling upgrades. Local correctness, security and

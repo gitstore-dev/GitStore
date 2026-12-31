@@ -178,7 +178,7 @@ func (f *translationProjectionFixture) callback(t *testing.T, old, next string, 
 		OldCommitSha: old, NewCommitSha: next, ChangedPaths: paths,
 		Authorization: &catalogv1.CallbackAuthorization{
 			RepositoryId: f.admCtx.RepositoryID, ReceiveId: "accepted-" + next,
-			Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users"},
+			Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple"},
 			Refs:  []*catalogv1.ReceiveRef{{RefName: f.admCtx.RefName, OldCommitSha: old, NewCommitSha: next}},
 		},
 	}
@@ -292,7 +292,7 @@ func newTranslationProjectionFixture(t *testing.T) *translationProjectionFixture
 		ActorSubject: "alice", CommitSHA: git.tip, RefName: "refs/heads/main",
 		Revision: "main@sha1:" + git.tip, Now: time.Now().UTC().Truncate(time.Millisecond),
 	}
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 	return &translationProjectionFixture{server: server, store: store, git: git, ctx: ctx, admCtx: admCtx, entry: entry}
 }
 

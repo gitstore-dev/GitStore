@@ -52,7 +52,7 @@ func TestDeploymentDiagnosticsProviderForbiddenErrorsDoNotExposeDetails(t *testi
 					return nil
 				}
 			})
-			ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 			diagnostic, err := root.DeploymentDiagnostics(ctx)
 			require.Nil(t, diagnostic)
 			var graphQLError *gqlerror.Error
@@ -109,7 +109,7 @@ func TestDeploymentDiagnosticsUntrustedProviderErrorsAreUnavailable(t *testing.T
 					}
 				})
 				beforeNames := provider.names.Load()
-				ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+				ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 				result, err := root.DeploymentDiagnostics(ctx)
 				require.Nil(t, result)
 				require.Equal(t, rbacUnavailableError(), err)
@@ -149,7 +149,7 @@ func TestDeploymentDiagnosticsTypedAdmissionProviderErrorsPreserveExtensions(t *
 				provider := &deploymentDiagnosticsProvider{err: providerError}
 				root := deploymentDiagnosticsRoot(t, provider)
 				beforeNames := provider.names.Load()
-				ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+				ctx := auth.ContextWithPrincipal(context.Background(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 				result, err := root.DeploymentDiagnostics(ctx)
 				require.Nil(t, result)
 				require.Equal(t, domainError.ToGQLError(), err)

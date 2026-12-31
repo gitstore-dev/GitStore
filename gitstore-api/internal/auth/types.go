@@ -88,6 +88,16 @@ func ValidExternalUsername(subject string) bool {
 		!strings.HasPrefix(subject, "system:") && !strings.HasPrefix(subject, "serviceaccount:")
 }
 
+// ProviderConfigName returns the operator-facing AuthN provider name for a
+// runtime authentication method. The internal ServiceAccount credential kinds
+// both belong to the single configured "serviceaccount" provider.
+func ProviderConfigName(authMethod string) string {
+	if authMethod == "serviceaccount-jwt" || authMethod == "serviceaccount-assertion" {
+		return "serviceaccount"
+	}
+	return authMethod
+}
+
 // normalizeAuthenticatedPrincipal runs once at the successful AuthN boundary.
 // It does not interpret token claims as group membership or authorization.
 func normalizeAuthenticatedPrincipal(provider string, principal *Principal) (*Principal, bool) {

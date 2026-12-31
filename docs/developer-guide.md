@@ -115,7 +115,7 @@ Reference schema and hook configuration lives under `config/oidc/kratos/`.
 
 The local `simple` AuthN and UserDir providers below are development fixtures;
 their runtime authentication-method and diagnostic identifier is
-`static-users`. Avoid the `simple` AuthN/UserDir providers in production,
+`simple`. Avoid the `simple` AuthN/UserDir providers in production,
 including static/OIDC/Kratos mixes. `none` is not a supported UserDir
 configuration value.
 ServiceAccount credentials and enablement remain GitStore-owned.
@@ -330,7 +330,7 @@ or `--hosts`, `--address-translations` and `--disable-shard-aware-port`.
 ### Local datastore profiles
 
 The local development profile uses memdb, rbac-local authorization, `simple`
-authentication and user directory (reported as `static-users` in runtime
+authentication and user directory (reported as `simple` in runtime
 diagnostics), and an optional development notification sink
 such as MailSlurper. These and other documented development-only providers have
 no distributed-state, replica failover or rolling-upgrade guarantee and do not

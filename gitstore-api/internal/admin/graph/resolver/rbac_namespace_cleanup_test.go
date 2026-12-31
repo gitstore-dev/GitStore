@@ -31,7 +31,7 @@ func TestNamespaceCleanupGraphQLRequiresControllerAndGlobalPermissionAndKeepsRep
 	query := `mutation($input:ReconcileRBACNamespaceCleanupsInput!) {
 		reconcileRBACNamespaceCleanups(input:$input) { nextCursor pending }
 	}`
-	_, rejected := managedContractRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "static-users",
+	_, rejected := managedContractRequest(t, root, &auth.Principal{Subject: "alice", AuthMethod: "simple",
 		Groups: []string{"system:masters"}}, query, map[string]any{})
 	require.Len(t, rejected, 1)
 	require.Equal(t, "FORBIDDEN", rejected[0].Extensions["code"])

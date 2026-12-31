@@ -44,7 +44,7 @@ func TestContactReplacementPreservesVerifiedAddressAndScopesBounceToThatAddress(
 	defer server.Close()
 	provider, err := New(directoryConfig(server.URL))
 	require.NoError(t, err)
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "operator", AuthMethod: "simple"})
 	profile, err := provider.GetBySubject(ctx, "identity-uid")
 	require.NoError(t, err)
 	require.True(t, profile.EmailDeliverable, "the trusted deliverability observation must be preserved")

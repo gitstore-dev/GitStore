@@ -13,16 +13,16 @@ whether an operation is allowed.
 
 | Plane | Config selector | Runtime provider | Supported use |
 |---|---|---|---|
-| AuthN | `simple` | `static-users` | Local development only; file-backed users and GitStore session tokens |
-| AuthN | `oidc` | `oidc-jwt` | Verify bearer JWTs from an external OIDC issuer; does not provide browser login or issue the external tokens |
+| AuthN | `simple` | `simple` | Local development only; file-backed users and GitStore session tokens |
+| AuthN | `oidc` | `oidc` | Verify bearer JWTs from an external OIDC issuer; does not provide browser login or issue the external tokens |
 | AuthN | `serviceaccount` | `serviceaccount-assertion` and `serviceaccount-jwt` | GitStore ServiceAccount proof-of-possession exchange and access-token verification for workloads |
 | AuthN | `anonymous` | `anonymous` | Unauthenticated fallback; put last in the chain and grant only intended anonymous operations |
 | AuthZ | `simple` | `rbac-local` | Local development/evaluation only; reads a YAML policy |
 | AuthZ | `opa` | embedded OPA with Git-backed RBAC | Production-capable authorization provider; select only with its policy sources and readiness configured |
-| UserDir | `simple` | `static-users` | Local development only; shares the static-user provider when AuthN `simple` is enabled |
+| UserDir | `simple` | `simple` | Local development only; shares the static-user provider when AuthN `simple` is enabled |
 | UserDir | `kratos` | `kratos` | External directory for trusted profiles and groups; each AuthN provider and issuer needs an explicit mapping |
 
-`simple` is the configuration selector for both `static-users` AuthN and
+`simple` is the configuration selector for both `simple` AuthN and
 `rbac-local` AuthZ. `serviceaccount` constructs both workload AuthN providers.
 There is no configurable `none` UserDir or `allow-all` AuthZ provider.
 OIDC provider-kind and client-profile enum errors name the field, rejected
@@ -109,8 +109,8 @@ Discovery document URI; use the same exact issuer in the Kratos mapping. Set
 any client registration. The former `api.authentication.oidc.client_id`
 setting is no longer accepted; configure the expected audience explicitly.
 
-The mapping provider names in this example are planned. Until that change is
-available, use `oidc-jwt` and `serviceaccount-jwt` in the mappings instead.
+Mapping `provider` values are the AuthN selector names: `simple`, `oidc` or
+`serviceaccount`.
 
 ```toml
 [api.datastore]

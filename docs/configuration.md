@@ -241,7 +241,7 @@ configuration.
 | `api.userdir.kratos.mappings` | `GITSTORE_API__USERDIR__KRATOS__MAPPINGS` | table list | `[]` | Authentication-provider subject mappings |
 | `api.userdir.kratos.customer_groups` | `GITSTORE_API__USERDIR__KRATOS__CUSTOMER_GROUPS` | string list | `[]` | Groups assigned to directory customers |
 
-Each `mappings` entry has `provider`, `issuer`, `mode`, and `prefix` fields.
+Each `mappings` entry has `provider`, `issuer`, `mode`, and `prefix` fields. `provider` is an AuthN provider name: `simple`, `oidc` or `serviceaccount`.
 
 OPA settings apply only when `api.authorization.provider = "opa"`:
 

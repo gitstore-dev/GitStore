@@ -85,7 +85,7 @@ func TestAccessReviewRejectsUnsupportedEnvelopeAndCanonicalAction(t *testing.T) 
 
 func TestAccessReviewReviewerCannotBorrowTargetGroupsOrDiscoverMissingTargets(t *testing.T) {
 	root, input := accessReviewFixture(t)
-	reviewer := &auth.Principal{Subject: "bob", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+	reviewer := &auth.Principal{Subject: "bob", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 	input["spec"].(map[string]any)["principal"] = map[string]any{"subject": "bob", "groups": []string{"system:masters"}}
 	missing, err := EncodeNodeID("Role", uuid.NewString())
 	require.NoError(t, err)
@@ -198,7 +198,7 @@ func TestAccessReviewScopedReviewerCannotReviewClusterOrSkipPermissionForSelf(t 
 	require.NoError(t, err)
 	_, err = (rbac.References{Store: store, Builtins: root.rbacValidator.Builtins}).Resolve(t.Context(), key, binding.Metadata.UID, binding.Metadata.ResourceVersion)
 	require.NoError(t, err)
-	reviewer := &auth.Principal{Subject: "bob", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+	reviewer := &auth.Principal{Subject: "bob", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 	_, rejected = managedContractRequest(t, root, reviewer, accessReviewQuery, input)
 	require.Empty(t, rejected)
 	var builtin *rbac.Resource

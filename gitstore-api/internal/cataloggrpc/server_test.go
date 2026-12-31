@@ -50,7 +50,7 @@ type catalogTestServer struct {
 }
 
 func fixtureCallbackActor() *catalogv1.CallbackActor {
-	return &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+	return &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 }
 func (s *catalogTestServer) fixtureContext(ctx context.Context, request proto.Message) context.Context {
 	method := "/gitstore.catalog.v1.CatalogService/" + strings.TrimSuffix(string(request.ProtoReflect().Descriptor().Name()), "Request")
@@ -111,12 +111,12 @@ func (s *catalogTestServer) AdmitResources(ctx context.Context, request *catalog
 	return s.Server.AdmitResources(s.fixtureContext(ctx, req), req)
 }
 func (s *catalogTestServer) AdmitCommittedManifest(ctx context.Context, req admission.CommittedManifestRequest) (*admission.CommittedManifestResult, error) {
-	ctx = auth.ContextWithPrincipal(ctx, &auth.Principal{Subject: req.ActorSubject, AuthMethod: "static-users", Groups: []string{"system:authenticated"}})
+	ctx = auth.ContextWithPrincipal(ctx, &auth.Principal{Subject: req.ActorSubject, AuthMethod: "simple", Groups: []string{"system:authenticated"}})
 	return s.Server.AdmitCommittedManifest(ctx, req)
 }
 
 func (s *catalogTestServer) ValidateManifest(ctx context.Context, req admission.ManifestValidationRequest) ([]admission.Diagnostic, error) {
-	ctx = auth.ContextWithPrincipal(ctx, &auth.Principal{Subject: "test-admission-actor", AuthMethod: "static-users", Groups: []string{"system:authenticated"}})
+	ctx = auth.ContextWithPrincipal(ctx, &auth.Principal{Subject: "test-admission-actor", AuthMethod: "simple", Groups: []string{"system:authenticated"}})
 	return s.Server.ValidateManifest(ctx, req)
 }
 
@@ -154,7 +154,7 @@ func (callbackIdentityDirectory) ListActors(context.Context, auth.ActorPageReque
 }
 
 func TestCallbackPreservesWinningAuthenticationForDirectoryResolution(t *testing.T) {
-	for _, method := range []string{"oidc-jwt", "static-users"} {
+	for _, method := range []string{"oidc", "simple"} {
 		t.Run(method, func(t *testing.T) {
 			allow := testutil.NewAllowAllAuthZ()
 			resolved := false
@@ -204,7 +204,7 @@ func TestCallbackBindingAndLiveSemanticPolicy(t *testing.T) {
 		deps.ServiceSecret = "callback-test-secret"
 	})
 	ref := &catalogv1.ReceiveRef{RefName: "refs/heads/main", OldCommitSha: strings.Repeat("0", 40), NewCommitSha: strings.Repeat("a", 40)}
-	req := &catalogv1.ValidateResourcesRequest{RepositoryId: testRepoID, Trees: []*catalogv1.ResourceValidationTree{{Ref: ref, ProposedBlobs: []*catalogv1.ResourceBlob{{Path: "products/widget.md", Content: makeProduct("widget")}}}}, Authorization: &catalogv1.CallbackAuthorization{RepositoryId: testRepoID, ReceiveId: "test-receive", Refs: []*catalogv1.ReceiveRef{ref}, Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}}}
+	req := &catalogv1.ValidateResourcesRequest{RepositoryId: testRepoID, Trees: []*catalogv1.ResourceValidationTree{{Ref: ref, ProposedBlobs: []*catalogv1.ResourceBlob{{Path: "products/widget.md", Content: makeProduct("widget")}}}}, Authorization: &catalogv1.CallbackAuthorization{RepositoryId: testRepoID, ReceiveId: "test-receive", Refs: []*catalogv1.ReceiveRef{ref}, Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"}}}}
 	ctx := srv.fixtureContext(t.Context(), req)
 	for _, mutate := range []func(*catalogv1.ValidateResourcesRequest){
 		func(r *catalogv1.ValidateResourcesRequest) { r.Authorization.RepositoryId = "other" },
@@ -412,7 +412,7 @@ func TestCommittedAdmissionRequiresMatchingAuthenticatedActor(t *testing.T) {
 	req := admission.CommittedManifestRequest{ActorSubject: "alice"}
 	_, err := srv.Server.AdmitCommittedManifest(t.Context(), req)
 	require.Equal(t, codes.Unauthenticated, grpcstatus.Code(err))
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "bob", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "bob", AuthMethod: "simple"})
 	_, err = srv.Server.AdmitCommittedManifest(ctx, req)
 	require.Equal(t, codes.Unauthenticated, grpcstatus.Code(err))
 }
@@ -445,7 +445,7 @@ func TestAdmitResourcesRequiresActorSubject(t *testing.T) {
 			RepositoryId:  testRepoID,
 			NewCommitSha:  strings.Repeat("a", 40),
 			RefName:       "refs/heads/main",
-			Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: actor, AuthMethod: "static-users"}},
+			Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: actor, AuthMethod: "simple"}},
 		})
 		require.Nil(t, response)
 		require.Equal(t, codes.Unauthenticated, grpcstatus.Code(err))
@@ -577,7 +577,7 @@ func TestAdmitResources_NamespaceCreateUpdateAndTierDemotion(t *testing.T) {
 
 		RefName:       "refs/heads/main",
 		ChangedPaths:  []string{path},
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 	created, err := store.GetNamespaceByName(context.Background(), "acme-store")
@@ -600,7 +600,7 @@ func TestAdmitResources_NamespaceCreateUpdateAndTierDemotion(t *testing.T) {
 
 	current = b
 	_, err = srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		OldCommitSha:  a,
 		NewCommitSha:  b,
@@ -620,7 +620,7 @@ func TestAdmitResources_NamespaceCreateUpdateAndTierDemotion(t *testing.T) {
 
 	current = c
 	_, err = srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		OldCommitSha:  b,
 		NewCommitSha:  c,
@@ -666,7 +666,7 @@ spec:
 	srv := newCatalogServer(t, store, git)
 
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		OldCommitSha:  zero,
 		NewCommitSha:  a,
@@ -684,7 +684,7 @@ spec:
 
 	current = b
 	_, err = srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		OldCommitSha:  a,
 		NewCommitSha:  b,
@@ -757,7 +757,7 @@ func TestAdmitResources_NamespaceOlderCommitCannotOverwriteNewerAdmission(t *tes
 	olderDone := make(chan error, 1)
 	go func() {
 		_, err := olderServer.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-			Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+			Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 			RepositoryId:  testRepoID,
 			OldCommitSha:  initial,
 			NewCommitSha:  a,
@@ -778,7 +778,7 @@ func TestAdmitResources_NamespaceOlderCommitCannotOverwriteNewerAdmission(t *tes
 	current = b
 	mu.Unlock()
 	_, err := newerServer.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		OldCommitSha:  a,
 		NewCommitSha:  b,
@@ -815,7 +815,7 @@ func TestAdmitResources_NamespaceBootstrapNameRejected(t *testing.T) {
 	srv := newCatalogServer(t, store, git)
 
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		OldCommitSha:  zero,
 		NewCommitSha:  a,
@@ -1038,7 +1038,7 @@ func TestValidateAndAdmitResources_File(t *testing.T) {
 	require.NotEmpty(t, invalid.Errors)
 	assert.Contains(t, invalid.Errors[0].Message, "spec.provider")
 	_, err = srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID, NewCommitSha: commit, RefName: "refs/heads/main",
 	})
 	require.NoError(t, err)
@@ -1094,13 +1094,13 @@ func TestAdmitResources_FileContentTypeIsImmutable(t *testing.T) {
 	})
 	srv := newCatalogServer(t, store, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID, NewCommitSha: a, RefName: "refs/heads/main",
 	})
 	require.NoError(t, err)
 	current = b
 	_, err = srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID, OldCommitSha: a, NewCommitSha: b, RefName: "refs/heads/main",
 	})
 	require.NoError(t, err)
@@ -1109,7 +1109,7 @@ func TestAdmitResources_FileContentTypeIsImmutable(t *testing.T) {
 	assert.Contains(t, string(file.Spec), `"ContentType":"image/jpeg"`)
 	current = c
 	_, err = srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID, OldCommitSha: b, NewCommitSha: c, RefName: "refs/heads/main",
 	})
 	require.NoError(t, err)
@@ -1156,7 +1156,7 @@ func TestAdmitResources_NewProduct_Created(t *testing.T) {
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 
@@ -1222,7 +1222,7 @@ func TestAdmitResources_NewProductWithCategoryRef_JournalsAddedEvent(t *testing.
 	srv := newCatalogServer(t, memStore, git)
 
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -1254,7 +1254,7 @@ func TestAdmitResources_UpdateProduct_JournalsModifiedEvents(t *testing.T) {
 	admit := func(sha string) {
 		t.Helper()
 		_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-			Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+			Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 			RepositoryId:  testRepoID,
 			NewCommitSha:  strings.Repeat(sha, 40),
 			RefName:       "refs/heads/main",
@@ -1304,7 +1304,7 @@ func TestAdmitResources_ExistingProduct_Updated(t *testing.T) {
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 
@@ -1319,7 +1319,7 @@ func TestAdmitResources_ExistingProduct_Updated(t *testing.T) {
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("b", 40),
 		RefName:       "refs/heads/main",
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 
@@ -1349,7 +1349,7 @@ func TestAdmitResources_TwoProducts_BothStored(t *testing.T) {
 
 	srv := newCatalogServer(t, memStore, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -1380,7 +1380,7 @@ func TestAdmitResources_OneParseFailure_OtherStored(t *testing.T) {
 
 	srv := newCatalogServer(t, memStore, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -1408,7 +1408,7 @@ func TestAdmitResources_AdmissionAcceptedConditionSet(t *testing.T) {
 
 	srv := newCatalogServer(t, memStore, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -1631,7 +1631,7 @@ func TestAdmitResources_CategoryTaxonomy_Created(t *testing.T) {
 
 	srv := newCatalogServer(t, memStore, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -1664,7 +1664,7 @@ func TestAdmitResources_CategoryTaxonomy_Updated(t *testing.T) {
 
 	// First admission
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -1678,7 +1678,7 @@ func TestAdmitResources_CategoryTaxonomy_Updated(t *testing.T) {
 
 	// Second admission — update
 	_, err = srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("b", 40),
 		RefName:       "refs/heads/main",
@@ -1704,7 +1704,7 @@ func TestAdmitResources_CategoryTaxonomy_AdmissionAcceptedCondition(t *testing.T
 
 	srv := newCatalogServer(t, memStore, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -1744,7 +1744,7 @@ func TestAdmitResources_CategoryTaxonomy_RootAncestorPath(t *testing.T) {
 
 	srv := newCatalogServer(t, memStore, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -1988,7 +1988,7 @@ func TestAdmitResources_IntraPushCycle_BothStoredWithAcyclicFalse(t *testing.T) 
 
 	srv := newCatalogServer(t, memStore, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -2038,7 +2038,7 @@ func TestAdmitResources_ValidChain_BothStoredWithAcyclicTrue(t *testing.T) {
 
 	srv := newCatalogServer(t, memStore, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -2087,7 +2087,7 @@ func TestAdmitResources_RootCategory_AncestorPathEqualsName(t *testing.T) {
 	}
 	srv := newCatalogServer(t, memStore, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -2113,7 +2113,7 @@ func TestAdmitResources_ChildWithStoredParent_AncestorPathInherited(t *testing.T
 	}
 	srv := newCatalogServer(t, memStore, git1)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -2131,7 +2131,7 @@ func TestAdmitResources_ChildWithStoredParent_AncestorPathInherited(t *testing.T
 	}
 	srv2 := newCatalogServer(t, memStore, git2)
 	_, err = srv2.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("b", 40),
 		RefName:       "refs/heads/main",
@@ -2174,7 +2174,7 @@ func TestAdmitResources_CoCreation_ParentAndChildInSamePush(t *testing.T) {
 	}
 	srv := newCatalogServer(t, memStore, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -2198,7 +2198,7 @@ func TestAdmitResources_ChildWithMissingParent_TentativeRoot_ParentResolvedFalse
 	}
 	srv := newCatalogServer(t, memStore, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -2249,7 +2249,7 @@ func TestAdmitResources_DeepCoCreation_GrandchildAncestorPath(t *testing.T) {
 	}
 	srv := newCatalogServer(t, memStore, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -2284,7 +2284,7 @@ func TestAdmitResources_TailCycle_AllMembersMarkedAcyclicFalse(t *testing.T) {
 	}
 	srv := newCatalogServer(t, memStore, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -2427,7 +2427,7 @@ body
 	}
 	srv := newCatalogServer(t, store, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  "abc123",
 		RefName:       "refs/heads/main",
@@ -2483,7 +2483,7 @@ body
 	}
 	srv := newCatalogServer(t, store, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  "abc123",
 		RefName:       "refs/heads/main",
@@ -2523,7 +2523,7 @@ body
 	}
 	srv := newCatalogServer(t, store, git)
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  "abc123",
 		RefName:       "refs/heads/main",
@@ -2649,7 +2649,7 @@ func newTreeGitReader(current *string, files map[string]map[string][]byte) *mock
 func admitDelta(t *testing.T, srv *catalogTestServer, oldCommit, newCommit string) {
 	t.Helper()
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		OldCommitSha:  oldCommit,
 		NewCommitSha:  newCommit,
@@ -2720,7 +2720,7 @@ func TestAdmitResources_DeleteRejectsConcurrentReownership(t *testing.T) {
 
 	current = b
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		OldCommitSha:  a,
 		NewCommitSha:  b,
@@ -3137,7 +3137,7 @@ func TestAdmitResources_IdenticalReaddCannotReviveTerminatingVariant(t *testing.
 	require.NotNil(t, terminating.DeletionTimestamp)
 	current = c
 	_, err = srv.AdmitResources(t.Context(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID, OldCommitSha: b, NewCommitSha: c, RefName: "refs/heads/main",
 	})
 	require.ErrorContains(t, err, "terminating")
@@ -3360,7 +3360,7 @@ func TestAdmitResources_EmptySHAFromResolveRef_AdmissionProceeds(t *testing.T) {
 	srv := newCatalogServer(t, store, git)
 
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		OldCommitSha:  zero,
 		NewCommitSha:  a,
@@ -3392,7 +3392,7 @@ func TestExtraValidatingPolicies_CalledForAdmittedResources(t *testing.T) {
 	})
 
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -3434,7 +3434,7 @@ func TestDeniedAdmission_BlocksStorage(t *testing.T) {
 	})
 
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",
@@ -3474,7 +3474,7 @@ func TestAdmitResources_BranchDeleteRecreated_SkipsDeleteAdmission(t *testing.T)
 
 	// Simulate a branch-delete admission: newCommit is all zeros.
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		OldCommitSha:  a,
 		NewCommitSha:  zero,
@@ -3510,7 +3510,7 @@ func TestAdmitResources_BranchDeleteRefGone_ProceedsWithDeletion(t *testing.T) {
 	}
 	seedSrv := newCatalogServer(t, store, seedGit)
 	_, err := seedSrv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  a,
 		RefName:       "refs/heads/main",
@@ -3536,7 +3536,7 @@ func TestAdmitResources_BranchDeleteRefGone_ProceedsWithDeletion(t *testing.T) {
 	}
 	deleteSrv := newCatalogServer(t, store, deleteGit)
 	_, err = deleteSrv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		OldCommitSha:  a,
 		NewCommitSha:  zero,
@@ -3592,7 +3592,7 @@ func TestAdmitResourcesLegacyPathAbsent(t *testing.T) {
 	srv := newCatalogServer(t, store, git)
 
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  a,
 
@@ -3641,7 +3641,7 @@ func TestAdmitResourcesChangedPathsFastPath(t *testing.T) {
 	readCalls = make(map[string]int)
 
 	_, err := srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		OldCommitSha:  a,
 		NewCommitSha:  b,
@@ -3741,7 +3741,7 @@ func TestAdmitResources_OperationSetCorrectly(t *testing.T) {
 	})
 
 	req := &catalogv1.AdmitResourcesRequest{
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "test-admission-actor", AuthMethod: "simple"}},
 		RepositoryId:  testRepoID,
 		NewCommitSha:  strings.Repeat("a", 40),
 		RefName:       "refs/heads/main",

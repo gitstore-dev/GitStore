@@ -16,11 +16,11 @@ import (
 )
 
 func adminPrincipal() *authpkg.Principal {
-	return &authpkg.Principal{Subject: "admin", AuthMethod: "static-users"}
+	return &authpkg.Principal{Subject: "admin", AuthMethod: "simple"}
 }
 
 func developerPrincipal() *authpkg.Principal {
-	return &authpkg.Principal{Subject: "dev", AuthMethod: "static-users"}
+	return &authpkg.Principal{Subject: "dev", AuthMethod: "simple"}
 }
 
 func anonPrincipal() *authpkg.Principal {

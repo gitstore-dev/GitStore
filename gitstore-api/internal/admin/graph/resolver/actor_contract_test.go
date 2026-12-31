@@ -273,7 +273,7 @@ func TestHumanUpdatePreservesProtectedFieldsAndRejectsAdministrativeSelfEdits(t 
 	directory := &actorMutationDirectory{actorContractDirectory: &actorContractDirectory{profiles: []*auth.UserProfile{profile}}}
 	h.resolver.registry = auth.NewProviderRegistry(nil, h.authz, directory)
 	mutation := &mutationResolver{h.resolver}
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "external@example.test", Username: "alice", AuthMethod: "oidc-jwt"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "external@example.test", Username: "alice", AuthMethod: "oidc"})
 	id := mustEncodeNodeID(nodeKindStaff, "human-uid")
 	result, err := mutation.UpdateUser(ctx, model.UpdateUserInput{ID: id, FullName: new("Changed"), PrimaryEmail: new("replacement@example.test")})
 	require.NoError(t, err)

@@ -232,7 +232,7 @@ func newLifecycleCatalogFixture(t *testing.T, deps cataloggrpc.ServerDeps) *life
 
 func lifecycleActor(ctx context.Context, subject string) context.Context {
 	if auth.PrincipalFromContext(ctx) == nil {
-		return auth.ContextWithPrincipal(ctx, &auth.Principal{Subject: subject, AuthMethod: "static-users", Groups: []string{"system:authenticated"}})
+		return auth.ContextWithPrincipal(ctx, &auth.Principal{Subject: subject, AuthMethod: "simple", Groups: []string{"system:authenticated"}})
 	}
 	return ctx
 }
@@ -249,7 +249,7 @@ func (s *lifecycleCatalogFixture) AdmitResources(ctx context.Context, request *c
 	req := proto.Clone(request).(*catalogv1.AdmitResourcesRequest)
 	actor := req.GetAuthorization().GetActor()
 	if actor == nil {
-		actor = &catalogv1.CallbackActor{Subject: "pusher", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+		actor = &catalogv1.CallbackActor{Subject: "pusher", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 	}
 	if req.OldCommitSha == "" {
 		req.OldCommitSha = strings.Repeat("0", 40)

@@ -821,7 +821,7 @@ mod tests {
                 repository_id: repository_id.to_owned(),
                 receive_id: "accepted-nested-variant-receive".to_owned(),
                 actor_subject: "variant-author".to_owned(),
-                actor_auth_method: "static-users".to_owned(),
+                actor_auth_method: "simple".to_owned(),
                 ..HookContext::default()
             };
             let update = RefUpdate {
@@ -911,7 +911,7 @@ mod tests {
                 repository_id: repository_id.to_owned(),
                 receive_id: "accepted-variant-receive".to_owned(),
                 actor_subject: "variant-author".to_owned(),
-                actor_auth_method: "static-users".to_owned(),
+                actor_auth_method: "simple".to_owned(),
                 ..HookContext::default()
             };
             let authorization = context.callback_authorization(vec![(&update).into()]);

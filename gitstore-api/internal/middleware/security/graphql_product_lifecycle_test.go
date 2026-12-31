@@ -79,7 +79,7 @@ func TestProductReadAlternativesUseOneServingPublication(t *testing.T) {
 				policy := &changingReadPolicy{Provider: provider, after: func() {
 					require.NoError(t, provider.PublishTier(t.Context(), granted))
 				}}
-				principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+				principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 				resource := auth.ResourceContext{Kind: kind, Name: "widget", Attrs: map[string]any{"namespace": "shop"}}
 				err = authorizeCategoryAction(t.Context(), policy, principal, kind+"."+verb, resource)
 				require.Error(t, err, "a fallback must not switch to a grant installed after the ordinary denial")
@@ -288,7 +288,7 @@ func TestProductAuthorizationCapabilitiesAreAttributedAcrossPrincipalProviders(t
 	}{
 		{
 			name:      "human author creates product",
-			principal: &auth.Principal{Subject: "alice", AuthMethod: "static-users", Claims: map[string]any{"access_token": "must-not-appear"}},
+			principal: &auth.Principal{Subject: "alice", AuthMethod: "simple", Claims: map[string]any{"access_token": "must-not-appear"}},
 			field:     "createProduct", args: map[string]any{"input": map[string]any{"metadata": map[string]any{"namespace": "acme", "name": "widget"}}}, action: "product.create",
 		},
 		{
@@ -303,7 +303,7 @@ func TestProductAuthorizationCapabilitiesAreAttributedAcrossPrincipalProviders(t
 		},
 		{
 			name:      "human deletes product",
-			principal: &auth.Principal{Subject: "alice", AuthMethod: "static-users"},
+			principal: &auth.Principal{Subject: "alice", AuthMethod: "simple"},
 			field:     "deleteProduct", args: map[string]any{"input": model.DeleteProductInput{ID: productID}}, action: "product.delete",
 		},
 		{

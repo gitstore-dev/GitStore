@@ -36,17 +36,17 @@ func TestCurrentUserUsesOnlyAuthenticatedTrustedIdentity(t *testing.T) {
 		},
 		{
 			name:      "invalid",
-			principal: &auth.Principal{Subject: "alice\ninvalid", AuthMethod: "static-users"},
+			principal: &auth.Principal{Subject: "alice\ninvalid", AuthMethod: "simple"},
 			wantError: true,
 		},
 		{
 			name:      "expired",
-			principal: &auth.Principal{Subject: "alice", AuthMethod: "static-users", ExpiresAt: time.Now().Add(-time.Second)},
+			principal: &auth.Principal{Subject: "alice", AuthMethod: "simple", ExpiresAt: time.Now().Add(-time.Second)},
 			wantError: true,
 		},
 		{
 			name:      "trusted",
-			principal: &auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:group:readers"}},
+			principal: &auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:group:readers"}},
 		},
 	}
 
@@ -95,7 +95,7 @@ func TestSelfIdentityOverridesAreRejectedBeforeReviewEffects(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			root, provider, directory, store := selfContractFixture(t)
 			principal := selfReviewIngress(t, root, &auth.Principal{
-				Subject: "alice", AuthMethod: "static-users",
+				Subject: "alice", AuthMethod: "simple",
 				Groups: []string{"system:authenticated", "system:group:forged"},
 			})
 			var variables map[string]any

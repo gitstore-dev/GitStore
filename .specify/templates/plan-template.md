@@ -69,7 +69,7 @@ Identify changed concurrency, authorization, migration, replay and recovery
 risks and reuse existing tests where they cover those boundaries. Do not add
 a complete deployed mixed-version or capacity rehearsal to every feature.
 
-The development profile (memdb, rbac-local, static-users AuthN/UserDir and the
+The development profile (memdb, rbac-local, simple AuthN/UserDir and the
 development notification sink such as MailSlurper) and other declared
 development/test providers have no replica-safety requirement. Mark that gate
 N/A with the local contract, not as passed. Tests using multiple in-process

@@ -232,7 +232,7 @@ func TestInfrastructureAuthorizedPushRepairsIncompleteDeletion(t *testing.T) {
 			commit := e.git.write(lifecycleSystemRepoID, before.SourcePath, nil)
 			_, err := e.catalog.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{
 				RepositoryId: lifecycleSystemRepoID, OldCommitSha: before.GitCommitSHA, NewCommitSha: commit,
-				RefName: before.GitRef, ChangedPaths: []string{before.SourcePath}, Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "operator", AuthMethod: "static-users"}},
+				RefName: before.GitRef, ChangedPaths: []string{before.SourcePath}, Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "operator", AuthMethod: "simple"}},
 			})
 			require.NoError(t, err)
 			current, err := e.store.GetRepository(ctx, before.UID)
@@ -303,7 +303,7 @@ func TestInfrastructureNamespacePushRemovalStartsTermination(t *testing.T) {
 	commit := e.git.write(author, ns.SourcePath, nil)
 	_, err = e.catalog.AdmitResources(ctx, &catalogv1.AdmitResourcesRequest{
 		RepositoryId: author, OldCommitSha: ns.GitCommitSHA, NewCommitSha: commit,
-		RefName: ns.GitRef, ChangedPaths: []string{ns.SourcePath}, Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users"}},
+		RefName: ns.GitRef, ChangedPaths: []string{ns.SourcePath}, Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 	current, err := e.store.GetNamespaceByName(ctx, ns.Name)

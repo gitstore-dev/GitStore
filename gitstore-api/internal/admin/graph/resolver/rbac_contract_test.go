@@ -407,7 +407,7 @@ func rbacGraphQLRequest(t *testing.T, root *Resolver, query string, input any) (
 	request := httptest.NewRequest(http.MethodPost, "/admin/graphql", bytes.NewReader(payload))
 	request.Header.Set("Content-Type", "application/json")
 	request = request.WithContext(auth.ContextWithPrincipal(request.Context(), &auth.Principal{
-		Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"},
+		Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"},
 	}))
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
@@ -779,7 +779,7 @@ func TestRBACLifecycleRequiresSeparateAuthorityAndUIDVersion(t *testing.T) {
 			require.Empty(t, errors)
 			id := node["id"].(string)
 			version := node["metadata"].(map[string]any)["resourceVersion"].(string)
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 			statusQuery := `mutation($input:UpdateResourceStatusInput!){updateResourceStatus(input:$input){object}}`
 			// Status and purge are independent of the authoritative spec permission.
 			_, errors = rbacGraphQLRequest(t, root, statusQuery, model.UpdateResourceStatusInput{
@@ -978,7 +978,7 @@ func TestRBACTypedAndGenericWatchesShareDurableEvents(t *testing.T) {
 					Materializer: config.MaterializerWatchConfig{MaxLag: time.Minute},
 				}})
 			require.NoError(t, err)
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 			namespace := "shop"
 			var scope *string
 			metadata := map[string]any{"name": "watched", "labels": map[string]any{"team": "rbac"}}

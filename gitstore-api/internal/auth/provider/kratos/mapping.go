@@ -19,7 +19,7 @@ func (p *Provider) ResolvePrincipal(ctx context.Context, principal *auth.Princip
 		return nil, ErrInvalidInput
 	}
 	for _, mapping := range p.config.Mappings {
-		if mapping.Provider != principal.AuthMethod || mapping.Issuer != principal.Issuer {
+		if mapping.Provider != auth.ProviderConfigName(principal.AuthMethod) || mapping.Issuer != principal.Issuer {
 			continue
 		}
 		key := mapping.Provider + "\x00" + mapping.Issuer + "\x00" + principal.Subject

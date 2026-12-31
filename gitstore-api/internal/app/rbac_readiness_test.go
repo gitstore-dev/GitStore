@@ -188,7 +188,7 @@ func TestRBACApplicationReadinessRequiresSourceProofAndCompleteResync(t *testing
 			require.Equal(t, tc.repairs, snapshotStore.indexRepairs.Load(), "repair proven pending indexes at the captured revision")
 			require.Zero(t, repairs.Load(), "a current committed projection needs no additional complete Git-tree repair scan")
 			require.Equal(t, http.StatusOK, status("/ready"))
-			masters := &auth.Principal{Subject: "fixture-admin", AuthMethod: "static-users", Groups: []string{"system:masters"}}
+			masters := &auth.Principal{Subject: "fixture-admin", AuthMethod: "simple", Groups: []string{"system:masters"}}
 			decision, err := runtime.provider.Authorize(t.Context(), masters, "namespace.read", auth.ResourceContext{Kind: "namespace"})
 			require.NoError(t, err)
 			require.Equal(t, auth.OutcomeAllow, decision.Outcome)
@@ -339,7 +339,7 @@ func TestInitializedRBACRuntimeKeepsTrustedTrafficClosedUntilSeedPublication(t *
 	require.Equal(t, http.StatusOK, status("/health"))
 	require.Equal(t, http.StatusServiceUnavailable, status("/ready"))
 	for _, principal := range []*auth.Principal{
-		{Subject: "fixture-master", AuthMethod: "static-users", Groups: []string{"system:masters"}},
+		{Subject: "fixture-master", AuthMethod: "simple", Groups: []string{"system:masters"}},
 		{Subject: "system:api", AuthMethod: "internal"},
 	} {
 		_, err := runtime.provider.Authorize(t.Context(), principal, "namespace.read", auth.ResourceContext{Kind: "namespace"})
@@ -354,7 +354,7 @@ func TestInitializedRBACRuntimeKeepsTrustedTrafficClosedUntilSeedPublication(t *
 		}
 		return status("/ready") == http.StatusOK
 	}, 8*time.Second, 5*time.Millisecond)
-	decision, err := runtime.provider.Authorize(t.Context(), &auth.Principal{Subject: "first-admin", AuthMethod: "static-users"},
+	decision, err := runtime.provider.Authorize(t.Context(), &auth.Principal{Subject: "first-admin", AuthMethod: "simple"},
 		"namespace.create", auth.ResourceContext{Kind: "namespace"})
 	require.NoError(t, err)
 	require.Equal(t, auth.OutcomeAllow, decision.Outcome, "readiness must wait for the resolved seed's actual publication")
@@ -450,7 +450,7 @@ func TestRBACApplicationCursorLossRequiresResyncAndIsolatesNamespaceFailures(t *
 	require.Eventually(t, func() bool {
 		return runtime.Ready(t.Context()) == nil && ready(shop) && ready(other)
 	}, 3*time.Second, 5*time.Millisecond)
-	masters := &auth.Principal{Subject: "fixture-master", AuthMethod: "static-users", Groups: []string{"system:masters"}}
+	masters := &auth.Principal{Subject: "fixture-master", AuthMethod: "simple", Groups: []string{"system:masters"}}
 	product := func(namespace string) auth.ResourceContext {
 		return auth.ResourceContext{Kind: "product", Name: "widget", Attrs: map[string]any{"namespace": namespace}}
 	}

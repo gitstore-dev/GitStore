@@ -40,7 +40,7 @@ func TestNamespaceDescendantAdmissionConvergesDisjointResources(t *testing.T) {
 
 		RefName:       "refs/heads/main",
 		ChangedPaths:  []string{xPath},
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 	_, err = srv.AdmitResources(context.Background(), &catalogv1.AdmitResourcesRequest{
@@ -50,7 +50,7 @@ func TestNamespaceDescendantAdmissionConvergesDisjointResources(t *testing.T) {
 
 		RefName:       "refs/heads/main",
 		ChangedPaths:  []string{yPath},
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 
@@ -82,7 +82,7 @@ func TestNamespaceDescendantAdmissionSameResourceUsesNewestContent(t *testing.T)
 
 		RefName:       "refs/heads/main",
 		ChangedPaths:  []string{path},
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 
@@ -120,7 +120,7 @@ func TestNamespaceDescendantSameResourceLeavesAuditToExactHeadHandler(t *testing
 
 		RefName:       "refs/heads/main",
 		ChangedPaths:  []string{path},
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "seed", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "seed", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 
@@ -135,7 +135,7 @@ func TestNamespaceDescendantSameResourceLeavesAuditToExactHeadHandler(t *testing
 
 		RefName:       "refs/heads/main",
 		ChangedPaths:  []string{path},
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 
@@ -155,7 +155,7 @@ func TestNamespaceDescendantSameResourceLeavesAuditToExactHeadHandler(t *testing
 
 		RefName:       "refs/heads/main",
 		ChangedPaths:  []string{path},
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 
@@ -195,7 +195,7 @@ func TestNamespaceDescendantDisjointCommitKeepsRequestAudit(t *testing.T) {
 
 		RefName:       "refs/heads/main",
 		ChangedPaths:  []string{xPath},
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "alice", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 
@@ -217,7 +217,7 @@ func TestNamespaceDescendantDisjointCommitKeepsRequestAudit(t *testing.T) {
 
 		RefName:       "refs/heads/main",
 		ChangedPaths:  []string{yPath},
-		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "static-users"}},
+		Authorization: &catalogv1.CallbackAuthorization{Actor: &catalogv1.CallbackActor{Subject: "bob", AuthMethod: "simple"}},
 	})
 	require.NoError(t, err)
 

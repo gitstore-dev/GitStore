@@ -195,7 +195,7 @@ func TestTranslationEffectiveCandidateOverridesStoredContent(t *testing.T) {
 				operations[foreign.key()] = resourceAdmissionOperation{operation: admission.OperationDelete, identity: foreign}
 			}
 			before := slices.Clone(stored.Spec)
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "simple"})
 			target, err := server.lookupTranslationManifestTarget(ctx, translationCandidateSource(), "gitstore", operations)
 			require.NoError(t, err)
 			require.Len(t, recorder.Calls, 1)
@@ -246,7 +246,7 @@ func TestTranslationEffectiveCandidateIsIndependentOfFileOrder(t *testing.T) {
 				newEntries = []*parsedEntry{renamed, other}
 			}
 			server := &Server{store: store, registry: auth.NewProviderRegistry(nil, testutil.NewAllowAllAuthZ(), nil)}
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "simple"})
 			for range 2 {
 				operations := map[string]resourceAdmissionOperation{}
 				for _, operation := range deriveResourceAdmissionOperations(oldEntries, newEntries, nil) {
@@ -273,7 +273,7 @@ func TestTranslationEffectiveCandidateLookupFailsClosed(t *testing.T) {
 			provider := testutil.NewAllowAllAuthZ()
 			server := &Server{store: store, registry: auth.NewProviderRegistry(nil, provider, nil)}
 			source := translationCandidateSource()
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "simple"})
 			switch mode {
 			case "storage-error":
 				store.err = errors.New("private storage failure")
@@ -369,7 +369,7 @@ func TestTranslationEffectiveCandidateDeliveredKindsUseAuthoredNames(t *testing.
 			if kind == "File" {
 				source.Spec.Patches = nil
 			}
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "simple"})
 			for _, proposed := range []bool{false, true} {
 				var operations map[string]resourceAdmissionOperation
 				if proposed {
@@ -402,7 +402,7 @@ func TestTranslationEffectiveCandidateKeepsPinsTruthful(t *testing.T) {
 	}
 	server := &Server{store: &translationCandidateStore{product: stored},
 		registry: auth.NewProviderRegistry(nil, testutil.NewAllowAllAuthZ(), nil)}
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "simple"})
 	source := translationCandidateSource()
 	source.Spec.TargetRef.UID, source.Spec.TargetRef.ResourceVersion = stored.UID, "7"
 	target, err := server.lookupTranslationManifestTarget(ctx, source, "gitstore", nil)
@@ -457,7 +457,7 @@ func TestTranslationEffectiveCandidateUnchangedVersionRequiresExactMaterial(t *t
 			server := &Server{store: store, registry: auth.NewProviderRegistry(nil, testutil.NewAllowAllAuthZ(), nil)}
 			source := translationCandidateSource()
 			source.Spec.TargetRef.UID, source.Spec.TargetRef.ResourceVersion = stored.UID, stored.ResourceVersion
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "simple"})
 			target, err := server.lookupTranslationManifestTarget(ctx, source, "gitstore", map[string]resourceAdmissionOperation{
 				entry.identity.key(): {operation: admission.Operation("READ"), identity: entry.identity, newEntry: entry},
 			})
@@ -515,7 +515,7 @@ func TestTranslationEffectiveCandidateRejectsUnprovedAndRacingObservations(t *te
 					}
 				}
 			}
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "simple"})
 			source := translationCandidateSource()
 			if mode == "status-pin" {
 				source.Spec.TargetRef.ResourceVersion = "7"
@@ -557,7 +557,7 @@ func TestTranslationEffectiveCandidateRejectsAmbiguousOrUnboundedSpecs(t *testin
 				APIVersion: "catalog.gitstore.dev/v1beta1", Kind: "Product", Namespace: "gitstore", Name: "widget",
 				UID: uuid.NewString(), ResourceVersion: "1", Spec: spec,
 			}}, registry: auth.NewProviderRegistry(nil, testutil.NewAllowAllAuthZ(), nil)}
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "simple"})
 			target, err := server.lookupTranslationManifestTarget(ctx, translationCandidateSource(), "gitstore", nil)
 			require.Equal(t, code, status.Code(err))
 			require.Nil(t, target)
@@ -686,7 +686,7 @@ func TestTranslationEffectiveCandidateManifestIsAllOrNothing(t *testing.T) {
 				stored.APIVersion = "unrelated/v1"
 			}
 			sourceBefore, targetBefore := slices.Clone(content), slices.Clone(stored.Spec)
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "simple"})
 			parsed, body, result, err := server.validateTranslationManifestCandidate(ctx, content, "acme-store", operations)
 			switch mode {
 			case "valid", "default-namespace", "candidate-over-stale-content":
@@ -738,7 +738,7 @@ func TestTranslationTargetCreatedByThisPushNeedsNoAbsenceProof(t *testing.T) {
 			store := &translationCandidateStore{progressErr: test.progress}
 			recorder := testutil.NewAllowAllAuthZ()
 			server := &Server{store: store, registry: auth.NewProviderRegistry(nil, recorder, nil)}
-			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "static-users"})
+			ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "owner", AuthMethod: "simple"})
 			target, err := server.lookupTranslationManifestTarget(ctx, translationCandidateSource(), "gitstore", test.operations)
 			if test.wantCode != codes.OK {
 				require.Equal(t, test.wantCode, status.Code(err))

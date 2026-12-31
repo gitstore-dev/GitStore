@@ -26,7 +26,7 @@ func TestUserActionsOnlyClusterAdminByDefault(t *testing.T) {
 				}}
 				provider := &RBACLocalProvider{}
 				provider.snapshot.Store(compilePolicy(&isolated))
-				principal := &auth.Principal{Subject: "operator", AuthMethod: "oidc-jwt",
+				principal := &auth.Principal{Subject: "operator", AuthMethod: "oidc",
 					Groups: []string{"system:authenticated", "system:staff"}, Username: "operator", ProfileKind: auth.ProfileStaff}
 				for _, action := range actions {
 					decision, err := provider.Authorize(t.Context(), principal, action, auth.ResourceContext{Kind: "user", Name: "target"})

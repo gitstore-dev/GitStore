@@ -212,7 +212,7 @@ Authorization: Bearer <token>
 GitStore delegates OAuth2/OIDC federation to external identity providers. The GraphQL `login`
 mutation is a local-provider convenience for the configured `simple` AuthN provider and returns
 an OIDC-style token payload. The `oidc` AuthN chain entry verifies externally issued tokens;
-`oidc-jwt` is the runtime authentication-method and diagnostic identifier, not a chain selector.
+`oidc` is also the authentication-method and diagnostic identifier reported at runtime.
 
 Login:
 

@@ -97,7 +97,7 @@ func TestLogout_AuthenticatedBearer_ReturnsSuccess(t *testing.T) {
 	principal := &authpkg.Principal{
 		Subject: "admin",
 
-		AuthMethod: "static-users",
+		AuthMethod: "simple",
 		ExpiresAt:  exp,
 		TokenID:    extractJTI(t, p, token),
 	}
@@ -139,7 +139,7 @@ func TestLogout_EmptyTokenID_NoOp_ReturnsSuccess(t *testing.T) {
 	principal := &authpkg.Principal{
 		Subject: "admin",
 
-		AuthMethod: "static-users",
+		AuthMethod: "simple",
 		TokenID:    "", // empty — no jti
 	}
 	ctx := ctxWithPrincipal(principal)
@@ -315,7 +315,7 @@ func TestLogout_NilRegistry_ReturnsError(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	principal := &authpkg.Principal{Subject: "admin", AuthMethod: "static-users", TokenID: "some-jti"}
+	principal := &authpkg.Principal{Subject: "admin", AuthMethod: "simple", TokenID: "some-jti"}
 	ctx := ctxWithPrincipal(principal)
 	_, err = r.Logout(ctx)
 	require.Error(t, err)

@@ -544,7 +544,7 @@ mod tests {
             authorization: Some(RequestAuthorization {
                 actor: Some(AuthContext {
                     subject: "alice".into(),
-                    auth_method: "static-users".into(),
+                    auth_method: "simple".into(),
                     groups: vec!["system:authenticated".into()],
                     ..Default::default()
                 }),

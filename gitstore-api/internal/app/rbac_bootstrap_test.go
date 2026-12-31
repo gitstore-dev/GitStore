@@ -232,7 +232,7 @@ func TestRBACBootstrapInitialAdministratorIsEffectiveRemovableAndNeverReseeded(t
 	receipt, err := datastore.ReadNamespaceRBACBootstrap(namespace)
 	require.NoError(t, err)
 	require.NotEmpty(t, receipt.Commit)
-	principal := &auth.Principal{Subject: "first-admin", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+	principal := &auth.Principal{Subject: "first-admin", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 	authorize := func() auth.Decision {
 		t.Helper()
 		capture, err := validator.Capture.Begin(t.Context(), principal, "")

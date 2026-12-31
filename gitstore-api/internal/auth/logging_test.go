@@ -43,7 +43,7 @@ clusterRoleBindings:
 	core, logs := observer.New(zapcore.InfoLevel)
 	provider := authpkg.NewDecisionLogger(inner, zap.New(core))
 	for _, owner := range []string{"alice", "bob", ""} {
-		d, err := provider.Authorize(t.Context(), &authpkg.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"}, Claims: map[string]any{"token": "super-secret"}}, "namespace.read", authpkg.ResourceContext{Kind: "namespace", Name: "acme", OwnerSub: owner, Attrs: map[string]any{"assertion": "super-secret"}})
+		d, err := provider.Authorize(t.Context(), &authpkg.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"}, Claims: map[string]any{"token": "super-secret"}}, "namespace.read", authpkg.ResourceContext{Kind: "namespace", Name: "acme", OwnerSub: owner, Attrs: map[string]any{"assertion": "super-secret"}})
 		require.NoError(t, err)
 		require.NotEmpty(t, d.Reason)
 		if owner == "alice" {
@@ -178,7 +178,7 @@ clusterRoleBindings:
 				require.NoError(t, os.WriteFile(path, []byte(document), 0600))
 				inner, err := rbaclocal.New(config.RBACConfig{PolicyFile: path}, zap.NewNop())
 				require.NoError(t, err)
-				principal := &authpkg.Principal{Subject: subject, AuthMethod: "static-users"}
+				principal := &authpkg.Principal{Subject: subject, AuthMethod: "simple"}
 				resource := authpkg.ResourceContext{Kind: "namespace"}
 				before, err := inner.Authorize(t.Context(), principal, "namespace.read", resource)
 				require.NoError(t, err)

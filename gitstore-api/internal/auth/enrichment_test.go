@@ -19,7 +19,7 @@ func TestReviewEnrichmentRefreshesDirectoryFactsAndPreservesTrustedIdentity(t *t
 	}{
 		{
 			name: "human",
-			principal: &Principal{Subject: "alice", Issuer: "issuer", AuthMethod: "oidc-jwt",
+			principal: &Principal{Subject: "alice", Issuer: "issuer", AuthMethod: "oidc",
 				TokenID: "token", Claims: map[string]any{"groups": []string{"claim-only"}}},
 			profile: &UserProfile{Username: "alice", Kind: ProfileStaff, Active: true, Lifecycle: ActorActive},
 			marker:  "system:staff",
@@ -65,10 +65,10 @@ func TestReviewEnrichmentRefreshesDirectoryFactsAndPreservesTrustedIdentity(t *t
 
 func TestReviewEnrichmentRequiresAuthenticIngressProvenance(t *testing.T) {
 	directory := &contractDirectory{profile: &UserProfile{Username: "alice", Active: true}}
-	principal := &Principal{Subject: "alice", AuthMethod: "oidc-jwt", Groups: []string{"provider:admin"}}
+	principal := &Principal{Subject: "alice", AuthMethod: "oidc", Groups: []string{"provider:admin"}}
 	_, err := EnrichSelfReviewPrincipal(t.Context(), directory, principal)
 	require.ErrorIs(t, err, ErrDirectoryUnavailable)
-	ingress, ok := normalizeAuthenticatedPrincipal("oidc-jwt", principal)
+	ingress, ok := normalizeAuthenticatedPrincipal("oidc", principal)
 	require.True(t, ok)
 	serialized, err := json.Marshal(ingress)
 	require.NoError(t, err)
@@ -96,8 +96,8 @@ func TestSelfReviewServiceAccountRequiresMatchingDirectoryIdentity(t *testing.T)
 }
 
 func TestReviewEnrichmentFailsClosedWithoutCompleteDirectory(t *testing.T) {
-	principal := &Principal{Subject: "alice", AuthMethod: "oidc-jwt", Groups: []string{"system:authenticated", "provider:trusted"}}
-	principal, ok := normalizeAuthenticatedPrincipal("oidc-jwt", principal)
+	principal := &Principal{Subject: "alice", AuthMethod: "oidc", Groups: []string{"system:authenticated", "provider:trusted"}}
+	principal, ok := normalizeAuthenticatedPrincipal("oidc", principal)
 	require.True(t, ok)
 	for _, tc := range []struct {
 		name      string

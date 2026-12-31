@@ -3817,13 +3817,13 @@ mod tests {
             );
         }
         for (subject, method, uid) in [
-            ("system:api", "static-users", ""),
+            ("system:api", "simple", ""),
             ("alice", "internal", ""),
             ("serviceaccount:ns:controller", "serviceaccount-jwt", "uid"),
             ("system:serviceaccount:controller", "serviceaccount-jwt", ""),
-            ("system:serviceaccount:controller", "oidc-jwt", "uid"),
-            ("alice", "static-users", "uid"),
-            ("anon", "static-users", ""),
+            ("system:serviceaccount:controller", "oidc", "uid"),
+            ("alice", "simple", "uid"),
+            ("anon", "simple", ""),
         ] {
             let mut envelope = test_authorization(TEST_REPO_A, "repository.contents.read").unwrap();
             let actor = envelope.actor.as_mut().unwrap();

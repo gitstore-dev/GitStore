@@ -223,31 +223,31 @@ git_port = 9000
 grpc_port = 6000
 [api.git_service]
 uri = "dns:///%s:50051"
-[api.auth.authn]
-chain = ["oidc-jwt", "anonymous"]
-[api.auth.oidc_jwt]
+[api.authentication.provider]
+chain = ["oidc", "anonymous"]
+[api.authentication.oidc]
 issuer_uri = %q
 audience = "owned-directory"
 clock_skew = "0s"
-[api.auth.authz]
-provider = "rbac-local"
-[api.auth.rbac_local]
+[api.authorization]
+provider = "simple"
+[api.authorization.simple]
 policy_file = "/fixtures/policy.yaml"
-[api.auth.userdir]
+[api.userdir]
 provider = "kratos"
-[api.auth.kratos]
+[api.userdir.kratos]
 admin_uri = "http://directory-kratos:4434"
 cache_ttl = "500ms"
 cache_entries = 256
 customer_groups = ["customers"]
-[[api.auth.kratos.mappings]]
-provider = "oidc-jwt"
+[[api.userdir.kratos.mappings]]
+provider = "oidc"
 issuer = %q
 mode = "uid"
 [api.notification]
-provider = "development"
+provider = "simple"
+[api.notification.simple]
 api_key = %q
-[api.notification.development]
 smtp_uri = "smtps://mailslurper:1025/?skip_ssl_verify=true"
 [grpc_auth]
 hmac_secret = %q
@@ -256,23 +256,19 @@ level = "info"
 format = "json"
 `, gitName, issuer, issuer, r.secret, r.secret)
 		if source {
-			config = strings.Replace(config, `chain = ["oidc-jwt", "anonymous"]`,
-				`chain = ["serviceaccount-assertion", "serviceaccount-jwt", "oidc-jwt", "anonymous"]`, 1)
+			config = strings.Replace(config, `chain = ["oidc", "anonymous"]`,
+				`chain = ["serviceaccount", "oidc", "anonymous"]`, 1)
 			config = strings.Replace(config, `level = "info"`, `level = "warn"`, 1)
 			config += fmt.Sprintf(`
-[api.auth.serviceaccount]
+[api.authentication.serviceaccount]
 signing_key = '''%s'''
 clock_skew = "0s"
-[[api.auth.kratos.mappings]]
-provider = "serviceaccount-jwt"
+[[api.userdir.kratos.mappings]]
+provider = "serviceaccount"
 issuer = "gitstore"
 mode = "serviceaccount_uid"
-[[api.auth.kratos.mappings]]
-provider = "serviceaccount-assertion"
-issuer = "system:serviceaccount:owned-ci-bot"
-mode = "serviceaccount_uid"
 [api.datastore]
-backend = "scylla"
+provider = "scylla"
 [api.datastore.scylla]
 hosts = ["scylla:9042"]
 keyspace = "gitstore"
@@ -281,10 +277,10 @@ confidence_window = "500ms"
 `, sourceSigningKey)
 		}
 		if r.initialAPIBinary != "" && !r.initialAPIHasUserDirectory {
-			config = strings.Replace(config, `provider = "kratos"`, `provider = "static-users"`, 1)
-			config = strings.Replace(config, `"oidc-jwt", "anonymous"`, `"oidc-jwt", "static-users", "anonymous"`, 1)
-			config += "\n[api.auth.static_users]\nusers_file = \"/fixtures/users.yaml\"\n"
-			config += fmt.Sprintf("\n[api.auth.static_users.jwt]\nsecret = %q\n", r.secret)
+			config = strings.Replace(config, `provider = "kratos"`, `provider = "simple"`, 1)
+			config = strings.Replace(config, `"oidc", "anonymous"`, `"oidc", "simple", "anonymous"`, 1)
+			config += "\n[api.authentication.simple]\nusers_file = \"/fixtures/users.yaml\"\n"
+			config += fmt.Sprintf("\n[api.authentication.simple.jwt]\nsecret = %q\n", r.secret)
 		}
 		configFile := filepath.Join(privateDir, fmt.Sprintf("api-%d.toml", replica))
 		if r.capacity {

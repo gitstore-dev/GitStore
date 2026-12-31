@@ -315,7 +315,7 @@ func (r *Resolver) recordDiagnosticObservations(ready *model.Condition, componen
 
 func safeProviderIdentifier(value string) string {
 	switch value {
-	case "anonymous", "static-admin", "simple", "oidc-jwt", "serviceaccount-jwt", "serviceaccount-assertion", "allow-all", "rbac-local", "opa", "none", "kratos":
+	case "anonymous", "static-admin", "simple", "oidc", "serviceaccount-jwt", "serviceaccount-assertion", "allow-all", "rbac-local", "opa", "none", "kratos":
 		return value
 	default:
 		return "unknown"

@@ -148,7 +148,7 @@ func TestSelfReviewDirectValidationPrecedesAllBatchEffects(t *testing.T) {
 			invalid := selfContractInput()
 			tc.change(invalid)
 			ctx := graphql.WithResponseContext(t.Context(), graphql.DefaultErrorPresenter, graphql.DefaultRecover)
-			ctx = auth.ContextWithPrincipal(ctx, selfReviewIngress(t, root, &auth.Principal{Subject: "alice", AuthMethod: "static-users"}))
+			ctx = auth.ContextWithPrincipal(ctx, selfReviewIngress(t, root, &auth.Principal{Subject: "alice", AuthMethod: "simple"}))
 			_, err := root.selfAccessReviews(ctx, []*model.SelfSubjectAccessReviewInput{selfContractInput(), invalid})
 			var gqlErr *gqlerror.Error
 			require.ErrorAs(t, err, &gqlErr)
@@ -167,7 +167,7 @@ func TestSelfReviewDirectValidationAllowsEmptyMetadataName(t *testing.T) {
 	input := selfContractInput()
 	input.Metadata = &model.ObjectMetaInput{Namespace: new("shop")}
 	ctx := graphql.WithResponseContext(t.Context(), graphql.DefaultErrorPresenter, graphql.DefaultRecover)
-	ctx = auth.ContextWithPrincipal(ctx, selfReviewIngress(t, root, &auth.Principal{Subject: "alice", AuthMethod: "static-users"}))
+	ctx = auth.ContextWithPrincipal(ctx, selfReviewIngress(t, root, &auth.Principal{Subject: "alice", AuthMethod: "simple"}))
 
 	results, err := root.selfAccessReviews(ctx, []*model.SelfSubjectAccessReviewInput{input})
 	require.NoError(t, err)
@@ -179,7 +179,7 @@ func TestSelfReviewDirectValidationAllowsEmptyMetadataName(t *testing.T) {
 }
 
 func TestSelfReviewHTTPEnvelopeDefaultsAndInvalidInputs(t *testing.T) {
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 	for _, tc := range []struct {
 		name    string
 		fields  map[string]any

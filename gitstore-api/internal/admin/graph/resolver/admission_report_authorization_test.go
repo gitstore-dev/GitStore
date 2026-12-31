@@ -149,7 +149,7 @@ func TestAdmissionReportHTTPDisclosureAndSnapshots(t *testing.T) {
 				require.NoError(t, err)
 				req := httptest.NewRequest(http.MethodPost, "/admin/graphql", strings.NewReader(string(body)))
 				req.Header.Set("Content-Type", "application/json")
-				req = req.WithContext(auth.ContextWithPrincipal(req.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"}))
+				req = req.WithContext(auth.ContextWithPrincipal(req.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"}))
 				response := httptest.NewRecorder()
 				server.ServeHTTP(response, req)
 				require.Equal(t, 200, response.Code, response.Body.String())
@@ -221,7 +221,7 @@ func TestAdmissionReportNamedSelectorsAndOneOf(t *testing.T) {
 			require.NoError(t, err)
 			req := httptest.NewRequest(http.MethodPost, "/admin/graphql", strings.NewReader(string(body)))
 			req.Header.Set("Content-Type", "application/json")
-			req = req.WithContext(auth.ContextWithPrincipal(req.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"}))
+			req = req.WithContext(auth.ContextWithPrincipal(req.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"}))
 			response := httptest.NewRecorder()
 			server.ServeHTTP(response, req)
 			require.NotEqual(t, http.StatusInternalServerError, response.Code, response.Body.String())
@@ -282,7 +282,7 @@ func TestAdmissionReportReadAuthorization(t *testing.T) {
 					fieldName = "admissionReport"
 				}
 				fc := &graphql.FieldContext{Object: "Query", Field: graphql.CollectedField{Field: &ast.Field{Name: fieldName}}, Args: args}
-				ctx := graphql.WithFieldContext(auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"}), fc)
+				ctx := graphql.WithFieldContext(auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"}), fc)
 				called := false
 				_, err = middleware.GraphQLFieldAuthorizer(ctx, func(ctx context.Context) (any, error) {
 					called = true

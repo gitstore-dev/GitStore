@@ -107,21 +107,21 @@ func TestChain_NormalizesTrustedIdentity(t *testing.T) {
 		groups         []string
 		deny           bool
 	}{
-		{"human", "static-users", authpkg.Principal{Subject: "alice", AuthMethod: "basic", Groups: []string{"team", "team", "system:unauthenticated", "system:serviceaccounts"}}, []string{"team", "system:authenticated"}, false},
+		{"human", "simple", authpkg.Principal{Subject: "alice", AuthMethod: "basic", Groups: []string{"team", "team", "system:unauthenticated", "system:serviceaccounts"}}, []string{"team", "system:authenticated"}, false},
 		{"anonymous", "anonymous", authpkg.Principal{Subject: "anon", AuthMethod: "none", Groups: []string{"team", "system:masters", "system:authenticated"}}, []string{"system:unauthenticated"}, false},
 		{"account", "serviceaccount-jwt", authpkg.Principal{Subject: "system:serviceaccount:controller", AuthMethod: "serviceaccount-jwt", ServiceAccountUID: "uid", Groups: []string{"operators"}}, []string{"operators", "system:authenticated", "system:serviceaccounts"}, false},
 		{"assertion", "serviceaccount-assertion", authpkg.Principal{Subject: "system:serviceaccount:controller", AuthMethod: "serviceaccount-assertion", ServiceAccountUID: "uid"}, []string{"system:authenticated", "system:serviceaccounts"}, false},
-		{"internal-spoof", "oidc-jwt", authpkg.Principal{Subject: "system:api", AuthMethod: "internal"}, nil, true},
-		{"account-spoof", "oidc-jwt", authpkg.Principal{Subject: "system:serviceaccount:controller", AuthMethod: "serviceaccount-jwt", ServiceAccountUID: "uid"}, nil, true},
-		{"uid-spoof", "static-users", authpkg.Principal{Subject: "alice", AuthMethod: "basic", ServiceAccountUID: "uid"}, nil, true},
+		{"internal-spoof", "oidc", authpkg.Principal{Subject: "system:api", AuthMethod: "internal"}, nil, true},
+		{"account-spoof", "oidc", authpkg.Principal{Subject: "system:serviceaccount:controller", AuthMethod: "serviceaccount-jwt", ServiceAccountUID: "uid"}, nil, true},
+		{"uid-spoof", "simple", authpkg.Principal{Subject: "alice", AuthMethod: "basic", ServiceAccountUID: "uid"}, nil, true},
 		{"missing-uid", "serviceaccount-jwt", authpkg.Principal{Subject: "system:serviceaccount:controller", AuthMethod: "serviceaccount-jwt"}, nil, true},
 		{"legacy", "serviceaccount-jwt", authpkg.Principal{Subject: "serviceaccount:namespace:controller", AuthMethod: "serviceaccount-jwt", ServiceAccountUID: "uid"}, nil, true},
-		{"reserved", "static-users", authpkg.Principal{Subject: "system:masters", AuthMethod: "basic"}, nil, true},
-		{"anonymous-spoof", "oidc-jwt", authpkg.Principal{Subject: "anon", AuthMethod: "none"}, nil, true},
-		{"overflow", "static-users", authpkg.Principal{Subject: "alice", AuthMethod: "basic", Groups: make([]string, 257)}, nil, true},
-		{"missing-method", "static-users", authpkg.Principal{Subject: "alice"}, nil, true},
-		{"control-subject", "static-users", authpkg.Principal{Subject: "alice\n", AuthMethod: "basic"}, nil, true},
-		{"control-group", "static-users", authpkg.Principal{Subject: "alice", AuthMethod: "basic", Groups: []string{"team\n"}}, nil, true},
+		{"reserved", "simple", authpkg.Principal{Subject: "system:masters", AuthMethod: "basic"}, nil, true},
+		{"anonymous-spoof", "oidc", authpkg.Principal{Subject: "anon", AuthMethod: "none"}, nil, true},
+		{"overflow", "simple", authpkg.Principal{Subject: "alice", AuthMethod: "basic", Groups: make([]string, 257)}, nil, true},
+		{"missing-method", "simple", authpkg.Principal{Subject: "alice"}, nil, true},
+		{"control-subject", "simple", authpkg.Principal{Subject: "alice\n", AuthMethod: "basic"}, nil, true},
+		{"control-group", "simple", authpkg.Principal{Subject: "alice", AuthMethod: "basic", Groups: []string{"team\n"}}, nil, true},
 		{"control-uid", "serviceaccount-jwt", authpkg.Principal{Subject: "system:serviceaccount:controller", AuthMethod: "serviceaccount-jwt", ServiceAccountUID: "uid\n"}, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -171,9 +171,9 @@ func TestChain_MixedHumanProvidersKeepWinningIdentity(t *testing.T) {
 		name, first, second string
 		challenge           bool
 	}{
-		{"oidc wins", "oidc-jwt", "static-users", false},
-		{"static wins", "static-users", "oidc-jwt", false},
-		{"oidc challenges", "oidc-jwt", "static-users", true},
+		{"oidc wins", "oidc", "simple", false},
+		{"static wins", "simple", "oidc", false},
+		{"oidc challenges", "oidc", "simple", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			first := &stubProvider{name: test.first, outcome: authpkg.OutcomeAllow,

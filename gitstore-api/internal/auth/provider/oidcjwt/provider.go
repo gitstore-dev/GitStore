@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 GitStore contributors
 
-// Package oidcjwt implements the Phase 7 `oidc-jwt` AuthN provider
+// Package oidcjwt implements the Phase 7 `oidc` AuthN provider
 // (docs/design/020-pluggable_auth_architecture.md §7): a generic,
 // issuer-agnostic OIDC resource server that verifies bearer JWTs via OIDC
 // Discovery + JWKS against whatever issuer_uri an operator configures —
@@ -124,7 +124,7 @@ func New(ctx context.Context, cfg config.OIDCConfig, logger *zap.Logger) (*OIDCJ
 	}, nil
 }
 
-func (p *OIDCJWTProvider) Name() string { return "oidc-jwt" }
+func (p *OIDCJWTProvider) Name() string { return "oidc" }
 func (p *OIDCJWTProvider) Shutdown()    {}
 
 func (p *OIDCJWTProvider) Capabilities() auth.Capability {

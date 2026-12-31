@@ -1123,7 +1123,7 @@ region: None,
         let ctx = HookContext {
             repository_id: "repo".into(),
             actor_subject: "alice".into(),
-            actor_auth_method: "static-users".into(),
+            actor_auth_method: "simple".into(),
             receive_id: "receive-rbac".into(),
             ..HookContext::default()
         };

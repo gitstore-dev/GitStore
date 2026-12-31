@@ -57,7 +57,7 @@ func (h *ConsentHandler) Handle(c *gin.Context) {
 	if len(grantAudience) == 0 && h.defaultAudience != "" {
 		// Generic OIDC clients rarely send an audience/resource parameter;
 		// without one the access token's aud would be empty and rejected by
-		// gitstore-api's aud-enforcing oidc-jwt provider.
+		// gitstore-api's aud-enforcing oidc provider.
 		grantAudience = []string{h.defaultAudience}
 	}
 	claims := map[string]interface{}{

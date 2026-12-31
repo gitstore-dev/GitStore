@@ -51,7 +51,7 @@ const collectionMatrixNamespace = lifecycleNamespace
 // own.
 func collectionMatrixPrincipals() map[string]*auth.Principal {
 	user := func(name string) *auth.Principal {
-		return &auth.Principal{Subject: name, AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+		return &auth.Principal{Subject: name, AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 	}
 	return map[string]*auth.Principal{
 		"anonymous":        auth.Anonymous(),
@@ -423,7 +423,7 @@ func TestCollectionActionsTranslateIdenticallyUnderOPA(t *testing.T) {
 			Spec:     spec, Status: status,
 		}
 		bound := shop(namespaceUID, binding)
-		subject := &auth.Principal{Subject: "author", AuthMethod: "static-users"}
+		subject := &auth.Principal{Subject: "author", AuthMethod: "simple"}
 		for _, action := range actions {
 			assert.Equal(t, slices.Contains(allowedBy[roleName], action), evaluate(bound, subject, action, collectionMatrixNamespace), roleName+" "+action)
 			assert.False(t, evaluate(other, subject, action, "other"), roleName+" "+action+" in a namespace it is not bound in")
@@ -563,7 +563,7 @@ func TestCollectionWatchGuardClosesTheStreamAfterRevocation(t *testing.T) {
 		registry: auth.NewProviderRegistry(nil, provider, &watchGuardDirectory{}),
 		clock:    apiruntime.SystemClock{}, watchRechecks: make(chan struct{}, 1),
 	}
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 	ctx, stop := context.WithCancel(auth.ContextWithPrincipal(t.Context(), principal))
 	defer stop()
 	source := make(chan int, 2)

@@ -39,7 +39,7 @@ func TestDeniedReadPresentationUsesFactsNotReason(t *testing.T) {
 			if fact != nil {
 				resource.Attrs["visibility"] = fact
 			}
-			err := authorizeCategoryAction(t.Context(), deny, &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, action, resource)
+			err := authorizeCategoryAction(t.Context(), deny, &auth.Principal{Subject: "alice", AuthMethod: "simple"}, action, resource)
 			var gqlErr *gqlerror.Error
 			require.ErrorAs(t, err, &gqlErr)
 			want := "FORBIDDEN"
@@ -59,8 +59,8 @@ func TestManagementGrantIsIndependentlySufficient(t *testing.T) {
 	for _, kind := range []string{"product", "productVariant"} {
 		for _, verb := range []string{"read", "list"} {
 			resource := auth.ResourceContext{Kind: kind, Name: "widget", Attrs: map[string]any{"namespace": "acme"}}
-			require.NoError(t, authorizeCategoryAction(t.Context(), provider, &auth.Principal{Subject: "alice", AuthMethod: "static-users"}, kind+"."+verb, resource))
-			require.Error(t, authorizeCategoryAction(t.Context(), provider, &auth.Principal{Subject: "bob", AuthMethod: "static-users"}, kind+"."+verb, resource))
+			require.NoError(t, authorizeCategoryAction(t.Context(), provider, &auth.Principal{Subject: "alice", AuthMethod: "simple"}, kind+"."+verb, resource))
+			require.Error(t, authorizeCategoryAction(t.Context(), provider, &auth.Principal{Subject: "bob", AuthMethod: "simple"}, kind+"."+verb, resource))
 		}
 	}
 }
@@ -72,7 +72,7 @@ func TestRepositoryAuthorizationPassesFactsWithoutOwnerActionSelection(t *testin
 			mw := NewAuthorize(auth.NewProviderRegistry(nil, recorder, nil), zap.NewNop())
 			repo := &datastore.Repository{Name: "catalog", CreationActor: "resource-owner"}
 			ns := &datastore.Namespace{Name: "acme", CreationActor: "owner"}
-			action, err := mw.authorizeRepositoryTenant(t.Context(), &auth.Principal{Subject: subject, AuthMethod: "static-users"}, operation, repo, ns)
+			action, err := mw.authorizeRepositoryTenant(t.Context(), &auth.Principal{Subject: subject, AuthMethod: "simple"}, operation, repo, ns)
 			require.NoError(t, err)
 			require.Equal(t, "repository."+operation, action)
 			require.Len(t, recorder.Calls, 1)
@@ -387,7 +387,7 @@ func TestPushContextInserter(t *testing.T) {
 
 	const repoID = "01960000-0000-7000-8000-000000000001"
 	const nsID = "01960000-0000-7000-8000-000000000010"
-	principal := &auth.Principal{Subject: "admin", Issuer: "static-users", AuthMethod: "basic"}
+	principal := &auth.Principal{Subject: "admin", Issuer: "simple", AuthMethod: "basic"}
 
 	store := &testutil.StubStore{
 		GetRepositoryFunc: func(_ context.Context, id string) (*datastore.Repository, error) {

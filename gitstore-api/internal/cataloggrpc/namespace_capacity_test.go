@@ -182,7 +182,7 @@ func TestNamespaceCapacityTranslationCorpus(t *testing.T) {
 				if !strings.HasPrefix(blob.Path, "translations/") {
 					continue
 				}
-				principal := &auth.Principal{Subject: "capacity-validator", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+				principal := &auth.Principal{Subject: "capacity-validator", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 				diagnostics, err := server.ValidateManifest(auth.ContextWithPrincipal(t.Context(), principal), admission.ManifestValidationRequest{
 					RepositoryID: entry.request.RepositoryId, Path: blob.Path, NewContent: blob.Content,
 				})
@@ -828,7 +828,7 @@ func namespaceCapacitySignedRequest(ctx context.Context, request *catalogv1.Vali
 	}
 	request.Authorization = &catalogv1.CallbackAuthorization{
 		RepositoryId: request.RepositoryId, ReceiveId: "owned-capacity-validation", Refs: refs,
-		Actor: &catalogv1.CallbackActor{Subject: "capacity-validator", AuthMethod: "static-users", Groups: []string{"system:authenticated"}},
+		Actor: &catalogv1.CallbackActor{Subject: "capacity-validator", AuthMethod: "simple", Groups: []string{"system:authenticated"}},
 	}
 	signature, err := auth.SignRPC(namespaceCapacityServiceSecret, "gitstore-api", catalogv1.CatalogService_ValidateResources_FullMethodName, request)
 	if err != nil {

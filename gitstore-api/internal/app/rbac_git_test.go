@@ -898,7 +898,7 @@ func TestRBACRecoveryTransportIsCanonicalBoundedAndIndependentOfServingReadiness
 	rpc := &recoveryRPC{file: []byte("fixture")}
 	client := &gitclient.Client{Git: rpc, Registry: validator.Capture.Registry}
 	recovery := &rbacRecoveryGit{store: store, client: client}
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "ordinary-user", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "ordinary-user", AuthMethod: "simple"})
 	tip, err := recovery.ResolveRef(ctx, mapping.RepositoryID, "refs/heads/main")
 	require.NoError(t, err)
 	paths, err := recovery.ListFiles(ctx, mapping.RepositoryID, "rbac", tip)

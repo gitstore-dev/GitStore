@@ -67,7 +67,7 @@ func TestWatchGuardClosesIdleAndBackpressuredStreamsAfterRevocation(t *testing.T
 			r := &Resolver{registry: auth.NewProviderRegistry(nil, provider, directory),
 				clock: apiruntime.SystemClock{}, watchRechecks: make(chan struct{}, 1)}
 			principal := &auth.Principal{
-				Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:authenticated"},
+				Subject: "alice", AuthMethod: "simple", Groups: []string{"system:authenticated"},
 			}
 			if mode == "expired-token" {
 				principal.ExpiresAt = time.Now().Add(500 * time.Millisecond)

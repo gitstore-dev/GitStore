@@ -73,7 +73,7 @@ func TestProviderRegistryReloadPreservesUsableBindingInvariant(t *testing.T) {
 	core, logs := observer.New(zapcore.InfoLevel)
 	registry, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.New(core), revocations)
 	require.NoError(t, err)
-	initial, err := registry.AuthZ().Authorize(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"},
+	initial, err := registry.AuthZ().Authorize(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"},
 		"namespace.read", auth.ResourceContext{Kind: "namespace"})
 	require.NoError(t, err)
 	require.Len(t, initial.PolicyDigest, 64)

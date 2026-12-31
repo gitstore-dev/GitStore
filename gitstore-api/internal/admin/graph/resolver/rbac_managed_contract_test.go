@@ -111,7 +111,7 @@ func TestManagedBindingGraphQLUsesCommonAdmissionAndProtectsControllerFields(t *
 		id metadata { uid name namespace resourceVersion revision annotations }
 		spec { subjects { kind name } } status { resolved { roleUID } }
 	} } }`
-	administrator := &auth.Principal{Subject: "alice", AuthMethod: "static-users", Groups: []string{"system:masters"}}
+	administrator := &auth.Principal{Subject: "alice", AuthMethod: "simple", Groups: []string{"system:masters"}}
 	_, rejected := managedContractRequest(t, root, administrator, create, input)
 	require.Len(t, rejected, 1, "broad administrator authority cannot select the managed template")
 	require.Zero(t, git.commits)
@@ -169,7 +169,7 @@ func TestManagedBindingGraphQLUsesCommonAdmissionAndProtectsControllerFields(t *
 	})
 	require.NoError(t, err)
 	for _, actor := range []*auth.Principal{administrator, controller,
-		{Subject: "staff-subject", AuthMethod: "static-users", Username: "shop", ProfileKind: auth.ProfileStaff}} {
+		{Subject: "staff-subject", AuthMethod: "simple", Username: "shop", ProfileKind: auth.ProfileStaff}} {
 		_, rejected := managedContractRequest(t, root, actor,
 			`mutation($input:DeleteRoleBindingInput!){deleteRoleBinding(input:$input){roleBinding{id}}}`,
 			map[string]any{"id": node["id"], "resourceVersion": version})

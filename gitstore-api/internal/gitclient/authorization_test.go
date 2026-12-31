@@ -49,7 +49,7 @@ func TestPinnedBackingWriteRetainsCapturedAuthorityWithoutBroadeningScope(t *tes
 		{internal, auth.ActionRepositoryContentsWrite, "other-repository"},
 		{internal, auth.ActionRepositoryContentsRead, "captured-repository"},
 		{internal, auth.ActionRepositoryDelete, "captured-repository"},
-		{auth.ContextWithPrincipal(pinned, &auth.Principal{Subject: "alice", AuthMethod: "static-users"}), auth.ActionRepositoryContentsWrite, "captured-repository"},
+		{auth.ContextWithPrincipal(pinned, &auth.Principal{Subject: "alice", AuthMethod: "simple"}), auth.ActionRepositoryContentsWrite, "captured-repository"},
 	} {
 		_, err := client.authorizeRequest(test.ctx, test.action, test.repository)
 		require.ErrorIs(t, err, ErrAuthorizationDenied)
@@ -114,7 +114,7 @@ func TestClientAuthorizationUsesStoredFactsAndLiveProvider(t *testing.T) {
 	recorder := testutil.NewAllowAllAuthZ()
 	registry := auth.NewProviderRegistry(nil, recorder, nil)
 	client := &Client{Registry: registry, Store: authorizationRepositoryFixture{repository: &datastore.Repository{Name: "catalog", Namespace: "acme", CreationActor: "alice", Spec: []byte(`{"visibility":"PRIVATE"}`)}}}
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 	_, err := client.authorizeRequest(ctx, auth.ActionRepositoryContentsRead, "repo-id")
 	require.NoError(t, err)
 	require.Equal(t, "catalog", recorder.Resource.Name)
@@ -150,17 +150,17 @@ func TestRequestAuthorizationAllowsOnlyPolicyApprovedAnonymousRead(t *testing.T)
 
 func TestRequestAuthorizationCanonicalActionsAndExplicitActor(t *testing.T) {
 	for _, principal := range []*auth.Principal{
-		{Subject: "system:api", AuthMethod: "static-users"},
+		{Subject: "system:api", AuthMethod: "simple"},
 		{Subject: "alice", AuthMethod: "internal"},
 		{Subject: "system:serviceaccount:ci", AuthMethod: "serviceaccount-jwt"},
-		{Subject: "alice", AuthMethod: "static-users", ServiceAccountUID: "uid"},
+		{Subject: "alice", AuthMethod: "simple", ServiceAccountUID: "uid"},
 	} {
 		_, err := RequestAuthorization(auth.ContextWithPrincipal(t.Context(), principal), "repository.contents.read", "repo-id")
 		require.ErrorIs(t, err, ErrAuthorizationDenied)
 	}
 	_, err := RequestAuthorization(context.Background(), "repository.contents.read", "repo-id")
 	require.ErrorIs(t, err, ErrAuthorizationDenied, "missing actor must never be promoted to system:api")
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 	for _, action := range []string{"repository.read.any", "repository.write.own", "product.read", "repository.future"} {
 		_, err := RequestAuthorization(ctx, action, "repo-id")
 		require.ErrorIs(t, err, ErrAuthorizationDenied, action)

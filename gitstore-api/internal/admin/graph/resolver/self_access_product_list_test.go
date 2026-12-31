@@ -154,7 +154,7 @@ func TestOPAProductListSelfReviewMatchesOperation(t *testing.T) {
 		map[string]any{"spec": map[string]any{"action": "product.list", "target": map[string]any{"inNamespace": map[string]any{"name": "shop"}}}},
 		map[string]any{"spec": map[string]any{"action": "product.list", "target": map[string]any{"inNamespace": map[string]any{"id": id}}}},
 	}
-	principal := &auth.Principal{Subject: "bob", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+	principal := &auth.Principal{Subject: "bob", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 	countingStore.reads = 0
 	_, failures := selfReviewGraphQLRequest(t, root, principal, reviews[:1])
 	require.Empty(t, failures)
@@ -166,7 +166,7 @@ func TestOPAProductListSelfReviewMatchesOperation(t *testing.T) {
 	require.Equal(t, singleCaptureReads, countingStore.reads, "the batch must share one capture")
 	logs.TakeAll()
 
-	hidden := &auth.Principal{Subject: "hidden", AuthMethod: "static-users", Groups: []string{"system:authenticated"}}
+	hidden := &auth.Principal{Subject: "hidden", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 	_, failures = selfReviewGraphQLRequest(t, root, hidden, reviews)
 	require.Len(t, failures, 1)
 	require.Equal(t, "NOT_FOUND", failures[0]["extensions"].(map[string]any)["code"])
@@ -182,7 +182,7 @@ func TestOPAProductListSelfReviewMatchesOperation(t *testing.T) {
 		allowed bool
 	}{{"bob", true}, {"charlie", false}} {
 		t.Run(tc.subject, func(t *testing.T) {
-			principal := &auth.Principal{Subject: tc.subject, AuthMethod: "static-users", Groups: []string{"system:authenticated", "system:group:forged"}}
+			principal := &auth.Principal{Subject: tc.subject, AuthMethod: "simple", Groups: []string{"system:authenticated", "system:group:forged"}}
 			enriched, err := auth.EnrichPrincipal(t.Context(), directory, principal)
 			require.NoError(t, err)
 			data, failures := selfReviewGraphQLRequest(t, root, principal, reviews)
@@ -253,7 +253,7 @@ func TestOPAProductListSelfReviewMatchesOperation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			directory.override, directory.groups = true, tc.initial
-			principal := &auth.Principal{Subject: "bob", AuthMethod: "static-users",
+			principal := &auth.Principal{Subject: "bob", AuthMethod: "simple",
 				Groups: append([]string{"fixture:reader"}, tc.authGroups...), Claims: tc.claims}
 			if tc.serviceAccount {
 				principal.Subject, principal.AuthMethod, principal.ServiceAccountUID = "system:serviceaccount:worker", "serviceaccount-jwt", "uid"
@@ -383,7 +383,7 @@ func TestOPARootNamespaceProductReviewsMatchEnforcement(t *testing.T) {
 		allowed bool
 	}{{"bob", true}, {"charlie", false}} {
 		t.Run(tc.subject, func(t *testing.T) {
-			principal := &auth.Principal{Subject: tc.subject, AuthMethod: "static-users"}
+			principal := &auth.Principal{Subject: tc.subject, AuthMethod: "simple"}
 			data, failures := selfReviewGraphQLRequest(t, root, principal, []any{
 				review("product.list", SystemRepositoryName), review("product.create", SystemRepositoryName),
 			})
@@ -428,17 +428,17 @@ func TestOPARootNamespaceProductReviewsMatchEnforcement(t *testing.T) {
 			}
 		})
 	}
-	_, failures := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "bob", AuthMethod: "static-users"}, []any{
+	_, failures := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "bob", AuthMethod: "simple"}, []any{
 		review("product.list", SystemRepositoryName), review("product.list", "shop"),
 	})
 	require.Len(t, failures, 1)
 	require.Equal(t, "MIXED_AUTHORIZATION_SCOPE", failures[0]["extensions"].(map[string]any)["reason"])
-	_, failures = selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "bob", AuthMethod: "static-users"}, []any{
+	_, failures = selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "bob", AuthMethod: "simple"}, []any{
 		review("product.list", SystemRepositoryName), map[string]any{"spec": map[string]any{"action": "namespace.create"}},
 	})
 	require.Len(t, failures, 1)
 	require.Equal(t, "MIXED_AUTHORIZATION_SCOPE", failures[0]["extensions"].(map[string]any)["reason"])
-	data, failures := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "conditional", AuthMethod: "static-users"}, []any{
+	data, failures := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "conditional", AuthMethod: "simple"}, []any{
 		review("product.create", SystemRepositoryName),
 	})
 	require.Len(t, failures, 1)
@@ -450,7 +450,7 @@ func TestOPARootNamespaceProductReviewsMatchEnforcement(t *testing.T) {
 		{NamespaceUID: "wrong-incarnation", NamespaceVersion: namespace.ResourceVersion, NamespaceIsRoot: true},
 		{NamespaceUID: namespace.UID, NamespaceVersion: namespace.ResourceVersion},
 	} {
-		evaluation, err := selected.BeginSelfAccessReview(t.Context(), &auth.Principal{Subject: "bob", AuthMethod: "static-users"},
+		evaluation, err := selected.BeginSelfAccessReview(t.Context(), &auth.Principal{Subject: "bob", AuthMethod: "simple"},
 			scope, []auth.SelfReviewCheck{{Action: "product.list", Selector: auth.SelfReviewSelectorInNamespace}})
 		require.Error(t, err)
 		require.Nil(t, evaluation)

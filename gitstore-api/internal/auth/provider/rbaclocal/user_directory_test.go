@@ -42,7 +42,7 @@ clusterRoleBindings:
 func TestStaffNamespaceCreationUsesTrustedUsernameAndPolicy(t *testing.T) {
 	provider := namespaceCreator(t)
 	for _, scenario := range []string{"staff", "customer", "workload", "missing-username", "wrong-name", "organization", "unlinked"} {
-		principal := &auth.Principal{Subject: "alice", AuthMethod: "oidc-jwt",
+		principal := &auth.Principal{Subject: "alice", AuthMethod: "oidc",
 			Username: "alice", ProfileKind: auth.ProfileStaff, Groups: []string{"system:staff"}}
 		resource := auth.ResourceContext{Kind: "namespace", Name: "alice", Attrs: map[string]any{"tier": "USER"}}
 		switch scenario {
@@ -93,14 +93,14 @@ func TestStaffNamespaceCreationAgreesWithAuthenticatedIdentity(t *testing.T) {
 	staticDirectory, err := staticusers.NewDirectory(config.StaticUsersConfig{UsersFile: usersFile}, zap.NewNop())
 	require.NoError(t, err)
 
-	for _, method := range []string{"oidc-jwt", "static-users"} {
+	for _, method := range []string{"oidc", "simple"} {
 		for _, directory := range []struct {
 			name     string
 			provider auth.UserDirProvider
 			staff    bool
 		}{
 			{"linked-human", linkedHumanDirectory{}, true},
-			{"static-users", staticDirectory, false},
+			{"simple", staticDirectory, false},
 			{"none", nil, false},
 		} {
 			t.Run(method+"/"+directory.name, func(t *testing.T) {

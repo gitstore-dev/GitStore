@@ -100,7 +100,7 @@ func TestBackingWriteUsesLiveInternalPolicy(t *testing.T) {
 	allow := testutil.NewAllowAllAuthZ()
 	registry := auth.NewProviderRegistry(nil, allow, nil)
 	c.Registry = registry
-	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "static-users"})
+	ctx := auth.ContextWithPrincipal(t.Context(), &auth.Principal{Subject: "alice", AuthMethod: "simple"})
 	_, err := c.CommitFile(ctx, gitclient.CommitFileParams{Path: "products/p.md"})
 	require.NoError(t, err)
 	require.True(t, called)

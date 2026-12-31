@@ -403,7 +403,7 @@ func TestVariantWatchRevokedReconnectDeliversNothing(t *testing.T) {
 		d.Registry = auth.NewProviderRegistry(nil, provider, nil)
 	})
 	namespace := "shop"
-	principal := &auth.Principal{Subject: "alice", AuthMethod: "static-users"}
+	principal := &auth.Principal{Subject: "alice", AuthMethod: "simple"}
 	ctx, cancel := context.WithCancel(auth.ContextWithPrincipal(t.Context(), principal))
 	defer cancel()
 	bootstrap := watchjournal.BootstrapCursor
