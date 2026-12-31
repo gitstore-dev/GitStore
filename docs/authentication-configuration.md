@@ -73,7 +73,8 @@ development password setup into a production profile. Discovery publishes only
 enabled, supported endpoints and credential bindings. When supported by their
 role, protocol and provider, Admin GraphQL HTTP uses bearer `Authorization`,
 Admin GraphQL WebSocket uses bearer `Authorization` in `connection_init`, and
-Git HTTP uses Basic credentials. Storefront publication is currently unavailable.
+the simple provider uses Basic credentials for Git HTTP. Storefront publication
+is currently unavailable.
 
 To run the optional local reference OIDC identity stack alongside GitStore:
 
@@ -103,7 +104,10 @@ infrastructure install manifest or a production qualification result.
 
 Copy the issuer string exactly from the IdP's `issuer` metadata value,
 including any path and trailing slash. Do not normalize it or substitute the
-Discovery document URI; use the same exact issuer in the Kratos mapping.
+Discovery document URI; use the same exact issuer in the Kratos mapping. Set
+`audience` to the resource audience expected in access tokens, independently of
+any client registration. The former `api.authentication.oidc.client_id`
+setting is no longer accepted; configure the expected audience explicitly.
 
 ```toml
 [api.datastore]

@@ -22,7 +22,7 @@ func TestAuthProviderBindingsAndPrecedence(t *testing.T) {
 chain = ["oidc", "anonymous"]
 [api.authentication.oidc]
 issuer_uri = "https://issuer.example"
-client_id = "client"
+audience = "resource"
 clock_skew = "3m"
 [api.authorization]
 provider = "opa"
@@ -48,7 +48,7 @@ issuer = "file-service-account"
 	require.Equal(t, "kratos", cfg.Api.Auth.UserDir.Provider)
 	require.True(t, cfg.Api.Auth.OPA.WritesEnabled)
 	require.Equal(t, "https://issuer.example", cfg.Api.Auth.OIDC.IssuerURI)
-	require.Equal(t, "client", cfg.Api.Auth.OIDC.ClientID)
+	require.Equal(t, "resource", cfg.Api.Auth.OIDC.Audience)
 	require.Equal(t, 3*time.Minute, cfg.Api.Auth.OIDC.ClockSkew)
 	require.Equal(t, "file-service-account", cfg.Api.Auth.ServiceAccount.Issuer)
 	require.Equal(t, "http://kratos:4434", cfg.Api.Auth.Kratos.AdminURI)
@@ -58,6 +58,7 @@ issuer = "file-service-account"
 	t.Setenv("GITSTORE_API__AUTHORIZATION__PROVIDER", "simple")
 	t.Setenv("GITSTORE_API__USERDIR__PROVIDER", "simple")
 	t.Setenv("GITSTORE_API__AUTHENTICATION__OIDC__ISSUER_URI", "https://env-issuer.example")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__OIDC__AUDIENCE", "env-resource")
 	t.Setenv("GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__ISSUER", "env-service-account")
 	t.Setenv("GITSTORE_API__AUTHORIZATION__SIMPLE__POLICY_FILE", "env-policy.yaml")
 	cfg, err = LoadFrom(path)
@@ -67,6 +68,7 @@ issuer = "file-service-account"
 	require.Equal(t, "simple", cfg.Api.Auth.UserDir.Provider)
 	require.False(t, cfg.Api.Auth.OPA.WritesEnabled)
 	require.Equal(t, "https://env-issuer.example", cfg.Api.Auth.OIDC.IssuerURI)
+	require.Equal(t, "env-resource", cfg.Api.Auth.OIDC.Audience)
 	require.Equal(t, "env-service-account", cfg.Api.Auth.ServiceAccount.Issuer)
 	require.Equal(t, "env-policy.yaml", cfg.Api.Auth.RBACLocal.PolicyFile)
 }
@@ -78,7 +80,7 @@ func TestAuthProviderEnvironmentOverridesDefaults(t *testing.T) {
 	t.Setenv("GITSTORE_API__AUTHORIZATION__PROVIDER", "opa")
 	t.Setenv("GITSTORE_API__USERDIR__PROVIDER", "kratos")
 	t.Setenv("GITSTORE_API__AUTHENTICATION__OIDC__ISSUER_URI", "https://issuer.example")
-	t.Setenv("GITSTORE_API__AUTHENTICATION__OIDC__CLIENT_ID", "client")
+	t.Setenv("GITSTORE_API__AUTHENTICATION__OIDC__AUDIENCE", "resource")
 	t.Setenv("GITSTORE_API__USERDIR__KRATOS__ADMIN_URI", "http://kratos:4434")
 	t.Setenv("GITSTORE_API__USERDIR__KRATOS__WEBHOOK_URI", "http://127.0.0.1:8085")
 
@@ -89,7 +91,7 @@ func TestAuthProviderEnvironmentOverridesDefaults(t *testing.T) {
 	require.Equal(t, "kratos", cfg.Api.Auth.UserDir.Provider)
 	require.True(t, cfg.Api.Auth.OPA.WritesEnabled)
 	require.Equal(t, "https://issuer.example", cfg.Api.Auth.OIDC.IssuerURI)
-	require.Equal(t, "client", cfg.Api.Auth.OIDC.ClientID)
+	require.Equal(t, "resource", cfg.Api.Auth.OIDC.Audience)
 	require.Equal(t, "http://kratos:4434", cfg.Api.Auth.Kratos.AdminURI)
 }
 
@@ -99,6 +101,11 @@ func TestDeprecatedAuthProviderPathsAreRejected(t *testing.T) {
 		toml string
 		path string
 	}{
+		{
+			name: "OIDC resource server client ID",
+			toml: "[api.authentication.oidc]\nclient_id = \"legacy-client\"\n",
+			path: "api.authentication.oidc.client_id",
+		},
 		{
 			name: "authentication selector",
 			toml: "[api.auth.authn]\nchain = [\"oidc\"]\n",
@@ -134,6 +141,7 @@ func TestDeprecatedAuthProviderEnvironmentVariablesAreRejected(t *testing.T) {
 		value string
 	}{
 		{name: "authentication selector", env: "GITSTORE_API__AUTH__AUTHN__CHAIN"},
+		{name: "OIDC resource server client ID", env: "GITSTORE_API__AUTHENTICATION__OIDC__CLIENT_ID", value: "legacy-client"},
 		{name: "nested static-users provider setting", env: "GITSTORE_API__AUTH__STATIC_USERS__JWT__SECRET", value: "legacy-secret"},
 		{name: "nested OPA provider setting", env: "GITSTORE_API__AUTH__OPA__MAX_STALENESS", value: "1s"},
 	} {

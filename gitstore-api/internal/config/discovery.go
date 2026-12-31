@@ -113,9 +113,6 @@ func (c DiscoveryConfig) DerivedForRoles(advertised AdvertisedEndpoints, authCha
 	}
 	authChain = EffectiveAuthNChain(authChain)
 	audience := oidc.Audience
-	if audience == "" {
-		audience = oidc.ClientID
-	}
 	var profiles []DiscoveryClientProfile
 	for _, provider := range c.Providers {
 		profiles = append(profiles, provider.Profiles...)
@@ -209,9 +206,6 @@ func (c DiscoveryConfig) PublicationForRoles(advertised AdvertisedEndpoints, aut
 		oidc = verifier[0]
 	}
 	expectedAudience := oidc.Audience
-	if expectedAudience == "" {
-		expectedAudience = oidc.ClientID
-	}
 	d := discovery.Config{
 		Enabled: c.Enabled, ProfileID: c.ProfileID,
 		RequiredFeatures: c.RequiredFeatures, Features: []string{"discovery@1"},

@@ -1819,7 +1819,7 @@ func TestValidateOIDCAuthChainConfig_RequiresIssuerURI(t *testing.T) {
 	assert.Contains(t, err.Error(), "api.authentication.oidc.issuer_uri")
 }
 
-func TestValidateOIDCAuthChainConfig_RequiresAudienceOrClientID(t *testing.T) {
+func TestValidateOIDCAuthChainConfig_RequiresAudience(t *testing.T) {
 	cfg := &AuthConfig{
 		AuthN: AuthNConfig{Chain: []string{"oidc", "anonymous"}},
 		OIDC:  OIDCConfig{IssuerURI: "http://localhost:4444/"},
@@ -1827,11 +1827,12 @@ func TestValidateOIDCAuthChainConfig_RequiresAudienceOrClientID(t *testing.T) {
 	err := validateOIDCAuthChainConfig(cfg)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "api.authentication.oidc.audience")
-	assert.Contains(t, err.Error(), "api.authentication.oidc.client_id")
+	assert.NotContains(t, err.Error(), "client_id")
+	cfg.OIDC.Audience = "  "
+	require.ErrorContains(t, validateOIDCAuthChainConfig(cfg), "api.authentication.oidc.audience")
 }
 
 func TestValidateOIDCAuthChainConfig_AudienceOnlySuffices(t *testing.T) {
-	// Pure resource-server mode: no client_id configured at all.
 	cfg := &AuthConfig{
 		AuthN: AuthNConfig{Chain: []string{"oidc"}},
 		OIDC:  OIDCConfig{IssuerURI: "http://localhost:4444/", Audience: "gitstore-api"},
@@ -1839,18 +1840,10 @@ func TestValidateOIDCAuthChainConfig_AudienceOnlySuffices(t *testing.T) {
 	assert.NoError(t, validateOIDCAuthChainConfig(cfg))
 }
 
-func TestValidateOIDCAuthChainConfig_ClientIDOnlySuffices(t *testing.T) {
-	cfg := &AuthConfig{
-		AuthN: AuthNConfig{Chain: []string{"oidc"}},
-		OIDC:  OIDCConfig{IssuerURI: "http://localhost:4444/", ClientID: "gitstore"},
-	}
-	assert.NoError(t, validateOIDCAuthChainConfig(cfg))
-}
-
 func TestValidateOIDCAuthChainConfig_Satisfied(t *testing.T) {
 	cfg := &AuthConfig{
 		AuthN: AuthNConfig{Chain: []string{"oidc"}},
-		OIDC:  OIDCConfig{IssuerURI: "http://localhost:4444/", ClientID: "gitstore", ClockSkew: 2 * time.Minute},
+		OIDC:  OIDCConfig{IssuerURI: "http://localhost:4444/", Audience: "gitstore", ClockSkew: 2 * time.Minute},
 	}
 	assert.NoError(t, validateOIDCAuthChainConfig(cfg))
 }

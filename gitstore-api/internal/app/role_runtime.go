@@ -237,7 +237,7 @@ func newStorefrontServer(cfg *config.Config, log *zap.Logger) (*Server, error) {
 		cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, cfg.Api.Roles,
 		registeredDiscoveryCapabilities(), nil, cfg.Api.Auth.OIDC)
 	if discoveryErr != nil {
-		log.Warn("Discovery publication invalid")
+		log.Warn("Discovery publication invalid", zap.Error(discoveryErr))
 	}
 	readiness := &roleReadiness{cfg: cfg.Api, discovery: discoveryRuntime.Ready}
 	endpoints, err := bindHTTPServers([]httpEndpoint{{name: "storefront", server: &http.Server{

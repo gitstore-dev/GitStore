@@ -25,6 +25,7 @@ import (
 	"github.com/gitstore-dev/gitstore/api/internal/config"
 	"github.com/gitstore-dev/gitstore/api/internal/datastore/memdb"
 	"github.com/gitstore-dev/gitstore/api/internal/discovery"
+	"github.com/gitstore-dev/gitstore/api/internal/testutil"
 	"github.com/gitstore-dev/gitstore/api/internal/wsregistry"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -1050,7 +1051,7 @@ func TestAuthzFailureWithMixedAuthN(t *testing.T) {
 	defer issuer.Close()
 	cfg := roleTestConfig(t)
 	cfg.Api.Auth.AuthN.Chain = []string{"oidc", "simple", "serviceaccount", "anonymous"}
-	cfg.Api.Auth.OIDC = config.OIDCConfig{IssuerURI: issuer.URL, ClientID: "client"}
+	cfg.Api.Auth.OIDC = config.OIDCConfig{IssuerURI: issuer.URL, Audience: "client"}
 	cfg.Api.Auth.StaticUsers.JWT.Secret = "secret-must-not-leak"
 	cfg.Api.Auth.ServiceAccount.SigningKey = generateEd25519PEMForServerTest(t)
 	users, err := os.ReadFile(cfg.Api.Auth.StaticUsers.UsersFile)
@@ -1075,17 +1076,20 @@ func TestAuthzFailureWithMixedAuthN(t *testing.T) {
 	cfg.Api.Auth.AuthN.Chain = chain
 	cfg.Api.Auth.OIDC.Audience = "different"
 	err = reloader.Reload()
-	require.ErrorIs(t, err, errAuthzReload)
+	require.ErrorContains(t, err, "changing the oidc audience requires a restart")
+	require.ErrorIs(t, err, errUnchangedAuthN)
+	require.NotErrorIs(t, err, errAuthzReload)
 	require.NotErrorIs(t, err, errAuthzUnchangedAuthN)
 	require.NotContains(t, err.Error(), cfg.Api.Auth.ServiceAccount.SigningKey)
 	require.NotContains(t, err.Error(), cfg.Api.Auth.StaticUsers.JWT.Secret)
-	cfg.Api.Auth.OIDC.Audience = ""
+	cfg.Api.Auth.OIDC.Audience = "client"
+	cfg.Api.Auth.AuthZ.Provider = "simple"
 	originalIssuer := cfg.Api.Auth.ServiceAccount.Issuer
 	cfg.Api.Auth.ServiceAccount.Issuer = "changed"
 	err = reloader.Reload()
-	require.ErrorIs(t, err, errAuthzReload)
-	require.NotErrorIs(t, err, errAuthzUnchangedAuthN)
+	require.NoError(t, err)
 	cfg.Api.Auth.ServiceAccount.Issuer = originalIssuer
+	cfg.Api.Auth.AuthZ.Provider = "unknown"
 	changed := withChangedPasswordHash(t, users)
 	require.NotEqual(t, string(users), changed)
 	require.NoError(t, os.WriteFile(usersPath, []byte(changed), 0600))
@@ -1093,6 +1097,59 @@ func TestAuthzFailureWithMixedAuthN(t *testing.T) {
 	require.ErrorIs(t, err, errAuthzReload)
 	require.NotErrorIs(t, err, errAuthzUnchangedAuthN)
 	require.NotContains(t, err.Error(), "passwordHash")
+}
+
+func TestOIDCAudienceChangeIgnoredWhenProviderNotChained(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Auth.AuthN.Chain = []string{"simple", "anonymous"}
+	cfg.Api.Auth.StaticUsers.JWT.Secret = "test-jwt-secret"
+	cfg.Api.Auth.OIDC.Audience = "startup"
+	issuer := testutil.NewOIDCIssuer(t)
+	cfg.Api.Auth.OIDC.IssuerURI = issuer.Server.URL
+	store, err := memdb.New()
+	require.NoError(t, err)
+	registry, reloader, shutdowns, err := buildProviderRegistry(cfg, store, zap.NewNop(), store.(staticusers.RevocationStore))
+	require.NoError(t, err)
+	defer shutdowns[0].Shutdown()
+
+	cfg.Api.Auth.OIDC.Audience = "changed"
+	err = reloader.Reload()
+	require.NoError(t, err)
+
+	cfg.Api.Auth.AuthN.Chain = []string{"oidc", "simple", "anonymous"}
+	err = reloader.Reload()
+	require.NoError(t, err, "adding OIDC after an inactive audience change must use the newly active audience")
+
+	principal, decision, err := registry.AuthN().Authenticate(t.Context(), auth.AuthRequest{
+		Header: http.Header{"Authorization": {"Bearer " + issuer.Token(t, "changed")}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, auth.OutcomeAllow, decision.Outcome)
+	require.Equal(t, "oidc-jwt", decision.Provider)
+	require.NotNil(t, principal)
+	require.Equal(t, "oidc-user", principal.Subject)
+	staleRequest := auth.AuthRequest{
+		Header: http.Header{"Authorization": {"Bearer " + issuer.Token(t, "startup")}},
+	}
+	oidcProvider := registry.AuthN().Provider("oidc-jwt")
+	require.NotNil(t, oidcProvider)
+	principal, decision, err = oidcProvider.Authenticate(t.Context(), staleRequest)
+	require.NoError(t, err)
+	require.Nil(t, principal)
+	require.Equal(t, auth.OutcomeChallenge, decision.Outcome)
+	require.Contains(t, decision.Reason, "token verification failed")
+
+	principal, decision, err = registry.AuthN().Authenticate(t.Context(), staleRequest)
+	require.NoError(t, err)
+	require.Nil(t, principal)
+	require.Equal(t, auth.OutcomeDeny, decision.Outcome)
+	require.Equal(t, "chain", decision.Provider)
+
+	cfg.Api.Auth.OIDC.Audience = "changed-again"
+	err = reloader.Reload()
+	require.ErrorContains(t, err, "changing the oidc audience requires a restart")
+	require.ErrorIs(t, err, errUnchangedAuthN)
+	require.NotErrorIs(t, err, errAuthzReload)
 }
 
 func TestDiscoveryReloadIgnoresAuthorizationOnlyChanges(t *testing.T) {
@@ -1290,7 +1347,7 @@ func TestSignalWithdrawalDuringOIDCConstruction(t *testing.T) {
 	require.NoError(t, err)
 	next := *cfg
 	next.Api.Auth.AuthN.Chain = []string{"oidc", "anonymous"}
-	next.Api.Auth.OIDC = config.OIDCConfig{IssuerURI: issuer.URL, ClientID: "client"}
+	next.Api.Auth.OIDC = config.OIDCConfig{IssuerURI: issuer.URL, Audience: "client"}
 	next.Api.Discovery = config.DiscoveryConfig{Enabled: true, ProfileID: "initial"}
 	server := &Server{cfg: cfg, log: zap.NewNop(), discovery: runtime, authReloader: reloader, discoveryLoader: func() (*config.Config, error) { return &next, nil }}
 	requests := make(chan uint64, 1)
@@ -1398,7 +1455,7 @@ func TestOIDCConstructionHasDeadline(t *testing.T) {
 	defer issuer.Close()
 	cfg := roleTestConfig(t)
 	cfg.Api.Auth.AuthN.Chain = []string{"oidc"}
-	cfg.Api.Auth.OIDC = config.OIDCConfig{IssuerURI: issuer.URL, ClientID: "client"}
+	cfg.Api.Auth.OIDC = config.OIDCConfig{IssuerURI: issuer.URL, Audience: "client"}
 	store, err := memdb.New()
 	require.NoError(t, err)
 	started := time.Now()
@@ -1469,7 +1526,7 @@ func TestDiscoveryMixedProviderFailureKeepsVerifiedStaticAuthentication(t *testi
 	defer issuer.Close()
 	cfg := roleTestConfig(t)
 	cfg.Api.Auth.AuthN.Chain = []string{"oidc", "simple", "anonymous"}
-	cfg.Api.Auth.OIDC = config.OIDCConfig{IssuerURI: issuer.URL, ClientID: "client"}
+	cfg.Api.Auth.OIDC = config.OIDCConfig{IssuerURI: issuer.URL, Audience: "client"}
 	cfg.Api.Auth.StaticUsers.JWT.Secret = "private-signing-secret"
 	users, err := os.ReadFile(cfg.Api.Auth.StaticUsers.UsersFile)
 	require.NoError(t, err)

@@ -4,6 +4,7 @@
 package config
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -298,6 +299,93 @@ func TestOIDCCapabilityMetadataDoesNotInferClientRegistration(t *testing.T) {
 		require.Empty(t, endpoint.Authentication.Credentials,
 			"verifier metadata alone does not establish an OIDC client, grant, or accepted audience")
 	}
+}
+
+func TestInferredOIDCBindingsSurviveMetadataExpiry(t *testing.T) {
+	const audience = "https://api.example.test/gitstore"
+	cfg := DiscoveryConfig{
+		Enabled: true, ProfileID: "test",
+		Providers: []DiscoveryProvider{{Profiles: []DiscoveryClientProfile{{
+			ID: "cli", ApplicationKind: "native", BootstrapMethod: "pre_registered", ClientID: "gitstore",
+			Scopes: []string{"openid"}, TokenEndpointAuthMethod: "none",
+			Flows:     []string{"authorization_code_pkce"},
+			Callbacks: []DiscoveryCallbackConstraints{{Kind: "loopback", Host: "127.0.0.1", Path: "/callback", DynamicPort: true}},
+			ResourceTarget: &DiscoveryResourceTarget{
+				Parameter: "resource", Value: audience, Grants: []string{"authorization_code"},
+			},
+		}}}},
+	}
+	advertised := AdvertisedEndpoints{
+		Admin:   AdvertisedEndpoint{URI: "https://shop.example.test/admin/graphql", Disclose: true},
+		GitHTTP: AdvertisedEndpoint{URI: "https://git.example.test", Disclose: true},
+	}
+	verifier := OIDCConfig{IssuerURI: "https://id.example.test", Audience: audience}
+	publication, err := cfg.Publication(advertised, []string{"oidc"}, discovery.Registry{}, verifier)
+	require.NoError(t, err)
+	require.Len(t, publication.Providers, 1)
+	publication.Providers[0].Metadata = &discovery.OIDCMetadata{
+		Issuer: "https://id.example.test", AuthorizationEndpoint: "https://id.example.test/authorize",
+		TokenEndpoint: "https://id.example.test/token", DeviceAuthorizationEndpoint: "https://id.example.test/device",
+		JWKSURI: "https://id.example.test/keys", GrantTypesSupported: []string{"authorization_code", "urn:ietf:params:oauth:grant-type:device_code"},
+		ResponseTypesSupported: []string{"code"}, ScopesSupported: []string{"openid"},
+		TokenEndpointAuthMethodsSupported: []string{"none"}, CodeChallengeMethodsSupported: []string{"S256"},
+	}
+	publication.Providers[0].MetadataFreshUntil = time.Now().Add(time.Minute)
+	handler, err := discovery.New(publication)
+	require.NoError(t, err)
+
+	type document struct {
+		Authentication struct {
+			Providers []discovery.Provider `json:"providers"`
+		} `json:"authentication"`
+		Endpoints []discovery.Endpoint `json:"endpoints"`
+	}
+	get := func(etag string) (*httptest.ResponseRecorder, document) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/.well-known/gitstore", nil)
+		if etag != "" {
+			req.Header.Set("If-None-Match", etag)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		var result document
+		if response.Code == http.StatusOK {
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+		}
+		return response, result
+	}
+	fresh, before := get("")
+	require.Equal(t, http.StatusOK, fresh.Code)
+	require.Len(t, before.Authentication.Providers, 1)
+	require.Len(t, before.Authentication.Providers[0].ClientProfiles, 1)
+	require.Equal(t, []discovery.FlowDescriptor{{Name: "authorization_code_pkce", Availability: "available"}},
+		before.Authentication.Providers[0].ClientProfiles[0].Flows)
+	require.Len(t, before.Endpoints, 3)
+	for _, endpoint := range before.Endpoints {
+		require.Len(t, endpoint.Authentication.Credentials, 1)
+		credential := endpoint.Authentication.Credentials[0]
+		require.Equal(t, "bearer", credential.Scheme)
+		require.Equal(t, []string{"cli"}, credential.ClientProfileIDs)
+		require.Equal(t, []string{audience}, credential.AcceptedAudiences)
+		delivery := "authorization_header"
+		if endpoint.Protocol == "graphql-transport-ws" {
+			delivery = "connection_init_authorization"
+		}
+		require.Equal(t, []string{delivery}, credential.Deliveries)
+	}
+	unchanged, _ := get(fresh.Header().Get("ETag"))
+	require.Equal(t, http.StatusNotModified, unchanged.Code)
+
+	publication.Providers[0].MetadataFreshUntil = time.Now().Add(-time.Second)
+	require.NoError(t, handler.Update(publication))
+	expired, after := get(fresh.Header().Get("ETag"))
+	require.Equal(t, http.StatusOK, expired.Code)
+	require.NotEqual(t, fresh.Header().Get("ETag"), expired.Header().Get("ETag"))
+	require.Equal(t, before.Endpoints, after.Endpoints)
+	require.Len(t, after.Authentication.Providers, 1)
+	require.Len(t, after.Authentication.Providers[0].ClientProfiles, 1)
+	require.Equal(t, []discovery.FlowDescriptor{{Name: "authorization_code_pkce", Availability: "unavailable", Reason: "metadata_expired"}},
+		after.Authentication.Providers[0].ClientProfiles[0].Flows)
 }
 
 func TestDiscoveryRejectsLegacySingularCallbackKey(t *testing.T) {
