@@ -4,6 +4,7 @@
 package discovery
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -60,6 +61,51 @@ func TestUndisclosedDiscoveryEntryCannotAliasPublishedRole(t *testing.T) {
 	})
 	if _, err := New(c); err == nil {
 		t.Fatal("published admin aliases an undisclosed git entry")
+	}
+}
+
+func TestUndisclosedAdminAliasesAndLoginAreSuppressed(t *testing.T) {
+	c := testConfig()
+	c.Disclosure.Admin = ""
+	c.Disclosure.Git = "https://example.test/platform/git"
+	c.Endpoints = append(c.Endpoints,
+		Endpoint{
+			ID: "admin-ws", Role: RoleAdmin, Protocol: "graphql-transport-ws",
+			URI:            "wss://example.test/admin/graphql",
+			Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent"},
+		},
+		Endpoint{
+			ID: "git", Role: RoleGit, Protocol: "git-smart-http",
+			URITemplate:    c.Disclosure.Git + "/{namespace}/{repository}",
+			Variables:      []string{"namespace", "repository"},
+			Authentication: EndpointAuthentication{AnonymousAccess: "operation_dependent"},
+		},
+	)
+	h, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := request(h, http.MethodGet, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("discovery status = %d, body: %s", response.Code, response.Body.String())
+	}
+	var document struct {
+		Endpoints      []Endpoint `json:"endpoints"`
+		Authentication struct {
+			Providers []struct {
+				ID    string          `json:"id"`
+				Login json.RawMessage `json:"login"`
+			} `json:"providers"`
+		} `json:"authentication"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	if len(document.Endpoints) != 1 || document.Endpoints[0].ID != "git" || document.Endpoints[0].Protocol != "git-smart-http" {
+		t.Fatalf("expected only the disclosed Git endpoint, got %+v", document.Endpoints)
+	}
+	if len(document.Authentication.Providers) != 1 || document.Authentication.Providers[0].ID != "users" || document.Authentication.Providers[0].Login != nil {
+		t.Fatalf("expected the simple provider without login, got %+v", document.Authentication.Providers)
 	}
 }
 
