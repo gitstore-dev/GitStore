@@ -1022,8 +1022,8 @@ Compatibility guarantees:
 
 ## 19. References
 
-- GitStore core architecture: `docs/implementation/020-pluggable_auth_architecture.md`
-- GitStore controller identities: `docs/implementation/021-controller_service_account_auth.md`
+- GitStore core architecture: `docs/design/020-pluggable_auth_architecture.md`
+- GitStore controller identities: `docs/design/021-controller_service_account_auth.md`
 - Live auth contracts: `gitstore-api/internal/auth/types.go`
 - Live GraphQL middleware: `gitstore-api/internal/middleware/security/graphql.go`
 - Live GraphQL server wiring: `gitstore-api/internal/app/server.go`

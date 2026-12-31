@@ -36,6 +36,9 @@ This is a provider-selection fragment, **not a complete deployment
 configuration**. Merge it with the deployment's other required settings and
 replace all example values:
 
+The mapping provider names are planned. Until that change is available, use
+`oidc-jwt` and `serviceaccount-jwt` in the mappings instead.
+
 ```toml
 [api.datastore]
 provider = "scylla"

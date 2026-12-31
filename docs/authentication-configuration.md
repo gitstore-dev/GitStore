@@ -109,6 +109,9 @@ Discovery document URI; use the same exact issuer in the Kratos mapping. Set
 any client registration. The former `api.authentication.oidc.client_id`
 setting is no longer accepted; configure the expected audience explicitly.
 
+The mapping provider names in this example are planned. Until that change is
+available, use `oidc-jwt` and `serviceaccount-jwt` in the mappings instead.
+
 ```toml
 [api.datastore]
 provider = "scylla"
@@ -122,14 +125,14 @@ tls = true
 chain = ["oidc", "serviceaccount", "anonymous"]
 
 [api.authentication.oidc]
-issuer_uri = "https://id.example.net/tenant/"
-audience = "https://api.example.net/gitstore"
+issuer_uri = "https://id.gitstore.dev/"
+audience = "https://api.gitstore.dev"
 username_claim = "sub"
 
 [api.authentication.serviceaccount]
-issuer = "gitstore"
-audience = "gitstore-api"
-assertion_audience = "gitstore-api/serviceaccount-token"
+issuer = "https://id.gitstore.dev/"
+audience = "https://api.gitstore.dev"
+assertion_audience = "https://api.gitstore.dev/serviceaccount-token"
 
 [api.authorization]
 provider = "opa"
@@ -142,7 +145,7 @@ initial_admin_subject = "replace-with-exact-oidc-subject"
 provider = "kratos"
 
 [api.userdir.kratos]
-admin_uri = "https://kratos-admin.internal.example.net"
+admin_uri = "https://id.gitstore.dev/admin"
 timeout = "2s"
 max_concurrent = 16
 max_response_size = "1MiB"
@@ -150,19 +153,17 @@ cache_entries = 4096
 cache_ttl = "5m"
 
 [[api.userdir.kratos.mappings]]
-provider = "oidc-jwt"
-issuer = "https://id.example.net/tenant/"
+provider = "oidc"
+issuer = "https://id.gitstore.dev/"
 mode = "uid"
 
 [[api.userdir.kratos.mappings]]
-provider = "serviceaccount-jwt"
-issuer = "gitstore"
+provider = "serviceaccount"
+issuer = "https://id.gitstore.dev/"
 mode = "serviceaccount_uid"
 ```
 
-`oidc-jwt` and `serviceaccount-jwt` are runtime AuthN names required by the
-Kratos mappings; the configured chain selectors remain `oidc` and
-`serviceaccount`. Each issuer mapping must match the verified issuer exactly.
+Each issuer mapping must match the verified issuer exactly.
 Configure additional mappings explicitly for each other AuthN provider and
 issuer whose users should resolve to directory profiles.
 `initial_admin_subject` must be the exact trusted OIDC subject chosen during

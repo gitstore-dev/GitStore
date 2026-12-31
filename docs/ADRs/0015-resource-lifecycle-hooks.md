@@ -7,17 +7,17 @@
 **Audience**: extension authors, catalog and commerce operators, and Git service, API and
 controller-manager maintainers.
 
-**Contracts**: [039 Resource lifecycle hooks](../implementation/039-resource-lifecycle-hooks.md).
+**Contracts**: [039 Resource lifecycle hooks](../design/039-resource-lifecycle-hooks.md).
 
-**Supersedes in part**: [036 Git service extension architecture](../implementation/036-git-service-extension-architecture.md)
+**Supersedes in part**: [036 Git service extension architecture](../design/036-git-service-extension-architecture.md)
 (§7 post-receive durability and the Phase 4 async webhook plan) and the action and gate model of
-[037 Custom commerce workflows](../implementation/037-custom-commerce-workflows.md).
+[037 Custom commerce workflows](../design/037-custom-commerce-workflows.md).
 
 ## Context
 
 GitStore needs one way for extensions, including custom resources
 ([ADR 0016](0016-custom-resource-definitions.md)), seller/buyer workflows
-([037](../implementation/037-custom-commerce-workflows.md)) and third-party integrations, to take
+([037](../design/037-custom-commerce-workflows.md)) and third-party integrations, to take
 part in a resource's lifecycle. Several partial mechanisms already exist:
 
 - **Git service.** The `HookPipeline` runs `SchemaValidationHandler` fail-closed at pre-receive
@@ -50,7 +50,7 @@ group**.
 
 ### 1. Hook types
 
-| Type                   | Runs where                                      | Timing                                            | May change the object?                                           | Trust tiers ([036 §4](../implementation/036-git-service-extension-architecture.md#4-trust-boundaries-and-threat-model)) |
+| Type                   | Runs where                                      | Timing                                            | May change the object?                                           | Trust tiers ([036 §4](../design/036-git-service-extension-architecture.md#4-trust-boundaries-and-threat-model)) |
 |------------------------|-------------------------------------------------|---------------------------------------------------|------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------|
 | **Admission policy**   | In-process CEL in the API admission `Chain`     | Synchronous, before persistence                   | Validating everywhere. Mutating only on datastore-only resources | Any. Namespace-scoped policies are sandboxed by CEL cost limits                                                         |
 | **Admission webhook**  | Remote HTTPS call from the API                  | Synchronous, before persistence, under a deadline | Same rule as policies                                            | T0/T1 only                                                                                                              |
@@ -118,7 +118,7 @@ manifest. Where a registration is admitted decides its scope and trust, followin
   policy and violates it is judged by the policies in force before the push.
 
 Registration schemas, CEL variables, match rules and failure policies are specified in
-[039](../implementation/039-resource-lifecycle-hooks.md).
+[039](../design/039-resource-lifecycle-hooks.md).
 
 ### 4. Git push admission: pre-receive and post-receive
 
@@ -229,7 +229,7 @@ concurrency preconditions at the transition's commit boundary. Required gates
 combine with `allOf`; a gate's internal `anyOf`/`noneOf` is explicit. A removed,
 disabled or unavailable App evaluator must not turn a required gate into an
 empty successful set. Replacing a required gate needs an authorized policy
-change and a prepared replacement. See [039 §11](../implementation/039-resource-lifecycle-hooks.md#11-transition-and-evidence-contracts)
+change and a prepared replacement. See [039 §11](../design/039-resource-lifecycle-hooks.md#11-transition-and-evidence-contracts)
 for digest, evidence, replay and atomicity requirements.
 
 ### 6. Event subscriptions
@@ -333,7 +333,7 @@ Negative:
 - [ADR 0001](0001-secretref-reference-contract.md): webhook and signing secrets.
 - [ADR 0008](0008-file-lifecycle.md): File readiness gates.
 - [ADR 0010](0010-authorization-model.md): registration, `hookSuspension` and
-  `approvalCertificate` actions ([039 §8](../implementation/039-resource-lifecycle-hooks.md#8-authorization-actions)).
+  `approvalCertificate` actions ([039 §8](../design/039-resource-lifecycle-hooks.md#8-authorization-actions)).
 - [ADR 0014](0014-catalog-release-and-publication.md): the `ReleaseEligible` gate.
 - [ADR 0016](0016-custom-resource-definitions.md): CRDs inherit this matrix through their declared
   storage group.

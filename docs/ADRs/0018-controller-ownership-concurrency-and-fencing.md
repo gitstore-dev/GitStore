@@ -37,8 +37,8 @@ Today:
   meant to change one condition.
 - Newer designs ([ADR 0014](0014-catalog-release-and-publication.md),
   [ADR 0015](0015-resource-lifecycle-hooks.md),
-  [039](../implementation/039-resource-lifecycle-hooks.md),
-  [037](../implementation/037-custom-commerce-workflows.md)) introduce non-idempotent and external
+  [039](../design/039-resource-lifecycle-hooks.md),
+  [037](../design/037-custom-commerce-workflows.md)) introduce non-idempotent and external
   side effects: release tags, a public target pointer, outbound webhook delivery, workflow actions.
 
 The research basis for the decision is:
@@ -176,9 +176,9 @@ Negative:
 
 - [ADR 0010](0010-authorization-model.md): controller RBAC identities.
 - [ADR 0014](0014-catalog-release-and-publication.md) §9, [ADR 0015](0015-resource-lifecycle-hooks.md)
-  §6, [039](../implementation/039-resource-lifecycle-hooks.md) §6,
-  [037](../implementation/037-custom-commerce-workflows.md): apply §3–§4.
-- [021 Controller service-account auth](../implementation/021-controller_service_account_auth.md).
+  §6, [039](../design/039-resource-lifecycle-hooks.md) §6,
+  [037](../design/037-custom-commerce-workflows.md): apply §3–§4.
+- [021 Controller service-account auth](../design/021-controller_service_account_auth.md).
 - `gitstore-api/internal/watchjournal/lease.go`: reference lease and fencing mechanics.
 
 ## Alternatives considered

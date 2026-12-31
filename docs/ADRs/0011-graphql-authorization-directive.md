@@ -30,7 +30,7 @@
 ## Context
 
 [ADR 0010](0010-authorization-model.md) fixes the action-string vocabulary and scope model passed
-to `AuthZProvider.Authorize(ctx, principal, action, ResourceContext)`. [Doc 022](../implementation/022-opa-data-authorization.md)
+to `AuthZProvider.Authorize(ctx, principal, action, ResourceContext)`. [Doc 022](../design/022-opa-data-authorization.md)
 proposes a server-owned `@authorize` SDL directive and a `CHECK`/`SCOPE` mode for catalog reads, but
 scopes it to Product/ProductVariant and leaves the directive's runtime implementation, its behavior
 on abstract types, and the migration off the imperative authorizer unresolved.
@@ -358,9 +358,9 @@ grants `product.create` without `product.read` will see the mutation succeed wit
 
 - [ADR 0010 — Authorization Model](0010-authorization-model.md)
 - [ADR 0009 — Credential and Secret Material Boundary](0009-credential-secret-boundary.md)
-- [Doc 020 — Pluggable AuthN/AuthZ Architecture](../implementation/020-pluggable_auth_architecture.md)
-- [Doc 022 — OPA Data-Aware Authorization](../implementation/022-opa-data-authorization.md)
-- [Proposed Publication Lifecycle](../implementation/042-publication-lifecycle.md)
+- [Doc 020 — Pluggable AuthN/AuthZ Architecture](../design/020-pluggable_auth_architecture.md)
+- [Doc 022 — OPA Data-Aware Authorization](../design/022-opa-data-authorization.md)
+- [Proposed Publication Lifecycle](../design/042-publication-lifecycle.md)
 - Live GraphQL authorization module: `gitstore-api/internal/middleware/security/graphql.go`
 - gqlgen directive/type-directive propagation:
   `codegen/field.go` (`bindField`, `ImplDirectives`), `codegen/object.go` (`buildObject`) in

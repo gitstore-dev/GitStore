@@ -28,5 +28,5 @@
   own date. Superseding an ADR updates both its status and the index.
 - Keep [README.md](README.md) navigation aligned with current user, operator
   and contributor guides. Put unimplemented workflows and roadmap exploration
-  under `implementation/`, clearly marked as proposals; do not present their
+  under `design/`, clearly marked as proposals; do not present their
   example commands or manifests as supported runtime procedures.

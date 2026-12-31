@@ -185,7 +185,7 @@ confidence window and clock skew, and it assumes NTP-synchronized clocks. After
 a holder crash, every replica reports not ready once the frontier ages past the
 bound. A successor takes a higher fence and resumes from the saved cursors
 within CDC retention, so no change is skipped. See
-[Private Repair Feed Liveness](../implementation/043-private-repair-feed-liveness.md)
+[Private Repair Feed Liveness](../design/043-private-repair-feed-liveness.md)
 for the design rationale.
 
 Bounded repair and private CDC workers always run, with no enablement switch.

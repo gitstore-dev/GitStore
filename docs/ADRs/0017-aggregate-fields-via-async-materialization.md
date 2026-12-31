@@ -107,7 +107,7 @@ Before building a new aggregate, classify the parent↔child relationship:
   which ones requires either scanning every parent's selector against the
   changed child or maintaining an inverted index. This is a harder, open
   design problem *independent of the counting mechanism* — see
-  `docs/implementation/035-collection-membership-materialization.md`, which
+  `docs/design/035-collection-membership-materialization.md`, which
   defers exactly this question pending cardinality/fan-out evidence.
   `Collection.status.resolved.memberCount` stays schema-only-unpopulated
   until that question is answered; do not attempt to populate it by bolting
@@ -180,7 +180,7 @@ fan-out problem for Collection-style relationships anyway.
   time (as `NewProductCounter` does today), or incrementally adjust a stored
   value from the watch event's delta once a resource's cardinality makes a
   full walk per reconcile too expensive?
-- When `docs/implementation/035` resolves the Collection selector/fan-out
+- When `docs/design/035-collection-membership-materialization.md` resolves the Collection selector/fan-out
   question, does `memberCount` reuse this ADR's materialization step as-is,
   or does the chosen membership mechanism make the count fall out some other
   way?

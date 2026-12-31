@@ -176,7 +176,7 @@ Workflow definitions, profiles, category clusters, bindings, and bundle locks
 are Git-backed configuration. The state of seller reviews and buyer commerce
 must remain datastore-only so that it can be private, append-only, and safe for
 high-frequency updates. See
-[Custom Seller and Buyer Workflows](../implementation/037-custom-commerce-workflows.md).
+[Custom Seller and Buyer Workflows](../design/037-custom-commerce-workflows.md).
 
 | Resource | Scope | Summary | Initial spec shape |
 |---|---|---|---|

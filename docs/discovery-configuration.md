@@ -1,8 +1,8 @@
 # Discovery configuration alignment
 
 **Proposal:** This describes the minimal configuration model being planned.
-The [configuration reference](../configuration.md#public-discovery) and
-[authentication examples](../authentication-configuration.md) describe the
+The [configuration reference](configuration.md#public-discovery) and
+[authentication examples](authentication-configuration.md) describe the
 operator inputs.
 
 Configure public endpoint addresses and disclosure with the existing
@@ -13,8 +13,9 @@ GraphQL role are enabled; it is not a required discovery provider setting.
 Infer endpoint protocols and credential delivery from enabled roles and
 handlers: when supported, Admin and Storefront GraphQL use bearer credentials
 in the `Authorization` header, GraphQL WebSocket uses bearer `Authorization`
-in `connection_init`, and Git HTTP uses Basic credentials. Storefront
-publication is currently unavailable. Do not duplicate these
+in `connection_init`, and Git HTTP uses Basic credentials with the simple
+provider or bearer credentials with OIDC. Storefront publication is currently
+unavailable. Do not duplicate these
 provider, endpoint, scheme, protocol or delivery declarations in discovery
 configuration.
 
@@ -28,9 +29,6 @@ audience only when both the registration and the implemented provider/endpoint
 contract support it.
 
 Do not configure search terms, recommendations or generic extension
-selections as discovery settings. Provider-owned metadata remains part of
-the discovery contract. PR #601 is open and owns planning shared
-query, planner and provider search capability through Spec 072's existing
-discovery contract. It does not add a separate capability API or implement
-search. Recommendations remain provisional and unadvertised until their
-owning contracts exist.
+selections as discovery settings. Search capabilities are provider-owned
+metadata within the discovery contract. Recommendations remain provisional
+and unadvertised until their owning contracts exist.
