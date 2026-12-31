@@ -66,6 +66,16 @@ OIDC_SERVICES = hydra-postgres hydra-migrate hydra hydra-client-setup kratos-pos
 COMPOSE_SERVICE = $(if $(filter scylla,$(SERVICE)),$(SCYLLA_LIFECYCLE_SERVICES),$(if $(filter oidc,$(SERVICE)),$(OIDC_SERVICES),$(SERVICE)))
 DETACH_FLAG := $(if $(filter 1 true yes,$(DETACH)),-d,)
 SERVICE ?=
+ISOLATED_DEPLOYMENT_DIR ?=
+ISOLATED_DOCKER_HOST ?=
+ISOLATED_DOCKER_ID ?=
+ISOLATED_SCYLLA_IMAGE ?=
+ISOLATED_API_BUILDER_IMAGE ?=
+ISOLATED_GIT_BUILDER_IMAGE ?=
+ISOLATED_RUNNER_BASE_IMAGE ?=
+ISOLATED_GO_MODULE_CACHE ?=
+ISOLATED_CARGO_REGISTRY_CACHE ?=
+ISOLATED_LIFECYCLE = python3 ./scripts/isolated-deployment.py
 
 API_URL ?= http://localhost:4000/admin/graphql
 # Override when a reverse proxy routes operational endpoints separately.
@@ -430,12 +440,21 @@ _check-local-config:
 _check-compose-config: _check-local-config
 	@CONFIG_FILE="$(abspath $(CONFIG_FILE))" OBSERVABILITY="$(OBSERVABILITY)" ./scripts/check-local-compose-config.sh
 
+ifeq ($(PROFILE),isolated)
+compose: ## Prepare/start a private test-host deployment; PROFILE=isolated ACTION=prepare|up.
+	@$(ISOLATED_LIFECYCLE) "$(or $(ACTION),up)" --root "$(ISOLATED_DEPLOYMENT_DIR)" \
+		--docker-host "$(ISOLATED_DOCKER_HOST)" --docker-id "$(ISOLATED_DOCKER_ID)" \
+		--go-module-cache "$(ISOLATED_GO_MODULE_CACHE)" \
+		--cargo-registry-cache "$(ISOLATED_CARGO_REGISTRY_CACHE)" \
+		--scylla-image "$(ISOLATED_SCYLLA_IMAGE)"
+else
 compose: _check-local-config ## Run core services; optional DATASTORE=scylla, PROFILE=cluster, IDENTITY=oidc, OBSERVABILITY=otel.
 	@case "$(DATASTORE)" in memdb|scylla) ;; *) echo "DATASTORE must be 'memdb' or 'scylla'"; exit 2;; esac
 	@case "$(IDENTITY)" in none|oidc) ;; *) echo "IDENTITY must be 'none' or 'oidc'"; exit 2;; esac
 	@case "$(OBSERVABILITY)" in none|otel) ;; *) echo "OBSERVABILITY must be 'none' or 'otel'"; exit 2;; esac
 	@case "$(PROFILE)" in single|cluster) ;; *) echo "PROFILE must be 'single' or 'cluster'"; exit 2;; esac
 	@SCYLLA_CLUSTER_SMP="$(SCYLLA_CLUSTER_SMP)" SCYLLA_CLUSTER_MAX_NETWORKING_IO_CONTROL_BLOCKS="$(SCYLLA_CLUSTER_MAX_NETWORKING_IO_CONTROL_BLOCKS)" $(LOCAL_COMPOSE) $(DATASTORE_COMPOSE_FILE) $(IDENTITY_COMPOSE_FILE) up --build $(DETACH_FLAG)
+endif
 
 scylla: ## Run Scylla services; pass PROFILE=cluster for the local three-node cluster.
 	@case "$(PROFILE)" in single|cluster) ;; *) echo "PROFILE must be 'single' or 'cluster'"; exit 2;; esac
@@ -445,18 +464,40 @@ oidc: ## Run only the optional reference OIDC provider stack (Hydra + Kratos + b
 	@COMPOSE_BAKE="$(COMPOSE_BAKE)" docker compose -f compose.yml -f compose.oidc.yml up --build $(DETACH_FLAG) $(OIDC_SERVICES)
 
 ps: ## Show compose service status.
+ifeq ($(PROFILE),isolated)
+	@$(ISOLATED_LIFECYCLE) status --root "$(ISOLATED_DEPLOYMENT_DIR)"
+else
 	@$(LIFECYCLE_COMPOSE) ps
+endif
 
 logs: ## Follow compose logs; optionally pass SERVICE=<name>.
+ifeq ($(PROFILE),isolated)
+	@echo "Isolated test hosts do not capture deployment logs." >&2; exit 2
+else
 	@$(LIFECYCLE_COMPOSE) logs -f $(COMPOSE_SERVICE)
+endif
 
 stop: ## Stop compose services; optionally pass SERVICE=<name>.
+ifeq ($(PROFILE),isolated)
+	@$(ISOLATED_LIFECYCLE) stop --root "$(ISOLATED_DEPLOYMENT_DIR)"
+else
 	@$(LIFECYCLE_COMPOSE) stop $(COMPOSE_SERVICE)
+endif
 
 down: ## Stop and remove compose services and networks.
+ifeq ($(PROFILE),isolated)
+	@$(ISOLATED_LIFECYCLE) down --root "$(ISOLATED_DEPLOYMENT_DIR)"
+else
 	@$(LIFECYCLE_COMPOSE) down --remove-orphans
+endif
 
 build: ## Build Rust/Go services and shared Go modules.
+ifeq ($(PROFILE),isolated)
+	@$(ISOLATED_LIFECYCLE) build --root "$(ISOLATED_DEPLOYMENT_DIR)" \
+		--api-builder-image "$(ISOLATED_API_BUILDER_IMAGE)" \
+		--git-builder-image "$(ISOLATED_GIT_BUILDER_IMAGE)" \
+		--runner-base-image "$(ISOLATED_RUNNER_BASE_IMAGE)"
+else
 ifneq ($(strip $(CAPACITY_BUILD_RECEIPT)$(CAPACITY_BUILD_OUTPUT)$(CAPACITY_BUILD_KIND)),)
 	@python3 "$(ROOT)/scripts/capacity-build-receipt.py" build "$(TARGET)" "$(CAPACITY_BUILD_OUTPUT)" "$(CAPACITY_BUILD_RECEIPT)" "$(or $(CAPACITY_BUILD_KIND),release)"
 else
@@ -464,6 +505,7 @@ else
 	@for dir in $(GO_MODULE_DIRS); do \
 		( cd "$$dir" && go build -v ./... ) || exit 1; \
 	done
+endif
 endif
 
 generate: ## Generate committed sources; TARGET=authz or all.
@@ -511,6 +553,7 @@ else ifeq ($(TEST_TARGET),all)
 	@$(MAKE) --no-print-directory _check-generated
 	@bash ./scripts/test-secret-config.sh
 	@bash ./scripts/test-bootstrap-token.sh
+	@python3 ./scripts/test-isolated-deployment.py
 	@bash ./scripts/test-license-headers.sh
 	@bash ./scripts/test-test-duration-summary.sh
 	@cd "$(ROOT)/tests/integration" && GOWORK=off go test -count=1 ./internal/await
