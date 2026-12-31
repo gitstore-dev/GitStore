@@ -27,7 +27,6 @@ services:
       - GITSTORE_API__NOTIFICATION__SIMPLE__API_KEY=${GITSTORE_API__NOTIFICATION__SIMPLE__API_KEY:-}
       - GITSTORE_API__NOTIFICATION__SIMPLE__SMTP_URI=${GITSTORE_API__NOTIFICATION__SIMPLE__SMTP_URI:-smtps://mailslurper:1025/?skip_ssl_verify=true}
       - GITSTORE_API__AUTHENTICATION__OIDC__ISSUER_URI=http://localhost:${GITSTORE_HOST_OIDC_ISSUER_PORT:-4444}/
-      - GITSTORE_API__AUTHENTICATION__OIDC__CLIENT_ID=${GITSTORE_OIDC_CLIENT_ID:-gitstore}
       # Follows GITSTORE_OIDC_CLIENT_AUDIENCE so a custom registered audience
       # is also what the api verifies.
       - GITSTORE_API__AUTHENTICATION__OIDC__AUDIENCE=${GITSTORE_OIDC_CLIENT_AUDIENCE:-gitstore}
@@ -123,9 +122,9 @@ services:
       - HYDRA_ADMIN_URI=http://hydra:4445
       - CLIENT_ID=${GITSTORE_OIDC_CLIENT_ID:-gitstore}
       - CLIENT_SECRET=${GITSTORE_OIDC_CLIENT_SECRET:?set GITSTORE_OIDC_CLIENT_SECRET in .env (32+ chars)}
-      # Audience the client may request at authorize time; gitstore-api's
-      # oidc provider enforces aud (default: the client_id, matching
-      # authentication.oidc.audience's default). Access tokens only carry aud
+      # Audience the client may request at authorize time. gitstore-api's
+      # oidc provider independently enforces authentication.oidc.audience.
+      # Access tokens only carry aud
       # when the authorize request asks for it (audience= param).
       - CLIENT_AUDIENCE=${GITSTORE_OIDC_CLIENT_AUDIENCE:-gitstore}
       # Comma-separated callback URLs of whichever bring-your-own client

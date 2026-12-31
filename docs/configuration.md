@@ -212,7 +212,6 @@ configuration.
 | `api.authentication.simple.jwt.issuer` | `GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__ISSUER` | string | `gitstore` | Session token issuer |
 | `api.authentication.simple.jwt.refresh_grace` | `GITSTORE_API__AUTHENTICATION__SIMPLE__JWT__REFRESH_GRACE` | duration | `60s` | Refresh window |
 | `api.authentication.oidc.issuer_uri` | `GITSTORE_API__AUTHENTICATION__OIDC__ISSUER_URI` | string | empty | OIDC issuer |
-| `api.authentication.oidc.client_id` | `GITSTORE_API__AUTHENTICATION__OIDC__CLIENT_ID` | string | empty | OIDC client ID |
 | `api.authentication.oidc.audience` | `GITSTORE_API__AUTHENTICATION__OIDC__AUDIENCE` | string | empty | Required JWT audience |
 | `api.authentication.oidc.clock_skew` | `GITSTORE_API__AUTHENTICATION__OIDC__CLOCK_SKEW` | duration | `2m` | Allowed JWT clock skew |
 | `api.authentication.oidc.username_claim` | `GITSTORE_API__AUTHENTICATION__OIDC__USERNAME_CLAIM` | string | `sub` | Principal subject claim |

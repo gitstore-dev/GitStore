@@ -106,8 +106,8 @@ func newProvider(t *testing.T, issuer *mockIssuer, cfg config.OIDCConfig) *OIDCJ
 	if cfg.IssuerURI == "" {
 		cfg.IssuerURI = issuer.server.URL
 	}
-	if cfg.ClientID == "" {
-		cfg.ClientID = "gitstore"
+	if cfg.Audience == "" {
+		cfg.Audience = "gitstore"
 	}
 	p, err := New(context.Background(), cfg, zap.NewNop())
 	require.NoError(t, err)
@@ -172,20 +172,19 @@ func TestAuthenticateDoesNotImportExternalRoles(t *testing.T) {
 }
 
 func TestNewRequiresIssuerURI(t *testing.T) {
-	_, err := New(context.Background(), config.OIDCConfig{ClientID: "gitstore"}, zap.NewNop())
+	_, err := New(context.Background(), config.OIDCConfig{Audience: "gitstore"}, zap.NewNop())
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "issuer_uri")
 }
 
-func TestNewRequiresAudienceOrClientID(t *testing.T) {
+func TestNewRequiresAudience(t *testing.T) {
 	_, err := New(context.Background(), config.OIDCConfig{IssuerURI: "http://localhost:4444/"}, zap.NewNop())
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "audience or client_id")
+	assert.Contains(t, err.Error(), "audience is required")
 }
 
-func TestAuthenticateWithAudienceOnlyNoClientID(t *testing.T) {
+func TestAuthenticateWithAudience(t *testing.T) {
 	issuer := newMockIssuer(t)
-	// Pure resource-server mode: audience set, client_id empty.
 	p, err := New(context.Background(), config.OIDCConfig{
 		IssuerURI: issuer.server.URL,
 		Audience:  "gitstore",

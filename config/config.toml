@@ -118,14 +118,13 @@ provider = "simple"
 # Additional mappings must explicitly qualify their AuthN provider and issuer.
 # No email matching, consumer checkpoints or restart repair are configured.
 
-# Optional OIDC Relying Party. Uncomment and chain "oidc" into
+# Optional OIDC resource server. Uncomment and chain "oidc" into
 # api.authentication.provider.chain to verify bearer tokens against any
 # standards-compliant OIDC issuer — e.g. the optional reference stack
 # (make compose IDENTITY=oidc).
 # [api.authentication.oidc]
 # issuer_uri = "http://localhost:4444/"
-# client_id = "gitstore"
-# audience = ""        # defaults to client_id
+# audience = "gitstore"  # expected access-token audience
 # clock_skew = "2m"
 # username_claim = "sub"  # claim that becomes Principal.Subject (bindings/audit);
                           # "email" or "preferred_username" = human-readable but mutable

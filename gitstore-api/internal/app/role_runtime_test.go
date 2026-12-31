@@ -23,6 +23,8 @@ import (
 	"github.com/gitstore-dev/gitstore/translation"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -54,6 +56,39 @@ func roleTestConfig(t *testing.T) *config.Config {
 		require.NoError(t, listener.Close())
 	}
 	return cfg
+}
+
+func TestNewServerLogsDiscoveryPublicationCause(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Discovery = config.DiscoveryConfig{
+		Enabled: true, ProfileID: "test",
+		RequiredFeatures: []string{"discovery@1", "admin.self-access-review@1"},
+	}
+	core, logs := observer.New(zapcore.WarnLevel)
+	server, err := NewServer(cfg, zap.New(core))
+	require.NoError(t, err)
+	t.Cleanup(func() { server.Close() })
+
+	entries := logs.FilterMessage("Discovery publication invalid").All()
+	require.Len(t, entries, 1)
+	require.Equal(t, errSelfReviewProviderUnsupported.Error(), entries[0].ContextMap()["error"])
+}
+
+func TestNewStorefrontServerLogsDiscoveryPublicationCause(t *testing.T) {
+	cfg := roleTestConfig(t)
+	cfg.Api.Roles = []string{config.RoleStorefront}
+	cfg.Api.Discovery = config.DiscoveryConfig{
+		Enabled: true, ProfileID: "test",
+		RequiredFeatures: []string{"discovery@1", "admin.self-access-review@1"},
+	}
+	core, logs := observer.New(zapcore.WarnLevel)
+	server, err := newStorefrontServer(cfg, zap.New(core))
+	require.NoError(t, err)
+	t.Cleanup(func() { server.Close() })
+
+	entries := logs.FilterMessage("Discovery publication invalid").All()
+	require.Len(t, entries, 1)
+	require.Equal(t, errSelfReviewProviderUnsupported.Error(), entries[0].ContextMap()["error"])
 }
 
 func TestTranslationRolloutRejectsUnsupportedConfigurationBeforeRuntime(t *testing.T) {

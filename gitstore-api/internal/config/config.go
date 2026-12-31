@@ -278,7 +278,7 @@ type AuthConfig struct {
 	ServiceAccount ServiceAccountConfig `mapstructure:"-"`
 
 	// OIDC configures the oidc AuthN provider: a generic,
-	// issuer-agnostic OIDC Relying Party. IssuerURI and ClientID are
+	// issuer-agnostic OIDC resource server. IssuerURI and Audience are
 	// required only when "oidc" is present in AuthN.Chain (see
 	// validateOIDCAuthChainConfig).
 	OIDC OIDCConfig `mapstructure:"-"`
@@ -288,12 +288,7 @@ type AuthConfig struct {
 // verified via OIDC Discovery + JWKS against the configured issuer.
 type OIDCConfig struct {
 	IssuerURI string `mapstructure:"issuer_uri"`
-	// ClientID is optional for a pure resource server: it only serves as the
-	// default for Audience. Operators who set Audience explicitly need not
-	// configure a client_id at all.
-	ClientID string `mapstructure:"client_id"`
-	// Audience expected in the aud claim. Defaults to ClientID when empty.
-	// At least one of Audience/ClientID is required when oidc is chained.
+	// Audience expected in the aud claim; required when oidc is chained.
 	Audience string `mapstructure:"audience"`
 	// ClockSkew is a duration string restricted to ms|s|m|h.
 	ClockSkew time.Duration `mapstructure:"clock_skew"`
@@ -699,7 +694,6 @@ func load(paths []string, discoveryOnly bool) (*Config, error) {
 	v.SetDefault("api.authentication.serviceaccount.max_ttl", "1h")
 	v.SetDefault("api.authentication.serviceaccount.clock_skew", "2m")
 	v.SetDefault("api.authentication.oidc.issuer_uri", "")
-	v.SetDefault("api.authentication.oidc.client_id", "")
 	v.SetDefault("api.authentication.oidc.audience", "")
 	v.SetDefault("api.authentication.oidc.clock_skew", "2m")
 	v.SetDefault("api.authentication.oidc.username_claim", "sub")
@@ -967,6 +961,7 @@ func rejectRemovedLegacyAPIConfigPaths(v *viper.Viper) error {
 		{"api.datastore.backend", "api.datastore.provider"},
 		{"api.rate_limit_per_second", "api.rate_limit.per_second"},
 		{"api.rate_limit_burst", "api.rate_limit.burst"},
+		{"api.authentication.oidc.client_id", "api.authentication.oidc.audience"},
 		{"datastore.backend", "api.datastore.provider"},
 		{"datastore.scylla", "api.datastore.scylla"},
 		{"git.grpc", "api.git_service.uri"},
@@ -991,6 +986,7 @@ func rejectRemovedLegacyAPIConfigPaths(v *viper.Viper) error {
 		"GITSTORE_API__DATASTORE__BACKEND":              "GITSTORE_API__DATASTORE__PROVIDER",
 		"GITSTORE_API__RATE_LIMIT_PER_SECOND":           "GITSTORE_API__RATE_LIMIT__PER_SECOND",
 		"GITSTORE_API__RATE_LIMIT_BURST":                "GITSTORE_API__RATE_LIMIT__BURST",
+		"GITSTORE_API__AUTHENTICATION__OIDC__CLIENT_ID": "GITSTORE_API__AUTHENTICATION__OIDC__AUDIENCE",
 		"GITSTORE_GIT__GRPC__URI":                       "GITSTORE_API__GIT_SERVICE__URI",
 		"GITSTORE_GIT__REPO__MAX_FILE_SIZE":             "GITSTORE_PUSH_LIMITS__MAX_FILE_SIZE",
 		"GITSTORE_GIT__REPO__MAX_PACK_SIZE_BYTES":       "GITSTORE_PUSH_LIMITS__MAX_PACK_SIZE",
@@ -1180,7 +1176,7 @@ func validateAuthChainConfig(cfg *Config) error {
 }
 
 // validateOIDCAuthChainConfig enforces that api.authentication.oidc.issuer_uri and
-// api.authentication.oidc.client_id are configured when "oidc" is present in
+// api.authentication.oidc.audience are configured when "oidc" is present in
 // api.authentication.provider.chain, mirroring validateAuthChainConfig's
 // conditional-requirement pattern.
 func validateOIDCAuthChainConfig(auth *AuthConfig) error {
@@ -1197,8 +1193,8 @@ func validateOIDCAuthChainConfig(auth *AuthConfig) error {
 	if strings.TrimSpace(auth.OIDC.IssuerURI) == "" {
 		return errors.New("startup failed: api.authentication.oidc.issuer_uri is required\n\n  Problem: oidc is present in api.authentication.provider.chain, but api.authentication.oidc.issuer_uri (env: GITSTORE_API__AUTHENTICATION__OIDC__ISSUER_URI) is empty. oidc cannot verify bearer tokens without an OIDC issuer to run discovery against\n\n  To fix, do ONE of the following:\n    1. Point api.authentication.oidc.issuer_uri at any standards-compliant OIDC issuer (e.g. the optional reference stack from `make compose IDENTITY=oidc`, Keycloak, Auth0)\n    2. If you don't intend to use OIDC, remove oidc from api.authentication.provider.chain (GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN)\n\n  See specs/059-optional-oidc-provider/quickstart.md for a worked example")
 	}
-	if strings.TrimSpace(auth.OIDC.Audience) == "" && strings.TrimSpace(auth.OIDC.ClientID) == "" {
-		return errors.New("startup failed: api.authentication.oidc.audience or api.authentication.oidc.client_id is required\n\n  Problem: oidc is present in api.authentication.provider.chain, but neither api.authentication.oidc.audience nor api.authentication.oidc.client_id is set. gitstore-api is a resource server: it must know which aud value to expect — set api.authentication.oidc.audience explicitly, or set api.authentication.oidc.client_id and the audience defaults to it\n\n  To fix, do ONE of the following:\n    1. Set GITSTORE_API__AUTHENTICATION__OIDC__AUDIENCE to the audience your clients request (e.g. gitstore)\n    2. Set GITSTORE_API__AUTHENTICATION__OIDC__CLIENT_ID to the registered client id (audience defaults to it)\n    3. If you don't intend to use OIDC, remove oidc from api.authentication.provider.chain (GITSTORE_API__AUTHENTICATION__PROVIDER__CHAIN)")
+	if strings.TrimSpace(auth.OIDC.Audience) == "" {
+		return errors.New("startup failed: api.authentication.oidc.audience is required\n\n  Problem: oidc is present in api.authentication.provider.chain, but api.authentication.oidc.audience is empty. gitstore-api must know which token audience to verify\n\n  To fix, set GITSTORE_API__AUTHENTICATION__OIDC__AUDIENCE to the expected audience, or remove oidc from api.authentication.provider.chain")
 	}
 	return nil
 }

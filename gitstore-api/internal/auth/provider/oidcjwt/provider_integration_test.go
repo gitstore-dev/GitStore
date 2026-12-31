@@ -10,7 +10,7 @@ package oidcjwt
 // Usage (with the reference stack running per spec 059's quickstart):
 //
 //	OIDC_INTEGRATION_ISSUER_URI=http://localhost:4444 \
-//	OIDC_INTEGRATION_CLIENT_ID=gitstore \
+//	OIDC_INTEGRATION_AUDIENCE=gitstore \
 //	OIDC_INTEGRATION_ACCESS_TOKEN=<token from the Authorization Code + PKCE flow> \
 //	go test -tags oidcintegration -run TestIntegration -v ./internal/auth/provider/oidcjwt/
 
@@ -30,15 +30,15 @@ import (
 
 func TestIntegrationLiveIssuerVerifiesAccessToken(t *testing.T) {
 	issuerURI := os.Getenv("OIDC_INTEGRATION_ISSUER_URI")
-	clientID := os.Getenv("OIDC_INTEGRATION_CLIENT_ID")
+	audience := os.Getenv("OIDC_INTEGRATION_AUDIENCE")
 	token := os.Getenv("OIDC_INTEGRATION_ACCESS_TOKEN")
-	if issuerURI == "" || clientID == "" || token == "" {
-		t.Skip("set OIDC_INTEGRATION_ISSUER_URI, OIDC_INTEGRATION_CLIENT_ID, OIDC_INTEGRATION_ACCESS_TOKEN")
+	if issuerURI == "" || audience == "" || token == "" {
+		t.Skip("set OIDC_INTEGRATION_ISSUER_URI, OIDC_INTEGRATION_AUDIENCE, OIDC_INTEGRATION_ACCESS_TOKEN")
 	}
 
 	p, err := New(context.Background(), config.OIDCConfig{
 		IssuerURI:     issuerURI,
-		ClientID:      clientID,
+		Audience:      audience,
 		UsernameClaim: os.Getenv("OIDC_INTEGRATION_USERNAME_CLAIM"),
 	}, zap.NewNop())
 	require.NoError(t, err)

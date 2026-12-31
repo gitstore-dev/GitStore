@@ -550,7 +550,7 @@ func newServer(cfg *config.Config, log *zap.Logger, runtimeOptions ...rbacRuntim
 		cfg.Api.Discovery, cfg.Api.Advertised, cfg.Api.Auth.AuthN.Chain, cfg.Api.Roles,
 		registeredDiscoveryCapabilities(), registry, cfg.Api.Auth.OIDC)
 	if discoveryErr != nil {
-		log.Warn("Discovery publication invalid")
+		log.Warn("Discovery publication invalid", zap.Error(discoveryErr))
 	}
 	roleReady.discovery = discoveryRuntime.Ready
 	if cfg.Api.HasRole(config.RoleAdmin) {
@@ -969,6 +969,14 @@ func (r *providerRegistryRuntime) Reload() (err error) {
 		err := r.authzFailure(errors.New("changing the opa authz provider requires a controlled restart with write freeze and traffic drain"))
 		r.mu.Unlock()
 		return err
+	}
+	activeOIDCChain := slices.Contains(config.EffectiveAuthNChain(r.activeAuthN), "oidc")
+	nextOIDCChain := slices.Contains(config.EffectiveAuthNChain(r.cfg.Api.Auth.AuthN.Chain), "oidc")
+	if r.activeOIDC.Audience != r.cfg.Api.Auth.OIDC.Audience {
+		if activeOIDCChain && nextOIDCChain {
+			r.mu.Unlock()
+			return fmt.Errorf("%w: changing the oidc audience requires a restart", errUnchangedAuthN)
+		}
 	}
 	if r.cfg.Api.Auth.ServiceAccount.Audience != r.startupServiceAccountAudience {
 		r.mu.Unlock()
