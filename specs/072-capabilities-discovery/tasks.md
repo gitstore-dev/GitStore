@@ -58,7 +58,7 @@ There is no blocking shared runtime foundation. Contracts in `contracts/` are th
 
 ### Implementation
 
-- [X] T018 [US2] Extend explicit pre-registered client profiles, including operator-configured client identity, accepted grants/scopes, callbacks and resource target, and approved metadata destination configuration separately from verifier audience fallback in `gitstore-api/internal/config/discovery.go`.
+- [X] T018 [US2] Extend explicit pre-registered client profiles, including operator-configured client identity, accepted grants/scopes, callbacks and resource target, and approved metadata destination configuration separately from the verifier audience in `gitstore-api/internal/config/discovery.go`.
 - [X] T019 [US2] Implement allowlisted OIDC metadata fetch and validation with two workers, one queued/in-flight item per provider, three-second deadline, 256 KiB body, five-minute refresh plus jitter, bounded retries and 15-minute validity in `gitstore-api/internal/discovery/metadata.go`.
 - [X] T020 [US2] Derive flow availability only when fresh provider metadata, operator-configured registration-specific grants/scopes/callbacks/resource target, and actual endpoint/token delivery are compatible; never treat issuer-wide grants as proof of client eligibility or expose DCR/CIMD metadata as usable registration methods in `gitstore-api/internal/discovery/registry.go`.
 - [ ] T021 [US2] Integrate OIDC observation freshness/expiry and runtime-derived endpoint credential deliveries with snapshot/cache semantics; metadata may make a configured registration flow unavailable but never enables a grant or expands configured publication in `gitstore-api/internal/discovery/snapshot.go` and `gitstore-api/internal/discovery/registry.go`.
@@ -456,3 +456,46 @@ the unexecuted T046 and T056–T058 qualification obligations.
 - US4 discovery registrations are owned by B (T005/T007), diagnostics by D (T037–T043), configuration and integration by E (T044–T053); do not duplicate them as an independent sixth PR.
 - Parallel example: in separate worktrees start A's T024–T028, B's T001–T005 and D's T037–T038; within each set the marked tests use distinct files. Integrate A before D and regenerate after rebasing as specified above. C's tests begin once B is available; E's tests begin once A–D are available.
 - MVP is B's independently usable public discovery baseline; A and D may ship in parallel. C and E extend it without claiming unsupported capabilities. Alpha PRs require their focused checks and default `make pr-ready`, not deferred load/soak/chaos or full deployed mixed-version rehearsal. T056–T058 are explicit separate qualification obligations, not prerequisites for every alpha PR.
+
+### Retained acceptance notes (2026-12-31)
+
+The source configuration worktree, based on
+`e9e69636481ffa2506a838a6bc7e06b47abfa7b6`, recorded the following historical
+fixture results. The retained raw evidence was not independently inspected for
+this follow-up; these reports do not by themselves close acceptance tasks.
+
+- **T004:** An owned two-API, singleton-Git and Scylla fixture reported passes
+  for `TestDiscoveryOwnedDeployment` and `TestDiscoveryOwnedNoAdmin`. The Git
+  probe read the namespace system repository, not a normal catalog repository,
+  and did not exercise controller reconciliation. A previous attempt received
+  a Git 403 before namespace authorization converged; the cause was not
+  established. Independent public-proxy/direct-listener isolation remains
+  pending. The recorded fixture source snapshot SHA-256 was
+  `b968196631dbc64da4872f9fb764c5d48b151253da5166b346a04eeec3289bb5`,
+  with tracked diff SHA-256
+  `4532667b4b37f158e77b02cee7eec0b9ceed93007b504b1562e7639834335935`.
+- **T027:** An owned two-API, singleton-Git and Scylla self-review attempt
+  timed out waiting for the first admitted Role's lifecycle to appear on both
+  replicas. The fixture had no controller process; the cause was not
+  established and no self-review acceptance was claimed. The recorded source
+  snapshot SHA-256 was
+  `3d8ffc4e9dc29540d7d1e81600b6fc01bff3f6cc504ff188fd263d2474832850`,
+  with tracked diff SHA-256
+  `f2d38e34c8f107802884bfc511bb5e1a769b69aec318d840bd3733298ebc9767`.
+- **T046:** A two-API, singleton-Git and Scylla fixture first reported a
+  metadata lifecycle pass but a protected-probe failure with
+  `AUTHORIZATION_UNAVAILABLE`; it had no controller process. After provisioning
+  the namespace system repository, the source notes report a fresh fixture
+  passing both protected discovery and metadata lifecycle probes with the
+  fifteen-minute freshness period. Its recorded source snapshot SHA-256 was
+  `426e1005044a8f444a289d768df0483cedb2133a6f9fb6544b45d090ca6663b9`,
+  with tracked diff SHA-256
+  `fd4aaef55b33da96451336ab976a8b41f22f63cf03dcdd982cf49f14507ab856`.
+  This does not establish controller, mixed-version or production qualification.
+
+The source notes also report component checks for T001, T005–T007, T010 and
+T021, and earlier PR-C/E readiness checks for T023 and T053. A full, unmodified
+`make pr-ready` was subsequently reported as passing on the source configuration
+worktree, not on this reconstructed current-main tree. T004, T027 and T046
+remain open pending verification of their complete stated scope; T056–T058
+remain separate production-qualification obligations.

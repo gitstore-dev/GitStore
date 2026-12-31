@@ -563,6 +563,32 @@ func TestDiscoveryDerivesSimpleBindingsFromRuntime(t *testing.T) {
 	require.Equal(t, "bearer", wsCredentials[0].Scheme)
 	require.Equal(t, []string{"connection_init_authorization"}, wsCredentials[0].Deliveries)
 
+	advertised.Admin.Disclose = false
+	hidden, err := newDiscoveryRuntime(
+		settings, advertised, []string{"simple", "anonymous"}, registeredDiscoveryCapabilities(),
+	)
+	require.NoError(t, err)
+	response = httptest.NewRecorder()
+	hidden.ServeHTTP(response, httptest.NewRequest(http.MethodGet, discoveryPath, nil))
+	require.Equal(t, http.StatusOK, response.Code)
+	require.NotContains(t, response.Body.String(), "management.example")
+	require.NotContains(t, response.Body.String(), `"selfAccessReview"`)
+	require.NotContains(t, response.Body.String(), `"recommendations"`)
+	var hiddenDocument struct {
+		Authentication struct {
+			Providers []discovery.Provider `json:"providers"`
+		} `json:"authentication"`
+		Endpoints []discovery.Endpoint `json:"endpoints"`
+		Search    []json.RawMessage    `json:"search"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &hiddenDocument))
+	require.Empty(t, hiddenDocument.Search)
+	require.Len(t, hiddenDocument.Authentication.Providers, 1)
+	require.Nil(t, hiddenDocument.Authentication.Providers[0].Login)
+	require.Len(t, hiddenDocument.Endpoints, 1)
+	require.Equal(t, "git-smart-http", hiddenDocument.Endpoints[0].Protocol)
+	require.Len(t, hiddenDocument.Endpoints[0].Authentication.Credentials, 1)
+	require.Equal(t, "basic", hiddenDocument.Endpoints[0].Authentication.Credentials[0].Scheme)
 }
 
 func TestDiscoveryEndpointsFollowEnabledRolesAndWithholdUnavailableStorefront(t *testing.T) {
