@@ -251,7 +251,7 @@ OPA settings apply only when `api.authorization.provider = "opa"`:
 
 | Key | Environment variable | Type | Default | Description |
 |---|---|---|---|---|
-| `api.authorization.opa.initial_admin_subject` | `GITSTORE_API__AUTHORIZATION__OPA__INITIAL_ADMIN_SUBJECT` | string | empty | First OPA administrator subject |
+| `api.authorization.opa.initial_admin_subject` | `GITSTORE_API__AUTHORIZATION__OPA__INITIAL_ADMIN_SUBJECT` | string | empty | First OPA administrator subject; see [bootstrap](production-providers.md#bootstrap) |
 | `api.authorization.opa.evidence_directory` | `GITSTORE_API__AUTHORIZATION__OPA__EVIDENCE_DIRECTORY` | string | empty | Existing private capture directory |
 | `api.authorization.opa.writes_enabled` | `GITSTORE_API__AUTHORIZATION__OPA__WRITES_ENABLED` | boolean | `false` (`true` when `api.authorization.provider = "opa"`) | Enable dynamic RBAC writes and access reviews |
 | `api.authorization.opa.max_staleness` | `GITSTORE_API__AUTHORIZATION__OPA__MAX_STALENESS` | duration | `5s` | Maximum authorization snapshot staleness |

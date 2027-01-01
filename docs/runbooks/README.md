@@ -15,6 +15,9 @@ action.
 
 | Need | Guide |
 | --- | --- |
+| Choose where to run GitStore | [Deployment options](../deployment-options.md) |
+| Configure production providers and bootstrap the first administrator | [Production providers](../production-providers.md) |
+| Deploy on Kubernetes | [Kubernetes with Helm](../kubernetes-helm.md) |
 | Configure and use GitStore | [User guide](../user-guide.md) |
 | Start API role-specific processes, verify probes or roll out role routing | [API runtime roles](api-runtime-roles.md) ([reference](../api-runtime-roles.md)) |
 | Validate and provision the reference cloud deployment | [DigitalOcean provisioning](digitalocean-provisioning.md) ([reference](../digitalocean-provisioning.md)) |

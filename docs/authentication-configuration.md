@@ -92,103 +92,10 @@ the default local AuthZ provider only for development.
 
 Use an externally operated OIDC issuer for human tokens, GitStore's
 ServiceAccount provider for workload credentials, Git-backed OPA for
-authorization, and Kratos for an external user directory. Replace the example
-issuer, audience, Scylla host and OPA bootstrap subject with values from the
-deployment. Configure TLS, datastore credentials and all secrets through the
-deployment's secret/environment mechanisms; never commit them in shared
-configuration.
-
-This TOML profile overlays an already provisioned Scylla cluster, OIDC issuer,
-Kratos directory and GitStore API/Git gRPC secret configuration. It is not an
-infrastructure install manifest or a production qualification result.
-
-Copy the issuer string exactly from the IdP's `issuer` metadata value,
-including any path and trailing slash. Do not normalize it or substitute the
-Discovery document URI; use the same exact issuer in the Kratos mapping. Set
-`audience` to the resource audience expected in access tokens, independently of
-any client registration. The former `api.authentication.oidc.client_id`
-setting is no longer accepted; configure the expected audience explicitly.
-
-Mapping `provider` values are the AuthN selector names: `simple`, `oidc` or
-`serviceaccount`.
-
-```toml
-[api.datastore]
-provider = "scylla"
-
-[api.datastore.scylla]
-hosts = ["scylla-1.internal.example:9042"]
-keyspace = "gitstore"
-tls = true
-
-[api.authentication.provider]
-chain = ["oidc", "serviceaccount", "anonymous"]
-
-[api.authentication.oidc]
-issuer_uri = "https://id.gitstore.dev/"
-audience = "https://api.gitstore.dev"
-username_claim = "sub"
-
-[api.authentication.serviceaccount]
-issuer = "https://id.gitstore.dev/"
-audience = "https://api.gitstore.dev"
-assertion_audience = "https://api.gitstore.dev/serviceaccount-token"
-
-[api.authorization]
-provider = "opa"
-
-[api.authorization.opa]
-writes_enabled = true
-initial_admin_subject = "replace-with-exact-oidc-subject"
-
-[api.userdir]
-provider = "kratos"
-
-[api.userdir.kratos]
-admin_uri = "https://id.gitstore.dev/admin"
-timeout = "2s"
-max_concurrent = 16
-max_response_size = "1MiB"
-cache_entries = 4096
-cache_ttl = "5m"
-
-[[api.userdir.kratos.mappings]]
-provider = "oidc"
-issuer = "https://id.gitstore.dev/"
-mode = "uid"
-
-[[api.userdir.kratos.mappings]]
-provider = "serviceaccount"
-issuer = "https://id.gitstore.dev/"
-mode = "serviceaccount_uid"
-```
-
-Each issuer mapping must match the verified issuer exactly.
-Configure additional mappings explicitly for each other AuthN provider and
-issuer whose users should resolve to directory profiles.
-`initial_admin_subject` must be the exact trusted OIDC subject chosen during
-controlled RBAC bootstrap; do not use a mutable display name or email unless
-that is deliberately the issuer's stable subject.
-
-Inject
-`GITSTORE_API__AUTHENTICATION__SERVICEACCOUNT__SIGNING_KEY` as an API-only
-secret, or use the API's dedicated signing-key file option. Inject
-`GITSTORE_API__USERDIR__KRATOS__ADMIN_TOKEN` only if the Kratos Admin gateway
-requires it. These credentials must not be shared with the Git service or
-controller-manager. Configure the required shared API/Git gRPC HMAC secret as
-`GITSTORE_GRPC_AUTH__HMAC_SECRET`. Kratos `timeout` is a request deadline
-limited to two seconds; the sample uses that maximum. Scylla `hosts`, `keyspace`
-and `tls` are configured connection fields. Scylla credentials are optional;
-for password-authenticated clusters, set `username` (which activates password
-authentication) and its corresponding `password` using secret sources.
-
-`anonymous` is last so it cannot shadow credential providers. Remove it if the
-deployment does not intentionally need an anonymous principal; anonymous
-authentication alone does not grant API access. OPA dynamic writes and access
-reviews are enabled by default when OPA is selected; readiness and
-authorization policy still control whether requests are allowed. The local
-`simple` AuthN, AuthZ and UserDir settings from the Compose profile are not
-part of this profile.
+authorization and Kratos as the user directory, with Scylla as the datastore.
+The complete configuration, secrets and first-administrator bootstrap are in
+[Production providers](production-providers.md). Selecting these providers does
+not qualify a deployment for production.
 
 ## Optional public OIDC discovery
 
@@ -255,7 +162,7 @@ rejected. Do not enable `allow_local_http` in production.
 ## Required discovery features
 
 To require discovery and self-access review on each serving replica of the
-[OIDC + OPA profile](#production-capable-provider-profile), merge these
+[OIDC + OPA profile](production-providers.md#configure), merge these
 settings into the existing `[api.discovery]` table:
 
 ```toml

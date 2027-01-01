@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-config
+  labels: {{- include "gitstore.labels" . | nindent 4 }}
+data:
+  gitstore.toml: |
+{{ include "gitstore.baseConfig" . | indent 4 }}
+  overrides.toml: |
+{{ .Values.config | indent 4 }}
