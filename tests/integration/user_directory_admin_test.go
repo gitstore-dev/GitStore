@@ -294,6 +294,10 @@ principal_per_second = 500
 principal_burst = 2000
 `
 		}
+		if r.initialAPIBinary != "" && r.initialAPIHasUserDirectory {
+			require.NoError(t, os.WriteFile(configFile+".current", []byte(config), 0600))
+			config = rbacRollingBaselineConfig(config)
+		}
 		require.NoError(t, os.WriteFile(configFile, []byte(config), 0600))
 		adminPort, storefrontPort := directoryLoopbackPorts(t)
 		r.command(t, nil, "run", "-d", "--name", name, "--label", "dev.gitstore.test_owner="+r.owner,

@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
 )
@@ -36,6 +37,104 @@ import (
 // This is the pre-RBAC production release, not a current binary with altered
 // definitions. Its 001-013 bundle and running static provider are the baseline.
 const rbacRollingBaseline = "5d71e9b05267f8371e8370f5a4639bd175bef9e2"
+
+func rbacRollingBaselineConfig(config string) string {
+	return strings.NewReplacer(
+		"[api.authentication.provider]", "[api.auth.authn]",
+		`chain = ["serviceaccount", "oidc", "anonymous"]`, `chain = ["serviceaccount-assertion", "serviceaccount-jwt", "oidc-jwt", "anonymous"]`,
+		"[api.authentication.oidc]", "[api.auth.oidc_jwt]",
+		"[api.authorization.simple]", "[api.auth.rbac_local]",
+		"[api.authorization]\nprovider = \"simple\"", "[api.auth.authz]\nprovider = \"rbac-local\"",
+		"[api.userdir.kratos.mappings]", "[api.auth.kratos.mappings]",
+		"[api.userdir.kratos]", "[api.auth.kratos]",
+		"[api.userdir]", "[api.auth.userdir]",
+		`provider = "oidc"`, `provider = "oidc-jwt"`,
+		"provider = \"serviceaccount\"\nissuer = \"gitstore\"\nmode = \"serviceaccount_uid\"", "provider = \"serviceaccount-jwt\"\nissuer = \"gitstore\"\nmode = \"serviceaccount_uid\"",
+		"[api.authentication.serviceaccount]", "[api.auth.serviceaccount]",
+		"[api.notification]\nprovider = \"simple\"\n[api.notification.simple]\napi_key =", "[api.notification]\nprovider = \"development\"\napi_key =",
+		"\nsmtp_uri =", "\n[api.notification.development]\nsmtp_uri =",
+		"[api.datastore]\nprovider = \"scylla\"", "[api.datastore]\nbackend = \"scylla\"",
+	).Replace(config)
+}
+
+func TestRBACRollingBaselineConfiguration(t *testing.T) {
+	current := `[api.authentication.provider]
+chain = ["serviceaccount", "oidc", "anonymous"]
+[api.authentication.oidc]
+issuer_uri = "http://issuer"
+audience = "owned-directory"
+[api.authorization]
+provider = "simple"
+[api.authorization.simple]
+policy_file = "/fixtures/policy.yaml"
+[api.userdir]
+provider = "kratos"
+[api.userdir.kratos]
+admin_uri = "http://directory-kratos:4434"
+[[api.userdir.kratos.mappings]]
+provider = "oidc"
+issuer = "http://issuer"
+mode = "uid"
+[api.notification]
+provider = "simple"
+[api.notification.simple]
+api_key = "notification-key"
+smtp_uri = "smtps://mailslurper:1025"
+[api.authentication.serviceaccount]
+signing_key = "key"
+[[api.userdir.kratos.mappings]]
+provider = "serviceaccount"
+issuer = "gitstore"
+mode = "serviceaccount_uid"
+[api.datastore]
+provider = "scylla"
+`
+	var decoded struct {
+		API struct {
+			Auth struct {
+				AuthN struct{ Chain []string }  `toml:"authn"`
+				AuthZ struct{ Provider string } `toml:"authz"`
+				OIDC  struct {
+					IssuerURI string `toml:"issuer_uri"`
+				} `toml:"oidc_jwt"`
+				RBAC struct {
+					PolicyFile string `toml:"policy_file"`
+				} `toml:"rbac_local"`
+				UserDir struct{ Provider string } `toml:"userdir"`
+				Kratos  struct {
+					Mappings []struct{ Provider, Issuer, Mode string }
+				} `toml:"kratos"`
+				ServiceAccount struct {
+					SigningKey string `toml:"signing_key"`
+				} `toml:"serviceaccount"`
+			} `toml:"auth"`
+			Notification struct {
+				Provider    string
+				APIKey      string `toml:"api_key"`
+				Development struct {
+					SMTPURI string `toml:"smtp_uri"`
+				}
+			} `toml:"notification"`
+			Datastore struct{ Backend string } `toml:"datastore"`
+		} `toml:"api"`
+	}
+	require.NoError(t, toml.Unmarshal([]byte(rbacRollingBaselineConfig(current)), &decoded))
+	auth := decoded.API.Auth
+	require.Equal(t, []string{"serviceaccount-assertion", "serviceaccount-jwt", "oidc-jwt", "anonymous"}, auth.AuthN.Chain)
+	require.Equal(t, "rbac-local", auth.AuthZ.Provider)
+	require.Equal(t, "/fixtures/policy.yaml", auth.RBAC.PolicyFile)
+	require.Equal(t, "http://issuer", auth.OIDC.IssuerURI)
+	require.Equal(t, "kratos", auth.UserDir.Provider)
+	require.Len(t, auth.Kratos.Mappings, 2)
+	require.Equal(t, []string{"oidc-jwt", "serviceaccount-jwt"}, []string{
+		auth.Kratos.Mappings[0].Provider, auth.Kratos.Mappings[1].Provider,
+	})
+	require.Equal(t, "key", auth.ServiceAccount.SigningKey)
+	require.Equal(t, "development", decoded.API.Notification.Provider)
+	require.Equal(t, "notification-key", decoded.API.Notification.APIKey)
+	require.Equal(t, "smtps://mailslurper:1025", decoded.API.Notification.Development.SMTPURI)
+	require.Equal(t, "scylla", decoded.API.Datastore.Backend)
+}
 
 func rbacRollingAwaitReady(ctx context.Context, exited <-chan struct{}, timeout time.Duration, probe func() bool) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -406,30 +505,22 @@ func TestRBACOwnedPreviousBaselineIsRejectedWithoutDataLoss(t *testing.T) {
 		}, 30*time.Second, 200*time.Millisecond, "startup refusal must be a process exit, not a harness timeout")
 		require.Contains(t, r.command(t, nil, "logs", "--tail", "30", apis[i].name), reason)
 	}
-	for _, api := range apis {
-		config, err := os.ReadFile(api.configFile)
-		require.NoError(t, err)
-		require.Contains(t, string(config), `provider = "rbac-local"`)
-		require.NoError(t, os.WriteFile(api.configFile, []byte(string(config)+
-			"\n[api.auth.opa]\nwrites_enabled = false\n"), 0600))
-	}
 	// Swap the shared mount atomically; the still-running peer retains the old
 	// executable inode until its own restart. No Git replacement is necessary.
 	require.NoError(t, os.Rename(r.currentAPIBinary, apis[0].binaryFile))
-	for _, api := range apis {
-		config, err := os.ReadFile(api.configFile)
-		require.NoError(t, err)
-		require.Contains(t, string(config), `[api.datastore.scylla]`)
-		config = []byte(strings.Replace(string(config), "[api.datastore.scylla]",
-			"[api.datastore.scylla]\nauto_migrate = false", 1))
-		require.NoError(t, os.WriteFile(api.configFile, config, 0600))
-	}
+	config, err := os.ReadFile(apis[0].configFile + ".current")
+	require.NoError(t, err)
+	require.Contains(t, string(config), `[api.datastore.scylla]`)
+	config = []byte(strings.Replace(string(config), "[api.datastore.scylla]",
+		"[api.datastore.scylla]\nauto_migrate = false", 1) +
+		"\n[api.authorization.opa]\nwrites_enabled = false\n")
+	require.NoError(t, os.WriteFile(apis[0].configFile, config, 0600))
 	replace(0)
 	waitRefused(0, "incompatible schema")
 	require.Equal(t, initialHistory, history(), "read-only failed startup must not change the migration ledger")
 	assertSeed(apis[1])
 	require.Equal(t, oldPeerEpoch, started(apis[1].name))
-	config, err := os.ReadFile(apis[0].configFile)
+	config, err = os.ReadFile(apis[0].configFile)
 	require.NoError(t, err)
 	config = []byte(strings.Replace(string(config), "auto_migrate = false", "auto_migrate = true", 1))
 	require.NoError(t, os.WriteFile(apis[0].configFile, config, 0600))
@@ -566,7 +657,7 @@ func TestRBACOwnedDiagnosticCutoverRollingAndRollback(t *testing.T) {
 		nativeConfig := regexp.MustCompile(`(?m)^\s*evidence_directory\s*=.*$`).ReplaceAllString(string(data), `evidence_directory = ""`)
 		configs[i] = filepath.Join(scratch, fmt.Sprintf("native-%d.toml", i))
 		require.NoError(t, os.WriteFile(configs[i], []byte(nativeConfig), 0600))
-		converted := strings.Replace(nativeConfig, `provider = "opa"`, `provider = "rbac-local"`, 1)
+		converted := strings.Replace(nativeConfig, `provider = "opa"`, `provider = "simple"`, 1)
 		converted = regexp.MustCompile(`(?m)^\s*initial_admin_subject\s*=.*$`).ReplaceAllString(converted, `initial_admin_subject = ""`)
 		converted = regexp.MustCompile(`(?m)^\s*writes_enabled\s*=.*$`).ReplaceAllString(converted, `writes_enabled = false`)
 		staticConfigs[i] = filepath.Join(scratch, fmt.Sprintf("static-%d.toml", i))
