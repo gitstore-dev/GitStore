@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 GitStore contributors
+// Copyright (c) 2026-2027 GitStore contributors
 
 package integration
 
@@ -29,7 +29,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
 )
@@ -89,51 +88,38 @@ mode = "serviceaccount_uid"
 [api.datastore]
 provider = "scylla"
 `
-	var decoded struct {
-		API struct {
-			Auth struct {
-				AuthN struct{ Chain []string }  `toml:"authn"`
-				AuthZ struct{ Provider string } `toml:"authz"`
-				OIDC  struct {
-					IssuerURI string `toml:"issuer_uri"`
-				} `toml:"oidc_jwt"`
-				RBAC struct {
-					PolicyFile string `toml:"policy_file"`
-				} `toml:"rbac_local"`
-				UserDir struct{ Provider string } `toml:"userdir"`
-				Kratos  struct {
-					Mappings []struct{ Provider, Issuer, Mode string }
-				} `toml:"kratos"`
-				ServiceAccount struct {
-					SigningKey string `toml:"signing_key"`
-				} `toml:"serviceaccount"`
-			} `toml:"auth"`
-			Notification struct {
-				Provider    string
-				APIKey      string `toml:"api_key"`
-				Development struct {
-					SMTPURI string `toml:"smtp_uri"`
-				}
-			} `toml:"notification"`
-			Datastore struct{ Backend string } `toml:"datastore"`
-		} `toml:"api"`
-	}
-	require.NoError(t, toml.Unmarshal([]byte(rbacRollingBaselineConfig(current)), &decoded))
-	auth := decoded.API.Auth
-	require.Equal(t, []string{"serviceaccount-assertion", "serviceaccount-jwt", "oidc-jwt", "anonymous"}, auth.AuthN.Chain)
-	require.Equal(t, "rbac-local", auth.AuthZ.Provider)
-	require.Equal(t, "/fixtures/policy.yaml", auth.RBAC.PolicyFile)
-	require.Equal(t, "http://issuer", auth.OIDC.IssuerURI)
-	require.Equal(t, "kratos", auth.UserDir.Provider)
-	require.Len(t, auth.Kratos.Mappings, 2)
-	require.Equal(t, []string{"oidc-jwt", "serviceaccount-jwt"}, []string{
-		auth.Kratos.Mappings[0].Provider, auth.Kratos.Mappings[1].Provider,
-	})
-	require.Equal(t, "key", auth.ServiceAccount.SigningKey)
-	require.Equal(t, "development", decoded.API.Notification.Provider)
-	require.Equal(t, "notification-key", decoded.API.Notification.APIKey)
-	require.Equal(t, "smtps://mailslurper:1025", decoded.API.Notification.Development.SMTPURI)
-	require.Equal(t, "scylla", decoded.API.Datastore.Backend)
+	expected := `[api.auth.authn]
+chain = ["serviceaccount-assertion", "serviceaccount-jwt", "oidc-jwt", "anonymous"]
+[api.auth.oidc_jwt]
+issuer_uri = "http://issuer"
+audience = "owned-directory"
+[api.auth.authz]
+provider = "rbac-local"
+[api.auth.rbac_local]
+policy_file = "/fixtures/policy.yaml"
+[api.auth.userdir]
+provider = "kratos"
+[api.auth.kratos]
+admin_uri = "http://directory-kratos:4434"
+[[api.auth.kratos.mappings]]
+provider = "oidc-jwt"
+issuer = "http://issuer"
+mode = "uid"
+[api.notification]
+provider = "development"
+api_key = "notification-key"
+[api.notification.development]
+smtp_uri = "smtps://mailslurper:1025"
+[api.auth.serviceaccount]
+signing_key = "key"
+[[api.auth.kratos.mappings]]
+provider = "serviceaccount-jwt"
+issuer = "gitstore"
+mode = "serviceaccount_uid"
+[api.datastore]
+backend = "scylla"
+`
+	require.Equal(t, expected, rbacRollingBaselineConfig(current))
 }
 
 func rbacRollingAwaitReady(ctx context.Context, exited <-chan struct{}, timeout time.Duration, probe func() bool) error {
