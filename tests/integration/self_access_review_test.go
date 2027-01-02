@@ -315,7 +315,7 @@ func rbacNativeSelfReviewMatchesEnforcement(t *testing.T, group string) {
 
 		_, contextItems, contextResponse := rbacNativeSelfReview(t, actor, api, map[string]any{"spec": map[string]any{"action": "namespace.create"}})
 		contextCode, contextReason, _ := rbacNativeSelfReviewFailure(t, contextResponse)
-		require.Equal(t, "UNSUPPORTED_CAPABILITY", contextCode)
+		require.Equal(t, "UNSUPPORTED_CAPABILITY", contextCode, "GraphQL failure: %s", contextResponse.Errors[0])
 		require.Equal(t, "REVIEW_CONTEXT_REQUIRED", contextReason)
 		require.Len(t, contextItems, 1)
 		require.Nil(t, contextItems[0], "unknown proposed tier must not yield a definitive create decision")
