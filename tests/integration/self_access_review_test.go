@@ -183,7 +183,7 @@ func rbacNativeSelfReviewMatchesEnforcement(t *testing.T, group string) {
 	createRoleManifest["spec"] = map[string]any{"rules": []any{
 		map[string]any{
 			"resources": []string{"namespace"}, "verbs": []string{"create"},
-			"when": []any{map[string]any{"attr": "tier", "op": "eq", "value": "USER"}},
+			"when": []any{map[string]any{"attribute": map[string]any{"attr": "tier", "op": "eq", "value": "USER"}}},
 		},
 	}}
 	admin.create(t, "ClusterRole", createRoleManifest)
