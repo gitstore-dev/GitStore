@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-20
 
-**Status**: Draft
+**Status**: Alpha complete; production qualification deferred
 
 **Input**: Specify #307 and #472 together in a separate worktree: discover published endpoints, including proxy URLs; discover provider-supported login flows, including device authorization for CLI clients; expose current-user access through self-subject reviews; preserve existing authorization and diagnostics contracts.
 
@@ -181,7 +181,7 @@ Shared metadata and query-return rules are part of FR-025/SC-008: reuse ObjectMe
 - Device authorization execution and any selected registration exchange belong to the provider and client. This feature discovers usable flows and identity bootstrap options; GitStore does not implement an authorization server, automatically register clients, distribute confidential credentials, or become an authentication proxy. Public endpoint discovery can describe an existing proxy.
 - Runtime capability registration does not implement Storefront publication, search syntax, recommendations, hooks, or new commerce operations. PR #601 is open and owns planning shared query, planner, and provider search capability through this feature's existing discovery contract. No separate capability API or search implementation is included here; recommendations remain provisional and unadvertised until their owning contracts exist.
 - Permission results are scoped checks, not a complete permission enumeration or grants that reserve future authority. Existing arbitrary-subject and hypothetical reviews retain their behavior.
-- The numeric capacity envelope is a proposed acceptance baseline for planning, not a measured capability claim. No deployed load or chaos execution is part of this specification-only change.
+- The numeric capacity envelope is a proposed production-qualification baseline, not a measured capability claim. Alpha implementation and default PR readiness are complete; no deployed load or chaos qualification is claimed. Production qualification remains tracked separately in T056–T058.
 
 ### Pre-registered Client Configuration
 

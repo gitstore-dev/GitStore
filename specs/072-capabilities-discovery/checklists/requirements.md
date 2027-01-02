@@ -46,11 +46,10 @@
 - Existing API/protocol names, error extension paths, and repository-mandated capacity commands are contract constraints and source evidence, not a prescribed implementation stack or new wire schema. User-visible stories explain their purpose; exact response fields and transport remain planning work.
 - Coverage: Story 1 and SC-001 cover FR-001 through FR-005 and FR-020; Story 2 and SC-002 cover FR-006 through FR-010; Story 4 covers FR-018 and FR-019; Story 3 and SC-003 cover FR-013 through FR-017. FR-011 records the exclusion of search/capability implementation from this feature. FR-012 and FR-021 are covered by rollout/cache edge cases, PR-001, and SC-005; FR-022 is an implementation documentation deliverable.
 - PR-001 through PR-007 and SC-005 through SC-007 define replica, isolation, bounded-load, overload, and recovery acceptance. Numeric targets are explicitly proposed and unmeasured. New discovery/self-review capacity probes are not represented as already implemented.
-- The original specification-readiness review changed no application code.
-  The integrated branch now contains implementation, but that is not evidence
-  of complete feature acceptance or production qualification. The measurable
-  outcomes item remains open pending the final integrated checks and applicable
-  qualification; other checked items assess specification quality only.
+- The alpha implementation and full default readiness gate are complete. This
+  measurable-outcomes item remains unchecked because SC-005–007 require separate
+  production qualification; no capacity, rolling-replacement, or production
+  certification is claimed. Other checked items assess specification quality.
 - Revalidated for explicit pre-registration: Story 2, FR-008/FR-023/FR-024, and SC-002 require operator-configured client identity and registration-specific grants/scopes/callbacks/resource target. Provider metadata is a client reference, not evidence that a specific registration can use an issuer-advertised flow. RFC 7591 and client metadata fields do not become usable bootstrap methods merely by appearing in provider metadata.
 - Revalidated for FR-025/SC-008: initial delivery must follow existing contract-family conventions, including versioned self-review requests, and include normal-path convention/no-effect/parity checks. The plan must promote rather than permanently duplicate proposed SDL; generated-source freshness is not treated as semantic conformance.
 - Corrected top-level contract coverage: apiVersion/kind/metadata on all new root object types; exclusive spec/status or direct-body placement; #40 Condition/resolved new status types; softwareVersion distinct from contract apiVersion; existing decision evidence reused under resolved. Computed projections must not fabricate persisted metadata or reconciliation facts. Structural AST validation is required in addition to SDL syntax validation.

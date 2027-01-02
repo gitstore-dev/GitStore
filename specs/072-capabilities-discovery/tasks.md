@@ -87,7 +87,7 @@ This is not deployed qualification. The full default readiness gate passed on
 - [X] T024 [P] [US3] Add schema/convention tests for direct ordered review list, versioned envelopes, shared metadata/reference/status types, selector modes, defaults and negative drift mutations in `gitstore-api/internal/admin/graph/resolver/self_access_schema_test.go`.
 - [X] T025 [P] [US3] Add identity tests for authenticated, anonymous, malformed and expired principals, trusted UserDir groups and rejection of subject/group overrides in `gitstore-api/internal/admin/graph/resolver/self_identity_test.go`.
 - [X] T026 [P] [US3] Add batch tests for 1–32 ordered checks, indexed errors, ten-second shared deadline, one authoritative scope/capture, ID/path parity, mixed/unknown scopes and namespace incarnation races in `gitstore-api/internal/admin/graph/resolver/self_access_review_test.go`.
-- [ ] T027 [P] [US3] Add provider and operation parity tests for unsupported/unavailable policy, context-required creates, no leaked targets, actual authorization recheck and existing arbitrary-review/hypothetical regression in `tests/integration/self_access_review_test.go`.
+- [X] T027 [P] [US3] Add provider and operation parity tests for unsupported/unavailable policy, context-required creates, no leaked targets, actual authorization recheck and existing arbitrary-review/hypothetical regression in `tests/integration/self_access_review_test.go`.
 - [X] T028 [P] [US3] Add invalid-envelope no-effects, direct Go caller validation and operation/review context parity tests in `gitstore-api/internal/admin/graph/resolver/self_access_contract_test.go`.
 
 ### Implementation
@@ -434,7 +434,7 @@ the 20-GiB host-disk guard before creating deployment resources. Both receipts
 were preserved. Do not lower the disk floor or claim acceptance from these
 attempts.
 
-**T027 owned acceptance (2027-01-02; latest):** Run
+**T027 owned acceptance (2027-01-02; prior failed attempt):** Run
 `alpha-ffc3340e840c4ea3907c84b2f20bdeef` used pinned source
 `8916851290af45016d57795d190e679e43e58a35`. Discovery transport,
 proxy-isolation and the five-Admin-listener vantage check passed. The normal
@@ -443,8 +443,19 @@ and trusted-groups self-review cases both failed at the omitted-target
 `REVIEW_CONTEXT_REQUIRED`, received `NOT_FOUND`. The retained test diagnostic
 contains the assertion mismatch but not the GraphQL error body, so this is not
 accepted T027 evidence. Runner cleanup completed; the receipt, diagnostic,
-image and Scylla volume were retained. T027 remains open and T054 is blocked
-until the behavior is diagnosed and the owned self-review acceptance passes.
+image and Scylla volume were retained.
+
+**T027 owned acceptance (2027-01-02; accepted):** Run
+`alpha-8fd836fe429441f5b5db7e172a3d0510` used clean source revision
+`12f77870eccc188e21b298d7f4293cbd09d748a0` with snapshot SHA-256
+`f1984b63466adbc855e3e4a09e73b7b78ff7358a154ceef897ca84d69f1a2c92`.
+The owned two-API, singleton-Git and Scylla acceptance passed discovery
+transport, proxy isolation, the five-Admin-listener vantage check, normal
+self-review, unsupported-capability self-review, and unavailable-provider
+self-review. The runner reported cleanup complete; no run-owned container or
+network remained, and the owner-labeled Scylla volume and receipt were retained.
+This closes T027 alpha acceptance only; it does not qualify production capacity,
+rolling replacement, or fault recovery.
 
 ### Main-reconciled validation evidence (2026-12-29)
 
@@ -504,11 +515,20 @@ configuration contracts; T052 is verified. T023/T046/T053 were open at that poin
 
 ## Phase 7 — Final completion and deferred production qualification
 
-- [ ] T054 After A–D and all alpha implementation obligations pass, close `specs/072-capabilities-discovery/spec.md` in E and reconcile #307 and #472 with the Admin-process prerequisite; do not claim production certification.
+- [X] T054 After A–D and all alpha implementation obligations pass, close `specs/072-capabilities-discovery/spec.md` in E and reconcile #307 and #472 with the Admin-process prerequisite; do not claim production certification.
 - [X] T055 Preserve accepted `docs/ADRs/0012-admin-storefront-graphql-endpoints.md` and proposed `docs/ADRs/0019-app-installation-and-platform-capabilities.md`; static discovery does not implement the latter's App installation/grant core decision. If a PR actually implements the core decision of a currently proposed ADR, its implementer must change that ADR to `Accepted (YYYY-MM-DD)` with the true implementation date in that same PR and update `docs/ADRs/README.md` where required.
 - [ ] T056 Extend existing `api/endpoint-split` capacity scenario, preflight, verifier and connected driver under `tests/capacity/` and `tests/integration/` with bounded discovery and 1-/32-review probes, documented selectors, source/config/topology/dataset receipts and domain-correctness oracles before corresponding production claims.
 - [ ] T057 Before production claims, execute owned two-API/two-controller/singleton-Git connected workload and retained dataset, baseline/double-rate/recovery latency and resource gates, recording attributable results under `tests/capacity/` per `specs/072-capabilities-discovery/contracts/operations.md`.
 - [ ] T058 Before production claims, qualify owned API/identity restart and controlled metadata expiry/recovery, policy invalidation and applicable real mixed-version floor/withdrawal/TTL rollback using existing `tests/capacity/` and `specs/072-capabilities-discovery/contracts/operations.md`; do not treat unexecuted cases as passes.
+
+### Alpha closeout evidence (2027-01-02)
+
+The owned T027 acceptance passed on the source revision recorded above, and the
+full default `make pr-ready` gate passed from this closeout worktree. The
+specification is marked alpha complete; issues #307 and #472 were already
+closed, and this closeout confirms discovery requires an Admin process (a
+deployment without one has no discovery endpoint). T056–T058 remain deferred
+production-qualification obligations; no production certification is claimed.
 
 ### ADR preservation evidence (2026-12-30)
 
