@@ -400,7 +400,19 @@ T013 remains open for its focused integrated and full-default readiness gate.
 `0847dfbef67c411d862fb735bc35deec` recorded named, non-skipped passes for
 `TestDiscoveryOwnedDeployment` and `TestDiscoveryOwnedNoAdmin`, plus
 `TestDiscoveryOwnedProxyIsolation` against five Admin listeners. The retained
-runtime receipt records the transport and proxy stages separately. The source
+runtime receipt records the transport and proxy stages separately; the runner
+requires each named test to run and pass with no skips, but does not retain
+individual successful test output. The transport fixture used its owned
+non-system `catalog` repository and admin identity: the test requires a Git
+upload-pack advertisement with valid Basic credentials and rejects an invalid
+password. It validates the advertised HTTP Bearer, Git Basic and WebSocket
+init-Bearer bindings, authenticates HTTP with a password-derived Bearer token,
+and requires a WebSocket connection acknowledgement for that token in
+`connection_init`. Invalid init credentials and upgrade-only credentials must
+not produce an acknowledgement; this deployed test does not execute a
+WebSocket operation after acknowledgement. The proxy test checks public path
+and method isolation and direct-listener inaccessibility; the no-Admin test
+checks the discovery path returns 404 on a non-Admin listener. The source
 revision was `8b05aa721ee94e83fc78841d66bcf3856478d79f`, with source snapshot
 SHA-256 `b132e7d4f185bc975f95d9bc1b1a6c5405faaa099adb676234d7a7885b327acb`.
 The discovery test and inspected runtime discovery/transport files are
