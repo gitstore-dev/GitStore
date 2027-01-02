@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 GitStore contributors
+// Copyright (c) 2026-2027 GitStore contributors
 
 package resolver
 
@@ -149,6 +149,18 @@ func TestOPAProductListSelfReviewMatchesOperation(t *testing.T) {
 	provider.ConfigureSelfAccessReview(capture, nil)
 	root.registry = registry
 	require.True(t, auth.SupportsSelfAccessReview(selected, "product.list", auth.SelfReviewSelectorInNamespace))
+	definition, ok := auth.LookupAction("categoryTaxonomy.list")
+	require.True(t, ok)
+	require.True(t, selfReviewSelectorApplicable(definition, auth.SelfReviewSelectorInNamespace))
+	require.False(t, auth.SupportsSelfAccessReview(selected, definition.Action, auth.SelfReviewSelectorInNamespace))
+	unsupported := map[string]any{"spec": map[string]any{
+		"action": "categoryTaxonomy.list", "target": map[string]any{"inNamespace": map[string]any{"name": "shop"}},
+	}}
+	data, failures := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "bob", AuthMethod: "simple", Groups: []string{"system:authenticated"}}, []any{unsupported})
+	require.Len(t, failures, 1)
+	require.Equal(t, "UNSUPPORTED_CAPABILITY", failures[0]["extensions"].(map[string]any)["code"])
+	require.Equal(t, "SELF_ACCESS_REVIEW_UNSUPPORTED", failures[0]["extensions"].(map[string]any)["diagnostics"].([]any)[0].(map[string]any)["reason"])
+	require.Equal(t, []any{nil}, data["me"].(map[string]any)["selfAccessReviews"])
 	id := mustEncodeNodeID("Namespace", namespace.UID)
 	reviews := []any{
 		map[string]any{"spec": map[string]any{"action": "product.list", "target": map[string]any{"inNamespace": map[string]any{"name": "shop"}}}},
@@ -156,7 +168,7 @@ func TestOPAProductListSelfReviewMatchesOperation(t *testing.T) {
 	}
 	principal := &auth.Principal{Subject: "bob", AuthMethod: "simple", Groups: []string{"system:authenticated"}}
 	countingStore.reads = 0
-	_, failures := selfReviewGraphQLRequest(t, root, principal, reviews[:1])
+	_, failures = selfReviewGraphQLRequest(t, root, principal, reviews[:1])
 	require.Empty(t, failures)
 	singleCaptureReads := countingStore.reads
 	require.Positive(t, singleCaptureReads)

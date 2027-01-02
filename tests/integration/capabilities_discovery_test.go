@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 GitStore contributors
+// Copyright (c) 2026-2027 GitStore contributors
 
 package integration
 
@@ -117,7 +117,7 @@ type capabilitiesProtectedObservations struct {
 
 // This opt-in probe uses two explicitly owned API replicas, the existing
 // RBAC_TEST_TOKEN_FILE and namespace, an AuthZ provider that advertises
-// product.list/in_namespace but not product.read/in_namespace, and at least one
+// product.list/in_namespace but not categoryTaxonomy.list/in_namespace, and at least one
 // configured OIDC metadata source that reaches AVAILABLE. It only reads owned
 // state; it creates no resources and sends credentials only to RBAC_TEST_API_A/B.
 func TestCapabilitiesDiscoveryProtectedAndMetadataIntegration(t *testing.T) {
@@ -182,7 +182,9 @@ func TestCapabilitiesDiscoveryProtectedAndMetadataIntegration(t *testing.T) {
 		require.False(t, contextRequired["product.list\x00in_namespace"],
 			"the in-namespace list case must be evaluable without invented request context")
 		require.False(t, checks["product.read\x00in_namespace"],
-			"the selected provider must not advertise this unsupported selector")
+			"an invalid action/selector pairing must not be advertised")
+		require.False(t, checks["categoryTaxonomy.list\x00in_namespace"],
+			"the selected provider must not advertise this valid but unsupported selector")
 
 		invalidCredential, invalidBody, _, err := capabilitiesFetchDiscovery(t.Context(), client, discoveryURL, http.Header{
 			"Authorization":    {"Bearer deliberately-invalid"},
@@ -300,11 +302,20 @@ func TestCapabilitiesDiscoveryProtectedAndMetadataIntegration(t *testing.T) {
 		require.True(t, reviewed[0].Status.Resolved.Allowed,
 			"the selected provider's advertised review must match the real product-list authorization")
 
+		_, unsupportedItems, unsupportedReview := rbacNativeSelfReview(t, fixture, api, map[string]any{"spec": map[string]any{
+			"action": "categoryTaxonomy.list", "target": map[string]any{"inNamespace": map[string]any{"name": fixture.namespace}},
+		}})
+		code, reason, _ := rbacNativeSelfReviewFailure(t, unsupportedReview)
+		require.Equal(t, "UNSUPPORTED_CAPABILITY", code)
+		require.Equal(t, "SELF_ACCESS_REVIEW_UNSUPPORTED", reason)
+		require.Len(t, unsupportedItems, 1)
+		require.Nil(t, unsupportedItems[0])
+
 		// product.read requires an existing resource; inNamespace does not select one.
 		_, _, invalidReview := rbacNativeSelfReview(t, fixture, api, map[string]any{"spec": map[string]any{
 			"action": "product.read", "target": map[string]any{"inNamespace": map[string]any{"name": fixture.namespace}},
 		}})
-		code, reason, _ := rbacNativeSelfReviewFailure(t, invalidReview)
+		code, reason, _ = rbacNativeSelfReviewFailure(t, invalidReview)
 		require.Equal(t, "BAD_USER_INPUT", code)
 		require.Equal(t, "INVALID_SELF_ACCESS_REVIEW", reason)
 

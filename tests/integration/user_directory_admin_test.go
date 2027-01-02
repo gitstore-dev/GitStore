@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 GitStore contributors
+// Copyright (c) 2026-2027 GitStore contributors
 
 package integration
 
@@ -293,6 +293,10 @@ burst = 2000
 principal_per_second = 500
 principal_burst = 2000
 `
+		}
+		if r.initialAPIBinary != "" && r.initialAPIHasUserDirectory {
+			require.NoError(t, os.WriteFile(configFile+".current", []byte(config), 0600))
+			config = rbacRollingBaselineConfig(config)
 		}
 		require.NoError(t, os.WriteFile(configFile, []byte(config), 0600))
 		adminPort, storefrontPort := directoryLoopbackPorts(t)

@@ -121,7 +121,7 @@ readiness gate passes; installed-tool equivalents must not reinstall staticcheck
 
 - [X] T044 [P] [US4] Add configuration tests for separate grants, denial before collection, redaction, missing/disabled states, bounds and preserved extensions in `gitstore-api/internal/admin/graph/resolver/deployment_configuration_test.go`.
 - [X] T045 [P] [US4] Add configuration envelope/classification, no-effects and negative drift tests in `gitstore-api/internal/admin/graph/resolver/deployment_configuration_contract_test.go`.
-- [ ] T046 [P] [US4] Add integrated tests for selected-provider self-review advertisement, supported/unsupported selectors, B/C observations in D, public/protected isolation and end-to-end flows in `tests/integration/capabilities_discovery_test.go`.
+- [X] T046 [P] [US4] Add integrated tests for selected-provider self-review advertisement, supported/unsupported selectors, B/C observations in D, public/protected isolation and end-to-end flows in `tests/integration/capabilities_discovery_test.go`.
 - [X] T047 [US4] Add only `deployment.configuration.read` and its static validation in `shared/schemas/authorization-actions.json`, then run `make generate TARGET=authz` and include generated outputs.
 - [X] T048 [US4] Promote only configuration SDL from `specs/072-capabilities-discovery/contracts/admin.graphqls` to `shared/schemas/admin/`, replace the planning fragment with a pointer and regenerate GraphQL sources.
 - [X] T049 [US4] Implement bounded allowlisted configuration state and presence indicators with authorization before collection, independent of diagnostics permission, in `gitstore-api/internal/admin/graph/resolver/deployment_configuration.go`.
@@ -184,7 +184,7 @@ local GraphQL handler verifies trusted UserDir groups replace forged groups and
 rejects subject/group arguments on `me`, literal review inputs and variable
 review inputs before directory, capability, capture, pin or namespace-read
 effects. This closes the earlier audit's explicit override-coverage gap.
-T013/T023/T036/T043/T046/T053 remain open.
+T013/T023/T036/T043/T046/T053 were open at that point.
 
 The same final-tree standard resolver-package race selection passed opaque
 Namespace and Product `targetRef.uid` regressions, both Product selector modes,
@@ -243,9 +243,29 @@ The remaining independently verified self-review implementation clauses are:
 T027's separately specified integrated acceptance and T036's full-default
 readiness obligation are not inferred from these component passes.
 
-Remaining obligations:
+T046 acceptance (2027-01-02): the exclusively owned two-API, singleton-Git
+and Scylla run `15d4e47d4838491da8fd5a1c3d5103d1` passed with cleanup complete.
+Its attested source revision was `70ddc11640f2a8feff5448a4782d547e2c5cc4d6`,
+source snapshot SHA-256 was
+`204f006ac1edb2c884289a7e7bc0e80931a4e5438cd614d3b8dae82f3e0427d9`,
+and its reused immutable image was
+`sha256:0fdd5f990f0cbf1d9beac996f7647a126f4312f17e7661489f3216fe77b3f307`.
+The private runtime receipt records `capabilities-discovery` as passed. Its
+pass predicate requires both the protected discovery and metadata lifecycle
+tests to run and pass, with no skipped tests; individual test output was not
+retained on success. The protected test exercises both the advertised
+`product.list/inNamespace` selector and valid but unsupported
+`categoryTaxonomy.list/inNamespace`; the lifecycle test exercises actual
+fifteen-minute metadata expiry and recovery. This is not T004, T027, controller,
+mixed-version or production qualification.
+On the same code revision, focused prerequisite, metadata-control, process
+metric, OIDC, discovery-stability and rolling-baseline tests, and the OPA
+product-list self-review test, also passed locally under the race detector.
 
-- **T046:** run the latest probe and its gate/metric/control-origin regressions,
+Remaining obligations and historical T046 attempt:
+
+- **T046 (historical, superseded by the pass above):** the prior obligation was
+  to run the latest probe and its gate/metric/control-origin regressions,
   including race checks, against an exclusively owned, ready two-API deployment
   with actual distinct process identities, selected-provider grants and matching
   OIDC metadata. The finalized lower commit `fc79caad` is integrated, with
@@ -262,8 +282,8 @@ Remaining obligations:
   both APIs before controlling it, observes failed refresh with retained fresh
   metadata, waits the real fifteen-minute expiry, verifies protected diagnostics
   and public withdrawal on both processes, and restores/revalidates metadata.
-  Run it with `CAPABILITIES_DISCOVERY_TEST_METADATA_CONTROL_ORIGIN` and a
-  thirty-five-minute test timeout before recording completion. The failed
+  The successful run above supplied the control origin and the
+  thirty-five-minute test timeout. The failed
   refresh/recovery observation stages allow seven minutes: a refresh can be
   scheduled 5m30s away, followed by its 3s fetch deadline, up to 40s of sequential
   bounded API observations and polling overhead. Production metadata validity,
@@ -280,8 +300,9 @@ Remaining obligations:
   final lower merge; finish the full default readiness gate. T017 is verified.
 
 Go access was subsequently restored and the final integrated focused checks
-passed. T046 remains blocked by runtime/credential permission gates; an
-interactive confirmation is required for the denied credential access.
+passed. The earlier T046 attempt remained blocked by runtime/credential
+permission gates; the separate successful owned run above did not access the
+denied credentials.
 Earlier native lint execution was denied; subsequent Rust fmt/clippy success
 was supplied by the separate reviewer, not rerun here. Go formatting reports pre-existing
 drift in `converters_test.go` and `namespace_capacity_test.go`; installed
@@ -425,11 +446,11 @@ or changing shared resources. Leave that limitation explicit.
 Normal-path schema classification, shared type/status/context, registry and
 negative-drift tests passed; T051 is verified. Owned T046 integration/lifecycle
 probes were explicitly unselected and did not execute. Actual deployed
-expiry/recovery remains unverified. Final review of `docs/configuration.md`,
+expiry/recovery was unverified at that point. Final review of `docs/configuration.md`,
 `docs/authorization.md` and `docs/api-reference.md` confirms the configuration
 permission and redacted fields, client/operator links, provider-derived
 self-review floor, derived Discovery URI, client-owned callbacks and lowercase
-configuration contracts; T052 is verified. T023/T046/T053 remain open.
+configuration contracts; T052 is verified. T023/T046/T053 were open at that point.
 
 ## Phase 7 — Final completion and deferred production qualification
 
@@ -447,7 +468,7 @@ the PR base `ccff5229`; no ADR was changed or newly accepted. The Admin-only
 discovery mount in `app/server.go` and exact-path wrapper in `app/discovery.go`
 preserve listener/schema isolation. Static registration does not implement
 App installation, grants or activation. T055 is verified independently of
-the unexecuted T046 and T056–T058 qualification obligations.
+the then-unexecuted T046 and T056–T058 qualification obligations.
 
 ## Dependencies, acceptance and delivery
 
@@ -497,8 +518,8 @@ The source notes also report component checks for T001, T005–T007, T010 and
 T021, and earlier PR-C/E readiness checks for T023 and T053. A full, unmodified
 `make pr-ready` was subsequently reported as passing on the source configuration
 worktree, not on this reconstructed current-main tree. T004, T027 and T046
-remain open pending verification of their complete stated scope; T056–T058
-remain separate production-qualification obligations.
+were open at that earlier point pending verification of their complete stated
+scope; T056–T058 remain separate production-qualification obligations.
 
 ### Final integrated-tree readiness evidence (2026-12-31)
 
@@ -507,5 +528,5 @@ metadata/profile/transport and diagnostics/auth/schema packages passed in that
 run. `graphify update .` on the same checkout exited 0 (48/48 uncached code
 files; topology unchanged; nonblocking zero-node and missing `tree_sitter_hcl`
 warnings). Owned integration tests were skipped, so T013, T036, T053, T004,
-T027, T046 and T054 remain open. This evidence is for the final integrated
-tree only; it is not attributed to historical PR #741 or #735.
+T027, T046 and T054 were open at that point. This evidence is for the final
+integrated tree only; it is not attributed to historical PR #741 or #735.
