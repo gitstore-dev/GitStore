@@ -346,6 +346,7 @@ func TestOPARootNamespaceProductReviewsMatchEnforcement(t *testing.T) {
 		_, err = (rbac.References{Store: store, Builtins: builtins}).Resolve(t.Context(), key, binding.Metadata.UID, binding.Metadata.ResourceVersion)
 		require.NoError(t, err)
 	}
+
 	_, errs := rbacMutationRequest(t, root, "Create", "ClusterRole", map[string]any{
 		"metadata": map[string]any{"name": "root-review-conditional"},
 		"spec": map[string]any{"rules": []any{map[string]any{
@@ -467,4 +468,66 @@ func TestOPARootNamespaceProductReviewsMatchEnforcement(t *testing.T) {
 		require.Error(t, err)
 		require.Nil(t, evaluation)
 	}
+}
+
+func TestOPAProductCreateReviewRequiresOnlyMissingPolicyContext(t *testing.T) {
+	root, _, store := newRBACResourceFixture(t)
+	for _, conditional := range []bool{false, true} {
+		name := "create-unconditional"
+		product := map[string]any{"resources": []string{"product"}, "verbs": []string{"create"}}
+		if conditional {
+			name = "create-conditional"
+			product["when"] = []any{map[string]any{"attribute": map[string]any{
+				"attr": "visibility", "op": "eq", "value": "public",
+			}}}
+		}
+		_, failures := rbacMutationRequest(t, root, "Create", "ClusterRole", map[string]any{
+			"metadata": map[string]any{"name": name},
+			"spec": map[string]any{"rules": []any{
+				map[string]any{"resources": []string{"namespace"}, "verbs": []string{"read"},
+					"resourceNames": []string{"shop"}},
+				product,
+			}},
+		})
+		require.Empty(t, failures)
+		_, failures = rbacMutationRequest(t, root, "Create", "ClusterRoleBinding", map[string]any{
+			"metadata": map[string]any{"name": name},
+			"spec": map[string]any{"roleRef": map[string]any{"kind": "CLUSTER_ROLE", "name": name},
+				"subjects": []any{map[string]any{"kind": "USER", "name": name}}},
+		})
+		require.Empty(t, failures)
+		key := rbac.ResourceKey{TierID: rbac.ClusterTierID, Kind: rbac.ClusterRoleBinding, Name: name}
+		binding, err := store.GetRBAC(t.Context(), key)
+		require.NoError(t, err)
+		builtins, err := rbac.ReleaseBuiltins()
+		require.NoError(t, err)
+		_, err = (rbac.References{Store: store, Builtins: builtins}).Resolve(t.Context(), key, binding.Metadata.UID, binding.Metadata.ResourceVersion)
+		require.NoError(t, err)
+	}
+	provider, err := opa.NewProvider(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(provider.Close)
+	registry := auth.NewProviderRegistry(nil, provider, &productListReviewDirectory{})
+	capture := root.rbacValidator.Capture
+	capture.Registry = registry
+	snapshot, err := capture.Reader.Read(t.Context(), rbac.ClusterTierID)
+	require.NoError(t, err)
+	require.NoError(t, provider.PublishTier(t.Context(), auth.AuthorizationTier{
+		NamespaceVersion: snapshot.Origin.NamespaceVersion,
+		Active:           snapshot.Origin.Active, State: snapshot.State, CatalogDigest: snapshot.CatalogDigest,
+		BuiltinDigest: snapshot.BuiltinDigest, ContentDigest: snapshot.ContentDigest, Resources: snapshot.Resources,
+	}))
+	provider.ConfigureSelfAccessReview(capture, nil)
+	root.registry = registry
+	review := map[string]any{"spec": map[string]any{"action": "product.create",
+		"target": map[string]any{"inNamespace": map[string]any{"name": "shop"}}}}
+	data, failures := selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "create-unconditional", AuthMethod: "simple"}, []any{review})
+	require.Empty(t, failures)
+	result := data["me"].(map[string]any)["selfAccessReviews"].([]any)[0].(map[string]any)
+	require.Equal(t, true, result["status"].(map[string]any)["resolved"].(map[string]any)["allowed"])
+	data, failures = selfReviewGraphQLRequest(t, root, &auth.Principal{Subject: "create-conditional", AuthMethod: "simple"}, []any{review})
+	require.Len(t, failures, 1)
+	require.Equal(t, "UNSUPPORTED_CAPABILITY", failures[0]["extensions"].(map[string]any)["code"])
+	require.Equal(t, "REVIEW_CONTEXT_REQUIRED", failures[0]["extensions"].(map[string]any)["diagnostics"].([]any)[0].(map[string]any)["reason"])
+	require.Equal(t, []any{nil}, data["me"].(map[string]any)["selfAccessReviews"])
 }

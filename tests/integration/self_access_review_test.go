@@ -206,6 +206,15 @@ func rbacNativeSelfReviewMatchesEnforcement(t *testing.T, group string) {
 	createBinding := admin.create(t, "ClusterRoleBinding", createBindingManifest)
 	createBindingUID = createBinding.Metadata.UID
 
+	for _, api := range admin.apis {
+		rbacNativeEventually(t, func() bool {
+			response := actor.query(t, api,
+				`query($name:String!){namespace(by:{name:$name}){metadata{name}}}`,
+				map[string]any{"name": admin.namespace})
+			return len(response.Errors) == 0 && strings.Contains(string(response.Data), admin.namespace)
+		}, "actor namespace read access must converge before reviewing an in-namespace create")
+	}
+
 	visibleReview := map[string]any{"spec": map[string]any{
 		"action": "role.read",
 		"target": map[string]any{"namespacePath": map[string]any{"namespace": admin.namespace, "name": visibleName}},
@@ -315,7 +324,10 @@ func rbacNativeSelfReviewMatchesEnforcement(t *testing.T, group string) {
 
 		_, contextItems, contextResponse := rbacNativeSelfReview(t, actor, api, map[string]any{"spec": map[string]any{"action": "namespace.create"}})
 		contextCode, contextReason, _ := rbacNativeSelfReviewFailure(t, contextResponse)
-		require.Equal(t, "UNSUPPORTED_CAPABILITY", contextCode)
+		if contextCode != "UNSUPPORTED_CAPABILITY" {
+			t.Logf("namespace.create self-review GraphQL error: %s", contextResponse.Errors[0])
+		}
+		require.Equal(t, "UNSUPPORTED_CAPABILITY", contextCode, "GraphQL failure: %s", contextResponse.Errors[0])
 		require.Equal(t, "REVIEW_CONTEXT_REQUIRED", contextReason)
 		require.Len(t, contextItems, 1)
 		require.Nil(t, contextItems[0], "unknown proposed tier must not yield a definitive create decision")
@@ -329,7 +341,7 @@ func rbacNativeSelfReviewMatchesEnforcement(t *testing.T, group string) {
 		require.True(t, unconditionalItems[0].Status.Resolved.Allowed)
 		_, productItems, productContext := rbacNativeSelfReview(t, actor, api, productReview)
 		productCode, productReason, _ := rbacNativeSelfReviewFailure(t, productContext)
-		require.Equal(t, "UNSUPPORTED_CAPABILITY", productCode)
+		require.Equal(t, "UNSUPPORTED_CAPABILITY", productCode, "unexpected product.create self-review reason: %s", productReason)
 		require.Equal(t, "REVIEW_CONTEXT_REQUIRED", productReason)
 		require.Len(t, productItems, 1)
 		require.Nil(t, productItems[0], "a namespace context is not a proposed product payload")

@@ -41,7 +41,7 @@ There is no blocking shared runtime foundation. Contracts in `contracts/` are th
 - [X] T010 [US1] Wire discovery only to the Admin listener outside AuthN/RBAC readiness wrappers but inside the bootstrap gate; keep management gated and validate the required feature floor in `gitstore-api/internal/app/`.
 - [X] T011 [US1] Reuse the disclosure policy in `gitstore-api/internal/config/roles.go` to enforce `api.advertised.*.disclose` across endpoint aliases, protocol variants and dependent login references in `gitstore-api/internal/discovery/`, reject conflicts, and publish no unsupported self-review.
 - [X] T012 [US1] Document explicit external URLs, path encoding, disclosure, bootstrap, cache, proxy path/method allowlisting and independently verified private listener/other paths in `docs/api-runtime-roles.md`, `docs/configuration.md` and `docs/runbooks/api-runtime-roles.md`.
-- [ ] T013 [US1] Run focused discovery/config/integration tests, `graphify update .`, and full default `make pr-ready` for PR B from `Makefile`.
+- [X] T013 [US1] Run focused discovery/config/integration tests, `graphify update .`, and full default `make pr-ready` for PR B from `Makefile`.
 
 ## Phase 4 — US2: Choose a Supported Login Flow (P1; PR C, after B)
 
@@ -73,8 +73,8 @@ identity. After integrating finalized lower commit `f8cbe587`, the complete
 OIDC/WebSocket selection passed with `-race -count=1` across the OIDC provider,
 application and Git HTTP packages, including both WebSocket protocols,
 upgrade/init identity, wrong audience/scheme and Basic-password rejection.
-This is not deployed qualification. T023 remains open until the full default
-readiness gate passes; installed-tool equivalents must not reinstall staticcheck.
+This is not deployed qualification. The full default readiness gate passed on
+2027-01-02; installed-tool equivalents must not reinstall staticcheck.
 
 ## Phase 5 — US3: Check My Access in a Store Context (P1; PR A)
 
@@ -87,7 +87,7 @@ readiness gate passes; installed-tool equivalents must not reinstall staticcheck
 - [X] T024 [P] [US3] Add schema/convention tests for direct ordered review list, versioned envelopes, shared metadata/reference/status types, selector modes, defaults and negative drift mutations in `gitstore-api/internal/admin/graph/resolver/self_access_schema_test.go`.
 - [X] T025 [P] [US3] Add identity tests for authenticated, anonymous, malformed and expired principals, trusted UserDir groups and rejection of subject/group overrides in `gitstore-api/internal/admin/graph/resolver/self_identity_test.go`.
 - [X] T026 [P] [US3] Add batch tests for 1–32 ordered checks, indexed errors, ten-second shared deadline, one authoritative scope/capture, ID/path parity, mixed/unknown scopes and namespace incarnation races in `gitstore-api/internal/admin/graph/resolver/self_access_review_test.go`.
-- [ ] T027 [P] [US3] Add provider and operation parity tests for unsupported/unavailable policy, context-required creates, no leaked targets, actual authorization recheck and existing arbitrary-review/hypothetical regression in `tests/integration/self_access_review_test.go`.
+- [X] T027 [P] [US3] Add provider and operation parity tests for unsupported/unavailable policy, context-required creates, no leaked targets, actual authorization recheck and existing arbitrary-review/hypothetical regression in `tests/integration/self_access_review_test.go`.
 - [X] T028 [P] [US3] Add invalid-envelope no-effects, direct Go caller validation and operation/review context parity tests in `gitstore-api/internal/admin/graph/resolver/self_access_contract_test.go`.
 
 ### Implementation
@@ -99,7 +99,7 @@ readiness gate passes; installed-tool equivalents must not reinstall staticcheck
 - [X] T033 [US3] Preserve existing `accessReview(review: ...)` reviewer gate, hypothetical behavior and error/admission extensions while restricting any bypass to self-review in `gitstore-api/internal/admin/graph/resolver/access_review.go`.
 - [X] T034 [US3] Classify every new operation/input family and enforce envelope, placement, status, generated-source, invalid-input/no-effect and negative drift checks in the normal test path under `gitstore-api/internal/admin/graph/resolver/`.
 - [X] T035 [US3] Document trusted identity, UserDir, advisory decisions, selector limits, provider support and context-required results in `docs/authorization.md` and `docs/api-reference.md`.
-- [ ] T036 [US3] Run focused resolver/provider/integration tests, `graphify update .`, and full default `make pr-ready` for PR A from `Makefile`.
+- [X] T036 [US3] Run focused resolver/provider/integration tests, `graphify update .`, and full default `make pr-ready` for PR A from `Makefile`.
 
 ## Phase 6 — US4: Diagnose Configuration (P2; PR D then E)
 
@@ -128,7 +128,7 @@ readiness gate passes; installed-tool equivalents must not reinstall staticcheck
 - [X] T050 [US4] Connect A provider support to B's inferred discovery description and D diagnostics to real B/C observations without fabricating state in `gitstore-api/internal/discovery/` and `gitstore-api/internal/admin/graph/resolver/`.
 - [X] T051 [US4] Verify all new root operations/input families are classified and enforce shared type, status, context, registry-to-implementation and negative drift checks in the normal test path under `gitstore-api/internal/admin/graph/resolver/`.
 - [X] T052 [US4] Document configuration permission, safe fields, integrated discovery and operator/client use in `docs/configuration.md`, `docs/authorization.md` and `docs/api-reference.md`.
-- [ ] T053 [US4] Run focused integrated authorization, discovery and schema tests, `graphify update .`, and full default `make pr-ready` for PR E from `Makefile`.
+- [X] T053 [US4] Run focused integrated authorization, discovery and schema tests, `graphify update .`, and full default `make pr-ready` for PR E from `Makefile`.
 
 ### Integrated evidence reconciliation (2026-12-29)
 
@@ -210,7 +210,8 @@ Implementation inspection confirms authorization precedes probes, three-second
 overall and bounded per-probe work, bounded/redacted provider and health
 summaries, actual build/schema identity, and null/unknown absent publication
 or metadata observations. Passing standalone and real-observation diagnostics
-tests cover both paths. This does not close T043's full-default readiness gate.
+tests cover both paths. This does not claim deployed qualification;
+T004/T027 remain open.
 
 The remaining independently verified self-review implementation clauses are:
 
@@ -240,8 +241,17 @@ The remaining independently verified self-review implementation clauses are:
   envelope/no-effect and transient status tests pass. All generated Admin
   sources remain byte-identical to the previously verified `0e947fb9` sources.
 
-T027's separately specified integrated acceptance and T036's full-default
-readiness obligation are not inferred from these component passes.
+T027's separately specified integrated acceptance remains open and is not
+inferred from these component passes; T036's full-default readiness is verified
+below.
+
+**Integrated readiness closeout (2027-01-02):** T013, T036 and T053 are
+complete on integrated base `e4443ded58f54f028c7e36a079c7a2756d30f9c5`.
+Focused config/discovery/app/resolver/OPA tests and the selected integration
+package passed; integration scenarios requiring an owned deployment were
+skipped and remain separate under T004/T027. `graphify update .` and the full
+default `make pr-ready` passed. This does not claim deployed T004/T027 or
+production qualification.
 
 T046 acceptance (2027-01-02): the exclusively owned two-API, singleton-Git
 and Scylla run `15d4e47d4838491da8fd5a1c3d5103d1` passed with cleanup complete.
@@ -290,14 +300,14 @@ Remaining obligations and historical T046 attempt:
   refresh/retry policy and Scylla timeouts are unchanged.
 - **T053:** execute the focused integrated authorization/discovery/schema and
   race checks and full default `make pr-ready` on the final integrated branch.
-  Focused races and installed-tool Go checks pass. The complete
-  test/build/license/credential recipes passed only with the startup mock's
-  `GIT_GRPC_PORT=0` override described below; the default-port run failed.
-  Full readiness remains open, including unrelated existing Go formatting drift.
-  Rust fmt/clippy passed according to the separately supplied review evidence;
-  they were not repeated during main reconciliation.
+  Completed 2027-01-02: focused integrated authorization/discovery/schema
+  checks, `graphify update .`, and the default `make pr-ready` passed on
+  `e4443ded`. The earlier default-port failure below is historical and is not
+  treated as the final readiness result. Owned-deployment acceptance remains
+  separate under T004/T027; no production qualification is claimed.
 - **T023:** focused metadata/profile/transport and race checks pass after the
-  final lower merge; finish the full default readiness gate. T017 is verified.
+  final lower merge. The full default readiness gate passed on 2027-01-02.
+  T017 is verified; this does not claim deployed qualification.
 
 Go access was subsequently restored and the final integrated focused checks
 passed. The earlier T046 attempt remained blocked by runtime/credential
@@ -394,7 +404,8 @@ proxy-isolation and no-Admin probes were inspected, not executed.
 `63c83198` separately adds passing isolated password HTTP/WebSocket and
 loopback proxy allowlist race tests using real handlers/providers. An opt-in
 skip or local routing fixture cannot establish native/deployed acceptance.
-T013 remains open for its focused integrated and full-default readiness gate.
+T013's focused integrated and full-default readiness checks were completed on
+2027-01-02; deployed acceptance remains separately tracked under T004/T027.
 
 **T004 deployed acceptance (2027-01-02):** Owned run
 `0847dfbef67c411d862fb735bc35deec` recorded named, non-skipped passes for
@@ -417,7 +428,34 @@ revision was `8b05aa721ee94e83fc78841d66bcf3856478d79f`, with source snapshot
 SHA-256 `b132e7d4f185bc975f95d9bc1b1a6c5405faaa099adb676234d7a7885b327acb`.
 The discovery test and inspected runtime discovery/transport files are
 identical to the follow-up base. This evidence does not establish production
-qualification; T027's separate self-review stage failed and remains open.
+qualification. A later pinned-source T004/T027 attempt reused an older image
+and was refused by artifact verification; a fresh-build attempt then stopped at
+the 20-GiB host-disk guard before creating deployment resources. Both receipts
+were preserved. Do not lower the disk floor or claim acceptance from these
+attempts.
+
+**T027 owned acceptance (2027-01-02; prior failed attempt):** Run
+`alpha-ffc3340e840c4ea3907c84b2f20bdeef` used pinned source
+`8916851290af45016d57795d190e679e43e58a35`. Discovery transport,
+proxy-isolation and the five-Admin-listener vantage check passed. The normal
+and trusted-groups self-review cases both failed at the omitted-target
+`namespace.create` check: expected `UNSUPPORTED_CAPABILITY` with
+`REVIEW_CONTEXT_REQUIRED`, received `NOT_FOUND`. The retained test diagnostic
+contains the assertion mismatch but not the GraphQL error body, so this is not
+accepted T027 evidence. Runner cleanup completed; the receipt, diagnostic,
+image and Scylla volume were retained.
+
+**T027 owned acceptance (2027-01-02; accepted):** Run
+`alpha-8fd836fe429441f5b5db7e172a3d0510` used clean source revision
+`12f77870eccc188e21b298d7f4293cbd09d748a0` with snapshot SHA-256
+`f1984b63466adbc855e3e4a09e73b7b78ff7358a154ceef897ca84d69f1a2c92`.
+The owned two-API, singleton-Git and Scylla acceptance passed discovery
+transport, proxy isolation, the five-Admin-listener vantage check, normal
+self-review, unsupported-capability self-review, and unavailable-provider
+self-review. The runner reported cleanup complete; no run-owned container or
+network remained, and the owner-labeled Scylla volume and receipt were retained.
+This closes T027 alpha acceptance only; it does not qualify production capacity,
+rolling replacement, or fault recovery.
 
 ### Main-reconciled validation evidence (2026-12-29)
 
@@ -477,11 +515,20 @@ configuration contracts; T052 is verified. T023/T046/T053 were open at that poin
 
 ## Phase 7 — Final completion and deferred production qualification
 
-- [ ] T054 After A–D and all alpha implementation obligations pass, close `specs/072-capabilities-discovery/spec.md` in E and reconcile #307 and #472 with the Admin-process prerequisite; do not claim production certification.
+- [X] T054 After A–D and all alpha implementation obligations pass, close `specs/072-capabilities-discovery/spec.md` in E and reconcile #307 and #472 with the Admin-process prerequisite; do not claim production certification.
 - [X] T055 Preserve accepted `docs/ADRs/0012-admin-storefront-graphql-endpoints.md` and proposed `docs/ADRs/0019-app-installation-and-platform-capabilities.md`; static discovery does not implement the latter's App installation/grant core decision. If a PR actually implements the core decision of a currently proposed ADR, its implementer must change that ADR to `Accepted (YYYY-MM-DD)` with the true implementation date in that same PR and update `docs/ADRs/README.md` where required.
 - [ ] T056 Extend existing `api/endpoint-split` capacity scenario, preflight, verifier and connected driver under `tests/capacity/` and `tests/integration/` with bounded discovery and 1-/32-review probes, documented selectors, source/config/topology/dataset receipts and domain-correctness oracles before corresponding production claims.
 - [ ] T057 Before production claims, execute owned two-API/two-controller/singleton-Git connected workload and retained dataset, baseline/double-rate/recovery latency and resource gates, recording attributable results under `tests/capacity/` per `specs/072-capabilities-discovery/contracts/operations.md`.
 - [ ] T058 Before production claims, qualify owned API/identity restart and controlled metadata expiry/recovery, policy invalidation and applicable real mixed-version floor/withdrawal/TTL rollback using existing `tests/capacity/` and `specs/072-capabilities-discovery/contracts/operations.md`; do not treat unexecuted cases as passes.
+
+### Alpha closeout evidence (2027-01-02)
+
+The owned T027 acceptance passed on the source revision recorded above, and the
+full default `make pr-ready` gate passed from this closeout worktree. The
+specification is marked alpha complete; issues #307 and #472 were already
+closed, and this closeout confirms discovery requires an Admin process (a
+deployment without one has no discovery endpoint). T056–T058 remain deferred
+production-qualification obligations; no production certification is claimed.
 
 ### ADR preservation evidence (2026-12-30)
 

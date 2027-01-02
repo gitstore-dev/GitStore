@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 GitStore contributors
+// Copyright (c) 2026-2027 GitStore contributors
 
 package app
 
@@ -241,6 +241,7 @@ writes_enabled = false
 				require.Equal(t, floor.features, cfg.Api.Discovery.RequiredFeatures)
 				cfg.Api.Auth.RBACLocal.PolicyFile = base.Api.Auth.RBACLocal.PolicyFile
 				cfg.Api.Auth.StaticUsers.UsersFile = base.Api.Auth.StaticUsers.UsersFile
+				cfg.Api.AdminPort = base.Api.AdminPort
 
 				server, err := NewServer(cfg, zap.NewNop())
 				require.NoError(t, err)
