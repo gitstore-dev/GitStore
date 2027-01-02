@@ -184,7 +184,7 @@ local GraphQL handler verifies trusted UserDir groups replace forged groups and
 rejects subject/group arguments on `me`, literal review inputs and variable
 review inputs before directory, capability, capture, pin or namespace-read
 effects. This closes the earlier audit's explicit override-coverage gap.
-T013/T023/T036/T043/T046/T053 remain open.
+T013/T023/T036/T043/T046/T053 were open at that point.
 
 The same final-tree standard resolver-package race selection passed opaque
 Namespace and Product `targetRef.uid` regressions, both Product selector modes,
@@ -300,8 +300,9 @@ Remaining obligations and historical T046 attempt:
   final lower merge; finish the full default readiness gate. T017 is verified.
 
 Go access was subsequently restored and the final integrated focused checks
-passed. T046 remains blocked by runtime/credential permission gates; an
-interactive confirmation is required for the denied credential access.
+passed. The earlier T046 attempt remained blocked by runtime/credential
+permission gates; the separate successful owned run above did not access the
+denied credentials.
 Earlier native lint execution was denied; subsequent Rust fmt/clippy success
 was supplied by the separate reviewer, not rerun here. Go formatting reports pre-existing
 drift in `converters_test.go` and `namespace_capacity_test.go`; installed
@@ -445,7 +446,7 @@ or changing shared resources. Leave that limitation explicit.
 Normal-path schema classification, shared type/status/context, registry and
 negative-drift tests passed; T051 is verified. Owned T046 integration/lifecycle
 probes were explicitly unselected and did not execute. Actual deployed
-expiry/recovery remains unverified. Final review of `docs/configuration.md`,
+expiry/recovery was unverified at that point. Final review of `docs/configuration.md`,
 `docs/authorization.md` and `docs/api-reference.md` confirms the configuration
 permission and redacted fields, client/operator links, provider-derived
 self-review floor, derived Discovery URI, client-owned callbacks and lowercase
