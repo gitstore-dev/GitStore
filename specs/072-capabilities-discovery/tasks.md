@@ -29,7 +29,7 @@ There is no blocking shared runtime foundation. Contracts in `contracts/` are th
 - [X] T001 [P] [US1] Add publication/config decoding and validation tests for explicit external URLs/templates, disclosure flags and limits; assert endpoint protocols, password login and credential delivery are inferred rather than configured, and the required feature floor is validated in `gitstore-api/internal/config/discovery_test.go`.
 - [X] T002 [P] [US1] Add public HTTP contract tests for bootstrap-pending 503/no-store while management remains gated; after bootstrap, independently degrade datastore and AuthZ readiness and verify a valid snapshot still serves without request-time datastore access; also cover disabled/invalid states, 200/304/HEAD/OPTIONS, expiry, CORS, forged headers and redaction in `gitstore-api/internal/discovery/http_test.go`.
 - [X] T003 [P] [US1] Add aggregate admission and bounded inventory tests across distinct limiter keys, saturation and independent Admin budgets in `gitstore-api/internal/discovery/limits_test.go`.
-- [ ] T004 [P] [US1] Add actual Git and GraphQL HTTP/WebSocket runtime capability-inference, unsupported-delivery, no-Admin route and proxy isolation tests in `tests/integration/discovery_test.go`; verify WebSocket bearer authorization is delivered through connection initialization.
+- [X] T004 [P] [US1] Add actual Git and GraphQL HTTP/WebSocket runtime capability-inference, unsupported-delivery, no-Admin route and proxy isolation tests in `tests/integration/discovery_test.go`; verify WebSocket bearer authorization is delivered through connection initialization.
 - [X] T005 [P] [US1] Add parity tests for inferred provider/login and endpoint behavior, placeholder exclusion, absent A self-review, and absence of search/recommendation entries; with Admin disclosure disabled, assert all Admin endpoint aliases and protocol variants plus dependent login choices/references are suppressed in `gitstore-api/internal/discovery/registry_test.go`.
 
 ### Implementation
@@ -389,12 +389,23 @@ the same combined command passed on 2026-12-30, exit code 0:
 credentials, deployment, logs or scratch were accessed.
 This is not an exact default `make pr-ready` pass.
 
-**T004 remains open:** its existing owned deployment, password HTTP/WS/Git,
+**Earlier T004 status:** its existing owned deployment, password HTTP/WS/Git,
 proxy-isolation and no-Admin probes were inspected, not executed.
 `63c83198` separately adds passing isolated password HTTP/WebSocket and
 loopback proxy allowlist race tests using real handlers/providers. An opt-in
 skip or local routing fixture cannot establish native/deployed acceptance.
 T013 remains open for its focused integrated and full-default readiness gate.
+
+**T004 deployed acceptance (2027-01-02):** Owned run
+`0847dfbef67c411d862fb735bc35deec` recorded named, non-skipped passes for
+`TestDiscoveryOwnedDeployment` and `TestDiscoveryOwnedNoAdmin`, plus
+`TestDiscoveryOwnedProxyIsolation` against five Admin listeners. The retained
+runtime receipt records the transport and proxy stages separately. The source
+revision was `8b05aa721ee94e83fc78841d66bcf3856478d79f`, with source snapshot
+SHA-256 `b132e7d4f185bc975f95d9bc1b1a6c5405faaa099adb676234d7a7885b327acb`.
+The discovery test and inspected runtime discovery/transport files are
+identical to the follow-up base. This evidence does not establish production
+qualification; T027's separate self-review stage failed and remains open.
 
 ### Main-reconciled validation evidence (2026-12-29)
 
