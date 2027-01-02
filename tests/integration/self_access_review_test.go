@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 GitStore contributors
+// Copyright (c) 2026-2027 GitStore contributors
 
 package integration
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -181,7 +183,15 @@ func rbacNativeSelfReviewMatchesEnforcement(t *testing.T, group string) {
 	createRoleManifest["spec"] = map[string]any{"rules": []any{
 		map[string]any{
 			"resources": []string{"namespace"}, "verbs": []string{"create"},
-			"when": []any{map[string]any{"attr": "tier", "op": "eq", "value": "USER"}},
+			"when": []any{map[string]any{"attribute": map[string]any{"attr": "tier", "op": "eq", "value": "USER"}}},
+		},
+		map[string]any{
+			"resources": []string{"namespace"}, "verbs": []string{"read"},
+			"resourceNames": []string{admin.namespace},
+		},
+		map[string]any{
+			"resources": []string{"product"}, "verbs": []string{"create"},
+			"when": []any{map[string]any{"attribute": map[string]any{"attr": "visibility", "op": "eq", "value": "public"}}},
 		},
 	}}
 	admin.create(t, "ClusterRole", createRoleManifest)
@@ -309,9 +319,15 @@ func rbacNativeSelfReviewMatchesEnforcement(t *testing.T, group string) {
 		require.Equal(t, "REVIEW_CONTEXT_REQUIRED", contextReason)
 		require.Len(t, contextItems, 1)
 		require.Nil(t, contextItems[0], "unknown proposed tier must not yield a definitive create decision")
-		_, productItems, productContext := rbacNativeSelfReview(t, admin, api, map[string]any{"spec": map[string]any{
+		productReview := map[string]any{"spec": map[string]any{
 			"action": "product.create", "target": map[string]any{"inNamespace": map[string]any{"name": admin.namespace}},
-		}})
+		}}
+		_, unconditionalItems, unconditionalResponse := rbacNativeSelfReview(t, admin, api, productReview)
+		require.Empty(t, unconditionalResponse.Errors)
+		require.Len(t, unconditionalItems, 1)
+		require.NotNil(t, unconditionalItems[0])
+		require.True(t, unconditionalItems[0].Status.Resolved.Allowed)
+		_, productItems, productContext := rbacNativeSelfReview(t, actor, api, productReview)
 		productCode, productReason, _ := rbacNativeSelfReviewFailure(t, productContext)
 		require.Equal(t, "UNSUPPORTED_CAPABILITY", productCode)
 		require.Equal(t, "REVIEW_CONTEXT_REQUIRED", productReason)
@@ -386,34 +402,44 @@ func TestRBACNativeSelfAccessReviewUnavailableOrUnsupportedProvider(t *testing.T
 	admin := ownedRBACNativeFixture(t)
 	id := os.Getenv("RBAC_TEST_SELF_REVIEW_PROVIDER_TARGET_ID")
 	require.NotEmpty(t, id, "provide an existing ClusterRole ID recorded before the owned provider became unavailable")
-	for _, api := range admin.apis {
-		response := secretTestGraphQLWithContextBounded(t, t.Context(), api, admin.token, rbacNativeSelfReviewQuery,
-			map[string]any{"reviews": []any{map[string]any{"spec": map[string]any{
-				"action": "clusterRole.read", "target": map[string]any{"id": id},
-			}}}}, 15*time.Second, nil, 1<<20)
-		code, _, _ := rbacNativeSelfReviewFailure(t, response)
-		require.Equal(t, expected, code)
-		if expected == "AUTHORIZATION_UNAVAILABLE" {
-			var failure struct {
-				Extensions struct {
-					Retryable bool `json:"retryable"`
-				} `json:"extensions"`
-			}
-			require.NoError(t, json.Unmarshal(response.Errors[0], &failure))
-			require.True(t, failure.Extensions.Retryable)
-		}
-		var result struct {
-			Me *struct {
-				Reviews []*rbacNativeSelfAccessReview `json:"selfAccessReviews"`
-			} `json:"me"`
-		}
-		if len(response.Data) != 0 {
-			require.NoError(t, json.Unmarshal(response.Data, &result))
-		}
-		if result.Me != nil {
-			for _, review := range result.Me.Reviews {
-				require.Nil(t, review, "provider failure must never fabricate an allow or policy denial")
-			}
-		}
+	// Replicas are queried concurrently: an outage is only observable through
+	// self-review until each replica's last provider proof expires.
+	var replicas sync.WaitGroup
+	defer replicas.Wait()
+	for index, api := range admin.apis {
+		replicas.Add(1)
+		go func() {
+			defer replicas.Done()
+			t.Run(fmt.Sprintf("replica-%d", index), func(t *testing.T) {
+				response := secretTestGraphQLWithContextBounded(t, t.Context(), api, admin.token, rbacNativeSelfReviewQuery,
+					map[string]any{"reviews": []any{map[string]any{"spec": map[string]any{
+						"action": "clusterRole.read", "target": map[string]any{"id": id},
+					}}}}, 15*time.Second, nil, 1<<20)
+				code, _, _ := rbacNativeSelfReviewFailure(t, response)
+				require.Equal(t, expected, code)
+				if expected == "AUTHORIZATION_UNAVAILABLE" {
+					var failure struct {
+						Extensions struct {
+							Retryable bool `json:"retryable"`
+						} `json:"extensions"`
+					}
+					require.NoError(t, json.Unmarshal(response.Errors[0], &failure))
+					require.True(t, failure.Extensions.Retryable)
+				}
+				var result struct {
+					Me *struct {
+						Reviews []*rbacNativeSelfAccessReview `json:"selfAccessReviews"`
+					} `json:"me"`
+				}
+				if len(response.Data) != 0 {
+					require.NoError(t, json.Unmarshal(response.Data, &result))
+				}
+				if result.Me != nil {
+					for _, review := range result.Me.Reviews {
+						require.Nil(t, review, "provider failure must never fabricate an allow or policy denial")
+					}
+				}
+			})
+		}()
 	}
 }
