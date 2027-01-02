@@ -31,6 +31,12 @@ proposed designs and historical plans are not supported-feature references.
 
 ## Operators
 
+- [Deployment options](deployment-options.md): local, Compose, Kubernetes,
+  DigitalOcean and your own hosts, including independent API roles and a
+  WebSocket gateway fleet
+- [Production providers](production-providers.md): configure and bootstrap
+  OIDC, OPA, Kratos and Scylla
+- [Kubernetes with Helm](kubernetes-helm.md)
 - [Configuration reference](configuration.md)
 - [Local and production API authentication profiles](authentication-configuration.md):
   implemented provider inventory and local/production configuration

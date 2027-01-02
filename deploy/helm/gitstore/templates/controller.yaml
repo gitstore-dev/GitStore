@@ -1,0 +1,57 @@
+# Each controller replica owns a distinct checkpoint volume.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-controller
+  labels: {{- include "gitstore.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.controller.replicas }}
+  serviceName: {{ .Release.Name }}-controller
+  selector:
+    matchLabels: {{- include "gitstore.selector" (dict "root" . "component" "controller") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "gitstore.selector" (dict "root" . "component" "controller") | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      {{- include "gitstore.pullSecrets" . | nindent 6 }}
+      containers:
+        - name: controller-manager
+          image: {{ include "gitstore.image" (dict "root" . "name" "controller-manager") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/app/controller-manager"]
+          args:
+            - --config-file=/etc/gitstore/gitstore.toml
+            - --config-file=/etc/gitstore/overrides.toml
+          ports:
+            - {name: http, containerPort: 5001}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            failureThreshold: 6
+          resources: {{- toYaml .Values.controller.resources | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/gitstore, readOnly: true}
+            - {name: key, mountPath: /run/secrets, readOnly: true}
+            - {name: checkpoints, mountPath: /var/lib/gitstore/checkpoints}
+      volumes:
+        - name: config
+          configMap: {name: {{ .Release.Name }}-config}
+        - name: key
+          secret:
+            secretName: {{ required "secrets.controllerKey.name is required" .Values.secrets.controllerKey.name }}
+  volumeClaimTemplates:
+    - metadata:
+        name: checkpoints
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.controller.checkpoint.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.controller.checkpoint.size }}

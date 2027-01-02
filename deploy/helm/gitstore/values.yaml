@@ -1,0 +1,65 @@
+# Images are published at ghcr.io/gitstore-dev. Pin a release tag in production.
+image:
+  registry: ghcr.io/gitstore-dev
+  tag: ""            # defaults to Chart.appVersion
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+# Deployment settings as a TOML string, mounted as a second config file for the
+# API and controller, after the chart's base file. Put production providers,
+# datastore and discovery settings here; see the configuration reference.
+# The default is the in-memory development profile and is not for production.
+config: |
+  [api.datastore]
+  provider = "simple"
+
+# Existing Secrets. The chart never creates credentials.
+secrets:
+  grpcHmac:                     # shared by api and git-service
+    name: ""                    # required; key: hmac-secret
+    key: hmac-secret
+  apiSigningKey:                # api only; mounted as a file
+    name: ""                    # required; key: serviceaccount-signing-key
+    key: serviceaccount-signing-key
+  controllerKey:                # controller only; mounted at /run/secrets
+    name: ""                    # required; keys: <name>-signing-key and <name>-signing-key.json
+  extraApiEnv: []               # e.g. [{name: GITSTORE_API__USERDIR__KRATOS__ADMIN_TOKEN, secretName: x, secretKey: y}]
+
+api:
+  # "all": one Deployment serving smart-http, catalog and admin.
+  # "split": one Deployment per role so each scales and is routed independently.
+  mode: all
+  replicas: 1
+  resources: {}
+  # Per-role overrides used in split mode.
+  roles:
+    smart-http: {replicas: 1, resources: {}}
+    catalog:    {replicas: 1, resources: {}}
+    admin:      {replicas: 1, resources: {}}
+  extraArgs: []
+
+git:
+  # Exactly one active Git service. Not configurable.
+  storage:
+    size: 20Gi
+    storageClassName: ""
+  resources: {}
+
+controller:
+  replicas: 1
+  serviceAccountName: gitstore-controller-manager
+  serviceAccountUid: ""          # opaque UID returned by enrollment
+  checkpoint:
+    size: 1Gi
+    storageClassName: ""
+  resources: {}
+
+# Optional Gateway API routes (for example Envoy Gateway). Off by default.
+gateway:
+  enabled: false
+  parentRef:
+    name: ""
+    namespace: ""
+  adminHostnames: []             # routes /admin/graphql (HTTP and WebSocket)
+  gitHostnames: []               # routes Git smart HTTP
+  websocketTimeout: 1h           # BackendTrafficPolicy request/idle timeout (Envoy Gateway)

@@ -32,69 +32,12 @@ Prepare a deployment with:
   using scoped Git-backed OPA roles and bindings. Authentication alone grants
   no access.
 
-This is a provider-selection fragment, **not a complete deployment
-configuration**. Merge it with the deployment's other required settings and
-replace all example values:
-
-Mapping `provider` values are the AuthN selector names: `simple`, `oidc` or
-`serviceaccount`.
-
-```toml
-[api.datastore]
-provider = "scylla"
-
-[api.datastore.scylla]
-hosts = ["scylla-1.internal.example:9042"]
-keyspace = "gitstore"
-tls = true
-
-[api.authentication.provider]
-chain = ["oidc", "serviceaccount", "anonymous"]
-
-[api.authentication.oidc]
-issuer_uri = "https://id.gitstore.dev/"
-audience = "https://api.example.net/gitstore"
-username_claim = "sub"
-
-[api.authentication.serviceaccount]
-issuer = "https://id.gitstore.dev/"
-audience = "https://api.gitstore.dev"
-assertion_audience = "https://api.gitstore.dev/serviceaccount-token"
-
-[api.authorization]
-provider = "opa"
-
-[api.authorization.opa]
-writes_enabled = true
-initial_admin_subject = "admin"
-
-[api.userdir]
-provider = "kratos"
-
-[api.userdir.kratos]
-admin_uri = "https://id.gitstore.dev/admin"
-
-[[api.userdir.kratos.mappings]]
-provider = "oidc"
-issuer = "https://id.gitstore.dev/"
-mode = "uid"
-
-[[api.userdir.kratos.mappings]]
-provider = "serviceaccount"
-issuer = "https://id.gitstore.dev/"
-mode = "serviceaccount_uid"
-```
-
-Copy the issuer exactly from the identity provider's metadata and use that
-issuer in the matching directory mapping. Set `audience` explicitly to the
-resource audience in the access tokens GitStore should accept, independently
-of the client identifier. The initial administrator
-subject must match the verified identity. Configure TLS, Scylla credentials,
-signing material and any Kratos administrative token through the deployment's
-secret management, not this file. `anonymous` is last and supplies no grants by
-itself; omit it if the deployment does not need it. Consult the
-[configuration reference](configuration.md) for all settings and
-[authorization](authorization.md) for identity and policy boundaries.
+Configure providers, secrets and the first administrator as described in
+[Production providers](production-providers.md). Set `audience` explicitly to
+the resource audience in the access tokens GitStore should accept, independent
+of the client identifier. Consult the [configuration reference](configuration.md)
+for all settings and [authorization](authorization.md) for identity and policy
+boundaries.
 
 ## Establish client access
 

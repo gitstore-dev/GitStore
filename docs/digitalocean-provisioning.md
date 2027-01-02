@@ -7,7 +7,7 @@ start GitStore, Scylla, or OIDC containers, install secrets, enroll controllers,
 perform migrations, or certify production capacity. Public ingress stays
 unhealthy until the application and reverse proxy are configured.
 
-Use the [provisioning runbook](runbooks/digitalocean-provisioning.md) for the
+Compare this with other options in [Deployment options](deployment-options.md). Use the [provisioning runbook](runbooks/digitalocean-provisioning.md) for the
 validate, plan, apply, and post-provisioning procedure.
 
 ## Prerequisites and private configuration

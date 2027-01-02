@@ -1,0 +1,99 @@
+{{- $roles := list "smart-http" "catalog" "admin" }}
+{{- $ports := dict "smart-http" 9000 "catalog" 6000 "admin" 4000 }}
+{{- $items := list }}
+{{- if eq .Values.api.mode "all" }}
+{{- $items = list (dict "name" "api" "roles" "smart-http,catalog,admin" "replicas" .Values.api.replicas "resources" .Values.api.resources "probe" "admin") }}
+{{- else if eq .Values.api.mode "split" }}
+{{- range $r := $roles }}
+{{- $o := index $.Values.api.roles $r }}
+{{- $items = append $items (dict "name" $r "roles" $r "replicas" $o.replicas "resources" $o.resources "probe" $r) }}
+{{- end }}
+{{- else }}
+{{- fail "api.mode must be all or split" }}
+{{- end }}
+{{- range $it := $items }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $.Release.Name }}-api-{{ $it.name }}
+  labels: {{- include "gitstore.labels" $ | nindent 4 }}
+spec:
+  replicas: {{ $it.replicas }}
+  selector:
+    matchLabels: {{- include "gitstore.selector" (dict "root" $ "component" (printf "api-%s" $it.name)) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "gitstore.selector" (dict "root" $ "component" (printf "api-%s" $it.name)) | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") $ | sha256sum }}
+    spec:
+      {{- include "gitstore.pullSecrets" $ | nindent 6 }}
+      containers:
+        - name: api
+          image: {{ include "gitstore.image" (dict "root" $ "name" "api") }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: ["/app/api"]
+          args:
+            - serve
+            - --roles={{ $it.roles }}
+            - --config-file=/etc/gitstore/gitstore.toml
+            - --config-file=/etc/gitstore/overrides.toml
+            - --serviceaccount-signing-key-file=/run/secrets/api/{{ $.Values.secrets.apiSigningKey.key }}
+            {{- range $.Values.api.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            - name: GITSTORE_GRPC_AUTH__HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "secrets.grpcHmac.name is required" $.Values.secrets.grpcHmac.name }}
+                  key: {{ $.Values.secrets.grpcHmac.key }}
+            {{- range $.Values.secrets.extraApiEnv }}
+            - name: {{ .name }}
+              valueFrom:
+                secretKeyRef: {name: {{ .secretName }}, key: {{ .secretKey }}}
+            {{- end }}
+          ports:
+            {{- range $r := (splitList "," $it.roles) }}
+            - {name: {{ $r | trunc 14 }}, containerPort: {{ index $ports $r }}}
+            {{- end }}
+          {{- if ne $it.probe "catalog" }}
+          readinessProbe:
+            httpGet: {path: /ready/{{ $it.probe }}, port: {{ index $ports $it.probe }}}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: {{ index $ports $it.probe }}}
+            periodSeconds: 10
+          {{- else }}
+          readinessProbe:
+            grpc: {port: 6000, service: catalog}
+            periodSeconds: 5
+          livenessProbe:
+            grpc: {port: 6000, service: liveness}
+            periodSeconds: 10
+          {{- end }}
+          resources: {{- toYaml $it.resources | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/gitstore, readOnly: true}
+            - {name: api-key, mountPath: /run/secrets/api, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: {{ $.Release.Name }}-config}
+        - name: api-key
+          secret:
+            secretName: {{ required "secrets.apiSigningKey.name is required" $.Values.secrets.apiSigningKey.name }}
+{{- end }}
+{{- /* One Service per role, selecting whichever Deployment serves it. */}}
+{{- range $r := $roles }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $.Release.Name }}-{{ $r }}
+  labels: {{- include "gitstore.labels" $ | nindent 4 }}
+spec:
+  selector: {{- include "gitstore.selector" (dict "root" $ "component" (printf "api-%s" (ternary "api" $r (eq $.Values.api.mode "all")))) | nindent 4 }}
+  ports:
+    - {name: {{ $r | trunc 14 }}, port: {{ index $ports $r }}, targetPort: {{ $r | trunc 14 }}}
+{{- end }}

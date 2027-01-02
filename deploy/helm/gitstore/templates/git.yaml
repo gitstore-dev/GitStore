@@ -1,0 +1,76 @@
+# Exactly one active Git service. Replicas are fixed at 1; Recreate-style
+# ordering (OrderedReady, no parallel rollout) keeps replacement non-overlapping.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-git
+  labels: {{- include "gitstore.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: {{ .Release.Name }}-git
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  selector:
+    matchLabels: {{- include "gitstore.selector" (dict "root" . "component" "git") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "gitstore.selector" (dict "root" . "component" "git") | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      {{- include "gitstore.pullSecrets" . | nindent 6 }}
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: git-service
+          image: {{ include "gitstore.image" (dict "root" . "name" "git-service") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/app/git-service"]
+          args: ["--config-file", "/etc/gitstore/gitstore.toml"]
+          env:
+            - name: GITSTORE_GRPC_AUTH__HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "secrets.grpcHmac.name is required" .Values.secrets.grpcHmac.name }}
+                  key: {{ .Values.secrets.grpcHmac.key }}
+          ports:
+            - {name: grpc, containerPort: 50051}
+          readinessProbe:
+            tcpSocket: {port: grpc}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: grpc}
+            periodSeconds: 10
+            failureThreshold: 6
+          resources: {{- toYaml .Values.git.resources | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/gitstore, readOnly: true}
+            - {name: repos, mountPath: /var/lib/gitstore/repos}
+      volumes:
+        - name: config
+          configMap: {name: {{ .Release.Name }}-config}
+  volumeClaimTemplates:
+    - metadata:
+        name: repos
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.git.storage.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.git.storage.size }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-git
+  labels: {{- include "gitstore.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector: {{- include "gitstore.selector" (dict "root" . "component" "git") | nindent 4 }}
+  ports:
+    - {name: grpc, port: 50051, targetPort: grpc}
