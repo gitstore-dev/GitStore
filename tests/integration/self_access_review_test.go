@@ -185,6 +185,14 @@ func rbacNativeSelfReviewMatchesEnforcement(t *testing.T, group string) {
 			"resources": []string{"namespace"}, "verbs": []string{"create"},
 			"when": []any{map[string]any{"attribute": map[string]any{"attr": "tier", "op": "eq", "value": "USER"}}},
 		},
+		map[string]any{
+			"resources": []string{"namespace"}, "verbs": []string{"read"},
+			"resourceNames": []string{admin.namespace},
+		},
+		map[string]any{
+			"resources": []string{"product"}, "verbs": []string{"create"},
+			"when": []any{map[string]any{"attribute": map[string]any{"attr": "visibility", "op": "eq", "value": "public"}}},
+		},
 	}}
 	admin.create(t, "ClusterRole", createRoleManifest)
 	createBindingName := uniqueName("self-review-create-context")
@@ -311,9 +319,15 @@ func rbacNativeSelfReviewMatchesEnforcement(t *testing.T, group string) {
 		require.Equal(t, "REVIEW_CONTEXT_REQUIRED", contextReason)
 		require.Len(t, contextItems, 1)
 		require.Nil(t, contextItems[0], "unknown proposed tier must not yield a definitive create decision")
-		_, productItems, productContext := rbacNativeSelfReview(t, admin, api, map[string]any{"spec": map[string]any{
+		productReview := map[string]any{"spec": map[string]any{
 			"action": "product.create", "target": map[string]any{"inNamespace": map[string]any{"name": admin.namespace}},
-		}})
+		}}
+		_, unconditionalItems, unconditionalResponse := rbacNativeSelfReview(t, admin, api, productReview)
+		require.Empty(t, unconditionalResponse.Errors)
+		require.Len(t, unconditionalItems, 1)
+		require.NotNil(t, unconditionalItems[0])
+		require.True(t, unconditionalItems[0].Status.Resolved.Allowed)
+		_, productItems, productContext := rbacNativeSelfReview(t, actor, api, productReview)
 		productCode, productReason, _ := rbacNativeSelfReviewFailure(t, productContext)
 		require.Equal(t, "UNSUPPORTED_CAPABILITY", productCode)
 		require.Equal(t, "REVIEW_CONTEXT_REQUIRED", productReason)
